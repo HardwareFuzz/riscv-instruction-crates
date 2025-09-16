@@ -10,4 +10,5 @@ description = "RISC-V instruction types"
 
 [dependencies]
 rand.workspace = true
+regex.workspace = true
 riscv-instruction-macros = { path = "../riscv-instruction-macros" }

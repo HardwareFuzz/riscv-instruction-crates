@@ -26,6 +26,7 @@ impl CodeGenerator {
                     self.process_operand_for_restricted_type_defs(
                         operand,
                         isa_base,
+                        &variant.instruction,
                         &mut processed_register_combinations,
                         &mut processed_immediate_combinations,
                         &mut restricted_register_defs,
@@ -54,6 +55,7 @@ impl CodeGenerator {
                     self.process_operand_for_restricted_type_defs(
                         operand,
                         isa_base,
+                        instruction,
                         &mut processed_register_combinations,
                         &mut processed_immediate_combinations,
                         &mut restricted_register_defs,
@@ -70,6 +72,7 @@ impl CodeGenerator {
         &self,
         operand: &Operand,
         isa_base: &ISABase,
+        instruction: &Instruction,
         processed_register_combinations: &mut HashSet<String>,
         processed_immediate_combinations: &mut HashSet<String>,
         restricted_register_defs: &mut TokenStream,
@@ -110,20 +113,29 @@ impl CodeGenerator {
                     riscv_instruction_parser::types::OperandType::SignedInteger
                     | riscv_instruction_parser::types::OperandType::UnsignedInteger => {
                         let bit_length = operand.bit_lengths.get(isa_base).unwrap_or(&32);
-                        // 使用生成的类型名称作为去重键
+                        
+                        // 检查是否为内存访问偏移量操作数
+                        let is_memory_aware = instruction.memory_access.as_ref()
+                            .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
+                            .unwrap_or(false);
+                            
+                        // 使用生成的类型名称作为去重键（不包含内存感知状态，因为类型定义是统一的）
                         let type_name_key = self.generate_restricted_immediate_type_name(
                             operand_type,
                             &operand.name,
                             *bit_length,
                             restriction,
+                            false, // 统一的类型名称，不考虑内存感知差异
                         );
 
                         if processed_immediate_combinations.insert(type_name_key) {
+                            // 生成支持泛型参数的类型定义（一个类型支持两种内存感知状态）
                             let type_def = self.generate_restricted_immediate_type_def(
                                 operand_type,
                                 &operand.name,
                                 *bit_length,
                                 restriction,
+                                is_memory_aware, // 这个只影响文档，类型本身支持两种状态
                             );
                             restricted_immediate_defs.extend(type_def);
                         }

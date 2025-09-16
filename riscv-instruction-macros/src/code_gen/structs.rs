@@ -65,7 +65,7 @@ impl CodeGenerator {
                         .iter()
                         .map(|op| {
                             let op_name = Ident::new(&op.name, Span::call_site());
-                            let op_type_str = self.operand_to_typed_struct(op, isa_base);
+                            let op_type_str = self.operand_to_typed_struct(op, isa_base, &variant.instruction);
                             let op_type: TokenStream = op_type_str
                                 .parse()
                                 .expect("Failed to parse operand type string");
@@ -146,7 +146,7 @@ impl CodeGenerator {
                         .iter()
                         .map(|op| {
                             let op_name = Ident::new(&op.name, Span::call_site());
-                            let op_type_str = self.operand_to_typed_struct(op, &isa_base);
+                            let op_type_str = self.operand_to_typed_struct(op, &isa_base, inst);
                             let op_type: TokenStream = op_type_str
                                 .parse()
                                 .expect("Failed to parse operand type string");

@@ -121,6 +121,7 @@ impl CodeGenerator {
         operand_name: &str,
         bit_length: u8,
         restriction: &riscv_instruction_parser::types::OperandRestriction,
+        is_memory_aware: bool,
     ) -> String {
         let mut name_parts = vec![format!("Restricted")];
 
@@ -168,6 +169,7 @@ impl CodeGenerator {
             name_parts.push("OddOnly".to_string());
         }
 
+        // 不再在名称中添加 MemAware 后缀，而是通过泛型参数来区分
         name_parts.join("")
     }
 
@@ -229,6 +231,10 @@ impl CodeGenerator {
             #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
             #[validated(#(#attrs),*)]
             pub struct #type_name(u8);
+
+            impl MemoryAware for #type_name {
+                fn is_memory_aware() -> bool { false }
+            }
         }
     }
 
@@ -239,6 +245,7 @@ impl CodeGenerator {
         operand_name: &str,
         bit_length: u8,
         restriction: &riscv_instruction_parser::types::OperandRestriction,
+        is_memory_aware: bool,
     ) -> TokenStream {
         let type_name = syn::Ident::new(
             &self.generate_restricted_immediate_type_name(
@@ -246,6 +253,7 @@ impl CodeGenerator {
                 operand_name,
                 bit_length,
                 restriction,
+                is_memory_aware,
             ),
             proc_macro2::Span::call_site(),
         );
@@ -298,15 +306,20 @@ impl CodeGenerator {
         }
 
         let doc_comment = format!(
-            "Restricted {} with bit length {} and constraints: {:?}",
-            operand_name, bit_length, restriction
+            "Restricted {} with bit length {}, constraints: {:?}, memory aware: {}",
+            operand_name, bit_length, restriction, is_memory_aware
         );
 
+        // 为受限类型添加泛型参数，并使用 impl 来指定 MemoryAware
         quote! {
             #[doc = #doc_comment]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
             #[validated(#(#attrs),*)]
-            pub struct #type_name(#inner_type);
+            pub struct #type_name<const MEM_AWARE: bool = false>(#inner_type);
+
+            impl<const MEM_AWARE: bool> MemoryAware for #type_name<MEM_AWARE> {
+                fn is_memory_aware() -> bool { MEM_AWARE }
+            }
         }
     }
 }

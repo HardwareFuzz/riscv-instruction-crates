@@ -266,7 +266,6 @@ impl CodeGenerator {
         }
     }
 
-
     /// 生成完全分离的指令枚举（按扩展和ISA基础完全分开）
     pub fn generate_separated_enums(&self) -> TokenStream {
         let mut all_enums = TokenStream::new();
@@ -558,12 +557,12 @@ impl CodeGenerator {
                         RV32Extensions::#ext_ident => {
                             if rng.random() {
                                 RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                    #shared_enum_name::random_with_rng(rng)
+                                    #shared_enum_name::random_with_rng(rng, config)
                                 ))
                             } else {
                                 RiscvInstruction::Specific(SpecificInstruction::RV32(
                                     RV32SpecificInstruction::#ext_ident(
-                                        #specific_enum_name::random_with_rng(rng)
+                                        #specific_enum_name::random_with_rng(rng, config)
                                     )
                                 ))
                             }
@@ -576,7 +575,7 @@ impl CodeGenerator {
                     quote! {
                         RV32Extensions::#ext_ident => {
                             RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                #shared_enum_name::random_with_rng(rng)
+                                #shared_enum_name::random_with_rng(rng, config)
                             ))
                         }
                     }
@@ -590,7 +589,7 @@ impl CodeGenerator {
                         RV32Extensions::#ext_ident => {
                             RiscvInstruction::Specific(SpecificInstruction::RV32(
                                 RV32SpecificInstruction::#ext_ident(
-                                    #specific_enum_name::random_with_rng(rng)
+                                    #specific_enum_name::random_with_rng(rng, config)
                                 )
                             ))
                         }
@@ -606,7 +605,7 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
                         match self {
                             #(#rv32_match_arms),*
                         }
@@ -642,12 +641,12 @@ impl CodeGenerator {
                         RV64Extensions::#ext_ident => {
                             if rng.random() {
                                 RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                    #shared_enum_name::random_with_rng(rng)
+                                    #shared_enum_name::random_with_rng(rng, config)
                                 ))
                             } else {
                                 RiscvInstruction::Specific(SpecificInstruction::RV64(
                                     RV64SpecificInstruction::#ext_ident(
-                                        #specific_enum_name::random_with_rng(rng)
+                                        #specific_enum_name::random_with_rng(rng, config)
                                     )
                                 ))
                             }
@@ -660,7 +659,7 @@ impl CodeGenerator {
                     quote! {
                         RV64Extensions::#ext_ident => {
                             RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                #shared_enum_name::random_with_rng(rng)
+                                #shared_enum_name::random_with_rng(rng, config)
                             ))
                         }
                     }
@@ -674,7 +673,7 @@ impl CodeGenerator {
                         RV64Extensions::#ext_ident => {
                             RiscvInstruction::Specific(SpecificInstruction::RV64(
                                 RV64SpecificInstruction::#ext_ident(
-                                    #specific_enum_name::random_with_rng(rng)
+                                    #specific_enum_name::random_with_rng(rng, config)
                                 )
                             ))
                         }
@@ -690,7 +689,7 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
                         match self {
                             #(#rv64_match_arms),*
                         }
@@ -825,7 +824,7 @@ impl CodeGenerator {
                 quote! {
                     RV32Extensions::#ext_ident => {
                         RiscvInstruction::RV32(RV32Instruction::#ext_ident(
-                            #enum_name::random_with_rng(rng)
+                            #enum_name::random_with_rng(rng, config)
                         ))
                     }
                 }
@@ -834,7 +833,7 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
                         match self {
                             #(#rv32_match_arms),*
                         }
@@ -855,7 +854,7 @@ impl CodeGenerator {
                 quote! {
                     RV64Extensions::#ext_ident => {
                         RiscvInstruction::RV64(RV64Instruction::#ext_ident(
-                            #enum_name::random_with_rng(rng)
+                            #enum_name::random_with_rng(rng, config)
                         ))
                     }
                 }
@@ -864,7 +863,7 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
                         match self {
                             #(#rv64_match_arms),*
                         }

@@ -5,15 +5,68 @@ use std::fmt::{self, Display};
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
 
+/// Configuration for memory-related constraints in random value generation
+#[derive(Debug, Clone, Default)]
+pub struct MemConfig {
+    /// Ranges for integer register values (e.g., "xs1" -> (0x1000, 0x2000))
+    pub register_ranges: (u64, u64),
+    /// Ranges for immediate/offset values (e.g., "imm" -> (-100, 100))
+    pub immediate_ranges: (i64, i64),
+}
+
+impl MemConfig {
+    /// Create a new MemConfig with default values
+    pub fn new() -> Self {
+        Self {
+            register_ranges: (0x10000000, 0x20000000), // 默认内存地址范围
+            immediate_ranges: (-1000, 1000),            // 默认立即数范围
+        }
+    }
+
+    /// Set register ranges
+    pub fn with_register_ranges(mut self, start: u64, end: u64) -> Self {
+        self.register_ranges = (start, end);
+        self
+    }
+
+    /// Set immediate ranges
+    pub fn with_immediate_ranges(mut self, start: i64, end: i64) -> Self {
+        self.immediate_ranges = (start, end);
+        self
+    }
+}
+
+/// Configuration for constraining random value generation
+#[derive(Debug, Clone, Default)]
+pub struct RandomConfig {
+    /// Memory configuration for memory-related constraints
+    pub mem_config: MemConfig,
+}
+
+impl RandomConfig {
+    /// Create a new RandomConfig with default values
+    pub fn new() -> Self {
+        Self {
+            mem_config: MemConfig::new(),
+        }
+    }
+
+    /// Set memory configuration
+    pub fn with_mem_config(mut self, mem_config: MemConfig) -> Self {
+        self.mem_config = mem_config;
+        self
+    }
+}
+
 pub trait Random {
     type Output;
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output;
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output;
 }
 
 impl Random for bool {
     type Output = bool;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -21,7 +74,7 @@ impl Random for bool {
 impl Random for u8 {
     type Output = u8;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -29,7 +82,7 @@ impl Random for u8 {
 impl Random for u16 {
     type Output = u16;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -37,7 +90,7 @@ impl Random for u16 {
 impl Random for u32 {
     type Output = u32;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -45,7 +98,7 @@ impl Random for u32 {
 impl Random for u64 {
     type Output = u64;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -53,7 +106,7 @@ impl Random for u64 {
 impl Random for i8 {
     type Output = i8;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -61,7 +114,7 @@ impl Random for i8 {
 impl Random for i16 {
     type Output = i16;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -69,7 +122,7 @@ impl Random for i16 {
 impl Random for i32 {
     type Output = i32;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
 }
@@ -77,9 +130,33 @@ impl Random for i32 {
 impl Random for i64 {
     type Output = i64;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         rng.random()
     }
+}
+
+impl Random for String {
+    type Output = String;
+
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
+        // 生成随机标签名，例如 "label_123"
+        format!("label_{}", rng.random_range(0u32..1000u32))
+    }
+}
+
+/// Trait for generating instruction sequences with random setup instructions
+pub trait RandomInstructionSequence {
+    type Output;
+    fn random_sequence_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> InstructionSequence<Self::Output>;
+}
+
+/// Trait for types that have a memory-aware const generic parameter
+pub trait MemoryAware {
+    /// Returns true if this type is memory-aware (needs immediate range constraints)
+    fn is_memory_aware() -> bool;
 }
 
 /// Common trait for validated value types
@@ -104,6 +181,10 @@ pub trait ValidatedValue<T: 'static> {
 #[validated(min = "0", max = "31", name = "Integer register", display = "x{}")]
 pub struct IntegerRegister(u8);
 
+impl MemoryAware for IntegerRegister {
+    fn is_memory_aware() -> bool { false }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
 #[validated(
     min = "0",
@@ -113,6 +194,10 @@ pub struct IntegerRegister(u8);
 )]
 pub struct SavedIntegerRegister(u8);
 
+impl MemoryAware for SavedIntegerRegister {
+    fn is_memory_aware() -> bool { false }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
 #[validated(
     min = "0",
@@ -121,6 +206,10 @@ pub struct SavedIntegerRegister(u8);
     display = "s{}"
 )]
 pub struct CompressedSavedIntegerRegister(u8);
+
+impl MemoryAware for CompressedSavedIntegerRegister {
+    fn is_memory_aware() -> bool { false }
+}
 
 /// Floating-point register identifier (f0-f31)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
@@ -132,9 +221,17 @@ pub struct CompressedSavedIntegerRegister(u8);
 )]
 pub struct FloatingPointRegister(u8);
 
+impl MemoryAware for FloatingPointRegister {
+    fn is_memory_aware() -> bool { false }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
 #[validated(min = "0", max = "31", name = "Vector register", display = "v{}")]
 pub struct VectorRegister(u8);
+
+impl MemoryAware for VectorRegister {
+    fn is_memory_aware() -> bool { false }
+}
 
 /// Compressed integer register identifier (x8-x15)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
@@ -145,6 +242,10 @@ pub struct VectorRegister(u8);
     skip_display
 )]
 pub struct CompressedIntegerRegister(u8);
+
+impl MemoryAware for CompressedIntegerRegister {
+    fn is_memory_aware() -> bool { false }
+}
 
 impl Display for CompressedIntegerRegister {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -162,6 +263,10 @@ impl Display for CompressedIntegerRegister {
 )]
 pub struct CompressedFloatingPointRegister(u8);
 
+impl MemoryAware for CompressedFloatingPointRegister {
+    fn is_memory_aware() -> bool { false }
+}
+
 /// Immediate value with bit length validation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
 #[validated(
@@ -169,7 +274,13 @@ pub struct CompressedFloatingPointRegister(u8);
     max = "(1i32 << (BITS - 1)) - 1",
     name = "Immediate"
 )]
-pub struct Immediate<const BITS: u8>(i32);
+pub struct Immediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for Immediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
 
 /// Unsigned immediate value with bit length validation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
@@ -178,17 +289,31 @@ pub struct Immediate<const BITS: u8>(i32);
     max = "((1u64 << BITS) - 1) as u32",
     name = "Unsigned immediate"
 )]
-pub struct UImmediate<const BITS: u8>(u32);
+pub struct UImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
 
 /// CSR address
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
 #[validated(min = "0", max = "0xFFF", name = "CSR address", display = "0x{:x}")]
 pub struct CSRAddress(u16);
 
+impl MemoryAware for CSRAddress {
+    fn is_memory_aware() -> bool { false }
+}
+
 /// Rounding mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
 #[validated(min = "0", max = "7", name = "Rounding mode", skip_display)]
 pub struct RoundingMode(u8);
+
+impl MemoryAware for RoundingMode {
+    fn is_memory_aware() -> bool { false }
+}
 
 impl Display for RoundingMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -218,6 +343,10 @@ impl Display for RoundingMode {
     forbidden = "0"
 )]
 pub struct FenceMode(u8);
+
+impl MemoryAware for FenceMode {
+    fn is_memory_aware() -> bool { false }
+}
 
 impl Display for FenceMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -350,6 +479,10 @@ impl fmt::Display for FliConstant {
         };
         write!(f, "{}", literal)
     }
+}
+
+impl MemoryAware for FliConstant {
+    fn is_memory_aware() -> bool { false }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,7 +677,7 @@ impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
 impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
         // 随机选择寄存器数量
         let end_reg_options: Vec<Option<u8>> = vec![
             None,
@@ -579,6 +712,10 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     }
 }
 
+impl<const XLEN: u8> MemoryAware for SavedRegListWithStackAdj<XLEN> {
+    fn is_memory_aware() -> bool { false }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotEqualCompressedSavedIntegerRegisterPair {
     pub reg1: CompressedSavedIntegerRegister,
@@ -588,21 +725,147 @@ pub struct NotEqualCompressedSavedIntegerRegisterPair {
 impl Random for NotEqualCompressedSavedIntegerRegisterPair {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
-        let reg1 = CompressedSavedIntegerRegister::random_with_rng(rng);
-        let mut reg2 = CompressedSavedIntegerRegister::random_with_rng(rng);
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+        let reg1 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
+        let mut reg2 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
 
         // 确保 reg2 不等于 reg1
         while reg2 == reg1 {
-            reg2 = CompressedSavedIntegerRegister::random_with_rng(rng);
+            reg2 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
         }
 
         Self { reg1, reg2 }
     }
 }
 
+impl MemoryAware for NotEqualCompressedSavedIntegerRegisterPair {
+    fn is_memory_aware() -> bool { false }
+}
+
 impl Display for NotEqualCompressedSavedIntegerRegisterPair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}, {}", self.reg1, self.reg2)
+    }
+}
+
+// --- Pseudo Instructions ---
+
+/// RISC-V pseudo instructions for common operations
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PseudoInstruction {
+    /// Load address - la rd, symbol (expands to auipc + addi)
+    LoadAddress { rd: IntegerRegister, address: u64 },
+    /// Load immediate - li rd, imm (expands to lui + addi or just addi)
+    LoadImmediate { rd: IntegerRegister, immediate: i64 },
+    /// Load address of label - lla rd, label (expands to auipc + addi)
+    LoadLabelAddress { rd: IntegerRegister, label: String },
+}
+
+impl Random for PseudoInstruction {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+        let variant = rng.random_range(0..3);
+        match variant {
+            0 => PseudoInstruction::LoadAddress {
+                rd: IntegerRegister::random_with_rng(rng, config),
+                address: rng.random::<u64>() & 0xFFFFFFFF, // 32-bit address
+            },
+            1 => PseudoInstruction::LoadImmediate {
+                rd: IntegerRegister::random_with_rng(rng, config),
+                immediate: rng.random::<i32>() as i64, // 32-bit immediate
+            },
+            _ => PseudoInstruction::LoadLabelAddress {
+                rd: IntegerRegister::random_with_rng(rng, config),
+                label: String::random_with_rng(rng, config),
+            },
+        }
+    }
+}
+
+impl Display for PseudoInstruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PseudoInstruction::LoadAddress { rd, address } => {
+                write!(f, "la {}, 0x{:x}", rd, address)
+            }
+            PseudoInstruction::LoadImmediate { rd, immediate } => {
+                write!(f, "li {}, {}", rd, immediate)
+            }
+            PseudoInstruction::LoadLabelAddress { rd, label } => {
+                write!(f, "lla {}, {}", rd, label)
+            }
+        }
+    }
+}
+
+/// Instruction sequence containing zero or more pseudo instructions followed by a single actual instruction
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionSequence<T> {
+    /// Vector of pseudo instructions executed before the main instruction (can be empty)
+    pub pseudo_instructions: Vec<PseudoInstruction>,
+    /// The final actual instruction
+    pub instruction: T,
+}
+
+impl<T> InstructionSequence<T> {
+    /// Create a new instruction sequence with only the main instruction (no pseudo instructions)
+    pub fn new(instruction: T) -> Self {
+        Self {
+            pseudo_instructions: Vec::new(),
+            instruction,
+        }
+    }
+
+    /// Create a new instruction sequence with pseudo instructions
+    pub fn with_pseudo_instructions(
+        pseudo_instructions: Vec<PseudoInstruction>,
+        instruction: T,
+    ) -> Self {
+        Self {
+            pseudo_instructions,
+            instruction,
+        }
+    }
+
+    /// Add a pseudo instruction to the sequence
+    pub fn add_pseudo_instruction(&mut self, pseudo_instruction: PseudoInstruction) {
+        self.pseudo_instructions.push(pseudo_instruction);
+    }
+
+    /// Get a reference to the main instruction
+    pub fn main_instruction(&self) -> &T {
+        &self.instruction
+    }
+
+    /// Get a reference to the pseudo instructions
+    pub fn pseudo_instructions(&self) -> &[PseudoInstruction] {
+        &self.pseudo_instructions
+    }
+
+    /// Add a value to all LoadImmediate pseudo instructions' immediate values
+    pub fn add_to_load_immediate(&mut self, value: i64) {
+        for pseudo in &mut self.pseudo_instructions {
+            if let PseudoInstruction::LoadImmediate { immediate, .. } = pseudo {
+                *immediate = immediate.saturating_add(value);
+            }
+        }
+    }
+}
+
+impl<T: Display> Display for InstructionSequence<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Write each pseudo instruction on a separate line
+        for pseudo in &self.pseudo_instructions {
+            writeln!(f, "{}", pseudo)?;
+        }
+        // Write the final instruction
+        if self.pseudo_instructions.is_empty() {
+            // If no pseudo instructions, write without extra newline
+            write!(f, "{}", self.instruction)
+        } else {
+            // If there are pseudo instructions, write the final instruction without trailing newline
+            write!(f, "{}", self.instruction)
+        }
     }
 }

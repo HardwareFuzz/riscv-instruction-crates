@@ -6,11 +6,13 @@ use syn::{Data, DeriveInput, Fields};
 /// 支持 `#[asm("...")]` 和 `#[asm_code(...)]` 属性进行自定义格式化
 pub fn impl_instruction_display(ast: &DeriveInput) -> TokenStream {
     let name = &ast.ident;
-    
+
     match &ast.data {
         Data::Enum(data) => impl_enum_display(name, data),
         Data::Struct(data) => impl_struct_display(name, data, &ast.attrs),
-        _ => quote! { compile_error!("InstructionDisplay can only be derived for enums and structs"); },
+        _ => {
+            quote! { compile_error!("InstructionDisplay can only be derived for enums and structs"); }
+        }
     }
 }
 
@@ -29,13 +31,9 @@ fn impl_enum_display(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
                 .map(|f| f.ident.as_ref().unwrap().clone())
                 .collect(),
             Fields::Unit => vec![],
-            Fields::Unnamed(fields) => {
-                (0..fields.unnamed.len())
-                    .map(|i| {
-                        syn::Ident::new(&format!("field_{}", i), proc_macro2::Span::call_site())
-                    })
-                    .collect()
-            }
+            Fields::Unnamed(fields) => (0..fields.unnamed.len())
+                .map(|i| syn::Ident::new(&format!("field_{}", i), proc_macro2::Span::call_site()))
+                .collect(),
         };
 
         let match_pattern = match fields {
@@ -85,17 +83,17 @@ fn impl_enum_display(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
 }
 
 /// 为结构体实现 Display trait
-fn impl_struct_display(name: &syn::Ident, data: &syn::DataStruct, attrs: &[syn::Attribute]) -> TokenStream {
-    let asm_attr = attrs
-        .iter()
-        .find(|attr| attr.path().is_ident("asm"));
-        
-    let asm_code_attr = attrs
-        .iter()
-        .find(|attr| attr.path().is_ident("asm_code"));
+fn impl_struct_display(
+    name: &syn::Ident,
+    data: &syn::DataStruct,
+    attrs: &[syn::Attribute],
+) -> TokenStream {
+    let asm_attr = attrs.iter().find(|attr| attr.path().is_ident("asm"));
+
+    let asm_code_attr = attrs.iter().find(|attr| attr.path().is_ident("asm_code"));
 
     let fields = &data.fields;
-    
+
     // 获取所有字段名，用于解构
     let field_names: Vec<_> = match fields {
         Fields::Named(fields) => fields
@@ -104,13 +102,9 @@ fn impl_struct_display(name: &syn::Ident, data: &syn::DataStruct, attrs: &[syn::
             .map(|f| f.ident.as_ref().unwrap().clone())
             .collect(),
         Fields::Unit => vec![],
-        Fields::Unnamed(fields) => {
-            (0..fields.unnamed.len())
-                .map(|i| {
-                    syn::Ident::new(&format!("field_{}", i), proc_macro2::Span::call_site())
-                })
-                .collect()
-        }
+        Fields::Unnamed(fields) => (0..fields.unnamed.len())
+            .map(|i| syn::Ident::new(&format!("field_{}", i), proc_macro2::Span::call_site()))
+            .collect(),
     };
 
     let display_body = if let Some(attr) = asm_code_attr {
@@ -118,39 +112,37 @@ fn impl_struct_display(name: &syn::Ident, data: &syn::DataStruct, attrs: &[syn::
             syn::Meta::List(meta_list) => {
                 let code_string = meta_list.tokens.to_string();
                 let code_content = if code_string.starts_with('"') && code_string.ends_with('"') {
-                    &code_string[1..code_string.len()-1]
+                    &code_string[1..code_string.len() - 1]
                 } else {
                     &code_string
                 };
-                
+
                 let processed_code = code_content
                     .replace("\\n", "\n")
                     .replace("\\{", "{")
                     .replace("\\}", "}")
                     .replace("\\\"", "\"");
-                
+
                 match processed_code.parse::<TokenStream>() {
-                    Ok(code_tokens) => {
-                        match fields {
-                            Fields::Named(_) => {
-                                quote! {
-                                    let Self { #(#field_names),* } = self;
-                                    write!(f, "{}", #code_tokens)
-                                }
-                            }
-                            Fields::Unnamed(_) => {
-                                quote! {
-                                    let Self(#(#field_names),*) = self;
-                                    write!(f, "{}", #code_tokens)
-                                }
-                            }
-                            Fields::Unit => {
-                                quote! {
-                                    write!(f, "{}", #code_tokens)
-                                }
+                    Ok(code_tokens) => match fields {
+                        Fields::Named(_) => {
+                            quote! {
+                                let Self { #(#field_names),* } = self;
+                                write!(f, "{}", #code_tokens)
                             }
                         }
-                    }
+                        Fields::Unnamed(_) => {
+                            quote! {
+                                let Self(#(#field_names),*) = self;
+                                write!(f, "{}", #code_tokens)
+                            }
+                        }
+                        Fields::Unit => {
+                            quote! {
+                                write!(f, "{}", #code_tokens)
+                            }
+                        }
+                    },
                     Err(_) => {
                         quote! {
                             write!(f, #processed_code)
@@ -168,7 +160,7 @@ fn impl_struct_display(name: &syn::Ident, data: &syn::DataStruct, attrs: &[syn::
         match attr.parse_args::<syn::LitStr>() {
             Ok(lit_str) => {
                 let format_str = lit_str.value();
-                
+
                 if format_str.contains('{') {
                     match fields {
                         Fields::Named(_) => {

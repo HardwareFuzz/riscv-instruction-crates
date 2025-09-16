@@ -3,7 +3,7 @@ pub mod march_util;
 pub mod merged_instructions {
     use crate::generate_assemble_march;
     riscv_instruction_macros::generate_merged_riscv_instructions!(
-        "../assets/riscv_instructions.json"
+        "../assets/riscv_instructions_new.json"
     );
     generate_assemble_march!();
 }
@@ -11,7 +11,7 @@ pub mod merged_instructions {
 pub mod separated_instructions {
     use crate::generate_assemble_march;
     riscv_instruction_macros::generate_separated_riscv_instructions!(
-        "../assets/riscv_instructions.json"
+        "../assets/riscv_instructions_new.json"
     );
     generate_assemble_march!();
 }
@@ -24,15 +24,19 @@ mod test {
 
     fn generate_rv32_instructions(extension: RV32Extensions, count: usize) -> Vec<String> {
         let mut rng = rand::rng();
+        let config = RandomConfig::new();
+
         (0..count)
-            .map(|_| extension.random_instruction(&mut rng).to_string())
+            .map(|_| extension.random_instruction(&mut rng, &config).to_string())
             .collect()
     }
 
     fn generate_rv64_instructions(extension: RV64Extensions, count: usize) -> Vec<String> {
         let mut rng = rand::rng();
+        let config = RandomConfig::new();
+
         (0..count)
-            .map(|_| extension.random_instruction(&mut rng).to_string())
+            .map(|_| extension.random_instruction(&mut rng, &config).to_string())
             .collect()
     }
 
@@ -323,9 +327,11 @@ mod test {
                         println!("    {}", line);
                     }
                     println!("    === 错误信息结束 ===");
-                    
+
                     // 创建错误日志
-                    if let Err(e) = create_error_log(&extension_name, &instructions, &march, &error_info) {
+                    if let Err(e) =
+                        create_error_log(&extension_name, &instructions, &march, &error_info)
+                    {
                         println!("    警告: 无法创建错误日志: {}", e);
                     }
                 }
@@ -346,8 +352,11 @@ mod test {
         for extension in all::<RV64Extensions>() {
             // 跳过不支持的 RV64 扩展
             match extension {
-                RV64Extensions::S | RV64Extensions::Zalasr | RV64Extensions::Zilsd |
-                RV64Extensions::Smrnmi | RV64Extensions::Sdext => {
+                RV64Extensions::S
+                | RV64Extensions::Zalasr
+                | RV64Extensions::Zilsd
+                | RV64Extensions::Smrnmi
+                | RV64Extensions::Sdext => {
                     let extension_name = format!("RV64_{:?}", extension);
                     println!("跳过 {}: GNU 工具链不支持", extension_name);
                     continue;
@@ -398,9 +407,11 @@ mod test {
                         println!("    {}", line);
                     }
                     println!("    === 错误信息结束 ===");
-                    
+
                     // 创建错误日志
-                    if let Err(e) = create_error_log(&extension_name, &instructions, &march, &error_info) {
+                    if let Err(e) =
+                        create_error_log(&extension_name, &instructions, &march, &error_info)
+                    {
                         println!("    警告: 无法创建错误日志: {}", e);
                     }
                 }

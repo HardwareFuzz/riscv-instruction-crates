@@ -20,7 +20,7 @@ impl CodeGenerator {
         name.replace('.', "_").replace('-', "_").to_uppercase()
     }
 
-    pub fn operand_to_typed_struct(&self, operand: &Operand, isa_base: &ISABase) -> String {
+    pub fn operand_to_typed_struct(&self, operand: &Operand, isa_base: &ISABase, instruction: &riscv_instruction_parser::types::Instruction) -> String {
         let bit_length = operand.bit_lengths.get(isa_base).unwrap_or_else(|| {
             panic!(
                 "No bit length defined for operand '{}' in ISA base '{}'",
@@ -28,6 +28,11 @@ impl CodeGenerator {
             )
         });
         let restrictions = operand.restrictions.as_ref();
+
+        // 检查是否为内存访问偏移量操作数
+        let is_memory_aware = instruction.memory_access.as_ref()
+            .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
+            .unwrap_or(false);
 
         // 必须有 operand_type 字段
         let operand_type = operand
@@ -97,15 +102,19 @@ impl CodeGenerator {
                                                 || !restriction.forbidden_values.is_empty()
                                                 || restriction.odd_only.unwrap_or(false)
                                             {
-                                                return self.generate_restricted_immediate_type_name(
-                                                    operand_type,
-                                                    &operand.name,
-                                                    *bit_length,
-                                                    restriction,
+                                                return format!("{}< {} >", 
+                                                    self.generate_restricted_immediate_type_name(
+                                                        operand_type,
+                                                        &operand.name,
+                                                        *bit_length,
+                                                        restriction,
+                                                        is_memory_aware,
+                                                    ),
+                                                    is_memory_aware
                                                 );
                                             }
                                         }
-                                        format!("Immediate<{}>", bit_length)
+                                        format!("Immediate<{}, {}>", bit_length, is_memory_aware)
                                     }
             riscv_instruction_parser::types::OperandType::UnsignedInteger => {
                                         // 特殊处理1位布尔类型
@@ -119,16 +128,20 @@ impl CodeGenerator {
                                                 || !restriction.forbidden_values.is_empty()
                                                 || restriction.odd_only.unwrap_or(false)
                                             {
-                                                return self.generate_restricted_immediate_type_name(
-                                                    operand_type,
-                                                    &operand.name,
-                                                    *bit_length,
-                                                    restriction,
+                                                return format!("{}< {} >", 
+                                                    self.generate_restricted_immediate_type_name(
+                                                        operand_type,
+                                                        &operand.name,
+                                                        *bit_length,
+                                                        restriction,
+                                                        is_memory_aware,
+                                                    ),
+                                                    is_memory_aware
                                                 );
                                             }
                                         }
 
-                                        format!("UImmediate<{}>", bit_length)
+                                        format!("UImmediate<{}, {}>", bit_length, is_memory_aware)
                                     }
             riscv_instruction_parser::types::OperandType::FliConstant => "FliConstant".to_string(),
             riscv_instruction_parser::types::OperandType::SavedRegListWithStackAdj => {

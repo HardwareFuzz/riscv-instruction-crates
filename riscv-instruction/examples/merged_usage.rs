@@ -1,6 +1,14 @@
 use riscv_instruction::merged_instructions::*;
+use riscv_instruction_types::RandomConfig;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+
+    // 生成随机指令
+    let random_inst = RiscvInstruction::random_with_rng(&mut rng, &config);
+    println!("Random Merged Instruction: {}", random_inst);
+
     // 创建寄存器
     let xd = IntegerRegister::new(1)?;
     let xs1 = IntegerRegister::new(2)?;

@@ -85,6 +85,7 @@ fn parse_instruction_file(
         isa_bases,
         operands,
         assembly_syntax,
+        memory_access: None,
     };
 
     Ok(instruction)

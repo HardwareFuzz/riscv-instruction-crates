@@ -208,12 +208,24 @@ pub struct Instruction {
     pub isa_bases: Vec<ISABase>,
     pub operands: Vec<Operand>,
     pub assembly_syntax: AssemblySyntax,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_access: Option<MemoryAddressInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AssemblySyntax {
     Format(String),
     RustCode(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MemoryAddressInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_register_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_register_fixed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_operand: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

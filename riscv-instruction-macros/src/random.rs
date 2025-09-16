@@ -5,9 +5,28 @@ use syn::{Data, DeriveInput, Fields, Ident};
 /// 为 Random trait 生成实现代码
 pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
     let name: &Ident = &input_ast.ident;
-    let random_trait_ident = quote!(Random);
     let generics = &input_ast.generics;
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    let random_impl = generate_random_impl(input_ast, name, &impl_generics, &ty_generics, &where_clause);
+    let random_sequence_impl = generate_random_sequence_impl(name, &impl_generics, &ty_generics, &where_clause);
+
+    quote! {
+        #random_impl
+        #random_sequence_impl
+    }
+}
+
+/// 生成 Random trait 的实现
+fn generate_random_impl(
+    input_ast: &DeriveInput,
+    name: &Ident,
+    impl_generics: &syn::ImplGenerics,
+    ty_generics: &syn::TypeGenerics,
+    where_clause: &Option<&syn::WhereClause>,
+) -> TokenStream {
+    let random_trait_ident = quote!(Random);
+    let random_config_ident = quote!(RandomConfig);
 
     match &input_ast.data {
         Data::Enum(data_enum) => {
@@ -37,7 +56,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                                 .expect("Named field must have an identifier");
                             let field_ty = &field.ty;
                             field_initializers.extend(quote! {
-                                #field_name_ident: <#field_ty as #random_trait_ident>::random_with_rng(rng),
+                                #field_name_ident: <#field_ty as #random_trait_ident>::random_with_rng(rng, config),
                             });
                         }
                         match_arms.extend(quote! {
@@ -49,7 +68,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                         for field in fields_unnamed.unnamed.iter() {
                             let field_ty = &field.ty;
                             tuple_fields.extend(quote! {
-                                <#field_ty as #random_trait_ident>::random_with_rng(rng),
+                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config),
                             });
                         }
                         match_arms.extend(quote! {
@@ -68,7 +87,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                 impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                     type Output = Self;
 
-                    fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+                    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
                         let variant_idx = rng.gen_range(0..#num_variants);
                         match variant_idx {
                             #match_arms
@@ -86,7 +105,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                         let field_name = field.ident.as_ref().unwrap();
                         let field_ty = &field.ty;
                         quote! {
-                            #field_name: <#field_ty as #random_trait_ident>::random_with_rng(rng)
+                            #field_name: <#field_ty as #random_trait_ident>::random_with_rng(rng, config)
                         }
                     });
 
@@ -94,7 +113,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                         impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                             type Output = Self;
 
-                            fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+                            fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
                                 Self {
                                     #(#field_initializers),*
                                 }
@@ -110,13 +129,25 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                                 type Output = Self;
 
-                                fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+                                fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
+                                    use rand::Rng;
+                                    
+                                    // 检查是否是内存感知的立即数类型
+                                    let (range_start, range_end) = if Self::is_memory_aware() {
+                                        // 对内存感知的立即数类型使用配置的立即数范围
+                                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                                        // 将配置范围与类型约束范围取交集
+                                        let actual_min = Self::MIN.max(min_imm as _);
+                                        let actual_max = Self::MAX.min(max_imm as _);
+                                        (actual_min, actual_max)
+                                    } else {
+                                        // 非内存感知类型使用原有范围
+                                        (Self::MIN, Self::MAX)
+                                    };
+
                                     const MAX_ATTEMPTS: usize = 10000;
                                     for _ in 0..MAX_ATTEMPTS {
                                         let random_value = if let Some(multiple) = Self::MULTIPLE_OF {
-                                            let range_start = Self::MIN;
-                                            let range_end = Self::MAX;
-
                                             let min_multiple = if range_start >= 0 {
                                                 (range_start + multiple - 1) / multiple
                                             } else {
@@ -140,9 +171,6 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                                             }
                                         } else if Self::ODD_ONLY {
                                             // 生成奇数值
-                                            let range_start = Self::MIN;
-                                            let range_end = Self::MAX;
-                                            
                                             // 确保起始值是奇数
                                             let odd_start = if range_start % 2 == 0 {
                                                 range_start + 1
@@ -171,10 +199,10 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                                                 }
                                             }
                                         } else {
-                                            if Self::MIN == Self::MAX {
-                                                Self::MIN
+                                            if range_start == range_end {
+                                                range_start
                                             } else {
-                                                rng.gen_range(Self::MIN..=Self::MAX)
+                                                rng.gen_range(range_start..=range_end)
                                             }
                                         };
 
@@ -196,7 +224,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                         let field_initializers = fields_unnamed.unnamed.iter().map(|field| {
                             let field_ty = &field.ty;
                             quote! {
-                                <#field_ty as #random_trait_ident>::random_with_rng(rng)
+                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config)
                             }
                         });
 
@@ -204,7 +232,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                                 type Output = Self;
 
-                                fn random_with_rng<R: rand::Rng>(rng: &mut R) -> Self::Output {
+                                fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
                                     Self(#(#field_initializers),*)
                                 }
                             }
@@ -217,7 +245,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
                         impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                             type Output = Self;
 
-                            fn random_with_rng<R: rand::Rng>(_rng: &mut R) -> Self::Output {
+                            fn random_with_rng<R: rand::Rng>(_rng: &mut R, _config: &#random_config_ident) -> Self::Output {
                                 Self
                             }
                         }
@@ -228,6 +256,97 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
         Data::Union(_) => {
             syn::Error::new_spanned(name, "Random derive macro cannot be used on unions.")
                 .to_compile_error()
+        }
+    }
+}
+
+/// 生成 RandomInstructionSequence trait 的实现
+fn generate_random_sequence_impl(
+    name: &Ident,
+    impl_generics: &syn::ImplGenerics,
+    ty_generics: &syn::TypeGenerics,
+    where_clause: &Option<&syn::WhereClause>,
+) -> TokenStream {
+    let random_sequence_trait_ident = quote!(RandomInstructionSequence);
+    let random_trait_ident = quote!(Random);
+    let random_config_ident = quote!(RandomConfig);
+
+    quote! {
+        impl #impl_generics #random_sequence_trait_ident for #name #ty_generics #where_clause {
+            type Output = Self;
+
+            fn random_sequence_with_rng<R: rand::Rng>(
+                rng: &mut R, 
+                config: &#random_config_ident
+            ) -> InstructionSequence<Self::Output> {
+                // 生成主指令
+                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config);
+                
+                // 生成伪指令序列
+                let pseudo_instructions = {
+                    use rand::Rng;
+                    use regex::Regex;
+                    
+                    // 将指令格式化为字符串
+                    let instruction_str = format!("{}", main_instruction);
+                    
+                    // 检查指令是否包含内存访问模式 (寄存器名)
+                    // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
+                    let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
+                    let mut pseudo_instructions = Vec::new();
+                    
+                    // 只有包含内存访问模式的指令才生成伪指令
+                    if memory_access_pattern.is_match(&instruction_str) {
+                        // 使用正则表达式提取括号内的寄存器
+                        // 匹配括号内的 sp、x寄存器等
+                        let register_in_parentheses_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
+                        
+                        for cap in register_in_parentheses_pattern.captures_iter(&instruction_str) {
+                            if let Some(reg_match) = cap.get(1) {
+                                let reg_name = reg_match.as_str();
+                                
+                                // 从配置中获取随机值
+                                let (min_val, max_val) = config.mem_config.register_ranges;
+                                let random_value = if min_val == max_val {
+                                    min_val as i64
+                                } else {
+                                    rng.gen_range(min_val as i64..=max_val as i64)
+                                };
+                                
+                                // 解析寄存器号
+                                let reg_num = if reg_name == "sp" {
+                                    2 // sp 是 x2
+                                } else {
+                                    reg_name[1..].parse::<u8>().unwrap_or(0)
+                                };
+                                
+                                if let Ok(target_reg) = IntegerRegister::new(reg_num) {
+                                    pseudo_instructions.push(PseudoInstruction::LoadImmediate {
+                                        rd: target_reg,
+                                        immediate: random_value,
+                                    });
+                                }
+                            }
+                        }
+                        
+                        // 去除重复的伪指令（相同寄存器）
+                        pseudo_instructions.sort_by_key(|instr| match instr {
+                            PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
+                            PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
+                            PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
+                        });
+                        pseudo_instructions.dedup_by_key(|instr| match instr {
+                            PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
+                            PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
+                            PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
+                        });
+                    }
+                    
+                    pseudo_instructions
+                };
+                
+                InstructionSequence::with_pseudo_instructions(pseudo_instructions, main_instruction)
+            }
         }
     }
 }
