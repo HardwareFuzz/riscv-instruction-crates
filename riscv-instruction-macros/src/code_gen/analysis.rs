@@ -125,7 +125,6 @@ impl CodeGenerator {
                             &operand.name,
                             *bit_length,
                             restriction,
-                            false, // 统一的类型名称，不考虑内存感知差异
                         );
 
                         if processed_immediate_combinations.insert(type_name_key) {

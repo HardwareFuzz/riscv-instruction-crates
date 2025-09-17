@@ -108,7 +108,6 @@ impl CodeGenerator {
                                                         &operand.name,
                                                         *bit_length,
                                                         restriction,
-                                                        is_memory_aware,
                                                     ),
                                                     is_memory_aware
                                                 );
@@ -134,7 +133,6 @@ impl CodeGenerator {
                                                         &operand.name,
                                                         *bit_length,
                                                         restriction,
-                                                        is_memory_aware,
                                                     ),
                                                     is_memory_aware
                                                 );

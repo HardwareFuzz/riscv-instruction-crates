@@ -132,17 +132,43 @@ fn generate_random_impl(
                                 fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
                                     use rand::Rng;
                                     
-                                    // 检查是否是内存感知的立即数类型
-                                    let (range_start, range_end) = if Self::is_memory_aware() {
-                                        // 对内存感知的立即数类型使用配置的立即数范围
-                                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
-                                        // 将配置范围与类型约束范围取交集
-                                        let actual_min = Self::MIN.max(min_imm as _);
-                                        let actual_max = Self::MAX.min(max_imm as _);
-                                        (actual_min, actual_max)
-                                    } else {
-                                        // 非内存感知类型使用原有范围
-                                        (Self::MIN, Self::MAX)
+                                    // 检查是否是寄存器类型并应用 RegisterConfig
+                                    let (range_start, range_end) = {
+                                        let type_name = stringify!(#name);
+                                        
+                                        // 检查是否是整数寄存器类型（包括各种变体）
+                                        if type_name.contains("IntegerRegister") {
+                                            let (config_min, config_max) = config.register_config.integer_register_range;
+                                            let actual_min = Self::MIN.max(config_min as _);
+                                            let actual_max = Self::MAX.min(config_max as _);
+                                            (actual_min, actual_max)
+                                        }
+                                        // 检查是否是浮点寄存器类型（包括各种变体）
+                                        else if type_name.contains("FloatingPointRegister") {
+                                            let (config_min, config_max) = config.register_config.floating_point_register_range;
+                                            let actual_min = Self::MIN.max(config_min as _);
+                                            let actual_max = Self::MAX.min(config_max as _);
+                                            (actual_min, actual_max)
+                                        }
+                                        // 检查是否是向量寄存器类型
+                                        else if type_name.contains("VectorRegister") {
+                                            let (config_min, config_max) = config.register_config.vector_register_range;
+                                            let actual_min = Self::MIN.max(config_min as _);
+                                            let actual_max = Self::MAX.min(config_max as _);
+                                            (actual_min, actual_max)
+                                        }
+                                        // 检查是否是内存感知的立即数类型
+                                        else if Self::is_memory_aware() {
+                                            // 对内存感知的立即数类型使用配置的立即数范围
+                                            let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                                            // 将配置范围与类型约束范围取交集
+                                            let actual_min = Self::MIN.max(min_imm as _);
+                                            let actual_max = Self::MAX.min(max_imm as _);
+                                            (actual_min, actual_max)
+                                        } else {
+                                            // 非寄存器和非内存感知类型使用原有范围
+                                            (Self::MIN, Self::MAX)
+                                        }
                                     };
 
                                     const MAX_ATTEMPTS: usize = 10000;

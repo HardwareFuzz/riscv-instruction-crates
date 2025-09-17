@@ -5,6 +5,46 @@ use std::fmt::{self, Display};
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
 
+/// Configuration for register constraints in random value generation
+#[derive(Debug, Clone, Default)]
+pub struct RegisterConfig {
+    /// Range for integer registers (x0-x31)
+    pub integer_register_range: (u8, u8),
+    /// Range for floating-point registers (f0-f31)
+    pub floating_point_register_range: (u8, u8),
+    /// Range for vector registers (v0-v31)
+    pub vector_register_range: (u8, u8),
+}
+
+impl RegisterConfig {
+    /// Create a new RegisterConfig with default values (full ranges)
+    pub fn new() -> Self {
+        Self {
+            integer_register_range: (0, 31),
+            floating_point_register_range: (0, 31),
+            vector_register_range: (0, 31),
+        }
+    }
+
+    /// Set integer register range
+    pub fn with_integer_register_range(mut self, start: u8, end: u8) -> Self {
+        self.integer_register_range = (start, end);
+        self
+    }
+
+    /// Set floating-point register range
+    pub fn with_floating_point_register_range(mut self, start: u8, end: u8) -> Self {
+        self.floating_point_register_range = (start, end);
+        self
+    }
+
+    /// Set vector register range
+    pub fn with_vector_register_range(mut self, start: u8, end: u8) -> Self {
+        self.vector_register_range = (start, end);
+        self
+    }
+}
+
 /// Configuration for memory-related constraints in random value generation
 #[derive(Debug, Clone, Default)]
 pub struct MemConfig {
@@ -41,6 +81,8 @@ impl MemConfig {
 pub struct RandomConfig {
     /// Memory configuration for memory-related constraints
     pub mem_config: MemConfig,
+    /// Register configuration for register range constraints
+    pub register_config: RegisterConfig,
 }
 
 impl RandomConfig {
@@ -48,12 +90,19 @@ impl RandomConfig {
     pub fn new() -> Self {
         Self {
             mem_config: MemConfig::new(),
+            register_config: RegisterConfig::new(),
         }
     }
 
     /// Set memory configuration
     pub fn with_mem_config(mut self, mem_config: MemConfig) -> Self {
         self.mem_config = mem_config;
+        self
+    }
+
+    /// Set register configuration
+    pub fn with_register_config(mut self, register_config: RegisterConfig) -> Self {
+        self.register_config = register_config;
         self
     }
 }
@@ -177,9 +226,20 @@ pub trait ValidatedValue<T: 'static> {
 // --- Basic register and immediate types ---
 
 /// Integer register identifier (x0-x31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Integer register", display = "x{}")]
 pub struct IntegerRegister(u8);
+
+impl Random for IntegerRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+        let (min, max) = config.register_config.integer_register_range;
+        let value = rng.random_range(min..=max);
+        // 使用 ValidatedValue 的 new_unchecked 方法避免重复验证
+        Self(value)
+    }
+}
 
 impl MemoryAware for IntegerRegister {
     fn is_memory_aware() -> bool { false }
@@ -212,7 +272,7 @@ impl MemoryAware for CompressedSavedIntegerRegister {
 }
 
 /// Floating-point register identifier (f0-f31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "31",
@@ -221,13 +281,33 @@ impl MemoryAware for CompressedSavedIntegerRegister {
 )]
 pub struct FloatingPointRegister(u8);
 
+impl Random for FloatingPointRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+        let (min, max) = config.register_config.floating_point_register_range;
+        let value = rng.random_range(min..=max);
+        Self(value)
+    }
+}
+
 impl MemoryAware for FloatingPointRegister {
     fn is_memory_aware() -> bool { false }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Vector register", display = "v{}")]
 pub struct VectorRegister(u8);
+
+impl Random for VectorRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+        let (min, max) = config.register_config.vector_register_range;
+        let value = rng.random_range(min..=max);
+        Self(value)
+    }
+}
 
 impl MemoryAware for VectorRegister {
     fn is_memory_aware() -> bool { false }

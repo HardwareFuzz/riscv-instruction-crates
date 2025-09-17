@@ -121,7 +121,6 @@ impl CodeGenerator {
         operand_name: &str,
         bit_length: u8,
         restriction: &riscv_instruction_parser::types::OperandRestriction,
-        is_memory_aware: bool,
     ) -> String {
         let mut name_parts = vec![format!("Restricted")];
 
@@ -253,7 +252,6 @@ impl CodeGenerator {
                 operand_name,
                 bit_length,
                 restriction,
-                is_memory_aware,
             ),
             proc_macro2::Span::call_site(),
         );
