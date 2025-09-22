@@ -32,10 +32,11 @@ fn main() {
     println!("{}", random_rv64m_sequence);
     println!();
 
-    // 比较：显示传统的单指令生成方式
-    println!("=== 传统的单指令生成方式对比 ===");
+    // 比较：显示传统的单指令生成方式（注意：这种方式可能产生无效的内存地址）
+    println!("=== 传统的单指令生成方式对比（仅用于演示差异，实际使用不推荐）===");
     let random_rv32_inst: RV32Instruction = RV32Instruction::random_with_rng(&mut rng, &config);
     println!("Traditional Random RV32 Instruction: {}", random_rv32_inst);
+    println!("注意：上述单指令可能包含无效的内存访问，实际应用中请使用 random_sequence_with_rng");
 
     println!("\n=== 多次生成展示伪指令效果 ===");
     for i in 1..=5 {

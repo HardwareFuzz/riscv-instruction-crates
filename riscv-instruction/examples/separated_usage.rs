@@ -1,13 +1,13 @@
 use riscv_instruction::separated_instructions::*;
-use riscv_instruction_types::RandomConfig;
+use riscv_instruction_types::{RandomConfig, RandomInstructionSequence};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
     let config = RandomConfig::new();
 
-    // 生成随机指令
-    let random_inst = RiscvInstruction::random_with_rng(&mut rng, &config);
-    println!("Random Separated Instruction: {}", random_inst);
+    // 生成随机指令序列
+    let random_inst_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config);
+    println!("Random Separated Instruction Sequence: {}", random_inst_sequence);
 
     // 创建寄存器
     let xd = IntegerRegister::new(5)?;
