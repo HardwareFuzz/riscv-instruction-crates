@@ -18,7 +18,9 @@ fn main() {
     // 测试多次生成，验证所有立即数都是 0
     for i in 0..20 {
         // 生成一个带有内存感知立即数的指令序列
-        let sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &fixed_value_config);
-        println!("  Sample {}: {}", i + 1, sequence);
+        match RV64Instruction::random_sequence_with_rng(&mut rng, &fixed_value_config) {
+            Ok(sequence) => println!("  Sample {}: {}", i + 1, sequence),
+            Err(err) => println!("  Sample {}: 生成失败: {}", i + 1, err),
+        }
     }
 }

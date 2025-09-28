@@ -15,26 +15,34 @@ fn main() {
 
     println!("Testing SavedIntegerRegister (type range: s0-s11, config range: x5-x10, expected: s5-s10):");
     for i in 0..10 {
-        let reg = SavedIntegerRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match SavedIntegerRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     println!("\nTesting CompressedSavedIntegerRegister (type range: s0-s7, config range: x5-x10, expected: s5-s7):");
     for i in 0..10 {
-        let reg = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match CompressedSavedIntegerRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     println!("\nTesting CompressedIntegerRegister (type range: x8-x15, config range: x5-x10, expected: x8-x10):");
     for i in 0..10 {
-        let reg = CompressedIntegerRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match CompressedIntegerRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     println!("\nTesting CompressedFloatingPointRegister (type range: f8-f15, config range: f10-f13, expected: f10-f13):");
     for i in 0..10 {
-        let reg = CompressedFloatingPointRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match CompressedFloatingPointRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     // 测试无交集的情况
@@ -46,14 +54,14 @@ fn main() {
 
     println!("\nTesting impossible range for CompressedIntegerRegister (type range: x8-x15, config range: x0-x5):");
     for i in 0..3 {
-        let result = std::panic::catch_unwind(|| {
-            let mut rng = rand::rng();
-            CompressedIntegerRegister::random_with_rng(&mut rng, &impossible_config)
-        });
-        
-        match result {
+        let mut rng = rand::rng();
+        match CompressedIntegerRegister::random_with_rng(&mut rng, &impossible_config) {
             Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
-            Err(_) => println!("  Sample {}: Panic occurred (expected for impossible range)", i + 1),
+            Err(err) => println!(
+                "  Sample {}: generation failed as expected with error: {}",
+                i + 1,
+                err
+            ),
         }
     }
 }

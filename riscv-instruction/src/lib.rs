@@ -22,21 +22,35 @@ mod test {
     use enum_iterator::all;
     use std::process::Command;
 
-    fn generate_rv32_instructions(extension: RV32Extensions, count: usize) -> Vec<String> {
+    fn generate_rv32_instructions(
+        extension: RV32Extensions,
+        count: usize,
+    ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
         let config = RandomConfig::new();
 
         (0..count)
-            .map(|_| extension.random_instruction(&mut rng, &config).to_string())
+            .map(|_| {
+                extension
+                    .random_instruction(&mut rng, &config)
+                    .map(|inst| inst.to_string())
+            })
             .collect()
     }
 
-    fn generate_rv64_instructions(extension: RV64Extensions, count: usize) -> Vec<String> {
+    fn generate_rv64_instructions(
+        extension: RV64Extensions,
+        count: usize,
+    ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
         let config = RandomConfig::new();
 
         (0..count)
-            .map(|_| extension.random_instruction(&mut rng, &config).to_string())
+            .map(|_| {
+                extension
+                    .random_instruction(&mut rng, &config)
+                    .map(|inst| inst.to_string())
+            })
             .collect()
     }
 
@@ -287,7 +301,14 @@ mod test {
             let extension_name = format!("RV32_{:?}", extension);
             println!("测试 {}:", extension_name);
 
-            let instructions = generate_rv32_instructions(extension, 1000);
+            let instructions = match generate_rv32_instructions(extension, 1000) {
+                Ok(instrs) => instrs,
+                Err(err) => {
+                    println!("  ✗ 错误: 随机生成指令失败: {}", err);
+                    failed_cases.push(extension_name.clone());
+                    continue;
+                }
+            };
             let filename = format!("test_{}.S", extension_name);
 
             // 确保之前的同名文件被删除
@@ -367,7 +388,14 @@ mod test {
             let extension_name = format!("RV64_{:?}", extension);
             println!("测试 {}:", extension_name);
 
-            let instructions = generate_rv64_instructions(extension, 1000);
+            let instructions = match generate_rv64_instructions(extension, 1000) {
+                Ok(instrs) => instrs,
+                Err(err) => {
+                    println!("  ✗ 错误: 随机生成指令失败: {}", err);
+                    failed_cases.push(extension_name.clone());
+                    continue;
+                }
+            };
             let filename = format!("test_{}.S", extension_name);
 
             // 确保之前的同名文件被删除

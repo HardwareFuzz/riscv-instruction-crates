@@ -1,5 +1,7 @@
 //! RISC-V instruction types and register utilities
 
+extern crate self as riscv_instruction_types;
+
 use std::fmt::{self, Display};
 
 use rand::seq::IndexedRandom as _;
@@ -59,7 +61,7 @@ impl MemConfig {
     pub fn new() -> Self {
         Self {
             register_ranges: (0x10000000, 0x20000000), // 默认内存地址范围
-            immediate_ranges: (-1000, 1000),            // 默认立即数范围
+            immediate_ranges: (-1000, 1000),           // 默认立即数范围
         }
     }
 
@@ -107,89 +109,184 @@ impl RandomConfig {
     }
 }
 
+/// Error returned when generating random values fails due to configuration or validation.
+#[derive(Debug, Clone)]
+pub struct RandomGenerationError {
+    ty: &'static str,
+    message: String,
+}
+
+impl RandomGenerationError {
+    /// Create a new error with the given type name and message.
+    pub fn new(ty: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            ty,
+            message: message.into(),
+        }
+    }
+
+    /// Convenience helper for errors caused by exhausting retries while respecting constraints.
+    pub fn exhausted(ty: &'static str, attempts: usize, last_error: Option<String>) -> Self {
+        let mut msg = format!("exhausted {attempts} attempts while generating a valid value");
+        if let Some(err) = last_error {
+            if !err.is_empty() {
+                msg.push_str(": ");
+                msg.push_str(&err);
+            }
+        }
+        Self::new(ty, msg)
+    }
+
+    /// Attach additional context to the error message.
+    pub fn with_context(self, context: impl Into<String>) -> Self {
+        let mut msg = self.message;
+        let context = context.into();
+        if !context.is_empty() {
+            if !msg.is_empty() {
+                msg.push_str("; ");
+            }
+            msg.push_str(&context);
+        }
+        Self {
+            message: msg,
+            ..self
+        }
+    }
+
+    /// Returns the type name associated with this error.
+    pub fn ty(&self) -> &'static str {
+        self.ty
+    }
+}
+
+impl fmt::Display for RandomGenerationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.message.is_empty() {
+            write!(f, "failed to generate random {}", self.ty)
+        } else {
+            write!(f, "failed to generate random {}: {}", self.ty, self.message)
+        }
+    }
+}
+
+impl std::error::Error for RandomGenerationError {}
+
 pub trait Random {
     type Output;
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output;
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError>;
 }
 
 impl Random for bool {
     type Output = bool;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for u8 {
     type Output = u8;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for u16 {
     type Output = u16;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for u32 {
     type Output = u32;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for u64 {
     type Output = u64;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for i8 {
     type Output = i8;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for i16 {
     type Output = i16;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for i32 {
     type Output = i32;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for i64 {
     type Output = i64;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
-        rng.random()
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(rng.random())
     }
 }
 
 impl Random for String {
     type Output = String;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
         // 生成随机标签名，例如 "label_123"
-        format!("label_{}", rng.random_range(0u32..1000u32))
+        Ok(format!("label_{}", rng.random_range(0u32..1000u32)))
     }
 }
 
@@ -199,7 +296,7 @@ pub trait RandomInstructionSequence {
     fn random_sequence_with_rng<R: rand::Rng>(
         rng: &mut R,
         config: &RandomConfig,
-    ) -> InstructionSequence<Self::Output>;
+    ) -> Result<InstructionSequence<Self::Output>, RandomGenerationError>;
 }
 
 /// Trait for types that have a memory-aware const generic parameter
@@ -233,16 +330,26 @@ pub struct IntegerRegister(u8);
 impl Random for IntegerRegister {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
         let (min, max) = config.register_config.integer_register_range;
+        if min > max {
+            return Err(RandomGenerationError::new(
+                stringify!(IntegerRegister),
+                format!("invalid configured range {min}..={max}"),
+            ));
+        }
         let value = rng.random_range(min..=max);
-        // 使用 ValidatedValue 的 new_unchecked 方法避免重复验证
-        Self(value)
+        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(IntegerRegister), err))
     }
 }
 
 impl MemoryAware for IntegerRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
@@ -255,7 +362,9 @@ impl MemoryAware for IntegerRegister {
 pub struct SavedIntegerRegister(u8);
 
 impl MemoryAware for SavedIntegerRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
@@ -268,7 +377,9 @@ impl MemoryAware for SavedIntegerRegister {
 pub struct CompressedSavedIntegerRegister(u8);
 
 impl MemoryAware for CompressedSavedIntegerRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 /// Floating-point register identifier (f0-f31)
@@ -284,15 +395,27 @@ pub struct FloatingPointRegister(u8);
 impl Random for FloatingPointRegister {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
         let (min, max) = config.register_config.floating_point_register_range;
+        if min > max {
+            return Err(RandomGenerationError::new(
+                stringify!(FloatingPointRegister),
+                format!("invalid configured range {min}..={max}"),
+            ));
+        }
         let value = rng.random_range(min..=max);
-        Self(value)
+        Self::new(value)
+            .map_err(|err| RandomGenerationError::new(stringify!(FloatingPointRegister), err))
     }
 }
 
 impl MemoryAware for FloatingPointRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue)]
@@ -302,15 +425,26 @@ pub struct VectorRegister(u8);
 impl Random for VectorRegister {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
         let (min, max) = config.register_config.vector_register_range;
+        if min > max {
+            return Err(RandomGenerationError::new(
+                stringify!(VectorRegister),
+                format!("invalid configured range {min}..={max}"),
+            ));
+        }
         let value = rng.random_range(min..=max);
-        Self(value)
+        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(VectorRegister), err))
     }
 }
 
 impl MemoryAware for VectorRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 /// Compressed integer register identifier (x8-x15)
@@ -324,7 +458,9 @@ impl MemoryAware for VectorRegister {
 pub struct CompressedIntegerRegister(u8);
 
 impl MemoryAware for CompressedIntegerRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 impl Display for CompressedIntegerRegister {
@@ -344,7 +480,9 @@ impl Display for CompressedIntegerRegister {
 pub struct CompressedFloatingPointRegister(u8);
 
 impl MemoryAware for CompressedFloatingPointRegister {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 /// Immediate value with bit length validation
@@ -383,7 +521,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM
 pub struct CSRAddress(u16);
 
 impl MemoryAware for CSRAddress {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 /// Rounding mode
@@ -392,7 +532,9 @@ impl MemoryAware for CSRAddress {
 pub struct RoundingMode(u8);
 
 impl MemoryAware for RoundingMode {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 impl Display for RoundingMode {
@@ -425,7 +567,9 @@ impl Display for RoundingMode {
 pub struct FenceMode(u8);
 
 impl MemoryAware for FenceMode {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 impl Display for FenceMode {
@@ -562,7 +706,9 @@ impl fmt::Display for FliConstant {
 }
 
 impl MemoryAware for FliConstant {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -757,9 +903,14 @@ impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
 impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, _config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        const TYPE_NAME: &str = stringify!(SavedRegListWithStackAdj);
+
         // 随机选择寄存器数量
-        let end_reg_options: Vec<Option<u8>> = vec![
+        let end_reg_options: [Option<u8>; 12] = [
             None,
             Some(0),
             Some(1),
@@ -774,26 +925,41 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
             Some(11),
         ];
 
-        let saved_end = *end_reg_options.choose(rng).unwrap();
+        let saved_end = *end_reg_options.choose(rng).ok_or_else(|| {
+            RandomGenerationError::new(TYPE_NAME, "no register options available")
+        })?;
+
+        let saved_register_end = match saved_end {
+            None => None,
+            Some(end) => Some(SavedIntegerRegister::new(end).map_err(|err| {
+                RandomGenerationError::new(stringify!(SavedIntegerRegister), err)
+            })?),
+        };
 
         // 创建临时实例以获取有效的 stack_adj 值
         let temp_instance = Self {
-            saved_register_end: saved_end.map(|end| SavedIntegerRegister::new(end).unwrap()),
+            saved_register_end,
             stack_adj: 16, // 临时值
         };
 
         let valid_adjustments = temp_instance.valid_stack_adjustments();
-        let stack_adj = *valid_adjustments.choose(rng).unwrap();
+        let stack_adj = *valid_adjustments.choose(rng).ok_or_else(|| {
+            RandomGenerationError::new(TYPE_NAME, "no valid stack adjustments available")
+        })?;
 
-        match saved_end {
-            None => Self::ra_only(stack_adj).unwrap(),
-            Some(end) => Self::new(end, stack_adj).unwrap(),
-        }
+        let result = match saved_end {
+            None => Self::ra_only(stack_adj),
+            Some(end) => Self::new(end, stack_adj),
+        };
+
+        result.map_err(|err| RandomGenerationError::new(TYPE_NAME, err.to_string()))
     }
 }
 
 impl<const XLEN: u8> MemoryAware for SavedRegListWithStackAdj<XLEN> {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -805,21 +971,40 @@ pub struct NotEqualCompressedSavedIntegerRegisterPair {
 impl Random for NotEqualCompressedSavedIntegerRegisterPair {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
-        let reg1 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
-        let mut reg2 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        const TYPE_NAME: &str = stringify!(NotEqualCompressedSavedIntegerRegisterPair);
+        const MAX_ATTEMPTS: usize = 256;
 
-        // 确保 reg2 不等于 reg1
-        while reg2 == reg1 {
-            reg2 = CompressedSavedIntegerRegister::random_with_rng(rng, config);
+        let reg1 = CompressedSavedIntegerRegister::random_with_rng(rng, config)?;
+        for attempt in 0..MAX_ATTEMPTS {
+            let reg2 = CompressedSavedIntegerRegister::random_with_rng(rng, config)?;
+            if reg2 != reg1 {
+                return Ok(Self { reg1, reg2 });
+            }
+
+            if attempt + 1 == MAX_ATTEMPTS {
+                return Err(RandomGenerationError::exhausted(
+                    TYPE_NAME,
+                    MAX_ATTEMPTS,
+                    Some(format!("unable to find register distinct from {}", reg1)),
+                ));
+            }
         }
 
-        Self { reg1, reg2 }
+        Err(RandomGenerationError::new(
+            TYPE_NAME,
+            "unexpected failure while generating distinct registers",
+        ))
     }
 }
 
 impl MemoryAware for NotEqualCompressedSavedIntegerRegisterPair {
-    fn is_memory_aware() -> bool { false }
+    fn is_memory_aware() -> bool {
+        false
+    }
 }
 
 impl Display for NotEqualCompressedSavedIntegerRegisterPair {
@@ -844,21 +1029,24 @@ pub enum PseudoInstruction {
 impl Random for PseudoInstruction {
     type Output = Self;
 
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
         let variant = rng.random_range(0..3);
         match variant {
-            0 => PseudoInstruction::LoadAddress {
-                rd: IntegerRegister::random_with_rng(rng, config),
+            0 => Ok(PseudoInstruction::LoadAddress {
+                rd: IntegerRegister::random_with_rng(rng, config)?,
                 address: rng.random::<u64>() & 0xFFFFFFFF, // 32-bit address
-            },
-            1 => PseudoInstruction::LoadImmediate {
-                rd: IntegerRegister::random_with_rng(rng, config),
+            }),
+            1 => Ok(PseudoInstruction::LoadImmediate {
+                rd: IntegerRegister::random_with_rng(rng, config)?,
                 immediate: rng.random::<i32>() as i64, // 32-bit immediate
-            },
-            _ => PseudoInstruction::LoadLabelAddress {
-                rd: IntegerRegister::random_with_rng(rng, config),
-                label: String::random_with_rng(rng, config),
-            },
+            }),
+            _ => Ok(PseudoInstruction::LoadLabelAddress {
+                rd: IntegerRegister::random_with_rng(rng, config)?,
+                label: String::random_with_rng(rng, config)?,
+            }),
         }
     }
 }
@@ -947,5 +1135,34 @@ impl<T: Display> Display for InstructionSequence<T> {
             // If there are pseudo instructions, write the final instruction without trailing newline
             write!(f, "{}", self.instruction)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_register_reports_configured_range_errors() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(10, 5));
+
+        let err = IntegerRegister::random_with_rng(&mut rng, &config)
+            .expect_err("expected configuration error");
+        assert_eq!(err.ty(), "IntegerRegister");
+        assert!(err.to_string().contains("invalid configured range"));
+    }
+
+    #[test]
+    fn saved_integer_register_detects_disjoint_ranges() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(20, 22));
+
+        let err = SavedIntegerRegister::random_with_rng(&mut rng, &config)
+            .expect_err("expected disjoint range error");
+        assert_eq!(err.ty(), "SavedIntegerRegister");
+        assert!(err.to_string().contains("invalid combined range"));
     }
 }

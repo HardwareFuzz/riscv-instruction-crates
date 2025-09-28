@@ -59,25 +59,30 @@ fn main() {
         "Testing restricted integer registers (type range: 10-20, config range: 12-18, expected: 12-18):"
     );
     for i in 0..10 {
-        let reg = TestRestrictedIntegerRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match TestRestrictedIntegerRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     println!(
         "\nTesting restricted floating point registers (type range: 5-15, config range: 7-12, expected: 7-12):"
     );
     for i in 0..10 {
-        let reg =
-            TestRestrictedFloatingPointRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match TestRestrictedFloatingPointRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     println!(
         "\nTesting restricted vector registers (type range: 8-25, config range: 20-30, expected: 20-25):"
     );
     for i in 0..10 {
-        let reg = TestRestrictedVectorRegister::random_with_rng(&mut rng, &restrictive_config);
-        println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get());
+        match TestRestrictedVectorRegister::random_with_rng(&mut rng, &restrictive_config) {
+            Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
+            Err(err) => println!("  Sample {}: error generating register: {}", i + 1, err),
+        }
     }
 
     // 测试无交集的情况（应该不会崩溃，而是使用有效范围）
@@ -87,16 +92,13 @@ fn main() {
 
     println!("\nTesting impossible range (type range: 10-20, config range: 0-5):");
     for i in 0..5 {
-        let result = std::panic::catch_unwind(|| {
-            let mut rng = rand::rng();
-            TestRestrictedIntegerRegister::random_with_rng(&mut rng, &impossible_config)
-        });
-
-        match result {
+        let mut rng = rand::rng();
+        match TestRestrictedIntegerRegister::random_with_rng(&mut rng, &impossible_config) {
             Ok(reg) => println!("  Sample {}: {} (value: {})", i + 1, reg, reg.get()),
-            Err(_) => println!(
-                "  Sample {}: Panic occurred (expected for impossible range)",
-                i + 1
+            Err(err) => println!(
+                "  Sample {}: generation failed as expected with error: {}",
+                i + 1,
+                err
             ),
         }
     }

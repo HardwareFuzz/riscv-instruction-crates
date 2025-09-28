@@ -1,6 +1,6 @@
 use riscv_instruction_types::*;
 
-fn main() {
+fn main() -> Result<(), RandomGenerationError> {
     println!("Testing RegisterConfig functionality...");
 
     // 创建默认配置
@@ -23,17 +23,19 @@ fn main() {
 
     println!("\nTesting with default config:");
     for i in 0..10 {
-        let int_reg = IntegerRegister::random_with_rng(&mut rng, &default_config);
-        let fp_reg = FloatingPointRegister::random_with_rng(&mut rng, &default_config);
-        let vec_reg = VectorRegister::random_with_rng(&mut rng, &default_config);
+        let int_reg = IntegerRegister::random_with_rng(&mut rng, &default_config)?;
+        let fp_reg = FloatingPointRegister::random_with_rng(&mut rng, &default_config)?;
+        let vec_reg = VectorRegister::random_with_rng(&mut rng, &default_config)?;
         println!("  Sample {}: {} {} {}", i + 1, int_reg, fp_reg, vec_reg);
     }
 
     println!("\nTesting with custom config:");
     for i in 0..10 {
-        let int_reg = IntegerRegister::random_with_rng(&mut rng, &custom_config);
-        let fp_reg = FloatingPointRegister::random_with_rng(&mut rng, &custom_config);
-        let vec_reg = VectorRegister::random_with_rng(&mut rng, &custom_config);
+        let int_reg = IntegerRegister::random_with_rng(&mut rng, &custom_config)?;
+        let fp_reg = FloatingPointRegister::random_with_rng(&mut rng, &custom_config)?;
+        let vec_reg = VectorRegister::random_with_rng(&mut rng, &custom_config)?;
         println!("  Sample {}: {} {} {}", i + 1, int_reg, fp_reg, vec_reg);
     }
+
+    Ok(())
 }

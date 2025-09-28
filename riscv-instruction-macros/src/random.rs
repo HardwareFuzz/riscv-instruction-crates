@@ -25,8 +25,9 @@ fn generate_random_impl(
     ty_generics: &syn::TypeGenerics,
     where_clause: &Option<&syn::WhereClause>,
 ) -> TokenStream {
-    let random_trait_ident = quote!(Random);
-    let random_config_ident = quote!(RandomConfig);
+    let random_trait_ident = quote!(::riscv_instruction_types::Random);
+    let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
+    let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
 
     match &input_ast.data {
         Data::Enum(data_enum) => {
@@ -56,11 +57,11 @@ fn generate_random_impl(
                                 .expect("Named field must have an identifier");
                             let field_ty = &field.ty;
                             field_initializers.extend(quote! {
-                                #field_name_ident: <#field_ty as #random_trait_ident>::random_with_rng(rng, config),
+                                #field_name_ident: <#field_ty as #random_trait_ident>::random_with_rng(rng, config)?,
                             });
                         }
                         match_arms.extend(quote! {
-                            #idx => #name::#variant_ident { #field_initializers },
+                            #idx => Ok(#name::#variant_ident { #field_initializers }),
                         });
                     }
                     Fields::Unnamed(fields_unnamed) => {
@@ -68,16 +69,16 @@ fn generate_random_impl(
                         for field in fields_unnamed.unnamed.iter() {
                             let field_ty = &field.ty;
                             tuple_fields.extend(quote! {
-                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config),
+                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config)?,
                             });
                         }
                         match_arms.extend(quote! {
-                            #idx => #name::#variant_ident(#tuple_fields),
+                            #idx => Ok(#name::#variant_ident(#tuple_fields)),
                         });
                     }
                     Fields::Unit => {
                         match_arms.extend(quote! {
-                            #idx => #name::#variant_ident,
+                            #idx => Ok(#name::#variant_ident),
                         });
                     }
                 }
@@ -87,11 +88,17 @@ fn generate_random_impl(
                 impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                     type Output = Self;
 
-                    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &#random_config_ident,
+                    ) -> Result<Self::Output, #random_error_ident> {
                         let variant_idx = rng.gen_range(0..#num_variants);
                         match variant_idx {
                             #match_arms
-                            _=> unreachable!("Variant index out of bounds, this should never happen if num_variants is correct."),
+                            _=> Err(#random_error_ident::new(
+                                stringify!(#name),
+                                "variant index out of bounds, this should never happen if num_variants is correct",
+                            )),
                         }
                     }
                 }
@@ -105,7 +112,7 @@ fn generate_random_impl(
                         let field_name = field.ident.as_ref().unwrap();
                         let field_ty = &field.ty;
                         quote! {
-                            #field_name: <#field_ty as #random_trait_ident>::random_with_rng(rng, config)
+                            #field_name: <#field_ty as #random_trait_ident>::random_with_rng(rng, config)?
                         }
                     });
 
@@ -113,10 +120,13 @@ fn generate_random_impl(
                         impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                             type Output = Self;
 
-                            fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
-                                Self {
+                            fn random_with_rng<R: rand::Rng>(
+                                rng: &mut R,
+                                config: &#random_config_ident,
+                            ) -> Result<Self::Output, #random_error_ident> {
+                                Ok(Self {
                                     #(#field_initializers),*
-                                }
+                                })
                             }
                         }
                     }
@@ -129,7 +139,10 @@ fn generate_random_impl(
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                                 type Output = Self;
 
-                                fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
+                                fn random_with_rng<R: rand::Rng>(
+                                    rng: &mut R,
+                                    config: &#random_config_ident,
+                                ) -> Result<Self::Output, #random_error_ident> {
                                     use rand::Rng;
                                     
                                     // 检查是否是寄存器类型并应用 RegisterConfig
@@ -171,7 +184,18 @@ fn generate_random_impl(
                                         }
                                     };
 
+                                    if range_start > range_end {
+                                        return Err(#random_error_ident::new(
+                                            stringify!(#name),
+                                            format!(
+                                                "invalid combined range [{}, {}] computed from configuration",
+                                                range_start, range_end
+                                            ),
+                                        ));
+                                    }
+
                                     const MAX_ATTEMPTS: usize = 10000;
+                                    let mut last_error: Option<String> = None;
                                     for _ in 0..MAX_ATTEMPTS {
                                         let random_value = if let Some(multiple) = Self::MULTIPLE_OF {
                                             let min_multiple = if range_start >= 0 {
@@ -236,12 +260,18 @@ fn generate_random_impl(
                                             continue;
                                         }
 
-                                        if let Ok(instance) = Self::new(random_value) {
-                                            return instance;
+                                        match Self::new(random_value) {
+                                            Ok(instance) => return Ok(instance),
+                                            Err(err) => {
+                                                last_error = Some(err);
+                                            }
                                         }
                                     }
-                                    panic!("Failed to generate a valid random value for {} after {} attempts. Check constraints.",
-                                        stringify!(#name), MAX_ATTEMPTS);
+                                    Err(#random_error_ident::exhausted(
+                                        stringify!(#name),
+                                        MAX_ATTEMPTS,
+                                        last_error,
+                                    ))
                                 }
                             }
                         }
@@ -250,7 +280,7 @@ fn generate_random_impl(
                         let field_initializers = fields_unnamed.unnamed.iter().map(|field| {
                             let field_ty = &field.ty;
                             quote! {
-                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config)
+                                <#field_ty as #random_trait_ident>::random_with_rng(rng, config)?
                             }
                         });
 
@@ -258,8 +288,11 @@ fn generate_random_impl(
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                                 type Output = Self;
 
-                                fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &#random_config_ident) -> Self::Output {
-                                    Self(#(#field_initializers),*)
+                                fn random_with_rng<R: rand::Rng>(
+                                    rng: &mut R,
+                                    config: &#random_config_ident,
+                                ) -> Result<Self::Output, #random_error_ident> {
+                                    Ok(Self(#(#field_initializers),*))
                                 }
                             }
                         }
@@ -271,8 +304,11 @@ fn generate_random_impl(
                         impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                             type Output = Self;
 
-                            fn random_with_rng<R: rand::Rng>(_rng: &mut R, _config: &#random_config_ident) -> Self::Output {
-                                Self
+                            fn random_with_rng<R: rand::Rng>(
+                                _rng: &mut R,
+                                _config: &#random_config_ident,
+                            ) -> Result<Self::Output, #random_error_ident> {
+                                Ok(Self)
                             }
                         }
                     }
@@ -293,9 +329,10 @@ fn generate_random_sequence_impl(
     ty_generics: &syn::TypeGenerics,
     where_clause: &Option<&syn::WhereClause>,
 ) -> TokenStream {
-    let random_sequence_trait_ident = quote!(RandomInstructionSequence);
-    let random_trait_ident = quote!(Random);
-    let random_config_ident = quote!(RandomConfig);
+    let random_sequence_trait_ident = quote!(::riscv_instruction_types::RandomInstructionSequence);
+    let random_trait_ident = quote!(::riscv_instruction_types::Random);
+    let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
+    let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
 
     quote! {
         impl #impl_generics #random_sequence_trait_ident for #name #ty_generics #where_clause {
@@ -304,9 +341,9 @@ fn generate_random_sequence_impl(
             fn random_sequence_with_rng<R: rand::Rng>(
                 rng: &mut R, 
                 config: &#random_config_ident
-            ) -> InstructionSequence<Self::Output> {
+            ) -> Result<InstructionSequence<Self::Output>, #random_error_ident> {
                 // 生成主指令
-                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config);
+                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
                 
                 // 生成伪指令序列
                 let pseudo_instructions = {
@@ -371,7 +408,7 @@ fn generate_random_sequence_impl(
                     pseudo_instructions
                 };
                 
-                InstructionSequence::with_pseudo_instructions(pseudo_instructions, main_instruction)
+                Ok(InstructionSequence::with_pseudo_instructions(pseudo_instructions, main_instruction))
             }
         }
     }

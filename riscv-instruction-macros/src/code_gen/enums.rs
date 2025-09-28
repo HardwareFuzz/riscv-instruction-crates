@@ -556,15 +556,15 @@ impl CodeGenerator {
                     quote! {
                         RV32Extensions::#ext_ident => {
                             if rng.random() {
-                                RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                    #shared_enum_name::random_with_rng(rng, config)
-                                ))
+                                Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
+                                    #shared_enum_name::random_with_rng(rng, config)?
+                                )))
                             } else {
-                                RiscvInstruction::Specific(SpecificInstruction::RV32(
+                                Ok(RiscvInstruction::Specific(SpecificInstruction::RV32(
                                     RV32SpecificInstruction::#ext_ident(
-                                        #specific_enum_name::random_with_rng(rng, config)
+                                        #specific_enum_name::random_with_rng(rng, config)?
                                     )
-                                ))
+                                )))
                             }
                         }
                     }
@@ -574,9 +574,9 @@ impl CodeGenerator {
                         Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
                     quote! {
                         RV32Extensions::#ext_ident => {
-                            RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                #shared_enum_name::random_with_rng(rng, config)
-                            ))
+                            Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
+                                #shared_enum_name::random_with_rng(rng, config)?
+                            )))
                         }
                     }
                 } else if has_rv32_specific {
@@ -587,17 +587,20 @@ impl CodeGenerator {
                     );
                     quote! {
                         RV32Extensions::#ext_ident => {
-                            RiscvInstruction::Specific(SpecificInstruction::RV32(
+                            Ok(RiscvInstruction::Specific(SpecificInstruction::RV32(
                                 RV32SpecificInstruction::#ext_ident(
-                                    #specific_enum_name::random_with_rng(rng, config)
+                                    #specific_enum_name::random_with_rng(rng, config)?
                                 )
-                            ))
+                            )))
                         }
                     }
                 } else {
                     // 不应该发生
                     quote! {
-                        RV32Extensions::#ext_ident => unreachable!("No instructions for extension")
+                        RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            stringify!(RV32Extensions),
+                            concat!("No instructions for extension: ", stringify!(#ext_ident)),
+                        ))
                     }
                 }
             });
@@ -605,7 +608,11 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv32_match_arms),*
                         }
@@ -640,15 +647,15 @@ impl CodeGenerator {
                     quote! {
                         RV64Extensions::#ext_ident => {
                             if rng.random() {
-                                RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                    #shared_enum_name::random_with_rng(rng, config)
-                                ))
+                                Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
+                                    #shared_enum_name::random_with_rng(rng, config)?
+                                )))
                             } else {
-                                RiscvInstruction::Specific(SpecificInstruction::RV64(
+                                Ok(RiscvInstruction::Specific(SpecificInstruction::RV64(
                                     RV64SpecificInstruction::#ext_ident(
-                                        #specific_enum_name::random_with_rng(rng, config)
+                                        #specific_enum_name::random_with_rng(rng, config)?
                                     )
-                                ))
+                                )))
                             }
                         }
                     }
@@ -658,9 +665,9 @@ impl CodeGenerator {
                         Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
                     quote! {
                         RV64Extensions::#ext_ident => {
-                            RiscvInstruction::Shared(SharedInstruction::#ext_ident(
-                                #shared_enum_name::random_with_rng(rng, config)
-                            ))
+                            Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
+                                #shared_enum_name::random_with_rng(rng, config)?
+                            )))
                         }
                     }
                 } else if has_rv64_specific {
@@ -671,17 +678,20 @@ impl CodeGenerator {
                     );
                     quote! {
                         RV64Extensions::#ext_ident => {
-                            RiscvInstruction::Specific(SpecificInstruction::RV64(
+                            Ok(RiscvInstruction::Specific(SpecificInstruction::RV64(
                                 RV64SpecificInstruction::#ext_ident(
-                                    #specific_enum_name::random_with_rng(rng, config)
+                                    #specific_enum_name::random_with_rng(rng, config)?
                                 )
-                            ))
+                            )))
                         }
                     }
                 } else {
                     // 不应该发生
                     quote! {
-                        RV64Extensions::#ext_ident => unreachable!("No instructions for extension")
+                        RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            stringify!(RV64Extensions),
+                            concat!("No instructions for extension: ", stringify!(#ext_ident)),
+                        ))
                     }
                 }
             });
@@ -689,7 +699,11 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv64_match_arms),*
                         }
@@ -823,9 +837,9 @@ impl CodeGenerator {
 
                 quote! {
                     RV32Extensions::#ext_ident => {
-                        RiscvInstruction::RV32(RV32Instruction::#ext_ident(
-                            #enum_name::random_with_rng(rng, config)
-                        ))
+                        Ok(RiscvInstruction::RV32(RV32Instruction::#ext_ident(
+                            #enum_name::random_with_rng(rng, config)?
+                        )))
                     }
                 }
             });
@@ -833,7 +847,11 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv32_match_arms),*
                         }
@@ -853,9 +871,9 @@ impl CodeGenerator {
 
                 quote! {
                     RV64Extensions::#ext_ident => {
-                        RiscvInstruction::RV64(RV64Instruction::#ext_ident(
-                            #enum_name::random_with_rng(rng, config)
-                        ))
+                        Ok(RiscvInstruction::RV64(RV64Instruction::#ext_ident(
+                            #enum_name::random_with_rng(rng, config)?
+                        )))
                     }
                 }
             });
@@ -863,7 +881,11 @@ impl CodeGenerator {
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
-                    pub fn random_instruction<R: rand::Rng>(&self, rng: &mut R, config: &RandomConfig) -> RiscvInstruction {
+                    pub fn random_instruction<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv64_match_arms),*
                         }
