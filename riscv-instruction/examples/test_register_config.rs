@@ -9,12 +9,11 @@ fn main() -> Result<(), RandomGenerationError> {
 
     // 创建自定义寄存器配置
     let custom_register_config = RegisterConfig::new()
-        .with_integer_register_range(0, 15)  // 限制整数寄存器到 x0-x15
-        .with_floating_point_register_range(0, 7)  // 限制浮点寄存器到 f0-f7
+        .with_integer_register_range(0, 15) // 限制整数寄存器到 x0-x15
+        .with_floating_point_register_range(0, 7) // 限制浮点寄存器到 f0-f7
         .with_vector_register_range(16, 31); // 限制向量寄存器到 v16-v31
 
-    let custom_config = RandomConfig::new()
-        .with_register_config(custom_register_config);
+    let custom_config = RandomConfig::new().with_register_config(custom_register_config);
 
     println!("Custom config: {:?}", custom_config);
 

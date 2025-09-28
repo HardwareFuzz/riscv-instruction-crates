@@ -1,5 +1,7 @@
 use riscv_instruction::separated_instructions::*;
-use riscv_instruction_types::{MemConfig, RandomConfig, RandomInstructionSequence, RandomGenerationError};
+use riscv_instruction_types::{
+    MemConfig, RandomConfig, RandomGenerationError, RandomInstructionSequence,
+};
 
 fn main() -> Result<(), RandomGenerationError> {
     let mut rng = rand::rng();
@@ -37,10 +39,15 @@ fn main() -> Result<(), RandomGenerationError> {
     match RV32Instruction::random_with_rng(&mut rng, &config) {
         Ok(random_rv32_inst) => {
             println!("Traditional Random RV32 Instruction: {}", random_rv32_inst);
-            println!("注意：上述单指令可能包含无效的内存访问，实际应用中请使用 random_sequence_with_rng");
+            println!(
+                "注意：上述单指令可能包含无效的内存访问，实际应用中请使用 random_sequence_with_rng"
+            );
         }
         Err(err) => {
-            println!("Traditional Random RV32 Instruction generation failed: {}", err);
+            println!(
+                "Traditional Random RV32 Instruction generation failed: {}",
+                err
+            );
         }
     }
 

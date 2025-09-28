@@ -8,8 +8,10 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
     let generics = &input_ast.generics;
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let random_impl = generate_random_impl(input_ast, name, &impl_generics, &ty_generics, &where_clause);
-    let random_sequence_impl = generate_random_sequence_impl(name, &impl_generics, &ty_generics, &where_clause);
+    let random_impl =
+        generate_random_impl(input_ast, name, &impl_generics, &ty_generics, &where_clause);
+    let random_sequence_impl =
+        generate_random_sequence_impl(name, &impl_generics, &ty_generics, &where_clause);
 
     quote! {
         #random_impl
@@ -144,11 +146,11 @@ fn generate_random_impl(
                                     config: &#random_config_ident,
                                 ) -> Result<Self::Output, #random_error_ident> {
                                     use rand::Rng;
-                                    
+
                                     // 检查是否是寄存器类型并应用 RegisterConfig
                                     let (range_start, range_end) = {
                                         let type_name = stringify!(#name);
-                                        
+
                                         // 检查是否是整数寄存器类型（包括各种变体）
                                         if type_name.contains("IntegerRegister") {
                                             let (config_min, config_max) = config.register_config.integer_register_range;
@@ -227,14 +229,14 @@ fn generate_random_impl(
                                             } else {
                                                 range_start
                                             };
-                                            
+
                                             // 确保结束值是奇数
                                             let odd_end = if range_end % 2 == 0 {
                                                 range_end - 1
                                             } else {
                                                 range_end
                                             };
-                                            
+
                                             if odd_start <= odd_end {
                                                 // 计算奇数个数
                                                 let odd_count = (odd_end - odd_start) / 2 + 1;
@@ -339,35 +341,35 @@ fn generate_random_sequence_impl(
             type Output = Self;
 
             fn random_sequence_with_rng<R: rand::Rng>(
-                rng: &mut R, 
+                rng: &mut R,
                 config: &#random_config_ident
             ) -> Result<InstructionSequence<Self::Output>, #random_error_ident> {
                 // 生成主指令
                 let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
-                
+
                 // 生成伪指令序列
                 let pseudo_instructions = {
                     use rand::Rng;
                     use regex::Regex;
-                    
+
                     // 将指令格式化为字符串
                     let instruction_str = format!("{}", main_instruction);
-                    
+
                     // 检查指令是否包含内存访问模式 (寄存器名)
                     // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
                     let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
                     let mut pseudo_instructions = Vec::new();
-                    
+
                     // 只有包含内存访问模式的指令才生成伪指令
                     if memory_access_pattern.is_match(&instruction_str) {
                         // 使用正则表达式提取括号内的寄存器
                         // 匹配括号内的 sp、x寄存器等
                         let register_in_parentheses_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
-                        
+
                         for cap in register_in_parentheses_pattern.captures_iter(&instruction_str) {
                             if let Some(reg_match) = cap.get(1) {
                                 let reg_name = reg_match.as_str();
-                                
+
                                 // 从配置中获取随机值
                                 let (min_val, max_val) = config.mem_config.register_ranges;
                                 let random_value = if min_val == max_val {
@@ -375,14 +377,14 @@ fn generate_random_sequence_impl(
                                 } else {
                                     rng.gen_range(min_val as i64..=max_val as i64)
                                 };
-                                
+
                                 // 解析寄存器号
                                 let reg_num = if reg_name == "sp" {
                                     2 // sp 是 x2
                                 } else {
                                     reg_name[1..].parse::<u8>().unwrap_or(0)
                                 };
-                                
+
                                 if let Ok(target_reg) = IntegerRegister::new(reg_num) {
                                     pseudo_instructions.push(PseudoInstruction::LoadImmediate {
                                         rd: target_reg,
@@ -391,7 +393,7 @@ fn generate_random_sequence_impl(
                                 }
                             }
                         }
-                        
+
                         // 去除重复的伪指令（相同寄存器）
                         pseudo_instructions.sort_by_key(|instr| match instr {
                             PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
@@ -404,10 +406,10 @@ fn generate_random_sequence_impl(
                             PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
                         });
                     }
-                    
+
                     pseudo_instructions
                 };
-                
+
                 Ok(InstructionSequence::with_pseudo_instructions(pseudo_instructions, main_instruction))
             }
         }

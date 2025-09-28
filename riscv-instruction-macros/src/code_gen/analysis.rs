@@ -113,12 +113,14 @@ impl CodeGenerator {
                     riscv_instruction_parser::types::OperandType::SignedInteger
                     | riscv_instruction_parser::types::OperandType::UnsignedInteger => {
                         let bit_length = operand.bit_lengths.get(isa_base).unwrap_or(&32);
-                        
+
                         // 检查是否为内存访问偏移量操作数
-                        let is_memory_aware = instruction.memory_access.as_ref()
+                        let is_memory_aware = instruction
+                            .memory_access
+                            .as_ref()
                             .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
                             .unwrap_or(false);
-                            
+
                         // 使用生成的类型名称作为去重键（不包含内存感知状态，因为类型定义是统一的）
                         let type_name_key = self.generate_restricted_immediate_type_name(
                             operand_type,

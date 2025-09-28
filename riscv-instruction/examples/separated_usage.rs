@@ -7,7 +7,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 生成随机指令序列
     let random_inst_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
-    println!("Random Separated Instruction Sequence: {}", random_inst_sequence);
+    println!(
+        "Random Separated Instruction Sequence: {}",
+        random_inst_sequence
+    );
 
     // 创建寄存器
     let xd = IntegerRegister::new(5)?;

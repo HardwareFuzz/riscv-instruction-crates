@@ -2,10 +2,10 @@ use heck::ToSnakeCase;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
+    Data, DeriveInput, LitBool, LitStr, Meta, Token,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     spanned::Spanned as _,
-    Data, DeriveInput, LitBool, LitStr, Meta, Token,
 };
 
 #[derive(Default)]
@@ -67,7 +67,8 @@ impl Parse for ValidatedArgs {
                     } else if nv.path.is_ident("odd_only") {
                         if let syn::Expr::Lit(expr_lit) = &nv.value {
                             if let syn::Lit::Str(lit_str) = &expr_lit.lit {
-                                args.odd_only = Some(LitBool::new(lit_str.value() == "true", lit_str.span()));
+                                args.odd_only =
+                                    Some(LitBool::new(lit_str.value() == "true", lit_str.span()));
                             }
                         }
                     }
@@ -135,14 +136,20 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         .parse()
         .unwrap();
 
-    let name_in_msg = args.name.as_ref().map(|n| n.value()).unwrap_or_else(|| {
-        name.to_string().to_snake_case().replace('_', " ")
-    });
+    let name_in_msg = args
+        .name
+        .as_ref()
+        .map(|n| n.value())
+        .unwrap_or_else(|| name.to_string().to_snake_case().replace('_', " "));
     let error_msg = format!("{} {{}} exceeds range ({{}} to {{}})", name_in_msg);
 
     let multiple_check = if let Some(multiple_str) = &args.multiple_of {
         let multiple_expr: TokenStream = multiple_str.value().parse().unwrap();
-        let err_msg = format!("{} must be a multiple of {}", name_in_msg, multiple_str.value());
+        let err_msg = format!(
+            "{} must be a multiple of {}",
+            name_in_msg,
+            multiple_str.value()
+        );
         quote! {
             let multiple = #multiple_expr;
             if value % multiple != 0 {
@@ -166,7 +173,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
 
     let (forbidden_values, forbidden_check) = if let Some(forbidden_str) = &args.forbidden {
         let forbidden_str_value = forbidden_str.value();
-        
+
         // 根据内部类型解析禁用值
         let forbidden_values: Vec<TokenStream> = if forbidden_str_value.is_empty() {
             Vec::new()
@@ -185,8 +192,11 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
                 })
                 .collect()
         };
-        
-        let err_msg = format!("{} value {{}} is forbidden for this instruction", name_in_msg);
+
+        let err_msg = format!(
+            "{} value {{}} is forbidden for this instruction",
+            name_in_msg
+        );
         let forbidden_check = if !forbidden_values.is_empty() {
             quote! {
                 if Self::FORBIDDEN.contains(&value) {
@@ -196,7 +206,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         } else {
             quote! {}
         };
-        
+
         (forbidden_values, forbidden_check)
     } else {
         (Vec::new(), quote! {})

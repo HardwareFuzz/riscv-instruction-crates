@@ -1,7 +1,7 @@
-use super::{InstructionVariant, CodeGenerator};
-use riscv_instruction_parser::types::{Operand, ISABase};
+use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
+use riscv_instruction_parser::types::{ISABase, Operand};
 use syn::Ident;
 
 impl CodeGenerator {
@@ -20,7 +20,12 @@ impl CodeGenerator {
         name.replace('.', "_").replace('-', "_").to_uppercase()
     }
 
-    pub fn operand_to_typed_struct(&self, operand: &Operand, isa_base: &ISABase, instruction: &riscv_instruction_parser::types::Instruction) -> String {
+    pub fn operand_to_typed_struct(
+        &self,
+        operand: &Operand,
+        isa_base: &ISABase,
+        instruction: &riscv_instruction_parser::types::Instruction,
+    ) -> String {
         let bit_length = operand.bit_lengths.get(isa_base).unwrap_or_else(|| {
             panic!(
                 "No bit length defined for operand '{}' in ISA base '{}'",
@@ -30,7 +35,9 @@ impl CodeGenerator {
         let restrictions = operand.restrictions.as_ref();
 
         // 检查是否为内存访问偏移量操作数
-        let is_memory_aware = instruction.memory_access.as_ref()
+        let is_memory_aware = instruction
+            .memory_access
+            .as_ref()
             .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
             .unwrap_or(false);
 
@@ -46,7 +53,7 @@ impl CodeGenerator {
                                             self.get_register_base_type_from_operand_type(operand_type, *bit_length);
 
                                         if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty() 
+                                            if !restriction.forbidden_values.is_empty()
                                                 || restriction.multiple_of.is_some()
                                                 || restriction.min_max.is_some()
                                                 || restriction.odd_only.unwrap_or(false) {
@@ -64,7 +71,7 @@ impl CodeGenerator {
                                             self.get_register_base_type_from_operand_type(operand_type, *bit_length);
 
                                         if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty() 
+                                            if !restriction.forbidden_values.is_empty()
                                                 || restriction.multiple_of.is_some()
                                                 || restriction.min_max.is_some()
                                                 || restriction.odd_only.unwrap_or(false) {
@@ -79,7 +86,7 @@ impl CodeGenerator {
                                     }
             riscv_instruction_parser::types::OperandType::VectorRegister => {
                                         if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty() 
+                                            if !restriction.forbidden_values.is_empty()
                                                 || restriction.multiple_of.is_some()
                                                 || restriction.min_max.is_some()
                                                 || restriction.odd_only.unwrap_or(false) {

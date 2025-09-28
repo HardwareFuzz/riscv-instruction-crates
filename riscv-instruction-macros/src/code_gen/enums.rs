@@ -605,6 +605,83 @@ impl CodeGenerator {
                 }
             });
 
+            let rv32_sequence_match_arms = rv32_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+
+                let variants = analysis.get(ext).unwrap();
+                let has_shared = variants.iter().any(|v| v.is_shared);
+                let has_rv32_specific = variants
+                    .iter()
+                    .any(|v| !v.is_shared && v.isa_bases.contains(&ISABase::RV32));
+
+                if has_shared && has_rv32_specific {
+                    let specific_enum_name = Ident::new(
+                        &format!("RV32{}SpecificInstructions", ext),
+                        Span::call_site(),
+                    );
+                    let shared_enum_name =
+                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    quote! {
+                        RV32Extensions::#ext_ident => {
+                            if rng.random() {
+                                let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
+                                let InstructionSequence { pseudo_instructions, instruction } = seq;
+                                Ok(InstructionSequence::with_pseudo_instructions(
+                                    pseudo_instructions,
+                                    RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                ))
+                            } else {
+                                let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
+                                let InstructionSequence { pseudo_instructions, instruction } = seq;
+                                Ok(InstructionSequence::with_pseudo_instructions(
+                                    pseudo_instructions,
+                                    RiscvInstruction::Specific(SpecificInstruction::RV32(
+                                        RV32SpecificInstruction::#ext_ident(instruction),
+                                    )),
+                                ))
+                            }
+                        }
+                    }
+                } else if has_shared {
+                    let shared_enum_name =
+                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    quote! {
+                        RV32Extensions::#ext_ident => {
+                            let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
+                            let InstructionSequence { pseudo_instructions, instruction } = seq;
+                            Ok(InstructionSequence::with_pseudo_instructions(
+                                pseudo_instructions,
+                                RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                            ))
+                        }
+                    }
+                } else if has_rv32_specific {
+                    let specific_enum_name = Ident::new(
+                        &format!("RV32{}SpecificInstructions", ext),
+                        Span::call_site(),
+                    );
+                    quote! {
+                        RV32Extensions::#ext_ident => {
+                            let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
+                            let InstructionSequence { pseudo_instructions, instruction } = seq;
+                            Ok(InstructionSequence::with_pseudo_instructions(
+                                pseudo_instructions,
+                                RiscvInstruction::Specific(SpecificInstruction::RV32(
+                                    RV32SpecificInstruction::#ext_ident(instruction),
+                                )),
+                            ))
+                        }
+                    }
+                } else {
+                    quote! {
+                        RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            stringify!(RV32Extensions),
+                            concat!("No instructions for extension: ", stringify!(#ext_ident)),
+                        ))
+                    }
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
@@ -615,6 +692,17 @@ impl CodeGenerator {
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv32_match_arms),*
+                        }
+                    }
+
+                    /// Generate a random instruction sequence (including necessary pseudo instructions) for this extension
+                    pub fn random_sequence_with_rng<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        match self {
+                            #(#rv32_sequence_match_arms),*
                         }
                     }
                 }
@@ -696,6 +784,83 @@ impl CodeGenerator {
                 }
             });
 
+            let rv64_sequence_match_arms = rv64_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+
+                let variants = analysis.get(ext).unwrap();
+                let has_shared = variants.iter().any(|v| v.is_shared);
+                let has_rv64_specific = variants
+                    .iter()
+                    .any(|v| !v.is_shared && v.isa_bases.contains(&ISABase::RV64));
+
+                if has_shared && has_rv64_specific {
+                    let specific_enum_name = Ident::new(
+                        &format!("RV64{}SpecificInstructions", ext),
+                        Span::call_site(),
+                    );
+                    let shared_enum_name =
+                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    quote! {
+                        RV64Extensions::#ext_ident => {
+                            if rng.random() {
+                                let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
+                                let InstructionSequence { pseudo_instructions, instruction } = seq;
+                                Ok(InstructionSequence::with_pseudo_instructions(
+                                    pseudo_instructions,
+                                    RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                ))
+                            } else {
+                                let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
+                                let InstructionSequence { pseudo_instructions, instruction } = seq;
+                                Ok(InstructionSequence::with_pseudo_instructions(
+                                    pseudo_instructions,
+                                    RiscvInstruction::Specific(SpecificInstruction::RV64(
+                                        RV64SpecificInstruction::#ext_ident(instruction),
+                                    )),
+                                ))
+                            }
+                        }
+                    }
+                } else if has_shared {
+                    let shared_enum_name =
+                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    quote! {
+                        RV64Extensions::#ext_ident => {
+                            let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
+                            let InstructionSequence { pseudo_instructions, instruction } = seq;
+                            Ok(InstructionSequence::with_pseudo_instructions(
+                                pseudo_instructions,
+                                RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                            ))
+                        }
+                    }
+                } else if has_rv64_specific {
+                    let specific_enum_name = Ident::new(
+                        &format!("RV64{}SpecificInstructions", ext),
+                        Span::call_site(),
+                    );
+                    quote! {
+                        RV64Extensions::#ext_ident => {
+                            let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
+                            let InstructionSequence { pseudo_instructions, instruction } = seq;
+                            Ok(InstructionSequence::with_pseudo_instructions(
+                                pseudo_instructions,
+                                RiscvInstruction::Specific(SpecificInstruction::RV64(
+                                    RV64SpecificInstruction::#ext_ident(instruction),
+                                )),
+                            ))
+                        }
+                    }
+                } else {
+                    quote! {
+                        RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            stringify!(RV64Extensions),
+                            concat!("No instructions for extension: ", stringify!(#ext_ident)),
+                        ))
+                    }
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
@@ -706,6 +871,17 @@ impl CodeGenerator {
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv64_match_arms),*
+                        }
+                    }
+
+                    /// Generate a random instruction sequence (including necessary pseudo instructions) for this extension
+                    pub fn random_sequence_with_rng<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        match self {
+                            #(#rv64_sequence_match_arms),*
                         }
                     }
                 }
@@ -844,6 +1020,22 @@ impl CodeGenerator {
                 }
             });
 
+            let rv32_sequence_match_arms = rv32_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let enum_name = Ident::new(&format!("RV32{}Instructions", ext), Span::call_site());
+
+                quote! {
+                    RV32Extensions::#ext_ident => {
+                        let seq = #enum_name::random_sequence_with_rng(rng, config)?;
+                        let InstructionSequence { pseudo_instructions, instruction } = seq;
+                        Ok(InstructionSequence::with_pseudo_instructions(
+                            pseudo_instructions,
+                            RiscvInstruction::RV32(RV32Instruction::#ext_ident(instruction)),
+                        ))
+                    }
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
@@ -854,6 +1046,17 @@ impl CodeGenerator {
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv32_match_arms),*
+                        }
+                    }
+
+                    /// Generate a random instruction sequence (including necessary pseudo instructions) for this extension
+                    pub fn random_sequence_with_rng<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        match self {
+                            #(#rv32_sequence_match_arms),*
                         }
                     }
                 }
@@ -878,6 +1081,22 @@ impl CodeGenerator {
                 }
             });
 
+            let rv64_sequence_match_arms = rv64_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let enum_name = Ident::new(&format!("RV64{}Instructions", ext), Span::call_site());
+
+                quote! {
+                    RV64Extensions::#ext_ident => {
+                        let seq = #enum_name::random_sequence_with_rng(rng, config)?;
+                        let InstructionSequence { pseudo_instructions, instruction } = seq;
+                        Ok(InstructionSequence::with_pseudo_instructions(
+                            pseudo_instructions,
+                            RiscvInstruction::RV64(RV64Instruction::#ext_ident(instruction)),
+                        ))
+                    }
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
@@ -888,6 +1107,17 @@ impl CodeGenerator {
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
                         match self {
                             #(#rv64_match_arms),*
+                        }
+                    }
+
+                    /// Generate a random instruction sequence (including necessary pseudo instructions) for this extension
+                    pub fn random_sequence_with_rng<R: rand::Rng>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        match self {
+                            #(#rv64_sequence_match_arms),*
                         }
                     }
                 }

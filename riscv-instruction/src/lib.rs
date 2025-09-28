@@ -32,7 +32,7 @@ mod test {
         (0..count)
             .map(|_| {
                 extension
-                    .random_instruction(&mut rng, &config)
+                    .random_sequence_with_rng(&mut rng, &config)
                     .map(|inst| inst.to_string())
             })
             .collect()
@@ -48,7 +48,7 @@ mod test {
         (0..count)
             .map(|_| {
                 extension
-                    .random_instruction(&mut rng, &config)
+                    .random_sequence_with_rng(&mut rng, &config)
                     .map(|inst| inst.to_string())
             })
             .collect()
