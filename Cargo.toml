@@ -17,13 +17,13 @@ description = "RISC-V instruction assembly library"
 
 [workspace.dependencies]
 syn = { version = "2.0.106", features = ["full"] }
-quote = "1.0.40"
+quote = "1.0.41"
 proc-macro2 = "1.0.101"
 heck = "0.5.0"
-serde = { version = "1.0.224", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 rand = "0.9.2"
 chrono = "0.4.42"
-serde_yaml = "0.9.33"
+serde_yaml = "0.9.34-deprecated"
 enum-iterator = "2.3.0"
-regex = "1.11.2"
+regex = "1.12.2"

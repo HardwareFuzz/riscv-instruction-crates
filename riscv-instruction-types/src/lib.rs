@@ -6,9 +6,10 @@ use std::fmt::{self, Display};
 
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
+use serde::{Deserialize, Serialize};
 
 /// Configuration for register constraints in random value generation
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegisterConfig {
     /// Range for integer registers (x0-x31)
     pub integer_register_range: (u8, u8),
@@ -48,7 +49,7 @@ impl RegisterConfig {
 }
 
 /// Configuration for memory-related constraints in random value generation
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemConfig {
     /// Ranges for integer register values (e.g., "xs1" -> (0x1000, 0x2000))
     pub register_ranges: (u64, u64),
@@ -79,7 +80,7 @@ impl MemConfig {
 }
 
 /// Configuration for constraining random value generation
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RandomConfig {
     /// Memory configuration for memory-related constraints
     pub mem_config: MemConfig,
@@ -140,7 +141,7 @@ impl RandomGenerationError {
     /// Attach additional context to the error message.
     pub fn with_context(self, context: impl Into<String>) -> Self {
         let mut msg = self.message;
-        let context = context.into();
+        let context: String = context.into();
         if !context.is_empty() {
             if !msg.is_empty() {
                 msg.push_str("; ");
