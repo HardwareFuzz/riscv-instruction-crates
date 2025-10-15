@@ -151,8 +151,22 @@ fn generate_random_impl(
                                     let (range_start, range_end) = {
                                         let type_name = stringify!(#name);
 
+                                        // 检查是否是压缩基址寄存器类型（使用 x8-x15 和 MemConfig.register_number_range 的交集）
+                                        if type_name.contains("CompressedBaseAddressRegister") {
+                                            let (config_min, config_max) = config.mem_config.register_number_range;
+                                            let actual_min = Self::MIN.max(config_min as _);
+                                            let actual_max = Self::MAX.min(config_max as _);
+                                            (actual_min, actual_max)
+                                        }
+                                        // 检查是否是基址寄存器类型（使用 MemConfig.register_number_range）
+                                        else if type_name.contains("BaseAddressRegister") {
+                                            let (config_min, config_max) = config.mem_config.register_number_range;
+                                            let actual_min = Self::MIN.max(config_min as _);
+                                            let actual_max = Self::MAX.min(config_max as _);
+                                            (actual_min, actual_max)
+                                        }
                                         // 检查是否是整数寄存器类型（包括各种变体）
-                                        if type_name.contains("IntegerRegister") {
+                                        else if type_name.contains("IntegerRegister") {
                                             let (config_min, config_max) = config.register_config.integer_register_range;
                                             let actual_min = Self::MIN.max(config_min as _);
                                             let actual_max = Self::MAX.min(config_max as _);
@@ -176,8 +190,18 @@ fn generate_random_impl(
                                         else if Self::is_memory_aware() {
                                             // 对内存感知的立即数类型使用配置的立即数范围
                                             let (min_imm, max_imm) = config.mem_config.immediate_ranges;
-                                            // 将配置范围与类型约束范围取交集
-                                            let actual_min = Self::MIN.max(min_imm as _);
+                                            
+                                            // 对于无符号类型（UImmediate），确保最小值不是负数
+                                            let type_name = stringify!(#name);
+                                            let actual_min = if type_name.contains("UImmediate") {
+                                                // 无符号类型：min_imm 如果是负数则使用 0，否则取交集
+                                                let config_min = if min_imm < 0 { 0 } else { min_imm as _ };
+                                                Self::MIN.max(config_min)
+                                            } else {
+                                                // 有符号类型：直接取交集
+                                                Self::MIN.max(min_imm as _)
+                                            };
+                                            
                                             let actual_max = Self::MAX.min(max_imm as _);
                                             (actual_min, actual_max)
                                         } else {
@@ -344,12 +368,9 @@ fn generate_random_sequence_impl(
                 rng: &mut R,
                 config: &#random_config_ident
             ) -> Result<InstructionSequence<Self::Output>, #random_error_ident> {
-                // 为内存指令创建修改后的配置，使用 MemConfig.register_number_range 约束寄存器编号
-                let mut mem_config = config.clone();
-                mem_config.register_config.integer_register_range = config.mem_config.register_number_range;
-
-                // 生成主指令，使用修改后的配置
-                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, &mem_config)?;
+                // 生成主指令
+                // BaseAddressRegister 类型会自动使用 MemConfig.register_number_range
+                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
 
                 // 生成伪指令序列
                 let pseudo_instructions = {

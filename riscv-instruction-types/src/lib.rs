@@ -362,6 +362,78 @@ impl MemoryAware for IntegerRegister {
     }
 }
 
+/// Base address register for memory access instructions (x0-x31)
+/// This type uses MemConfig.register_number_range instead of RegisterConfig.integer_register_range
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[validated(min = "0", max = "31", name = "Base address register", display = "x{}")]
+pub struct BaseAddressRegister(u8);
+
+impl Random for BaseAddressRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (min, max) = config.mem_config.register_number_range;
+        if min > max {
+            return Err(RandomGenerationError::new(
+                stringify!(BaseAddressRegister),
+                format!("invalid configured range {min}..={max}"),
+            ));
+        }
+        let value = rng.random_range(min..=max);
+        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(BaseAddressRegister), err))
+    }
+}
+
+impl MemoryAware for BaseAddressRegister {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+/// Compressed base address register for memory access instructions (x8-x15)
+/// This type uses the intersection of x8-x15 and MemConfig.register_number_range
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[validated(min = "8", max = "15", name = "Compressed base address register", display = "x{}")]
+pub struct CompressedBaseAddressRegister(u8);
+
+impl Random for CompressedBaseAddressRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (config_min, config_max) = config.mem_config.register_number_range;
+        
+        // 计算 x8-x15 和配置范围的交集
+        let actual_min = Self::MIN.max(config_min);
+        let actual_max = Self::MAX.min(config_max);
+        
+        // 检查是否有交集
+        if actual_min > actual_max {
+            return Err(RandomGenerationError::new(
+                stringify!(CompressedBaseAddressRegister),
+                format!(
+                    "no intersection between compressed register range (x8-x15) and configured range (x{}-x{})",
+                    config_min, config_max
+                ),
+            ));
+        }
+        
+        let value = rng.random_range(actual_min..=actual_max);
+        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(CompressedBaseAddressRegister), err))
+    }
+}
+
+impl MemoryAware for CompressedBaseAddressRegister {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
 #[validated(
     min = "0",

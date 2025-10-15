@@ -41,6 +41,13 @@ impl CodeGenerator {
             .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
             .unwrap_or(false);
 
+        // 检查是否为内存访问基址寄存器操作数
+        let is_base_address_register = instruction
+            .memory_access
+            .as_ref()
+            .map(|ma| ma.base_register_operand.as_ref() == Some(&operand.name))
+            .unwrap_or(false);
+
         // 必须有 operand_type 字段
         let operand_type = operand
             .operand_type
@@ -49,6 +56,15 @@ impl CodeGenerator {
 
         match operand_type {
             riscv_instruction_parser::types::OperandType::IntegerRegister => {
+                                        // 如果是基址寄存器且无限制，使用特殊的基址寄存器类型
+                                        if is_base_address_register && restrictions.is_none() {
+                                            return match *bit_length {
+                                                5 => "BaseAddressRegister".to_string(),          // 普通指令: x0-x31
+                                                3 => "CompressedBaseAddressRegister".to_string(), // 压缩指令: x8-x15
+                                                _ => unreachable!("Invalid bit length for base address register: {}", bit_length),
+                                            };
+                                        }
+
                                         let base_type =
                                             self.get_register_base_type_from_operand_type(operand_type, *bit_length);
 
