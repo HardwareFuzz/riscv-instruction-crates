@@ -344,8 +344,12 @@ fn generate_random_sequence_impl(
                 rng: &mut R,
                 config: &#random_config_ident
             ) -> Result<InstructionSequence<Self::Output>, #random_error_ident> {
-                // 生成主指令
-                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
+                // 为内存指令创建修改后的配置，使用 MemConfig.register_number_range 约束寄存器编号
+                let mut mem_config = config.clone();
+                mem_config.register_config.integer_register_range = config.mem_config.register_number_range;
+
+                // 生成主指令，使用修改后的配置
+                let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, &mem_config)?;
 
                 // 生成伪指令序列
                 let pseudo_instructions = {

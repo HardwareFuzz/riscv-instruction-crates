@@ -55,6 +55,8 @@ pub struct MemConfig {
     pub register_ranges: (u64, u64),
     /// Ranges for immediate/offset values (e.g., "imm" -> (-100, 100))
     pub immediate_ranges: (i64, i64),
+    /// Ranges for register numbers used in memory instructions (e.g., x1-x31)
+    pub register_number_range: (u8, u8),
 }
 
 impl MemConfig {
@@ -63,6 +65,7 @@ impl MemConfig {
         Self {
             register_ranges: (0x10000000, 0x20000000), // 默认内存地址范围
             immediate_ranges: (-1000, 1000),           // 默认立即数范围
+            register_number_range: (5, 7),            // 默认使用所有整数寄存器
         }
     }
 
@@ -75,6 +78,12 @@ impl MemConfig {
     /// Set immediate ranges
     pub fn with_immediate_ranges(mut self, start: i64, end: i64) -> Self {
         self.immediate_ranges = (start, end);
+        self
+    }
+
+    /// Set register number range for memory instructions
+    pub fn with_register_number_range(mut self, start: u8, end: u8) -> Self {
+        self.register_number_range = (start, end);
         self
     }
 }
