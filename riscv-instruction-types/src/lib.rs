@@ -65,7 +65,7 @@ impl MemConfig {
         Self {
             register_ranges: (0x10000000, 0x20000000), // 默认内存地址范围
             immediate_ranges: (-1000, 1000),           // 默认立即数范围
-            register_number_range: (5, 7),            // 默认使用所有整数寄存器
+            register_number_range: (5, 7),             // 默认使用所有整数寄存器
         }
     }
 
@@ -89,12 +89,17 @@ impl MemConfig {
 }
 
 /// Configuration for constraining random value generation
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
     /// Memory configuration for memory-related constraints
+    #[serde(default)]
     pub mem_config: MemConfig,
     /// Register configuration for register range constraints
+    #[serde(default)]
     pub register_config: RegisterConfig,
+    /// Whether to append fflags-capturing post instructions after floating ops
+    #[serde(default = "RandomConfig::default_capture_fflags")]
+    pub capture_fflags: bool,
 }
 
 impl RandomConfig {
@@ -103,6 +108,7 @@ impl RandomConfig {
         Self {
             mem_config: MemConfig::new(),
             register_config: RegisterConfig::new(),
+            capture_fflags: true,
         }
     }
 
@@ -116,6 +122,22 @@ impl RandomConfig {
     pub fn with_register_config(mut self, register_config: RegisterConfig) -> Self {
         self.register_config = register_config;
         self
+    }
+
+    /// Enable or disable automatic fflags capture for floating instructions
+    pub fn with_capture_fflags(mut self, enabled: bool) -> Self {
+        self.capture_fflags = enabled;
+        self
+    }
+
+    const fn default_capture_fflags() -> bool {
+        true
+    }
+}
+
+impl Default for RandomConfig {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -383,7 +405,8 @@ impl Random for BaseAddressRegister {
             ));
         }
         let value = rng.random_range(min..=max);
-        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(BaseAddressRegister), err))
+        Self::new(value)
+            .map_err(|err| RandomGenerationError::new(stringify!(BaseAddressRegister), err))
     }
 }
 
@@ -396,7 +419,12 @@ impl MemoryAware for BaseAddressRegister {
 /// Compressed base address register for memory access instructions (x8-x15)
 /// This type uses the intersection of x8-x15 and MemConfig.register_number_range
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
-#[validated(min = "8", max = "15", name = "Compressed base address register", display = "x{}")]
+#[validated(
+    min = "8",
+    max = "15",
+    name = "Compressed base address register",
+    display = "x{}"
+)]
 pub struct CompressedBaseAddressRegister(u8);
 
 impl Random for CompressedBaseAddressRegister {
@@ -407,11 +435,11 @@ impl Random for CompressedBaseAddressRegister {
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
         let (config_min, config_max) = config.mem_config.register_number_range;
-        
+
         // 计算 x8-x15 和配置范围的交集
         let actual_min = Self::MIN.max(config_min);
         let actual_max = Self::MAX.min(config_max);
-        
+
         // 检查是否有交集
         if actual_min > actual_max {
             return Err(RandomGenerationError::new(
@@ -422,9 +450,11 @@ impl Random for CompressedBaseAddressRegister {
                 ),
             ));
         }
-        
+
         let value = rng.random_range(actual_min..=actual_max);
-        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(CompressedBaseAddressRegister), err))
+        Self::new(value).map_err(|err| {
+            RandomGenerationError::new(stringify!(CompressedBaseAddressRegister), err)
+        })
     }
 }
 
@@ -1106,6 +1136,8 @@ pub enum PseudoInstruction {
     LoadImmediate { rd: IntegerRegister, immediate: i64 },
     /// Load address of label - lla rd, label (expands to auipc + addi)
     LoadLabelAddress { rd: IntegerRegister, label: String },
+    /// Read fflags CSR into a general-purpose register via csrrs
+    ReadFflags { rd: IntegerRegister },
 }
 
 impl Random for PseudoInstruction {
@@ -1145,42 +1177,62 @@ impl Display for PseudoInstruction {
             PseudoInstruction::LoadLabelAddress { rd, label } => {
                 write!(f, "lla {}, {}", rd, label)
             }
+            PseudoInstruction::ReadFflags { rd } => write!(f, "csrrs {}, fflags, x0", rd),
         }
     }
 }
 
-/// Instruction sequence containing zero or more pseudo instructions followed by a single actual instruction
+/// Instruction sequence containing zero or more pre instructions followed by a single actual instruction
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstructionSequence<T> {
-    /// Vector of pseudo instructions executed before the main instruction (can be empty)
-    pub pseudo_instructions: Vec<PseudoInstruction>,
+    /// Vector of pre instructions executed before the main instruction (can be empty)
+    pub pre_instructions: Vec<PseudoInstruction>,
     /// The final actual instruction
     pub instruction: T,
+    /// Vector of pseudo instructions executed after the main instruction
+    pub post_instructions: Vec<PseudoInstruction>,
 }
 
 impl<T> InstructionSequence<T> {
     /// Create a new instruction sequence with only the main instruction (no pseudo instructions)
     pub fn new(instruction: T) -> Self {
         Self {
-            pseudo_instructions: Vec::new(),
+            pre_instructions: Vec::new(),
             instruction,
+            post_instructions: Vec::new(),
         }
     }
 
-    /// Create a new instruction sequence with pseudo instructions
-    pub fn with_pseudo_instructions(
-        pseudo_instructions: Vec<PseudoInstruction>,
+    /// Create a new instruction sequence with pre instructions
+    pub fn with_pre_instructions(pre_instructions: Vec<PseudoInstruction>, instruction: T) -> Self {
+        Self {
+            pre_instructions,
+            instruction,
+            post_instructions: Vec::new(),
+        }
+    }
+
+    /// Create a new instruction sequence with both pre and post pseudo instructions
+    pub fn with_full_instructions(
+        pre_instructions: Vec<PseudoInstruction>,
         instruction: T,
+        post_instructions: Vec<PseudoInstruction>,
     ) -> Self {
         Self {
-            pseudo_instructions,
+            pre_instructions,
             instruction,
+            post_instructions,
         }
     }
 
-    /// Add a pseudo instruction to the sequence
-    pub fn add_pseudo_instruction(&mut self, pseudo_instruction: PseudoInstruction) {
-        self.pseudo_instructions.push(pseudo_instruction);
+    /// Add a pre instruction to the sequence
+    pub fn add_pre_instruction(&mut self, pseudo_instruction: PseudoInstruction) {
+        self.pre_instructions.push(pseudo_instruction);
+    }
+
+    /// Add a post pseudo instruction to the sequence
+    pub fn add_post_instruction(&mut self, pseudo_instruction: PseudoInstruction) {
+        self.post_instructions.push(pseudo_instruction);
     }
 
     /// Get a reference to the main instruction
@@ -1188,14 +1240,24 @@ impl<T> InstructionSequence<T> {
         &self.instruction
     }
 
-    /// Get a reference to the pseudo instructions
-    pub fn pseudo_instructions(&self) -> &[PseudoInstruction] {
-        &self.pseudo_instructions
+    /// Get a reference to the pre instructions
+    pub fn pre_instructions(&self) -> &[PseudoInstruction] {
+        &self.pre_instructions
+    }
+
+    /// Get a reference to the post pseudo instructions
+    pub fn post_instructions(&self) -> &[PseudoInstruction] {
+        &self.post_instructions
     }
 
     /// Add a value to all LoadImmediate pseudo instructions' immediate values
     pub fn add_to_load_immediate(&mut self, value: i64) {
-        for pseudo in &mut self.pseudo_instructions {
+        for pseudo in &mut self.pre_instructions {
+            if let PseudoInstruction::LoadImmediate { immediate, .. } = pseudo {
+                *immediate = immediate.saturating_add(value);
+            }
+        }
+        for pseudo in &mut self.post_instructions {
             if let PseudoInstruction::LoadImmediate { immediate, .. } = pseudo {
                 *immediate = immediate.saturating_add(value);
             }
@@ -1206,17 +1268,25 @@ impl<T> InstructionSequence<T> {
 impl<T: Display> Display for InstructionSequence<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Write each pseudo instruction on a separate line
-        for pseudo in &self.pseudo_instructions {
+        for pseudo in &self.pre_instructions {
             writeln!(f, "{}", pseudo)?;
         }
         // Write the final instruction
-        if self.pseudo_instructions.is_empty() {
-            // If no pseudo instructions, write without extra newline
-            write!(f, "{}", self.instruction)
-        } else {
-            // If there are pseudo instructions, write the final instruction without trailing newline
-            write!(f, "{}", self.instruction)
+        write!(f, "{}", self.instruction)?;
+
+        if self.post_instructions.is_empty() {
+            return Ok(());
         }
+
+        writeln!(f)?;
+        for (idx, pseudo) in self.post_instructions.iter().enumerate() {
+            if idx + 1 == self.post_instructions.len() {
+                write!(f, "{}", pseudo)?;
+            } else {
+                writeln!(f, "{}", pseudo)?;
+            }
+        }
+        Ok(())
     }
 }
 

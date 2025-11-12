@@ -19,9 +19,9 @@ fn main() -> Result<(), RandomGenerationError> {
         .with_register_number_range(10, 20)
         .with_register_ranges(0x10000000, 0x20000000)
         .with_immediate_ranges(-100, 100);
-    
+
     let custom_config = RandomConfig::new().with_mem_config(mem_config);
-    
+
     for i in 0..5 {
         let seq = RV32Extensions::I.random_sequence_with_rng(&mut rng, &custom_config)?;
         println!("  Sequence {}:\n{}", i + 1, seq);
@@ -33,15 +33,15 @@ fn main() -> Result<(), RandomGenerationError> {
         .with_register_number_range(5, 7)
         .with_register_ranges(0x80000000, 0x90000000)
         .with_immediate_ranges(-50, 50);
-    
+
     let strict_config = RandomConfig::new().with_mem_config(strict_mem_config);
-    
+
     for i in 0..5 {
         let seq = RV32Extensions::I.random_sequence_with_rng(&mut rng, &strict_config)?;
         println!("  Sequence {}:\n{}", i + 1, seq);
     }
 
     println!("\n✅ All tests completed successfully!");
-    
+
     Ok(())
 }

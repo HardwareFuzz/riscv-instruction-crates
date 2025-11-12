@@ -625,19 +625,21 @@ impl CodeGenerator {
                         RV32Extensions::#ext_ident => {
                             if rng.random() {
                                 let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
-                                let InstructionSequence { pseudo_instructions, instruction } = seq;
-                                Ok(InstructionSequence::with_pseudo_instructions(
-                                    pseudo_instructions,
+                                let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                                Ok(InstructionSequence::with_full_instructions(
+                                    pre_instructions,
                                     RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                    post_instructions,
                                 ))
                             } else {
                                 let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
-                                let InstructionSequence { pseudo_instructions, instruction } = seq;
-                                Ok(InstructionSequence::with_pseudo_instructions(
-                                    pseudo_instructions,
+                                let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                                Ok(InstructionSequence::with_full_instructions(
+                                    pre_instructions,
                                     RiscvInstruction::Specific(SpecificInstruction::RV32(
                                         RV32SpecificInstruction::#ext_ident(instruction),
                                     )),
+                                    post_instructions,
                                 ))
                             }
                         }
@@ -648,10 +650,11 @@ impl CodeGenerator {
                     quote! {
                         RV32Extensions::#ext_ident => {
                             let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
-                            let InstructionSequence { pseudo_instructions, instruction } = seq;
-                            Ok(InstructionSequence::with_pseudo_instructions(
-                                pseudo_instructions,
+                            let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                            Ok(InstructionSequence::with_full_instructions(
+                                pre_instructions,
                                 RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                post_instructions,
                             ))
                         }
                     }
@@ -663,12 +666,13 @@ impl CodeGenerator {
                     quote! {
                         RV32Extensions::#ext_ident => {
                             let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
-                            let InstructionSequence { pseudo_instructions, instruction } = seq;
-                            Ok(InstructionSequence::with_pseudo_instructions(
-                                pseudo_instructions,
+                            let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                            Ok(InstructionSequence::with_full_instructions(
+                                pre_instructions,
                                 RiscvInstruction::Specific(SpecificInstruction::RV32(
                                     RV32SpecificInstruction::#ext_ident(instruction),
                                 )),
+                                post_instructions,
                             ))
                         }
                     }
@@ -804,19 +808,21 @@ impl CodeGenerator {
                         RV64Extensions::#ext_ident => {
                             if rng.random() {
                                 let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
-                                let InstructionSequence { pseudo_instructions, instruction } = seq;
-                                Ok(InstructionSequence::with_pseudo_instructions(
-                                    pseudo_instructions,
+                                let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                                Ok(InstructionSequence::with_full_instructions(
+                                    pre_instructions,
                                     RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                    post_instructions,
                                 ))
                             } else {
                                 let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
-                                let InstructionSequence { pseudo_instructions, instruction } = seq;
-                                Ok(InstructionSequence::with_pseudo_instructions(
-                                    pseudo_instructions,
+                                let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                                Ok(InstructionSequence::with_full_instructions(
+                                    pre_instructions,
                                     RiscvInstruction::Specific(SpecificInstruction::RV64(
                                         RV64SpecificInstruction::#ext_ident(instruction),
                                     )),
+                                    post_instructions,
                                 ))
                             }
                         }
@@ -827,10 +833,11 @@ impl CodeGenerator {
                     quote! {
                         RV64Extensions::#ext_ident => {
                             let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
-                            let InstructionSequence { pseudo_instructions, instruction } = seq;
-                            Ok(InstructionSequence::with_pseudo_instructions(
-                                pseudo_instructions,
+                            let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                            Ok(InstructionSequence::with_full_instructions(
+                                pre_instructions,
                                 RiscvInstruction::Shared(SharedInstruction::#ext_ident(instruction)),
+                                post_instructions,
                             ))
                         }
                     }
@@ -842,12 +849,13 @@ impl CodeGenerator {
                     quote! {
                         RV64Extensions::#ext_ident => {
                             let seq = #specific_enum_name::random_sequence_with_rng(rng, config)?;
-                            let InstructionSequence { pseudo_instructions, instruction } = seq;
-                            Ok(InstructionSequence::with_pseudo_instructions(
-                                pseudo_instructions,
+                            let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                            Ok(InstructionSequence::with_full_instructions(
+                                pre_instructions,
                                 RiscvInstruction::Specific(SpecificInstruction::RV64(
                                     RV64SpecificInstruction::#ext_ident(instruction),
                                 )),
+                                post_instructions,
                             ))
                         }
                     }
@@ -1027,10 +1035,11 @@ impl CodeGenerator {
                 quote! {
                     RV32Extensions::#ext_ident => {
                         let seq = #enum_name::random_sequence_with_rng(rng, config)?;
-                        let InstructionSequence { pseudo_instructions, instruction } = seq;
-                        Ok(InstructionSequence::with_pseudo_instructions(
-                            pseudo_instructions,
+                        let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                        Ok(InstructionSequence::with_full_instructions(
+                            pre_instructions,
                             RiscvInstruction::RV32(RV32Instruction::#ext_ident(instruction)),
+                            post_instructions,
                         ))
                     }
                 }
@@ -1088,10 +1097,11 @@ impl CodeGenerator {
                 quote! {
                     RV64Extensions::#ext_ident => {
                         let seq = #enum_name::random_sequence_with_rng(rng, config)?;
-                        let InstructionSequence { pseudo_instructions, instruction } = seq;
-                        Ok(InstructionSequence::with_pseudo_instructions(
-                            pseudo_instructions,
+                        let InstructionSequence { pre_instructions, instruction, post_instructions } = seq;
+                        Ok(InstructionSequence::with_full_instructions(
+                            pre_instructions,
                             RiscvInstruction::RV64(RV64Instruction::#ext_ident(instruction)),
+                            post_instructions,
                         ))
                     }
                 }

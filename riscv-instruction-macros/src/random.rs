@@ -190,7 +190,7 @@ fn generate_random_impl(
                                         else if Self::is_memory_aware() {
                                             // 对内存感知的立即数类型使用配置的立即数范围
                                             let (min_imm, max_imm) = config.mem_config.immediate_ranges;
-                                            
+
                                             // 对于无符号类型（UImmediate），确保最小值不是负数
                                             let type_name = stringify!(#name);
                                             let actual_min = if type_name.contains("UImmediate") {
@@ -201,7 +201,7 @@ fn generate_random_impl(
                                                 // 有符号类型：直接取交集
                                                 Self::MIN.max(min_imm as _)
                                             };
-                                            
+
                                             let actual_max = Self::MAX.min(max_imm as _);
                                             (actual_min, actual_max)
                                         } else {
@@ -372,18 +372,17 @@ fn generate_random_sequence_impl(
                 // BaseAddressRegister 类型会自动使用 MemConfig.register_number_range
                 let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
 
-                // 生成伪指令序列
-                let pseudo_instructions = {
+                let instruction_str = format!("{}", main_instruction);
+
+                // 生成前置指令序列
+                let pre_instructions = {
                     use rand::Rng;
                     use regex::Regex;
-
-                    // 将指令格式化为字符串
-                    let instruction_str = format!("{}", main_instruction);
 
                     // 检查指令是否包含内存访问模式 (寄存器名)
                     // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
                     let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
-                    let mut pseudo_instructions = Vec::new();
+                    let mut pre_instructions = Vec::new();
 
                     // 只有包含内存访问模式的指令才生成伪指令
                     if memory_access_pattern.is_match(&instruction_str) {
@@ -411,7 +410,7 @@ fn generate_random_sequence_impl(
                                 };
 
                                 if let Ok(target_reg) = IntegerRegister::new(reg_num) {
-                                    pseudo_instructions.push(PseudoInstruction::LoadImmediate {
+                                    pre_instructions.push(PseudoInstruction::LoadImmediate {
                                         rd: target_reg,
                                         immediate: random_value,
                                     });
@@ -419,23 +418,44 @@ fn generate_random_sequence_impl(
                             }
                         }
 
-                        // 去除重复的伪指令（相同寄存器）
-                        pseudo_instructions.sort_by_key(|instr| match instr {
+                        // 去除重复的前置指令（相同寄存器）
+                        pre_instructions.sort_by_key(|instr| match instr {
                             PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
                             PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
                             PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
+                            PseudoInstruction::ReadFflags { rd } => rd.get(),
                         });
-                        pseudo_instructions.dedup_by_key(|instr| match instr {
+                        pre_instructions.dedup_by_key(|instr| match instr {
                             PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
                             PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
                             PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
+                            PseudoInstruction::ReadFflags { rd } => rd.get(),
                         });
                     }
 
-                    pseudo_instructions
+                    pre_instructions
                 };
 
-                Ok(InstructionSequence::with_pseudo_instructions(pseudo_instructions, main_instruction))
+                let post_instructions = {
+                    use regex::Regex;
+
+                    let mut post = Vec::new();
+                    let fp_register_pattern =
+                        Regex::new(r"\bf(?:[12][0-9]|3[01]|[0-9])\b").unwrap();
+
+                    if config.capture_fflags && fp_register_pattern.is_match(&instruction_str) {
+                        let target_reg = <::riscv_instruction_types::IntegerRegister as #random_trait_ident>::random_with_rng(rng, config)?;
+                        post.push(PseudoInstruction::ReadFflags { rd: target_reg });
+                    }
+
+                    post
+                };
+
+                Ok(InstructionSequence::with_full_instructions(
+                    pre_instructions,
+                    main_instruction,
+                    post_instructions,
+                ))
             }
         }
     }

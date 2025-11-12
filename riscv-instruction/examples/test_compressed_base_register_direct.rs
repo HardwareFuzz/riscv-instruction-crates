@@ -13,14 +13,14 @@ fn main() -> Result<(), RandomGenerationError> {
         .with_register_number_range(10, 12)
         .with_register_ranges(0x10000000, 0x20000000)
         .with_immediate_ranges(0, 60);
-    
+
     let config = RandomConfig::new().with_mem_config(mem_config.clone());
-    
+
     let mut found = false;
     for _ in 0..200 {
         let seq = RV32Extensions::C.random_sequence_with_rng(&mut rng, &config)?;
         let inst_str = seq.to_string();
-        
+
         // 查找 c.lw 或 c.sw (不包括 sp 版本)
         if let Some(captures) = regex::Regex::new(r"c\.(lw|sw)\s+x\d+,\s*\d+\(x(\d+)\)")
             .unwrap()
@@ -29,7 +29,7 @@ fn main() -> Result<(), RandomGenerationError> {
             let base_reg: u8 = captures.get(2).unwrap().as_str().parse().unwrap();
             println!("✅ 找到指令: {}", inst_str.lines().last().unwrap());
             println!("   基址寄存器: x{}", base_reg);
-            
+
             if base_reg >= 10 && base_reg <= 12 {
                 println!("   ✅ 在交集范围内 (x10-x12)");
             } else if base_reg >= 8 && base_reg <= 15 {
@@ -41,7 +41,7 @@ fn main() -> Result<(), RandomGenerationError> {
             break;
         }
     }
-    
+
     if !found {
         println!("⚠️  200 次尝试中没有生成 c.lw/c.sw 指令");
     }
@@ -52,18 +52,18 @@ fn main() -> Result<(), RandomGenerationError> {
         .with_register_number_range(20, 25)
         .with_register_ranges(0x10000000, 0x20000000)
         .with_immediate_ranges(0, 60);
-    
+
     let config = RandomConfig::new().with_mem_config(mem_config);
-    
+
     let mut success_without_mem = 0;
     let mut no_intersection_errors = 0;
     let mut found_mem_inst = false;
-    
+
     for _ in 0..200 {
         match RV32Extensions::C.random_sequence_with_rng(&mut rng, &config) {
             Ok(seq) => {
                 let inst_str = seq.to_string();
-                
+
                 // 检查是否是 c.lw 或 c.sw
                 if regex::Regex::new(r"c\.(lw|sw)\s+x\d+,\s*\d+\(x\d+\)")
                     .unwrap()
@@ -82,16 +82,16 @@ fn main() -> Result<(), RandomGenerationError> {
             }
         }
     }
-    
+
     if found_mem_inst {
         println!("❌ 生成了带变量基址寄存器的内存指令，不应该发生！");
     } else {
         println!("✅ 没有生成 c.lw/c.sw 等指令（预期行为）");
     }
-    
+
     println!("   成功生成其他指令: {} 次", success_without_mem);
     println!("   'no intersection' 错误: {} 次", no_intersection_errors);
-    
+
     if no_intersection_errors > 0 {
         println!("   ✅ 正确检测到无交集并报错");
     }
@@ -102,14 +102,14 @@ fn main() -> Result<(), RandomGenerationError> {
         .with_register_number_range(8, 8)
         .with_register_ranges(0x10000000, 0x20000000)
         .with_immediate_ranges(0, 60);
-    
+
     let config = RandomConfig::new().with_mem_config(mem_config);
-    
+
     found = false;
     for _ in 0..200 {
         if let Ok(seq) = RV32Extensions::C.random_sequence_with_rng(&mut rng, &config) {
             let inst_str = seq.to_string();
-            
+
             if let Some(captures) = regex::Regex::new(r"c\.(lw|sw)\s+x\d+,\s*\d+\(x(\d+)\)")
                 .unwrap()
                 .captures(&inst_str)
@@ -117,7 +117,7 @@ fn main() -> Result<(), RandomGenerationError> {
                 let base_reg: u8 = captures.get(2).unwrap().as_str().parse().unwrap();
                 println!("✅ 找到指令: {}", inst_str.lines().last().unwrap());
                 println!("   基址寄存器: x{}", base_reg);
-                
+
                 if base_reg == 8 {
                     println!("   ✅ 正确使用唯一允许的寄存器 x8");
                 } else {
@@ -128,7 +128,7 @@ fn main() -> Result<(), RandomGenerationError> {
             }
         }
     }
-    
+
     if !found {
         println!("⚠️  200 次尝试中没有生成 c.lw/c.sw 指令");
     }
@@ -137,6 +137,6 @@ fn main() -> Result<(), RandomGenerationError> {
     println!("✅ CompressedBaseAddressRegister 正确计算交集");
     println!("✅ 无交集时正确报错");
     println!("✅ 固定 sp 的指令 (c.lwsp 等) 不受影响");
-    
+
     Ok(())
 }
