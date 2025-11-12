@@ -359,6 +359,7 @@ fn generate_random_sequence_impl(
     let random_trait_ident = quote!(::riscv_instruction_types::Random);
     let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
     let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
+    let writable_csr_ident = quote!(::riscv_instruction_types::WritableCsr);
 
     quote! {
         impl #impl_generics #random_sequence_trait_ident for #name #ty_generics #where_clause {
@@ -373,6 +374,7 @@ fn generate_random_sequence_impl(
                 let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
 
                 let instruction_str = format!("{}", main_instruction);
+                let instruction_trimmed = instruction_str.trim();
 
                 // 生成前置指令序列
                 let pre_instructions = {
@@ -382,15 +384,16 @@ fn generate_random_sequence_impl(
                     // 检查指令是否包含内存访问模式 (寄存器名)
                     // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
                     let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
+                    let csr_rs1_pattern = Regex::new(r"^csrr(?:w|s|c)\s+[^,]+,\s+([a-z0-9_]+),\s+(x\d+)\b").unwrap();
                     let mut pre_instructions = Vec::new();
 
                     // 只有包含内存访问模式的指令才生成伪指令
-                    if memory_access_pattern.is_match(&instruction_str) {
+                    if memory_access_pattern.is_match(instruction_trimmed) {
                         // 使用正则表达式提取括号内的寄存器
                         // 匹配括号内的 sp、x寄存器等
                         let register_in_parentheses_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
 
-                        for cap in register_in_parentheses_pattern.captures_iter(&instruction_str) {
+                        for cap in register_in_parentheses_pattern.captures_iter(instruction_trimmed) {
                             if let Some(reg_match) = cap.get(1) {
                                 let reg_name = reg_match.as_str();
 
@@ -409,16 +412,41 @@ fn generate_random_sequence_impl(
                                     reg_name[1..].parse::<u8>().unwrap_or(0)
                                 };
 
-                                if let Ok(target_reg) = IntegerRegister::new(reg_num) {
-                                    pre_instructions.push(PseudoInstruction::LoadImmediate {
-                                        rd: target_reg,
-                                        immediate: random_value,
-                                    });
+                                if reg_num != 0 {
+                                    if let Ok(target_reg) = IntegerRegister::new(reg_num) {
+                                        pre_instructions.push(PseudoInstruction::LoadImmediate {
+                                            rd: target_reg,
+                                            immediate: random_value,
+                                        });
+                                    }
                                 }
                             }
                         }
+                    }
 
-                        // 去除重复的前置指令（相同寄存器）
+                    // CSR 指令写入路径需要一个寄存器源，为其注入随机值
+                    if let Some(csr_cap) = csr_rs1_pattern.captures(instruction_trimmed) {
+                        let csr_name = csr_cap.get(1).map(|m| m.as_str());
+                        let reg_name = csr_cap.get(2).map(|m| m.as_str());
+                        if let (Some(csr_name), Some(reg_name)) = (csr_name, reg_name) {
+                            if let Some(csr_variant) = #writable_csr_ident::from_name(csr_name) {
+                                if let Ok(reg_num) = reg_name[1..].parse::<u8>() {
+                                    if reg_num != 0 {
+                                        if let Ok(target_reg) = IntegerRegister::new(reg_num) {
+                                            let random_value = csr_variant.random_legal_value(rng) as i64;
+                                            pre_instructions.push(PseudoInstruction::LoadImmediate {
+                                                rd: target_reg,
+                                                immediate: random_value,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 去除重复的前置指令（相同寄存器）
+                    if !pre_instructions.is_empty() {
                         pre_instructions.sort_by_key(|instr| match instr {
                             PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
                             PseudoInstruction::LoadAddress { rd, .. } => rd.get(),

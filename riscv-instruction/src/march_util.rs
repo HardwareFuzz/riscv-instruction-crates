@@ -1,7 +1,38 @@
 #[macro_export]
 macro_rules! generate_assemble_march {
     () => {
+        use riscv_instruction_types::CsrConfig as TypesCsrConfig;
         use std::collections::BTreeSet;
+
+        #[derive(Default)]
+        struct CsrDomainFlags {
+            supervisor: bool,
+            hypervisor: bool,
+            virtual_supervisor: bool,
+            rnmi: bool,
+            floating: bool,
+            vector: bool,
+            debug: bool,
+        }
+
+        impl CsrDomainFlags {
+            fn finalize(mut self) -> TypesCsrConfig {
+                if self.hypervisor {
+                    self.supervisor = true;
+                    self.virtual_supervisor = true;
+                }
+                TypesCsrConfig {
+                    enable_machine_csrs: true,
+                    enable_supervisor_csrs: self.supervisor,
+                    enable_hypervisor_csrs: self.hypervisor,
+                    enable_virtual_supervisor_csrs: self.virtual_supervisor,
+                    enable_rnmi_csrs: self.rnmi,
+                    enable_floating_csrs: self.floating,
+                    enable_vector_csrs: self.vector,
+                    enable_debug_csrs: self.debug,
+                }
+            }
+        }
 
         /// 将收集到的扩展组件组装成最终的 march 字符串。
         fn assemble_march(
@@ -192,6 +223,50 @@ macro_rules! generate_assemble_march {
             assemble_march("rv32", std_exts, other_exts)
         }
 
+        /// 根据 RV32 扩展集合推导需要启用的 CSR 域配置。
+        pub fn csr_config_from_rv32_extensions(extensions: &[RV32Extensions]) -> TypesCsrConfig {
+            let mut flags = CsrDomainFlags::default();
+
+            for ext in extensions {
+                match ext {
+                    RV32Extensions::S | RV32Extensions::Svinval | RV32Extensions::Smdbltrp => {
+                        flags.supervisor = true;
+                    }
+                    RV32Extensions::Sdext => {
+                        flags.supervisor = true;
+                        flags.debug = true;
+                    }
+                    RV32Extensions::H => {
+                        flags.hypervisor = true;
+                    }
+                    RV32Extensions::Smrnmi => {
+                        flags.rnmi = true;
+                    }
+                    RV32Extensions::F
+                    | RV32Extensions::D
+                    | RV32Extensions::Q
+                    | RV32Extensions::Zfh
+                    | RV32Extensions::Zfbfmin => {
+                        flags.floating = true;
+                    }
+                    RV32Extensions::V
+                    | RV32Extensions::Zvbb
+                    | RV32Extensions::Zvbc
+                    | RV32Extensions::Zvkg
+                    | RV32Extensions::Zvks
+                    | RV32Extensions::Zvkned
+                    | RV32Extensions::Zvknha
+                    | RV32Extensions::Zvfbfmin
+                    | RV32Extensions::Zvfbfwma => {
+                        flags.vector = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            flags.finalize()
+        }
+
         /// 根据给定的 RV64Extensions 向量构建一个 RISC-V march 字符串。
         pub fn build_rv64_march(extensions: &[RV64Extensions]) -> String {
             if extensions.is_empty() {
@@ -336,6 +411,50 @@ macro_rules! generate_assemble_march {
             }
 
             assemble_march("rv64", std_exts, other_exts)
+        }
+
+        /// 根据 RV64 扩展集合推导需要启用的 CSR 域配置。
+        pub fn csr_config_from_rv64_extensions(extensions: &[RV64Extensions]) -> TypesCsrConfig {
+            let mut flags = CsrDomainFlags::default();
+
+            for ext in extensions {
+                match ext {
+                    RV64Extensions::S | RV64Extensions::Svinval | RV64Extensions::Smdbltrp => {
+                        flags.supervisor = true;
+                    }
+                    RV64Extensions::Sdext => {
+                        flags.supervisor = true;
+                        flags.debug = true;
+                    }
+                    RV64Extensions::H => {
+                        flags.hypervisor = true;
+                    }
+                    RV64Extensions::Smrnmi => {
+                        flags.rnmi = true;
+                    }
+                    RV64Extensions::F
+                    | RV64Extensions::D
+                    | RV64Extensions::Q
+                    | RV64Extensions::Zfh
+                    | RV64Extensions::Zfbfmin => {
+                        flags.floating = true;
+                    }
+                    RV64Extensions::V
+                    | RV64Extensions::Zvbb
+                    | RV64Extensions::Zvbc
+                    | RV64Extensions::Zvkg
+                    | RV64Extensions::Zvks
+                    | RV64Extensions::Zvkned
+                    | RV64Extensions::Zvknha
+                    | RV64Extensions::Zvfbfmin
+                    | RV64Extensions::Zvfbfwma => {
+                        flags.vector = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            flags.finalize()
         }
     };
 }

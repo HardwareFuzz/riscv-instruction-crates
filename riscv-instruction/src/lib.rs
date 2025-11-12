@@ -16,6 +16,11 @@ pub mod separated_instructions {
     generate_assemble_march!();
 }
 
+pub use separated_instructions::{
+    build_rv32_march, build_rv64_march, csr_config_from_rv32_extensions,
+    csr_config_from_rv64_extensions,
+};
+
 #[cfg(test)]
 mod test {
     use super::separated_instructions::*;

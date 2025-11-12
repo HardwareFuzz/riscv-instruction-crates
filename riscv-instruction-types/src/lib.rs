@@ -8,6 +8,9 @@ use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
 use serde::{Deserialize, Serialize};
 
+mod csr;
+pub use csr::{ReadableCsr, WritableCsr};
+
 /// Configuration for register constraints in random value generation
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegisterConfig {
@@ -88,6 +91,128 @@ impl MemConfig {
     }
 }
 
+/// CSR enable switches tied to privilege/extension domains.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CsrConfig {
+    /// Machine-level CSRs (mstatus/misa/mcounteren/cycle/time/...)
+    #[serde(default = "CsrConfig::default_machine_csrs")]
+    pub enable_machine_csrs: bool,
+    /// Supervisor/H-extension CSRs (satp/sstatus/sie/...)
+    #[serde(default = "CsrConfig::default_supervisor_csrs")]
+    pub enable_supervisor_csrs: bool,
+    /// Hypervisor HS-level CSRs (hstatus/hedeleg/hgatp/...)
+    #[serde(default = "CsrConfig::default_hypervisor_csrs")]
+    pub enable_hypervisor_csrs: bool,
+    /// Virtual Supervisor VS-level CSRs (vsstatus/vsatp/...)
+    #[serde(default = "CsrConfig::default_virtual_supervisor_csrs")]
+    pub enable_virtual_supervisor_csrs: bool,
+    /// RNMI / Smrnmi CSRs (mnstatus/mnscratch/...)
+    #[serde(default = "CsrConfig::default_rnmi_csrs")]
+    pub enable_rnmi_csrs: bool,
+    /// Floating-point CSRs (fflags/frm/fcsr)
+    #[serde(default = "CsrConfig::default_floating_csrs")]
+    pub enable_floating_csrs: bool,
+    /// Vector CSRs (vtype/vl/vlenb)
+    #[serde(default = "CsrConfig::default_vector_csrs")]
+    pub enable_vector_csrs: bool,
+    /// Debug-related CSRs (dcsr)
+    #[serde(default = "CsrConfig::default_debug_csrs")]
+    pub enable_debug_csrs: bool,
+}
+
+impl CsrConfig {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    const fn default_machine_csrs() -> bool {
+        true
+    }
+
+    const fn default_supervisor_csrs() -> bool {
+        true
+    }
+
+    const fn default_hypervisor_csrs() -> bool {
+        true
+    }
+
+    const fn default_virtual_supervisor_csrs() -> bool {
+        true
+    }
+
+    const fn default_rnmi_csrs() -> bool {
+        true
+    }
+
+    const fn default_floating_csrs() -> bool {
+        true
+    }
+
+    const fn default_vector_csrs() -> bool {
+        true
+    }
+
+    const fn default_debug_csrs() -> bool {
+        true
+    }
+
+    pub fn with_machine_csrs(mut self, enable: bool) -> Self {
+        self.enable_machine_csrs = enable;
+        self
+    }
+
+    pub fn with_supervisor_csrs(mut self, enable: bool) -> Self {
+        self.enable_supervisor_csrs = enable;
+        self
+    }
+
+    pub fn with_hypervisor_csrs(mut self, enable: bool) -> Self {
+        self.enable_hypervisor_csrs = enable;
+        self
+    }
+
+    pub fn with_virtual_supervisor_csrs(mut self, enable: bool) -> Self {
+        self.enable_virtual_supervisor_csrs = enable;
+        self
+    }
+
+    pub fn with_rnmi_csrs(mut self, enable: bool) -> Self {
+        self.enable_rnmi_csrs = enable;
+        self
+    }
+
+    pub fn with_floating_csrs(mut self, enable: bool) -> Self {
+        self.enable_floating_csrs = enable;
+        self
+    }
+
+    pub fn with_vector_csrs(mut self, enable: bool) -> Self {
+        self.enable_vector_csrs = enable;
+        self
+    }
+
+    pub fn with_debug_csrs(mut self, enable: bool) -> Self {
+        self.enable_debug_csrs = enable;
+        self
+    }
+}
+
+impl Default for CsrConfig {
+    fn default() -> Self {
+        Self {
+            enable_machine_csrs: Self::default_machine_csrs(),
+            enable_supervisor_csrs: Self::default_supervisor_csrs(),
+            enable_hypervisor_csrs: Self::default_hypervisor_csrs(),
+            enable_virtual_supervisor_csrs: Self::default_virtual_supervisor_csrs(),
+            enable_rnmi_csrs: Self::default_rnmi_csrs(),
+            enable_floating_csrs: Self::default_floating_csrs(),
+            enable_vector_csrs: Self::default_vector_csrs(),
+            enable_debug_csrs: Self::default_debug_csrs(),
+        }
+    }
+}
+
 /// Configuration for constraining random value generation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
@@ -100,6 +225,9 @@ pub struct RandomConfig {
     /// Whether to append fflags-capturing post instructions after floating ops
     #[serde(default = "RandomConfig::default_capture_fflags")]
     pub capture_fflags: bool,
+    /// CSR enable switches per privilege domain
+    #[serde(default)]
+    pub csr_config: CsrConfig,
 }
 
 impl RandomConfig {
@@ -109,6 +237,7 @@ impl RandomConfig {
             mem_config: MemConfig::new(),
             register_config: RegisterConfig::new(),
             capture_fflags: true,
+            csr_config: CsrConfig::default(),
         }
     }
 
@@ -127,6 +256,60 @@ impl RandomConfig {
     /// Enable or disable automatic fflags capture for floating instructions
     pub fn with_capture_fflags(mut self, enabled: bool) -> Self {
         self.capture_fflags = enabled;
+        self
+    }
+
+    /// Override the CSR enable toggles used during CSR randomization.
+    pub fn with_csr_config(mut self, csr_config: CsrConfig) -> Self {
+        self.csr_config = csr_config;
+        self
+    }
+
+    /// Enable or disable machine-mode CSR selection when generating CSR instructions.
+    pub fn with_machine_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_machine_csrs = enable;
+        self
+    }
+
+    /// Enable or disable supervisor-mode CSR selection when generating CSR instructions.
+    pub fn with_supervisor_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_supervisor_csrs = enable;
+        self
+    }
+
+    /// Enable or disable hypervisor-mode CSR selection when generating CSR instructions.
+    pub fn with_hypervisor_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_hypervisor_csrs = enable;
+        self
+    }
+
+    /// Enable or disable virtual supervisor CSR selection (VS shadow registers).
+    pub fn with_virtual_supervisor_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_virtual_supervisor_csrs = enable;
+        self
+    }
+
+    /// Enable or disable RNMI CSR selection for Smrnmi scenarios.
+    pub fn with_rnmi_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_rnmi_csrs = enable;
+        self
+    }
+
+    /// Enable or disable floating-point CSR selection (fflags/frm/fcsr).
+    pub fn with_floating_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_floating_csrs = enable;
+        self
+    }
+
+    /// Enable or disable vector CSR selection (vtype/vstart/... ).
+    pub fn with_vector_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_vector_csrs = enable;
+        self
+    }
+
+    /// Enable or disable debug CSR selection (dcsr/dpc/dscratch*).
+    pub fn with_debug_csrs(mut self, enable: bool) -> Self {
+        self.csr_config.enable_debug_csrs = enable;
         self
     }
 

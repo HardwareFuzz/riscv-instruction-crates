@@ -1,7 +1,7 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, Operand};
+use riscv_instruction_parser::types::{ISABase, Instruction, Operand};
 use syn::Ident;
 
 impl CodeGenerator {
@@ -115,7 +115,9 @@ impl CodeGenerator {
                                         }
                                         "VectorRegister".to_string()
                                     }
-            riscv_instruction_parser::types::OperandType::CSRAddress => "CSRAddress".to_string(),
+            riscv_instruction_parser::types::OperandType::CSRAddress => {
+                self.map_csr_operand_type(instruction, operand)
+            }
             riscv_instruction_parser::types::OperandType::RoundMode => "RoundingMode".to_string(),
             riscv_instruction_parser::types::OperandType::FenceMode => "FenceMode".to_string(),
             riscv_instruction_parser::types::OperandType::SignedInteger => {
@@ -226,5 +228,18 @@ impl CodeGenerator {
                 }
             })
             .collect()
+    }
+
+    fn map_csr_operand_type(&self, instruction: &Instruction, operand: &Operand) -> String {
+        if operand.name.to_ascii_lowercase() != "csr" {
+            return "CSRAddress".to_string();
+        }
+
+        match instruction.name.as_str() {
+            "csrrw" | "csrrs" | "csrrc" | "csrrwi" | "csrrsi" | "csrrci" => {
+                "WritableCsr".to_string()
+            }
+            _ => "ReadableCsr".to_string(),
+        }
     }
 }
