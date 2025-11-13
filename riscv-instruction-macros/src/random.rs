@@ -417,6 +417,7 @@ fn generate_random_sequence_impl(
                                         pre_instructions.push(PseudoInstruction::LoadImmediate {
                                             rd: target_reg,
                                             immediate: random_value,
+                                            purpose: ::riscv_instruction_types::LoadImmediatePurpose::BaseAddress,
                                         });
                                     }
                                 }
@@ -437,6 +438,7 @@ fn generate_random_sequence_impl(
                                             pre_instructions.push(PseudoInstruction::LoadImmediate {
                                                 rd: target_reg,
                                                 immediate: random_value,
+                                                purpose: ::riscv_instruction_types::LoadImmediatePurpose::CsrValue,
                                             });
                                         }
                                     }

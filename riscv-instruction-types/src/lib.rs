@@ -1310,13 +1310,28 @@ impl Display for NotEqualCompressedSavedIntegerRegisterPair {
 
 // --- Pseudo Instructions ---
 
+/// Purpose metadata for `li` pseudo instructions injected ahead of real instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadImmediatePurpose {
+    /// Prepare a base address register used by a subsequent memory access.
+    BaseAddress,
+    /// Seed the source register value consumed by a CSR write instruction.
+    CsrValue,
+    /// Generic/unspecified `li` usage.
+    Generic,
+}
+
 /// RISC-V pseudo instructions for common operations
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PseudoInstruction {
     /// Load address - la rd, symbol (expands to auipc + addi)
     LoadAddress { rd: IntegerRegister, address: u64 },
     /// Load immediate - li rd, imm (expands to lui + addi or just addi)
-    LoadImmediate { rd: IntegerRegister, immediate: i64 },
+    LoadImmediate {
+        rd: IntegerRegister,
+        immediate: i64,
+        purpose: LoadImmediatePurpose,
+    },
     /// Load address of label - lla rd, label (expands to auipc + addi)
     LoadLabelAddress { rd: IntegerRegister, label: String },
     /// Read fflags CSR into a general-purpose register via csrrs
@@ -1339,6 +1354,7 @@ impl Random for PseudoInstruction {
             1 => Ok(PseudoInstruction::LoadImmediate {
                 rd: IntegerRegister::random_with_rng(rng, config)?,
                 immediate: rng.random::<i32>() as i64, // 32-bit immediate
+                purpose: LoadImmediatePurpose::Generic,
             }),
             _ => Ok(PseudoInstruction::LoadLabelAddress {
                 rd: IntegerRegister::random_with_rng(rng, config)?,
@@ -1354,7 +1370,7 @@ impl Display for PseudoInstruction {
             PseudoInstruction::LoadAddress { rd, address } => {
                 write!(f, "la {}, 0x{:x}", rd, address)
             }
-            PseudoInstruction::LoadImmediate { rd, immediate } => {
+            PseudoInstruction::LoadImmediate { rd, immediate, .. } => {
                 write!(f, "li {}, {}", rd, immediate)
             }
             PseudoInstruction::LoadLabelAddress { rd, label } => {
