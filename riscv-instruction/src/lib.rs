@@ -245,7 +245,6 @@ mod test {
     enum TestOutcome {
         Success,
         Failure { details: String },
-        Skipped { reason: String },
     }
 
     #[derive(Debug, Clone)]
@@ -271,14 +270,6 @@ mod test {
             }
         }
 
-        fn skipped(name: String, reason: impl Into<String>) -> Self {
-            Self {
-                name,
-                outcome: TestOutcome::Skipped {
-                    reason: reason.into(),
-                },
-            }
-        }
     }
 
     const PARALLEL_ENV_VAR: &str = "RISCV_TEST_THREADS";
@@ -471,44 +462,12 @@ mod test {
         result
     }
 
-    fn collect_rv32_extensions() -> (Vec<RV32Extensions>, Vec<TestResult>) {
-        let mut runnable = Vec::new();
-        let mut skipped = Vec::new();
-
-        for extension in all::<RV32Extensions>() {
-            match extension {
-                RV32Extensions::Zalasr | RV32Extensions::Zilsd | RV32Extensions::Smrnmi => {
-                    skipped.push(TestResult::skipped(
-                        format!("RV32_{:?}", extension),
-                        "GNU 工具链不支持",
-                    ));
-                }
-                _ => runnable.push(extension),
-            }
-        }
-
-        (runnable, skipped)
+    fn collect_rv32_extensions() -> Vec<RV32Extensions> {
+        all::<RV32Extensions>().collect()
     }
 
-    fn collect_rv64_extensions() -> (Vec<RV64Extensions>, Vec<TestResult>) {
-        let mut runnable = Vec::new();
-        let mut skipped = Vec::new();
-
-        for extension in all::<RV64Extensions>() {
-            match extension {
-                RV64Extensions::S
-                | RV64Extensions::Zalasr
-                | RV64Extensions::Zilsd
-                | RV64Extensions::Smrnmi
-                | RV64Extensions::Sdext => skipped.push(TestResult::skipped(
-                    format!("RV64_{:?}", extension),
-                    "GNU 工具链不支持",
-                )),
-                _ => runnable.push(extension),
-            }
-        }
-
-        (runnable, skipped)
+    fn collect_rv64_extensions() -> Vec<RV64Extensions> {
+        all::<RV64Extensions>().collect()
     }
 
     fn create_error_log(
@@ -561,13 +520,16 @@ mod test {
         let _ = std::fs::remove_file("output.o");
         let _ = std::fs::remove_dir_all("error_logs");
 
+        fn is_zalasr_extension(name: &str) -> bool {
+            name.contains("Zalasr")
+        }
+
         let parallelism = resolve_parallelism();
 
-        let (rv32_extensions, mut skipped_results) = collect_rv32_extensions();
+        let rv32_extensions = collect_rv32_extensions();
         let mut results = run_in_parallel(rv32_extensions, run_rv32_extension, parallelism);
 
-        let (rv64_extensions, mut rv64_skipped) = collect_rv64_extensions();
-        skipped_results.append(&mut rv64_skipped);
+        let rv64_extensions = collect_rv64_extensions();
         results.extend(run_in_parallel(
             rv64_extensions,
             run_rv64_extension,
@@ -575,23 +537,23 @@ mod test {
         ));
 
         let mut failed_cases = Vec::new();
+        let mut ignored_failures = Vec::new();
 
         for result in results {
-            match result.outcome {
-                TestOutcome::Success => {}
-                TestOutcome::Failure { .. } => failed_cases.push(result),
-                TestOutcome::Skipped { .. } => skipped_results.push(result),
+            if let TestOutcome::Failure { .. } = &result.outcome {
+                if is_zalasr_extension(&result.name) {
+                    ignored_failures.push(result);
+                } else {
+                    failed_cases.push(result);
+                }
             }
         }
 
-        println!("=== 跳过与失败用例 ===");
-        if skipped_results.is_empty() {
-            println!("无跳过用例");
-        } else {
-            println!("跳过的测试:");
-            for case in &skipped_results {
-                if let TestOutcome::Skipped { reason } = &case.outcome {
-                    println!("- {}: {}", case.name, reason);
+        if !ignored_failures.is_empty() {
+            println!("忽略的失败 (GNU 工具链暂不支持 Zalasr):");
+            for case in &ignored_failures {
+                if let TestOutcome::Failure { details, .. } = &case.outcome {
+                    println!("- {}: {}", case.name, details);
                 }
             }
         }

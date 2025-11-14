@@ -189,11 +189,18 @@ macro_rules! generate_assemble_march {
                     }
 
                     // 根据参考逻辑，这些扩展不直接修改 march 字符串
-                    RV32Extensions::S
-                    | RV32Extensions::Zalasr
-                    | RV32Extensions::Zilsd
-                    | RV32Extensions::Smrnmi
-                    | RV32Extensions::Sdext => {}
+                    RV32Extensions::S => {}
+                    RV32Extensions::Zalasr => {
+                        std_exts.insert('a');
+                        other_exts.insert("zalasr".to_string());
+                    }
+                    RV32Extensions::Zilsd => {
+                        other_exts.insert("zilsd".to_string());
+                    }
+                    RV32Extensions::Smrnmi => {
+                        other_exts.insert("smrnmi".to_string());
+                    }
+                    RV32Extensions::Sdext => {}
 
                     // 其他 'Z' 扩展
                     RV32Extensions::Zfh => {
@@ -375,11 +382,18 @@ macro_rules! generate_assemble_march {
                     }
 
                     // 被忽略的扩展
-                    RV64Extensions::S
-                    | RV64Extensions::Zalasr
-                    | RV64Extensions::Zilsd
-                    | RV64Extensions::Smrnmi
-                    | RV64Extensions::Sdext => {}
+                    RV64Extensions::S => {}
+                    RV64Extensions::Zalasr => {
+                        std_exts.insert('a');
+                        other_exts.insert("zalasr".to_string());
+                    }
+                    RV64Extensions::Zilsd => {
+                        other_exts.insert("zilsd".to_string());
+                    }
+                    RV64Extensions::Smrnmi => {
+                        other_exts.insert("smrnmi".to_string());
+                    }
+                    RV64Extensions::Sdext => {}
 
                     // 其他 'Z' 扩展
                     RV64Extensions::Zfh => {
