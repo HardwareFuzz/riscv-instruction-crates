@@ -546,7 +546,7 @@ pub trait ValidatedValue<T: 'static> {
 // --- Basic register and immediate types ---
 
 /// Integer register identifier (x0-x31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Integer register", display = "x{}")]
 pub struct IntegerRegister(u8);
 
@@ -577,7 +577,7 @@ impl MemoryAware for IntegerRegister {
 
 /// Base address register for memory access instructions (x0-x31)
 /// This type uses MemConfig.register_number_range instead of RegisterConfig.integer_register_range
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Base address register", display = "x{}")]
 pub struct BaseAddressRegister(u8);
 
@@ -609,7 +609,7 @@ impl MemoryAware for BaseAddressRegister {
 
 /// Compressed base address register for memory access instructions (x8-x15)
 /// This type uses the intersection of x8-x15 and MemConfig.register_number_range
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "8",
     max = "15",
@@ -655,7 +655,7 @@ impl MemoryAware for CompressedBaseAddressRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "11",
@@ -670,7 +670,7 @@ impl MemoryAware for SavedIntegerRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "7",
@@ -761,7 +761,7 @@ impl Random for CompressedSavedIntegerRegister {
 }
 
 /// Floating-point register identifier (f0-f31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "31",
@@ -796,7 +796,7 @@ impl MemoryAware for FloatingPointRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Vector register", display = "v{}")]
 pub struct VectorRegister(u8);
 
@@ -826,7 +826,9 @@ impl MemoryAware for VectorRegister {
 }
 
 /// Compressed integer register identifier (x8-x15)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(
     min = "8",
     max = "15",
@@ -848,7 +850,9 @@ impl Display for CompressedIntegerRegister {
 }
 
 /// Compressed floating-point register identifier (f8-f15)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(
     min = "8",
     max = "15",
@@ -864,7 +868,9 @@ impl MemoryAware for CompressedFloatingPointRegister {
 }
 
 /// Immediate value with bit length validation
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
     max = "(1i32 << (BITS - 1)) - 1",
@@ -879,7 +885,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for Immediate<BITS, MEM_
 }
 
 /// Unsigned immediate value with bit length validation
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(
     min = "0",
     max = "((1u64 << BITS) - 1) as u32",
@@ -894,7 +902,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM
 }
 
 /// CSR address
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(min = "0", max = "0xFFF", name = "CSR address", display = "0x{:x}")]
 pub struct CSRAddress(u16);
 
@@ -905,7 +915,9 @@ impl MemoryAware for CSRAddress {
 }
 
 /// Rounding mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(min = "0", max = "7", name = "Rounding mode", skip_display)]
 pub struct RoundingMode(u8);
 
@@ -934,7 +946,9 @@ impl Display for RoundingMode {
 }
 
 /// Fence mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
+)]
 #[validated(
     min = "0",
     max = "15",
@@ -971,7 +985,7 @@ impl Display for FenceMode {
 }
 
 /// 代表 RISC-V "Zfa" 扩展中 `fli` 指令可以加载的32个硬件常量。
-#[derive(Debug, Copy, Clone, PartialEq, DeriveRandom)]
+#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize, DeriveRandom)]
 pub enum FliConstant {
     /// 索引 0: -1.0
     NegativeOne,
@@ -1108,7 +1122,7 @@ impl fmt::Display for SavedRegListError {
 
 impl std::error::Error for SavedRegListError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedRegListWithStackAdj<const XLEN: u8> {
     /// 保存的整数寄存器列表的结束 (None 表示只有 ra，Some(n) 表示 s0 到 s[n])
     pub saved_register_end: Option<SavedIntegerRegister>,
@@ -1340,7 +1354,7 @@ impl<const XLEN: u8> MemoryAware for SavedRegListWithStackAdj<XLEN> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotEqualCompressedSavedIntegerRegisterPair {
     pub reg1: CompressedSavedIntegerRegister,
     pub reg2: CompressedSavedIntegerRegister,
@@ -1394,7 +1408,7 @@ impl Display for NotEqualCompressedSavedIntegerRegisterPair {
 // --- Pseudo Instructions ---
 
 /// Purpose metadata for `li` pseudo instructions injected ahead of real instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoadImmediatePurpose {
     /// Prepare a base address register used by a subsequent memory access.
     BaseAddress,
@@ -1405,7 +1419,7 @@ pub enum LoadImmediatePurpose {
 }
 
 /// RISC-V pseudo instructions for common operations
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PseudoInstruction {
     /// Load address - la rd, symbol (expands to auipc + addi)
     LoadAddress { rd: IntegerRegister, address: u64 },
@@ -1465,7 +1479,7 @@ impl Display for PseudoInstruction {
 }
 
 /// Instruction sequence containing zero or more pre instructions followed by a single actual instruction
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionSequence<T> {
     /// Vector of pre instructions executed before the main instruction (can be empty)
     pub pre_instructions: Vec<PseudoInstruction>,

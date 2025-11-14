@@ -51,7 +51,7 @@ impl CodeGenerator {
             all_enums.extend(quote! {
                 #[doc = #doc_comment]
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 #[rustfmt::skip]
                 pub enum #enum_name {
                     #(#variant_tokens),*
@@ -96,7 +96,7 @@ impl CodeGenerator {
                 all_enums.extend(quote! {
                     #[doc = #doc_comment]
                     #[allow(non_camel_case_types)]
-                    #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                     #[rustfmt::skip]
                     pub enum #enum_name {
                         #(#variant_tokens),*
@@ -137,7 +137,7 @@ impl CodeGenerator {
             main_enums.extend(quote! {
                 #[doc = #shared_doc]
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #shared_enum_name {
                     #(#shared_variants),*
                 }
@@ -181,7 +181,7 @@ impl CodeGenerator {
                 main_enums.extend(quote! {
                     #[doc = #doc_comment]
                     #[allow(non_camel_case_types)]
-                    #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                     pub enum #specific_enum_name {
                         #(#extension_variants),*
                     }
@@ -220,7 +220,7 @@ impl CodeGenerator {
             main_enums.extend(quote! {
                 #[doc = #specific_doc]
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #specific_enum_name {
                     #(#specific_variants),*
                 }
@@ -271,7 +271,7 @@ impl CodeGenerator {
             quote! {
                 /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #enum_name {
                     #(#variant_tokens),*
                 }
@@ -280,7 +280,7 @@ impl CodeGenerator {
             quote! {
                 /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #enum_name {}
             }
         };
@@ -342,7 +342,7 @@ impl CodeGenerator {
             all_enums.extend(quote! {
                 #[doc = #doc_comment]
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 #[rustfmt::skip]
                 pub enum #enum_name {
                     #(#variants),*
@@ -404,7 +404,7 @@ impl CodeGenerator {
                 isa_enums.push(quote! {
                     #[doc = #isa_doc]
                     #[allow(non_camel_case_types)]
-                    #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                     pub enum #isa_enum_name {
                         #(#extension_variants),*
                     }
@@ -439,7 +439,7 @@ impl CodeGenerator {
             result.extend(quote! {
                 /// Main RISC-V instruction enum, separated by ISA base.
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #main_enum_name {
                     #(#main_variants),*
                 }
@@ -448,7 +448,7 @@ impl CodeGenerator {
             result.extend(quote! {
                 /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
-                #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #main_enum_name {}
             });
         }

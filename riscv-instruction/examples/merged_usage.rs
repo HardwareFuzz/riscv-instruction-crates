@@ -1,7 +1,9 @@
 use riscv_instruction::merged_instructions::*;
 use riscv_instruction_types::{
-    MemConfig, MemoryAccessInstruction, RandomConfig, RandomInstructionSequence, RegisterConfig,
+    InstructionSequence, MemConfig, MemoryAccessInstruction, RandomConfig,
+    RandomInstructionSequence, RegisterConfig,
 };
+use serde_json::{from_str as json_from_str, to_string_pretty as json_to_string_pretty};
 
 fn sample_random_config() -> RandomConfig {
     let mem_config = MemConfig::new()
@@ -24,6 +26,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Random Merged Instruction Sequence: {}",
         random_inst_sequence
     );
+
+    let serialized = json_to_string_pretty(&random_inst_sequence)?;
+    println!("Serialized Sequence JSON:\n{}", serialized);
+    let restored: InstructionSequence<RiscvInstruction> = json_from_str(&serialized)?;
+    assert_eq!(restored, random_inst_sequence);
 
     println!(
         "RV32M exposes {} instructions; RV64V exposes {} instructions",

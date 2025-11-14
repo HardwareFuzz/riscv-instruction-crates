@@ -49,7 +49,7 @@ impl CodeGenerator {
                 if variant.instruction.operands.is_empty() {
                     all_structs.extend(quote! {
                         #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                         #attribute_token
                         pub struct #struct_ident;
                     });
@@ -77,7 +77,7 @@ impl CodeGenerator {
 
                     all_structs.extend(quote! {
                         #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                         #attribute_token
                         pub struct #struct_ident {
                             #(#fields),*
@@ -188,7 +188,7 @@ impl CodeGenerator {
                 if inst.operands.is_empty() {
                     all_structs.extend(quote! {
                         #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                         #attribute_token
                         pub struct #struct_ident;
                     });
@@ -208,7 +208,7 @@ impl CodeGenerator {
 
                     all_structs.extend(quote! {
                         #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
+                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                         #attribute_token
                         pub struct #struct_ident {
                             #(#fields),*

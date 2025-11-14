@@ -227,7 +227,7 @@ impl CodeGenerator {
 
         quote! {
             #[doc = #doc_comment]
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom)]
             #[validated(#(#attrs),*)]
             pub struct #type_name(u8);
 
@@ -311,7 +311,7 @@ impl CodeGenerator {
         // 为受限类型添加泛型参数，并使用 impl 来指定 MemoryAware
         quote! {
             #[doc = #doc_comment]
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, DeriveValidatedValue, DeriveRandom)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom)]
             #[validated(#(#attrs),*)]
             pub struct #type_name<const MEM_AWARE: bool = false>(#inner_type);
 
