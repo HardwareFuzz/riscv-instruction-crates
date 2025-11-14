@@ -58,7 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         xd,
     };
     if let Some(offset) = lw.offset_operand_value() {
-        println!("LW offset operand value: {}", offset);
+        println!("LW offset operand value (struct): {}", offset);
+    }
+
+    let lw_instruction =
+        RiscvInstruction::Shared(SharedInstruction::I(ISharedInstructions::LW(lw.clone())));
+    if let Some(offset) = lw_instruction.offset_operand_value() {
+        println!("LW offset operand value (enum): {}", offset);
     }
 
     Ok(())

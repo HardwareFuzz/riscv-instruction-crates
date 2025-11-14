@@ -261,7 +261,7 @@ fn print_extension_stats() {
 
 ### 内存访问指令偏移
 
-对带有 `memory_access` 元信息的指令结构体，宏现在会自动实现 `MemoryAccessInstruction` trait。可以在运行时获取对应偏移操作数的实际值，无需关心字段名字。
+对带有 `memory_access` 元信息的指令结构体，以及围绕它们构建的枚举（`SharedInstruction`、`SpecificInstruction`、`RiscvInstruction` 等），宏都会自动实现 `MemoryAccessInstruction` trait。可以在运行时获取对应偏移操作数的实际值，无需关心字段名字。
 
 ```rust
 use riscv_instruction::separated_instructions::*;
@@ -274,7 +274,12 @@ fn dump_lw_offset() -> Result<(), Box<dyn std::error::Error>> {
     let lw = RV32_I_LW { imm: offset, xs1: base, xd };
 
     if let Some(value) = lw.offset_operand_value() {
-        println!("lw offset = {}", value);
+        println!("lw offset (struct) = {}", value);
+    }
+
+    let lw_enum = RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::LW(lw.clone())));
+    if let Some(value) = lw_enum.offset_operand_value() {
+        println!("lw offset (enum) = {}", value);
     }
 
     Ok(())

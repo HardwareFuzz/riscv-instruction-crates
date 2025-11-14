@@ -520,14 +520,13 @@ pub trait MemoryAware {
     fn is_memory_aware() -> bool;
 }
 
-/// Trait implemented by instruction structs that describe memory accesses.
+/// Trait implemented by instruction structs and enums that describe memory accesses.
 ///
 /// Implementors can return the runtime value of their offset operand (if any).
 pub trait MemoryAccessInstruction {
     /// Returns the offset operand value (in signed 64-bit form) when present.
     fn offset_operand_value(&self) -> Option<i64>;
 }
-
 
 /// Common trait for validated value types
 pub trait ValidatedValue<T: 'static> {
@@ -735,15 +734,10 @@ impl Random for SavedIntegerRegister {
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
         const TYPE_NAME: &str = stringify!(SavedIntegerRegister);
-        let saved_idx = choose_saved_register_index(
-            rng,
-            config,
-            &SAVED_INTEGER_REGISTER_TO_X,
-            TYPE_NAME,
-        )?;
+        let saved_idx =
+            choose_saved_register_index(rng, config, &SAVED_INTEGER_REGISTER_TO_X, TYPE_NAME)?;
 
-        Self::new(saved_idx)
-            .map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
+        Self::new(saved_idx).map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
     }
 }
 
@@ -762,8 +756,7 @@ impl Random for CompressedSavedIntegerRegister {
             TYPE_NAME,
         )?;
 
-        Self::new(saved_idx)
-            .map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
+        Self::new(saved_idx).map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
     }
 }
 
@@ -1604,9 +1597,10 @@ mod tests {
         let err = SavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected disjoint range error");
         assert_eq!(err.ty(), "SavedIntegerRegister");
-        assert!(err
-            .to_string()
-            .contains("no SavedIntegerRegister values overlap"));
+        assert!(
+            err.to_string()
+                .contains("no SavedIntegerRegister values overlap")
+        );
     }
 
     #[test]
@@ -1629,9 +1623,10 @@ mod tests {
         let err = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected disjoint range error");
         assert_eq!(err.ty(), "CompressedSavedIntegerRegister");
-        assert!(err
-            .to_string()
-            .contains("no CompressedSavedIntegerRegister values overlap"));
+        assert!(
+            err.to_string()
+                .contains("no CompressedSavedIntegerRegister values overlap")
+        );
     }
 
     #[test]

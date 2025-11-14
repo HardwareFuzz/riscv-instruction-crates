@@ -167,7 +167,7 @@ riscv-instruction = { git = "https://github.com/canxin121/riscv-instruction-crat
 
 #### 读取内存指令偏移
 
-所有包含 `memory_access` 描述的指令结构体都会自动实现 `MemoryAccessInstruction` trait，可直接在运行时读取 `offset_operand` 数值（统一返回 `i64`）：
+所有包含 `memory_access` 描述的指令结构体，以及由它们组成的上层枚举（如 `SharedInstruction`、`SpecificInstruction`、`RiscvInstruction` 等）都会自动实现 `MemoryAccessInstruction` trait，可直接在运行时读取 `offset_operand` 数值（统一返回 `i64`）：
 
 ```rust
 use riscv_instruction::merged_instructions::*;
@@ -179,7 +179,12 @@ fn show_offset() -> Result<(), Box<dyn std::error::Error>> {
     let imm = Immediate::<12, true>::new(16)?;
     let lw = I_Shared_LW { imm, xs1: base, xd };
 
-    println!("lw offset = {:?}", lw.offset_operand_value());
+    println!("lw offset (struct) = {:?}", lw.offset_operand_value());
+
+    let lw_enum = RiscvInstruction::Shared(SharedInstruction::I(
+        ISharedInstructions::LW(lw.clone()),
+    ));
+    println!("lw offset (enum) = {:?}", lw_enum.offset_operand_value());
     Ok(())
 }
 ```

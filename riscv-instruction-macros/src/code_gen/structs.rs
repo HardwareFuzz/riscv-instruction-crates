@@ -86,7 +86,8 @@ impl CodeGenerator {
                 }
 
                 if let Some(memory_access) = memory_access_info {
-                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand {
+                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand
+                    {
                         let offset_ident = Ident::new(offset_operand, Span::call_site());
                         let operand_info = variant
                             .instruction
@@ -216,12 +217,11 @@ impl CodeGenerator {
                 }
 
                 if let Some(memory_access) = memory_access_info {
-                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand {
+                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand
+                    {
                         let offset_ident = Ident::new(offset_operand, Span::call_site());
-                        let operand_info = inst
-                            .operands
-                            .iter()
-                            .find(|op| op.name == *offset_operand);
+                        let operand_info =
+                            inst.operands.iter().find(|op| op.name == *offset_operand);
 
                         if let Some(op) = operand_info {
                             let is_bool_operand = matches!(

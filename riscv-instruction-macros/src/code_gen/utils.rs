@@ -242,4 +242,131 @@ impl CodeGenerator {
             _ => "ReadableCsr".to_string(),
         }
     }
+
+    pub fn generate_instruction_enum_offset_impl(
+        &self,
+        enum_name: &Ident,
+        variants: &[&InstructionVariant],
+    ) -> TokenStream {
+        if variants.is_empty() {
+            return quote! {
+                impl MemoryAccessInstruction for #enum_name {
+                    fn offset_operand_value(&self) -> Option<i64> {
+                        None
+                    }
+                }
+            };
+        }
+
+        let match_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+
+                if variant.instruction.memory_access.is_some() {
+                    quote! {
+                        Self::#variant_ident(inner) => MemoryAccessInstruction::offset_operand_value(inner)
+                    }
+                } else {
+                    quote! {
+                        Self::#variant_ident(_) => None
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl MemoryAccessInstruction for #enum_name {
+                fn offset_operand_value(&self) -> Option<i64> {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_wrapper_enum_offset_impl(
+        &self,
+        enum_name: &Ident,
+        variant_idents: &[Ident],
+    ) -> TokenStream {
+        if variant_idents.is_empty() {
+            return quote! {
+                impl MemoryAccessInstruction for #enum_name {
+                    fn offset_operand_value(&self) -> Option<i64> {
+                        None
+                    }
+                }
+            };
+        }
+
+        let match_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => MemoryAccessInstruction::offset_operand_value(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl MemoryAccessInstruction for #enum_name {
+                fn offset_operand_value(&self) -> Option<i64> {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_separated_instruction_enum_offset_impl(
+        &self,
+        enum_name: &Ident,
+        instructions: &[&Instruction],
+    ) -> TokenStream {
+        if instructions.is_empty() {
+            return quote! {
+                impl MemoryAccessInstruction for #enum_name {
+                    fn offset_operand_value(&self) -> Option<i64> {
+                        None
+                    }
+                }
+            };
+        }
+
+        let match_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+
+                if inst.memory_access.is_some() {
+                    quote! {
+                        Self::#variant_ident(inner) => MemoryAccessInstruction::offset_operand_value(inner)
+                    }
+                } else {
+                    quote! {
+                        Self::#variant_ident(_) => None
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl MemoryAccessInstruction for #enum_name {
+                fn offset_operand_value(&self) -> Option<i64> {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
 }

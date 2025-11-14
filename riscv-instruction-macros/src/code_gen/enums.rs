@@ -57,6 +57,10 @@ impl CodeGenerator {
                     #(#variant_tokens),*
                 }
             });
+
+            let offset_impl =
+                self.generate_instruction_enum_offset_impl(&enum_name, &shared_variants);
+            all_enums.extend(offset_impl);
         }
         all_enums
     }
@@ -98,6 +102,10 @@ impl CodeGenerator {
                         #(#variant_tokens),*
                     }
                 });
+
+                let offset_impl =
+                    self.generate_instruction_enum_offset_impl(&enum_name, &isa_specific_variants);
+                all_enums.extend(offset_impl);
             }
         }
         all_enums
@@ -111,19 +119,17 @@ impl CodeGenerator {
         let mut main_enums = TokenStream::new();
 
         // 生成共享指令枚举
-        let shared_variants = analysis
-            .iter()
-            .filter_map(|(ext, vars)| {
-                if vars.iter().any(|v| v.is_shared) {
-                    let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                    let enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
-                    Some(quote! { #ext_ident(#enum_name) })
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut shared_variants = Vec::new();
+        let mut shared_variant_idents = Vec::new();
+        for (ext, vars) in analysis {
+            if vars.iter().any(|v| v.is_shared) {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let enum_name =
+                    Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                shared_variant_idents.push(ext_ident.clone());
+                shared_variants.push(quote! { #ext_ident(#enum_name) });
+            }
+        }
 
         if !shared_variants.is_empty() {
             let shared_enum_name = Ident::new("SharedInstruction", Span::call_site());
@@ -136,6 +142,10 @@ impl CodeGenerator {
                     #(#shared_variants),*
                 }
             });
+
+            let offset_impl =
+                self.generate_wrapper_enum_offset_impl(&shared_enum_name, &shared_variant_idents);
+            main_enums.extend(offset_impl);
         }
 
         // 生成 ISA 特定枚举
@@ -150,24 +160,22 @@ impl CodeGenerator {
                 isa_base_str
             );
 
-            let extension_variants = analysis
-                .iter()
-                .filter_map(|(ext, vars)| {
-                    if vars
-                        .iter()
-                        .any(|v| !v.is_shared && v.isa_bases.contains(isa_base))
-                    {
-                        let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                        let enum_name = Ident::new(
-                            &format!("{}{}SpecificInstructions", isa_base, ext),
-                            Span::call_site(),
-                        );
-                        Some(quote! { #ext_ident(#enum_name) })
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
+            let mut extension_variants = Vec::new();
+            let mut extension_variant_idents = Vec::new();
+            for (ext, vars) in analysis {
+                if vars
+                    .iter()
+                    .any(|v| !v.is_shared && v.isa_bases.contains(isa_base))
+                {
+                    let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                    let enum_name = Ident::new(
+                        &format!("{}{}SpecificInstructions", isa_base, ext),
+                        Span::call_site(),
+                    );
+                    extension_variant_idents.push(ext_ident.clone());
+                    extension_variants.push(quote! { #ext_ident(#enum_name) });
+                }
+            }
 
             if !extension_variants.is_empty() {
                 main_enums.extend(quote! {
@@ -178,29 +186,33 @@ impl CodeGenerator {
                         #(#extension_variants),*
                     }
                 });
+
+                let offset_impl = self.generate_wrapper_enum_offset_impl(
+                    &specific_enum_name,
+                    &extension_variant_idents,
+                );
+                main_enums.extend(offset_impl);
             }
         }
 
         // 生成特定指令枚举
-        let specific_variants = [ISABase::RV32, ISABase::RV64]
-            .iter()
-            .filter_map(|isa_base| {
-                let has_specific = analysis.values().any(|vars| {
-                    vars.iter()
-                        .any(|v| !v.is_shared && v.isa_bases.contains(isa_base))
-                });
-                if has_specific {
-                    let isa_base_ident = Ident::new(&isa_base.to_string(), Span::call_site());
-                    let enum_name = Ident::new(
-                        &format!("{}SpecificInstruction", isa_base),
-                        Span::call_site(),
-                    );
-                    Some(quote! { #isa_base_ident(#enum_name) })
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut specific_variants = Vec::new();
+        let mut specific_variant_idents = Vec::new();
+        for isa_base in [ISABase::RV32, ISABase::RV64].iter() {
+            let has_specific = analysis.values().any(|vars| {
+                vars.iter()
+                    .any(|v| !v.is_shared && v.isa_bases.contains(isa_base))
+            });
+            if has_specific {
+                let isa_base_ident = Ident::new(&isa_base.to_string(), Span::call_site());
+                let enum_name = Ident::new(
+                    &format!("{}SpecificInstruction", isa_base),
+                    Span::call_site(),
+                );
+                specific_variant_idents.push(isa_base_ident.clone());
+                specific_variants.push(quote! { #isa_base_ident(#enum_name) });
+            }
+        }
 
         if !specific_variants.is_empty() {
             let specific_enum_name = Ident::new("SpecificInstruction", Span::call_site());
@@ -213,6 +225,10 @@ impl CodeGenerator {
                     #(#specific_variants),*
                 }
             });
+
+            let offset_impl = self
+                .generate_wrapper_enum_offset_impl(&specific_enum_name, &specific_variant_idents);
+            main_enums.extend(offset_impl);
         }
 
         main_enums
@@ -223,37 +239,41 @@ impl CodeGenerator {
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
     ) -> TokenStream {
-        let mut main_variants = Vec::new();
+        let mut variant_tokens = Vec::new();
+        let mut variant_idents = Vec::new();
 
         // 检查是否有共享指令
-        let has_shared = analysis
+        if analysis
             .values()
-            .any(|vars| vars.iter().any(|v| v.is_shared));
-        if has_shared {
-            main_variants.push(quote! {
+            .any(|vars| vars.iter().any(|v| v.is_shared))
+        {
+            variant_tokens.push(quote! {
                 #[doc = "Instructions shared across ISA bases"]
                 Shared(SharedInstruction)
             });
+            variant_idents.push(Ident::new("Shared", Span::call_site()));
         }
 
         // 检查是否有特定指令
-        let has_specific = analysis
+        if analysis
             .values()
-            .any(|vars| vars.iter().any(|v| !v.is_shared));
-        if has_specific {
-            main_variants.push(quote! {
+            .any(|vars| vars.iter().any(|v| !v.is_shared))
+        {
+            variant_tokens.push(quote! {
                 #[doc = "ISA base specific instructions"]
                 Specific(SpecificInstruction)
             });
+            variant_idents.push(Ident::new("Specific", Span::call_site()));
         }
 
-        if !main_variants.is_empty() {
+        let enum_name = Ident::new("RiscvInstruction", Span::call_site());
+        let enum_tokens = if !variant_tokens.is_empty() {
             quote! {
-                /// Main RISC-V instruction enum, dispatching to shared or specific instructions.
+                /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
                 #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
-                pub enum RiscvInstruction {
-                    #(#main_variants),*
+                pub enum #enum_name {
+                    #(#variant_tokens),*
                 }
             }
         } else {
@@ -261,8 +281,15 @@ impl CodeGenerator {
                 /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
                 #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
-                pub enum RiscvInstruction {}
+                pub enum #enum_name {}
             }
+        };
+
+        let offset_impl = self.generate_wrapper_enum_offset_impl(&enum_name, &variant_idents);
+
+        quote! {
+            #enum_tokens
+            #offset_impl
         }
     }
 
@@ -321,6 +348,10 @@ impl CodeGenerator {
                     #(#variants),*
                 }
             });
+
+            let offset_impl =
+                self.generate_separated_instruction_enum_offset_impl(&enum_name, &instructions);
+            all_enums.extend(offset_impl);
         }
 
         all_enums
@@ -344,30 +375,31 @@ impl CodeGenerator {
         // 按ISA基础分组生成枚举
         let mut isa_enums = Vec::new();
         for isa_base in &[ISABase::RV32, ISABase::RV64] {
-            let extensions_for_isa: Vec<_> = by_extension_and_isa
+            let mut extensions_for_isa: Vec<_> = by_extension_and_isa
                 .keys()
                 .filter(|(_, base)| base == isa_base)
                 .map(|(ext, _)| *ext)
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
+            extensions_for_isa.sort();
 
             if !extensions_for_isa.is_empty() {
                 let isa_enum_name =
                     Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
                 let isa_doc = format!("{} instructions grouped by extension", isa_base);
 
-                let extension_variants = extensions_for_isa
-                    .iter()
-                    .map(|&ext| {
-                        let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                        let enum_name = Ident::new(
-                            &format!("{}{}Instructions", isa_base, ext),
-                            Span::call_site(),
-                        );
-                        quote! { #ext_ident(#enum_name) }
-                    })
-                    .collect::<Vec<_>>();
+                let mut extension_variants = Vec::new();
+                let mut extension_variant_idents = Vec::new();
+                for &ext in &extensions_for_isa {
+                    let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                    let enum_name = Ident::new(
+                        &format!("{}{}Instructions", isa_base, ext),
+                        Span::call_site(),
+                    );
+                    extension_variant_idents.push(ext_ident.clone());
+                    extension_variants.push(quote! { #ext_ident(#enum_name) });
+                }
 
                 isa_enums.push(quote! {
                     #[doc = #isa_doc]
@@ -377,36 +409,38 @@ impl CodeGenerator {
                         #(#extension_variants),*
                     }
                 });
+
+                let offset_impl = self
+                    .generate_wrapper_enum_offset_impl(&isa_enum_name, &extension_variant_idents);
+                isa_enums.push(offset_impl);
             }
         }
 
         // 生成最终的主枚举
-        let main_variants = [ISABase::RV32, ISABase::RV64]
-            .iter()
-            .filter_map(|&isa_base| {
-                let has_instructions = by_extension_and_isa
-                    .keys()
-                    .any(|(_, base)| *base == isa_base);
-                if has_instructions {
-                    let isa_ident = Ident::new(&isa_base.to_string(), Span::call_site());
-                    let enum_name =
-                        Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
-                    Some(quote! { #isa_ident(#enum_name) })
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut main_variants = Vec::new();
+        let mut main_variant_idents = Vec::new();
+        for isa_base in &[ISABase::RV32, ISABase::RV64] {
+            let has_instructions = by_extension_and_isa
+                .keys()
+                .any(|(_, base)| *base == *isa_base);
+            if has_instructions {
+                let isa_ident = Ident::new(&isa_base.to_string(), Span::call_site());
+                let enum_name = Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
+                main_variant_idents.push(isa_ident.clone());
+                main_variants.push(quote! { #isa_ident(#enum_name) });
+            }
+        }
 
         let mut result = TokenStream::new();
         result.extend(isa_enums.into_iter());
 
+        let main_enum_name = Ident::new("RiscvInstruction", Span::call_site());
         if !main_variants.is_empty() {
             result.extend(quote! {
                 /// Main RISC-V instruction enum, separated by ISA base.
                 #[allow(non_camel_case_types)]
                 #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
-                pub enum RiscvInstruction {
+                pub enum #main_enum_name {
                     #(#main_variants),*
                 }
             });
@@ -415,9 +449,13 @@ impl CodeGenerator {
                 /// Main RISC-V instruction enum.
                 #[allow(non_camel_case_types)]
                 #[derive(Debug, Clone, PartialEq, DeriveInstructionDisplay, DeriveRandom)]
-                pub enum RiscvInstruction {}
+                pub enum #main_enum_name {}
             });
         }
+
+        let offset_impl =
+            self.generate_wrapper_enum_offset_impl(&main_enum_name, &main_variant_idents);
+        result.extend(offset_impl);
 
         result
     }

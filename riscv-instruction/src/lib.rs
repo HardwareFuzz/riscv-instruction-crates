@@ -25,7 +25,7 @@ pub use separated_instructions::{
 mod test {
     use super::separated_instructions::*;
     use enum_iterator::all;
-    use riscv_instruction_types::{MemConfig, RegisterConfig};
+    use riscv_instruction_types::{MemConfig, MemoryAccessInstruction, RegisterConfig};
     use std::collections::VecDeque;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
@@ -269,7 +269,6 @@ mod test {
                 },
             }
         }
-
     }
 
     const PARALLEL_ENV_VAR: &str = "RISCV_TEST_THREADS";
@@ -513,6 +512,41 @@ mod test {
         create_assembly_file(instructions, &asm_filename)?;
 
         Ok((log_filename, asm_filename))
+    }
+
+    #[test]
+    fn merged_instruction_offset_access() -> Result<(), Box<dyn std::error::Error>> {
+        use super::merged_instructions as merged;
+
+        let xd = merged::IntegerRegister::new(1)?;
+        let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+        let imm = riscv_instruction_types::Immediate::<12, true>::new(32)?;
+        let lw_struct = merged::I_Shared_LW { imm, xs1: base, xd };
+
+        assert_eq!(lw_struct.offset_operand_value(), Some(32));
+
+        let lw_instruction = merged::RiscvInstruction::Shared(merged::SharedInstruction::I(
+            merged::ISharedInstructions::LW(lw_struct.clone()),
+        ));
+        assert_eq!(lw_instruction.offset_operand_value(), Some(32));
+
+        Ok(())
+    }
+
+    #[test]
+    fn separated_instruction_offset_access() -> Result<(), Box<dyn std::error::Error>> {
+        let xd = IntegerRegister::new(5)?;
+        let base = riscv_instruction_types::BaseAddressRegister::new(9)?;
+        let imm = riscv_instruction_types::Immediate::<12, true>::new(16)?;
+        let lw_struct = RV32_I_LW { imm, xs1: base, xd };
+
+        assert_eq!(lw_struct.offset_operand_value(), Some(16));
+
+        let lw_instruction =
+            RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::LW(lw_struct.clone())));
+        assert_eq!(lw_instruction.offset_operand_value(), Some(16));
+
+        Ok(())
     }
 
     #[test]
