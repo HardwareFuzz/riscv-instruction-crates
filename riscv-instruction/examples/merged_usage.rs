@@ -1,9 +1,22 @@
 use riscv_instruction::merged_instructions::*;
-use riscv_instruction_types::{RandomConfig, RandomInstructionSequence};
+use riscv_instruction_types::{
+    MemConfig, RandomConfig, RandomInstructionSequence, RegisterConfig,
+};
+
+fn sample_random_config() -> RandomConfig {
+    let mem_config = MemConfig::new()
+        .with_register_number_range(8, 12)
+        .with_immediate_ranges(0, 16);
+    let register_config = RegisterConfig::new().with_integer_register_range(13, 20);
+
+    RandomConfig::new()
+        .with_mem_config(mem_config)
+        .with_register_config(register_config)
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
-    let config = RandomConfig::new();
+    let config = sample_random_config();
 
     // 生成随机指令序列
     let random_inst_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
