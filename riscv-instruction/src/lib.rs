@@ -25,14 +25,28 @@ pub use separated_instructions::{
 mod test {
     use super::separated_instructions::*;
     use enum_iterator::all;
+    use riscv_instruction_types::{MemConfig, RegisterConfig};
+    use std::collections::VecDeque;
     use std::process::Command;
+    use std::sync::{Arc, Mutex};
+
+    fn test_random_config() -> RandomConfig {
+        let mem_config = MemConfig::new()
+            .with_register_number_range(8, 12)
+            .with_immediate_ranges(0, 16);
+        let register_config = RegisterConfig::new().with_integer_register_range(13, 20);
+
+        RandomConfig::new()
+            .with_mem_config(mem_config)
+            .with_register_config(register_config)
+    }
 
     fn generate_rv32_instructions(
         extension: RV32Extensions,
         count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
-        let config = RandomConfig::new();
+        let config = test_random_config();
 
         (0..count)
             .map(|_| {
@@ -48,7 +62,7 @@ mod test {
         count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
-        let config = RandomConfig::new();
+        let config = test_random_config();
 
         (0..count)
             .map(|_| {
@@ -146,7 +160,7 @@ mod test {
         ))
     }
 
-    fn test_assembly(filename: &str, march: &str) -> (bool, String) {
+    fn test_assembly(filename: &str, march: &str, output_path: &str) -> (bool, String) {
         // 在测试前再次验证输入文件存在
         for check_attempt in 1..=3 {
             if std::path::Path::new(filename).exists() {
@@ -191,12 +205,12 @@ mod test {
         };
 
         // 清理可能存在的输出文件
-        let _ = std::fs::remove_file("output.o");
+        let _ = std::fs::remove_file(output_path);
 
         let output = Command::new("riscv64-unknown-elf-as")
             .arg(format!("-march={}", march))
             .arg("-o")
-            .arg("output.o")
+            .arg(output_path)
             .arg(&abs_path)
             .output();
 
@@ -209,9 +223,10 @@ mod test {
 
                 let error_info = if !success || has_error {
                     format!(
-                        "Exit code: {}\nCommand: riscv64-unknown-elf-as -march={} -o output.o {}\nSTDOUT:\n{}\nSTDERR:\n{}",
+                        "Exit code: {}\nCommand: riscv64-unknown-elf-as -march={} -o {} {}\nSTDOUT:\n{}\nSTDERR:\n{}",
                         result.status.code().unwrap_or(-1),
                         march,
+                        output_path,
                         abs_path,
                         stdout,
                         stderr
@@ -226,12 +241,282 @@ mod test {
         }
     }
 
+    #[derive(Debug, Clone)]
+    enum TestOutcome {
+        Success,
+        Failure { details: String },
+        Skipped { reason: String },
+    }
+
+    #[derive(Debug, Clone)]
+    struct TestResult {
+        name: String,
+        outcome: TestOutcome,
+    }
+
+    impl TestResult {
+        fn success(name: String) -> Self {
+            Self {
+                name,
+                outcome: TestOutcome::Success,
+            }
+        }
+
+        fn failure(name: String, details: impl Into<String>) -> Self {
+            Self {
+                name,
+                outcome: TestOutcome::Failure {
+                    details: details.into(),
+                },
+            }
+        }
+
+        fn skipped(name: String, reason: impl Into<String>) -> Self {
+            Self {
+                name,
+                outcome: TestOutcome::Skipped {
+                    reason: reason.into(),
+                },
+            }
+        }
+    }
+
+    const PARALLEL_ENV_VAR: &str = "RISCV_TEST_THREADS";
+
+    fn resolve_parallelism() -> usize {
+        if let Ok(value) = std::env::var(PARALLEL_ENV_VAR) {
+            match value.parse::<usize>() {
+                Ok(parsed) if parsed > 0 => return parsed,
+                _ => println!(
+                    "警告: 环境变量 {} 的值无效 ({}), 将使用默认线程数",
+                    PARALLEL_ENV_VAR, value
+                ),
+            }
+        }
+
+        std::thread::available_parallelism()
+            .map(|count| count.get().saturating_sub(5).max(1))
+            .unwrap_or(1)
+    }
+
+    fn run_in_parallel<E>(
+        items: Vec<E>,
+        worker: fn(E) -> TestResult,
+        threads: usize,
+    ) -> Vec<TestResult>
+    where
+        E: Send + 'static,
+    {
+        if items.is_empty() {
+            return Vec::new();
+        }
+
+        let total_items = items.len();
+        let max_threads = threads.max(1).min(total_items);
+        let queue = Arc::new(Mutex::new({
+            let mut deque = VecDeque::with_capacity(items.len());
+            for (idx, item) in items.into_iter().enumerate() {
+                deque.push_back((idx, item));
+            }
+            deque
+        }));
+        let results = Arc::new(Mutex::new(vec![None; total_items]));
+
+        let mut handles = Vec::with_capacity(max_threads);
+        for _ in 0..max_threads {
+            let queue = Arc::clone(&queue);
+            let results = Arc::clone(&results);
+            handles.push(std::thread::spawn(move || {
+                loop {
+                    let job = {
+                        let mut queue_lock = queue.lock().unwrap();
+                        queue_lock.pop_front()
+                    };
+                    match job {
+                        Some((idx, item)) => {
+                            let result = worker(item);
+                            let mut results_lock = results.lock().unwrap();
+                            results_lock[idx] = Some(result);
+                        }
+                        None => break,
+                    }
+                }
+            }));
+        }
+
+        for handle in handles {
+            let _ = handle.join();
+        }
+
+        let results = Arc::try_unwrap(results)
+            .expect("无法回收结果所有权")
+            .into_inner()
+            .expect("无法获取结果");
+
+        results
+            .into_iter()
+            .map(|entry| entry.expect("缺少测试结果"))
+            .collect()
+    }
+
+    fn run_rv32_extension(extension: RV32Extensions) -> TestResult {
+        let extension_name = format!("RV32_{:?}", extension);
+
+        let instructions = match generate_rv32_instructions(extension, 1000) {
+            Ok(instrs) => instrs,
+            Err(err) => {
+                return TestResult::failure(extension_name, format!("随机生成指令失败: {}", err));
+            }
+        };
+
+        let filename = format!("test_{}.S", extension_name);
+        let _ = std::fs::remove_file(&filename);
+
+        if let Err(e) = create_assembly_file(&instructions, &filename) {
+            return TestResult::failure(
+                extension_name,
+                format!("无法创建汇编文件 {}: {}", filename, e),
+            );
+        }
+
+        if !std::path::Path::new(&filename).exists() {
+            return TestResult::failure(
+                extension_name,
+                format!("汇编文件 {} 创建后不存在", filename),
+            );
+        }
+
+        let march = build_rv32_march(&vec![extension]);
+        let output_path = format!("output_{}.o", extension_name);
+        let (success, error_info) = test_assembly(&filename, &march, &output_path);
+
+        let result = if success {
+            TestResult::success(extension_name)
+        } else {
+            let mut details = if error_info.is_empty() {
+                "未知错误".to_string()
+            } else {
+                error_info
+            };
+
+            match create_error_log(&extension_name, &instructions, &march, &details) {
+                Ok((log_file, asm_file)) => {
+                    details.push_str(&format!("; 错误日志: {}; 汇编文件: {}", log_file, asm_file));
+                }
+                Err(e) => details.push_str(&format!("; 创建错误日志失败: {}", e)),
+            }
+
+            TestResult::failure(extension_name, details)
+        };
+
+        let _ = std::fs::remove_file(&filename);
+        let _ = std::fs::remove_file(&output_path);
+
+        result
+    }
+
+    fn run_rv64_extension(extension: RV64Extensions) -> TestResult {
+        let extension_name = format!("RV64_{:?}", extension);
+
+        let instructions = match generate_rv64_instructions(extension, 1000) {
+            Ok(instrs) => instrs,
+            Err(err) => {
+                return TestResult::failure(extension_name, format!("随机生成指令失败: {}", err));
+            }
+        };
+
+        let filename = format!("test_{}.S", extension_name);
+        let _ = std::fs::remove_file(&filename);
+
+        if let Err(e) = create_assembly_file(&instructions, &filename) {
+            return TestResult::failure(
+                extension_name,
+                format!("无法创建汇编文件 {}: {}", filename, e),
+            );
+        }
+
+        if !std::path::Path::new(&filename).exists() {
+            return TestResult::failure(
+                extension_name,
+                format!("汇编文件 {} 创建后不存在", filename),
+            );
+        }
+
+        let march = build_rv64_march(&vec![extension]);
+        let output_path = format!("output_{}.o", extension_name);
+        let (success, error_info) = test_assembly(&filename, &march, &output_path);
+
+        let result = if success {
+            TestResult::success(extension_name)
+        } else {
+            let mut details = if error_info.is_empty() {
+                "未知错误".to_string()
+            } else {
+                error_info
+            };
+
+            match create_error_log(&extension_name, &instructions, &march, &details) {
+                Ok((log_file, asm_file)) => {
+                    details.push_str(&format!("; 错误日志: {}; 汇编文件: {}", log_file, asm_file));
+                }
+                Err(e) => details.push_str(&format!("; 创建错误日志失败: {}", e)),
+            }
+
+            TestResult::failure(extension_name, details)
+        };
+
+        let _ = std::fs::remove_file(&filename);
+        let _ = std::fs::remove_file(&output_path);
+
+        result
+    }
+
+    fn collect_rv32_extensions() -> (Vec<RV32Extensions>, Vec<TestResult>) {
+        let mut runnable = Vec::new();
+        let mut skipped = Vec::new();
+
+        for extension in all::<RV32Extensions>() {
+            match extension {
+                RV32Extensions::Zalasr | RV32Extensions::Zilsd | RV32Extensions::Smrnmi => {
+                    skipped.push(TestResult::skipped(
+                        format!("RV32_{:?}", extension),
+                        "GNU 工具链不支持",
+                    ));
+                }
+                _ => runnable.push(extension),
+            }
+        }
+
+        (runnable, skipped)
+    }
+
+    fn collect_rv64_extensions() -> (Vec<RV64Extensions>, Vec<TestResult>) {
+        let mut runnable = Vec::new();
+        let mut skipped = Vec::new();
+
+        for extension in all::<RV64Extensions>() {
+            match extension {
+                RV64Extensions::S
+                | RV64Extensions::Zalasr
+                | RV64Extensions::Zilsd
+                | RV64Extensions::Smrnmi
+                | RV64Extensions::Sdext => skipped.push(TestResult::skipped(
+                    format!("RV64_{:?}", extension),
+                    "GNU 工具链不支持",
+                )),
+                _ => runnable.push(extension),
+            }
+        }
+
+        (runnable, skipped)
+    }
+
     fn create_error_log(
         extension_name: &str,
         instructions: &[String],
         march: &str,
         error_info: &str,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<(String, String)> {
         // 创建错误日志目录
         std::fs::create_dir_all("error_logs")?;
 
@@ -268,209 +553,60 @@ mod test {
         let asm_filename = format!("error_logs/{}_{}.S", extension_name, timestamp);
         create_assembly_file(instructions, &asm_filename)?;
 
-        println!("    错误日志已保存到: {}", log_filename);
-        println!("    汇编文件已保存到: {}", asm_filename);
-
-        Ok(())
+        Ok((log_filename, asm_filename))
     }
 
     #[test]
     fn test_all_separated_instructions() {
-        println!("开始测试所有分离版本的 RISC-V 指令集扩展");
-
-        // 清理可能残留的临时文件和错误日志目录
         let _ = std::fs::remove_file("output.o");
-        if let Err(e) = std::fs::remove_dir_all("error_logs") {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                println!("警告: 无法删除之前的错误日志目录: {}", e);
-            }
-        }
+        let _ = std::fs::remove_dir_all("error_logs");
 
-        let mut total_success = 0;
-        let mut total_tests = 0;
+        let parallelism = resolve_parallelism();
+
+        let (rv32_extensions, mut skipped_results) = collect_rv32_extensions();
+        let mut results = run_in_parallel(rv32_extensions, run_rv32_extension, parallelism);
+
+        let (rv64_extensions, mut rv64_skipped) = collect_rv64_extensions();
+        skipped_results.append(&mut rv64_skipped);
+        results.extend(run_in_parallel(
+            rv64_extensions,
+            run_rv64_extension,
+            parallelism,
+        ));
+
         let mut failed_cases = Vec::new();
 
-        // 测试所有 RV32 扩展
-        println!("=== 测试 RV32 扩展 ===");
-        for extension in all::<RV32Extensions>() {
-            // 跳过不支持的 RV32 扩展
-            match extension {
-                RV32Extensions::Zalasr | RV32Extensions::Zilsd | RV32Extensions::Smrnmi => {
-                    let extension_name = format!("RV32_{:?}", extension);
-                    println!("跳过 {}: GNU 工具链不支持", extension_name);
-                    continue;
-                }
-                _ => {}
+        for result in results {
+            match result.outcome {
+                TestOutcome::Success => {}
+                TestOutcome::Failure { .. } => failed_cases.push(result),
+                TestOutcome::Skipped { .. } => skipped_results.push(result),
             }
-
-            let extension_name = format!("RV32_{:?}", extension);
-            println!("测试 {}:", extension_name);
-
-            let instructions = match generate_rv32_instructions(extension, 1000) {
-                Ok(instrs) => instrs,
-                Err(err) => {
-                    println!("  ✗ 错误: 随机生成指令失败: {}", err);
-                    failed_cases.push(extension_name.clone());
-                    continue;
-                }
-            };
-            let filename = format!("test_{}.S", extension_name);
-
-            // 确保之前的同名文件被删除
-            let _ = std::fs::remove_file(&filename);
-
-            // 创建汇编文件
-            match create_assembly_file(&instructions, &filename) {
-                Ok(_) => {
-                    println!("  ✓ 汇编文件 {} 创建成功", filename);
-                }
-                Err(e) => {
-                    println!("  ✗ 错误: 无法创建汇编文件 {}: {}", filename, e);
-                    continue;
-                }
-            }
-
-            // 最终验证文件存在
-            if !std::path::Path::new(&filename).exists() {
-                println!("  ✗ 错误: 汇编文件 {} 创建后不存在", filename);
-                continue;
-            }
-
-            // 构建 march 字符串并测试
-            let march = build_rv32_march(&vec![extension]);
-            total_tests += 1;
-
-            print!("  测试 -march={} ... ", march);
-            let (success, error_info) = test_assembly(&filename, &march);
-            if success {
-                println!("✓ 成功");
-                total_success += 1;
-            } else {
-                println!("✗ 失败");
-                if !error_info.is_empty() {
-                    println!("    === 详细错误信息 ===");
-                    for line in error_info.lines() {
-                        println!("    {}", line);
-                    }
-                    println!("    === 错误信息结束 ===");
-
-                    // 创建错误日志
-                    if let Err(e) =
-                        create_error_log(&extension_name, &instructions, &march, &error_info)
-                    {
-                        println!("    警告: 无法创建错误日志: {}", e);
-                    }
-                }
-                failed_cases.push(extension_name.clone());
-            }
-
-            println!("  {} 测试完成\n", extension_name);
-
-            // 清理临时文件
-            if let Err(e) = std::fs::remove_file(&filename) {
-                println!("  警告: 无法删除临时文件 {}: {}", filename, e);
-            }
-            let _ = std::fs::remove_file("output.o");
         }
 
-        // 测试所有 RV64 扩展
-        println!("=== 测试 RV64 扩展 ===");
-        for extension in all::<RV64Extensions>() {
-            // 跳过不支持的 RV64 扩展
-            match extension {
-                RV64Extensions::S
-                | RV64Extensions::Zalasr
-                | RV64Extensions::Zilsd
-                | RV64Extensions::Smrnmi
-                | RV64Extensions::Sdext => {
-                    let extension_name = format!("RV64_{:?}", extension);
-                    println!("跳过 {}: GNU 工具链不支持", extension_name);
-                    continue;
-                }
-                _ => {}
-            }
-
-            let extension_name = format!("RV64_{:?}", extension);
-            println!("测试 {}:", extension_name);
-
-            let instructions = match generate_rv64_instructions(extension, 1000) {
-                Ok(instrs) => instrs,
-                Err(err) => {
-                    println!("  ✗ 错误: 随机生成指令失败: {}", err);
-                    failed_cases.push(extension_name.clone());
-                    continue;
-                }
-            };
-            let filename = format!("test_{}.S", extension_name);
-
-            // 确保之前的同名文件被删除
-            let _ = std::fs::remove_file(&filename);
-
-            // 创建汇编文件
-            match create_assembly_file(&instructions, &filename) {
-                Ok(_) => {
-                    println!("  ✓ 汇编文件 {} 创建成功", filename);
-                }
-                Err(e) => {
-                    println!("  ✗ 错误: 无法创建汇编文件 {}: {}", filename, e);
-                    continue;
-                }
-            }
-
-            // 最终验证文件存在
-            if !std::path::Path::new(&filename).exists() {
-                println!("  ✗ 错误: 汇编文件 {} 创建后不存在", filename);
-                continue;
-            }
-
-            // 构建 march 字符串并测试
-            let march = build_rv64_march(&vec![extension]);
-            total_tests += 1;
-
-            print!("  测试 -march={} ... ", march);
-            let (success, error_info) = test_assembly(&filename, &march);
-            if success {
-                println!("✓ 成功");
-                total_success += 1;
-            } else {
-                println!("✗ 失败");
-                if !error_info.is_empty() {
-                    println!("    === 详细错误信息 ===");
-                    for line in error_info.lines() {
-                        println!("    {}", line);
-                    }
-                    println!("    === 错误信息结束 ===");
-
-                    // 创建错误日志
-                    if let Err(e) =
-                        create_error_log(&extension_name, &instructions, &march, &error_info)
-                    {
-                        println!("    警告: 无法创建错误日志: {}", e);
-                    }
-                }
-                failed_cases.push(extension_name.clone());
-            }
-
-            println!("  {} 测试完成\n", extension_name);
-
-            // 清理临时文件
-            if let Err(e) = std::fs::remove_file(&filename) {
-                println!("  警告: 无法删除临时文件 {}: {}", filename, e);
-            }
-            let _ = std::fs::remove_file("output.o");
-        }
-
-        println!("=== 测试完成 ===");
-        println!("总体结果: {}/{} 测试通过", total_success, total_tests);
-
-        let success_rate = if total_tests > 0 {
-            (total_success as f64 / total_tests as f64) * 100.0
+        println!("=== 跳过与失败用例 ===");
+        if skipped_results.is_empty() {
+            println!("无跳过用例");
         } else {
-            0.0
-        };
-        println!("成功率: {:.1}%", success_rate);
+            println!("跳过的测试:");
+            for case in &skipped_results {
+                if let TestOutcome::Skipped { reason } = &case.outcome {
+                    println!("- {}: {}", case.name, reason);
+                }
+            }
+        }
 
-        // 清理可能残留的临时文件
+        if failed_cases.is_empty() {
+            println!("无失败用例");
+        } else {
+            println!("失败的测试:");
+            for case in &failed_cases {
+                if let TestOutcome::Failure { details, .. } = &case.outcome {
+                    println!("- {}: {}", case.name, details);
+                }
+            }
+        }
+
         if let Ok(entries) = std::fs::read_dir(".") {
             for entry in entries.flatten() {
                 if let Some(filename) = entry.file_name().to_str() {
@@ -480,20 +616,20 @@ mod test {
                 }
             }
         }
-        let _ = std::fs::remove_file("output.o");
-
-        // 如果有失败的测试用例，执行 panic
-        if !failed_cases.is_empty() {
-            println!("\n=== 测试失败总结 ===");
-            println!("失败的测试用例数量: {}", failed_cases.len());
-            for (i, case) in failed_cases.iter().enumerate() {
-                println!("  {}. {}", i + 1, case);
+        if let Ok(entries) = std::fs::read_dir(".") {
+            for entry in entries.flatten() {
+                if let Some(filename) = entry.file_name().to_str() {
+                    if filename.starts_with("output_") && filename.ends_with(".o") {
+                        let _ = std::fs::remove_file(filename);
+                    }
+                }
             }
-            println!("错误日志已保存在 'error_logs' 目录中");
-            println!("详细错误信息已在上方控制台输出中显示");
-            panic!("测试失败！有 {} 个测试用例失败", failed_cases.len());
-        } else {
-            println!("🎉 所有测试通过！");
         }
+
+        if failed_cases.is_empty() {
+            return;
+        }
+
+        panic!("测试失败！有 {} 个测试用例失败", failed_cases.len());
     }
 }

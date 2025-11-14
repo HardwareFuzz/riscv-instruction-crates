@@ -647,7 +647,7 @@ impl MemoryAware for CompressedBaseAddressRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "11",
@@ -662,7 +662,7 @@ impl MemoryAware for SavedIntegerRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue, DeriveRandom)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "7",
@@ -674,6 +674,87 @@ pub struct CompressedSavedIntegerRegister(u8);
 impl MemoryAware for CompressedSavedIntegerRegister {
     fn is_memory_aware() -> bool {
         false
+    }
+}
+
+const SAVED_INTEGER_REGISTER_TO_X: [u8; 12] = [8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
+const COMPRESSED_SAVED_INTEGER_REGISTER_TO_X: [u8; 8] = [8, 9, 18, 19, 20, 21, 22, 23];
+
+fn choose_saved_register_index<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig,
+    physical_registers: &[u8],
+    type_name: &'static str,
+) -> Result<u8, RandomGenerationError> {
+    let (config_min, config_max) = config.register_config.integer_register_range;
+    if config_min > config_max {
+        return Err(RandomGenerationError::new(
+            type_name,
+            format!(
+                "invalid configured integer register range x{}-x{}",
+                config_min, config_max
+            ),
+        ));
+    }
+
+    let mut candidates = Vec::new();
+    for (logical_idx, &physical_idx) in physical_registers.iter().enumerate() {
+        if (config_min..=config_max).contains(&physical_idx) {
+            candidates.push(logical_idx as u8);
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            type_name,
+            format!(
+                "no {} values overlap with configured integer register range (x{}-x{})",
+                type_name, config_min, config_max
+            ),
+        ));
+    }
+
+    let choice = rng.random_range(0..candidates.len());
+    Ok(candidates[choice])
+}
+
+impl Random for SavedIntegerRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        const TYPE_NAME: &str = stringify!(SavedIntegerRegister);
+        let saved_idx = choose_saved_register_index(
+            rng,
+            config,
+            &SAVED_INTEGER_REGISTER_TO_X,
+            TYPE_NAME,
+        )?;
+
+        Self::new(saved_idx)
+            .map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
+    }
+}
+
+impl Random for CompressedSavedIntegerRegister {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        const TYPE_NAME: &str = stringify!(CompressedSavedIntegerRegister);
+        let saved_idx = choose_saved_register_index(
+            rng,
+            config,
+            &COMPRESSED_SAVED_INTEGER_REGISTER_TO_X,
+            TYPE_NAME,
+        )?;
+
+        Self::new(saved_idx)
+            .map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
     }
 }
 
@@ -1509,11 +1590,49 @@ mod tests {
     fn saved_integer_register_detects_disjoint_ranges() {
         let mut rng = rand::rng();
         let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(20, 22));
+            .with_register_config(RegisterConfig::new().with_integer_register_range(0, 7));
 
         let err = SavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected disjoint range error");
         assert_eq!(err.ty(), "SavedIntegerRegister");
-        assert!(err.to_string().contains("invalid combined range"));
+        assert!(err
+            .to_string()
+            .contains("no SavedIntegerRegister values overlap"));
+    }
+
+    #[test]
+    fn saved_integer_register_respects_physical_mapping() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(18, 18));
+
+        let reg = SavedIntegerRegister::random_with_rng(&mut rng, &config)
+            .expect("expected valid saved register");
+        assert_eq!(reg.get(), 2);
+    }
+
+    #[test]
+    fn compressed_saved_integer_register_detects_disjoint_ranges() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(24, 31));
+
+        let err = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
+            .expect_err("expected disjoint range error");
+        assert_eq!(err.ty(), "CompressedSavedIntegerRegister");
+        assert!(err
+            .to_string()
+            .contains("no CompressedSavedIntegerRegister values overlap"));
+    }
+
+    #[test]
+    fn compressed_saved_integer_register_respects_physical_mapping() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(21, 21));
+
+        let reg = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
+            .expect("expected valid compressed saved register");
+        assert_eq!(reg.get(), 5);
     }
 }

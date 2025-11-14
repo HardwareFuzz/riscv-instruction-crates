@@ -8271,17 +8271,6 @@
     ],
     "operands": [
       {
-        "name": "uimm",
-        "operand_type": "UnsignedInteger",
-        "bit_lengths": {
-          "RV32": 1,
-          "RV64": 1
-        },
-        "restrictions": {
-          "multiple_of": 2
-        }
-      },
-      {
         "name": "xs2",
         "operand_type": "IntegerRegister",
         "bit_lengths": {
@@ -8313,17 +8302,6 @@
       "RV64"
     ],
     "operands": [
-      {
-        "name": "uimm",
-        "operand_type": "UnsignedInteger",
-        "bit_lengths": {
-          "RV32": 1,
-          "RV64": 1
-        },
-        "restrictions": {
-          "multiple_of": 2
-        }
-      },
       {
         "name": "xd",
         "operand_type": "IntegerRegister",
@@ -8530,17 +8508,6 @@
       "RV64"
     ],
     "operands": [
-      {
-        "name": "uimm",
-        "operand_type": "UnsignedInteger",
-        "bit_lengths": {
-          "RV32": 1,
-          "RV64": 1
-        },
-        "restrictions": {
-          "multiple_of": 2
-        }
-      },
       {
         "name": "xd",
         "operand_type": "IntegerRegister",
