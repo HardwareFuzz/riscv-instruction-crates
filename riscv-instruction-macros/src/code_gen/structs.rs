@@ -34,6 +34,7 @@ impl CodeGenerator {
 
                 let struct_ident = Ident::new(&struct_name, Span::call_site());
                 let doc_comment = format!("{} instruction for {} extension", inst_name, extension);
+                let memory_access_info = variant.instruction.memory_access.as_ref();
 
                 let attribute_token = match &variant.instruction.assembly_syntax {
                     riscv_instruction_parser::types::AssemblySyntax::RustCode(code) => {
@@ -83,6 +84,54 @@ impl CodeGenerator {
                         }
                     });
                 }
+
+                if let Some(memory_access) = memory_access_info {
+                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand {
+                        let offset_ident = Ident::new(offset_operand, Span::call_site());
+                        let operand_info = variant
+                            .instruction
+                            .operands
+                            .iter()
+                            .find(|op| op.name == *offset_operand);
+
+                        if let Some(op) = operand_info {
+                            let is_bool_operand = matches!(
+                                op.operand_type,
+                                Some(riscv_instruction_parser::types::OperandType::UnsignedInteger)
+                            ) && op.bit_lengths.values().all(|len| *len == 1);
+
+                            let value_expr = if is_bool_operand {
+                                quote! { self.#offset_ident as i64 }
+                            } else {
+                                quote! { self.#offset_ident.get() as i64 }
+                            };
+
+                            quote! {
+                                fn offset_operand_value(&self) -> Option<i64> {
+                                    Some(#value_expr)
+                                }
+                            }
+                        } else {
+                            quote! {
+                                fn offset_operand_value(&self) -> Option<i64> {
+                                    None
+                                }
+                            }
+                        }
+                    } else {
+                        quote! {
+                            fn offset_operand_value(&self) -> Option<i64> {
+                                None
+                            }
+                        }
+                    };
+
+                    all_structs.extend(quote! {
+                        impl MemoryAccessInstruction for #struct_ident {
+                            #offset_method
+                        }
+                    });
+                }
             }
         }
 
@@ -123,6 +172,7 @@ impl CodeGenerator {
 
                 let struct_ident = Ident::new(&struct_name, Span::call_site());
                 let doc_comment = format!("{} {} instruction: {}", isa_base, extension, inst.name);
+                let memory_access_info = inst.memory_access.as_ref();
 
                 let attribute_token = match &inst.assembly_syntax {
                     riscv_instruction_parser::types::AssemblySyntax::RustCode(code) => {
@@ -161,6 +211,53 @@ impl CodeGenerator {
                         #attribute_token
                         pub struct #struct_ident {
                             #(#fields),*
+                        }
+                    });
+                }
+
+                if let Some(memory_access) = memory_access_info {
+                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand {
+                        let offset_ident = Ident::new(offset_operand, Span::call_site());
+                        let operand_info = inst
+                            .operands
+                            .iter()
+                            .find(|op| op.name == *offset_operand);
+
+                        if let Some(op) = operand_info {
+                            let is_bool_operand = matches!(
+                                op.operand_type,
+                                Some(riscv_instruction_parser::types::OperandType::UnsignedInteger)
+                            ) && op.bit_lengths.values().all(|len| *len == 1);
+
+                            let value_expr = if is_bool_operand {
+                                quote! { self.#offset_ident as i64 }
+                            } else {
+                                quote! { self.#offset_ident.get() as i64 }
+                            };
+
+                            quote! {
+                                fn offset_operand_value(&self) -> Option<i64> {
+                                    Some(#value_expr)
+                                }
+                            }
+                        } else {
+                            quote! {
+                                fn offset_operand_value(&self) -> Option<i64> {
+                                    None
+                                }
+                            }
+                        }
+                    } else {
+                        quote! {
+                            fn offset_operand_value(&self) -> Option<i64> {
+                                None
+                            }
+                        }
+                    };
+
+                    all_structs.extend(quote! {
+                        impl MemoryAccessInstruction for #struct_ident {
+                            #offset_method
                         }
                     });
                 }

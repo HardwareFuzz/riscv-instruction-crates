@@ -165,6 +165,27 @@
 riscv-instruction = { git = "https://github.com/canxin121/riscv-instruction-crates" }
 ```
 
+#### 读取内存指令偏移
+
+所有包含 `memory_access` 描述的指令结构体都会自动实现 `MemoryAccessInstruction` trait，可直接在运行时读取 `offset_operand` 数值（统一返回 `i64`）：
+
+```rust
+use riscv_instruction::merged_instructions::*;
+use riscv_instruction_types::{Immediate, MemoryAccessInstruction};
+
+fn show_offset() -> Result<(), Box<dyn std::error::Error>> {
+    let xd = IntegerRegister::new(1)?;
+    let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+    let imm = Immediate::<12, true>::new(16)?;
+    let lw = I_Shared_LW { imm, xs1: base, xd };
+
+    println!("lw offset = {:?}", lw.offset_operand_value());
+    Ok(())
+}
+```
+
+如果指令未声明 `offset_operand`，该方法将返回 `None`，方便在统一代码路径中处理不同的访存指令。
+
 ### 基础使用
 
 本库提供两种主要的指令访问方式：`merged_instructions` 和 `separated_instructions`。

@@ -1,6 +1,6 @@
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{
-    MemConfig, RandomConfig, RandomInstructionSequence, RegisterConfig,
+    MemConfig, MemoryAccessInstruction, RandomConfig, RandomInstructionSequence, RegisterConfig,
 };
 
 fn sample_random_config() -> RandomConfig {
@@ -56,6 +56,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             xd,
         })));
     println!("Separated MULW (RV64): {}", mulw_rv64_inst); // 输出: mulw x5, x6, x7
+
+    // 构造一条带有内存偏移的指令，并在运行时读取 offset。
+    let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+    let lw_offset = riscv_instruction_types::Immediate::<12, true>::new(16)?;
+    let lw_struct = RV32_I_LW {
+        imm: lw_offset,
+        xs1: base,
+        xd,
+    };
+    if let Some(offset) = lw_struct.offset_operand_value() {
+        println!("LW offset operand value: {}", offset);
+    }
 
     Ok(())
 }

@@ -259,6 +259,31 @@ fn print_extension_stats() {
 
 该方法为 `const fn`，可在编译期常量环境中使用，便于构建统计面板、测试断言或生成报告。
 
+### 内存访问指令偏移
+
+对带有 `memory_access` 元信息的指令结构体，宏现在会自动实现 `MemoryAccessInstruction` trait。可以在运行时获取对应偏移操作数的实际值，无需关心字段名字。
+
+```rust
+use riscv_instruction::separated_instructions::*;
+use riscv_instruction_types::{Immediate, MemoryAccessInstruction};
+
+fn dump_lw_offset() -> Result<(), Box<dyn std::error::Error>> {
+    let xd = IntegerRegister::new(1)?;
+    let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+    let offset = Immediate::<12, true>::new(32)?;
+    let lw = RV32_I_LW { imm: offset, xs1: base, xd };
+
+    if let Some(value) = lw.offset_operand_value() {
+        println!("lw offset = {}", value);
+    }
+
+    Ok(())
+}
+```
+
+- 如果指令未声明 `offset_operand`，该方法会返回 `None`。
+- 偏移值统一转换为 `i64`，便于后续计算或显示。
+
 ## 随机指令生成
 
 ### 基础随机生成

@@ -1,6 +1,6 @@
 use riscv_instruction::merged_instructions::*;
 use riscv_instruction_types::{
-    MemConfig, RandomConfig, RandomInstructionSequence, RegisterConfig,
+    MemConfig, MemoryAccessInstruction, RandomConfig, RandomInstructionSequence, RegisterConfig,
 };
 
 fn sample_random_config() -> RandomConfig {
@@ -48,6 +48,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             RV64ISpecificInstructions::ADDW(RV64_I_ADDW { xs2, xs1, xd }),
         )));
     println!("Merged ADDW (RV64): {}", addw_inst); // 输出: addw x1, x2, x3
+
+    // 构造共享的 LW 指令并读取运行时 offset。
+    let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+    let lw_offset = riscv_instruction_types::Immediate::<12, true>::new(32)?;
+    let lw = I_Shared_LW {
+        imm: lw_offset,
+        xs1: base,
+        xd,
+    };
+    if let Some(offset) = lw.offset_operand_value() {
+        println!("LW offset operand value: {}", offset);
+    }
 
     Ok(())
 }

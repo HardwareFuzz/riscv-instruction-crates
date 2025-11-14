@@ -520,6 +520,15 @@ pub trait MemoryAware {
     fn is_memory_aware() -> bool;
 }
 
+/// Trait implemented by instruction structs that describe memory accesses.
+///
+/// Implementors can return the runtime value of their offset operand (if any).
+pub trait MemoryAccessInstruction {
+    /// Returns the offset operand value (in signed 64-bit form) when present.
+    fn offset_operand_value(&self) -> Option<i64>;
+}
+
+
 /// Common trait for validated value types
 pub trait ValidatedValue<T: 'static> {
     const MIN: T;
