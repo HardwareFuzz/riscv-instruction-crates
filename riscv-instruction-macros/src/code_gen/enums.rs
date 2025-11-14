@@ -686,6 +686,19 @@ impl CodeGenerator {
                 }
             });
 
+            let rv32_instruction_count_arms = rv32_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let variants = analysis.get(ext).unwrap();
+                let count = variants
+                    .iter()
+                    .filter(|v| v.isa_bases.contains(&ISABase::RV32))
+                    .count();
+
+                quote! {
+                    RV32Extensions::#ext_ident => #count
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
@@ -707,6 +720,13 @@ impl CodeGenerator {
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
                         match self {
                             #(#rv32_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Return the total number of RV32 instructions provided by this extension (shared + RV32-specific)
+                    pub const fn instruction_count(&self) -> usize {
+                        match self {
+                            #(#rv32_instruction_count_arms),*
                         }
                     }
                 }
@@ -869,6 +889,19 @@ impl CodeGenerator {
                 }
             });
 
+            let rv64_instruction_count_arms = rv64_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let variants = analysis.get(ext).unwrap();
+                let count = variants
+                    .iter()
+                    .filter(|v| v.isa_bases.contains(&ISABase::RV64))
+                    .count();
+
+                quote! {
+                    RV64Extensions::#ext_ident => #count
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
@@ -890,6 +923,13 @@ impl CodeGenerator {
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
                         match self {
                             #(#rv64_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Return the total number of RV64 instructions provided by this extension (shared + RV64-specific)
+                    pub const fn instruction_count(&self) -> usize {
+                        match self {
+                            #(#rv64_instruction_count_arms),*
                         }
                     }
                 }
@@ -1045,6 +1085,19 @@ impl CodeGenerator {
                 }
             });
 
+            let rv32_instruction_count_arms = rv32_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let key = (ext.clone(), ISABase::RV32);
+                let count = by_extension_and_isa
+                    .get(&key)
+                    .map(|instructions| instructions.len())
+                    .unwrap_or(0);
+
+                quote! {
+                    RV32Extensions::#ext_ident => #count
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV32Extensions {
                     /// Generate a random instruction for this extension
@@ -1066,6 +1119,13 @@ impl CodeGenerator {
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
                         match self {
                             #(#rv32_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Return the total number of RV32 instructions exposed by this extension
+                    pub const fn instruction_count(&self) -> usize {
+                        match self {
+                            #(#rv32_instruction_count_arms),*
                         }
                     }
                 }
@@ -1107,6 +1167,19 @@ impl CodeGenerator {
                 }
             });
 
+            let rv64_instruction_count_arms = rv64_variants.iter().map(|ext| {
+                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let key = (ext.clone(), ISABase::RV64);
+                let count = by_extension_and_isa
+                    .get(&key)
+                    .map(|instructions| instructions.len())
+                    .unwrap_or(0);
+
+                quote! {
+                    RV64Extensions::#ext_ident => #count
+                }
+            });
+
             all_impls.extend(quote! {
                 impl RV64Extensions {
                     /// Generate a random instruction for this extension
@@ -1128,6 +1201,13 @@ impl CodeGenerator {
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
                         match self {
                             #(#rv64_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Return the total number of RV64 instructions exposed by this extension
+                    pub const fn instruction_count(&self) -> usize {
+                        match self {
+                            #(#rv64_instruction_count_arms),*
                         }
                     }
                 }

@@ -238,6 +238,27 @@ fn analyze_instruction(inst: &RiscvInstruction) {
 }
 ```
 
+### 扩展指令数量
+
+无论使用合并模式还是分离模式，都可以通过 `RV32Extensions` / `RV64Extensions` 上的 `instruction_count()` 方法，快速获知某个扩展在对应 ISA 基础上包含多少条指令（自动统计共享指令和架构特定指令）。
+
+```rust
+use riscv_instruction::merged_instructions::*;
+
+fn print_extension_stats() {
+    println!(
+        "RV32I 提供 {} 条指令",
+        RV32Extensions::I.instruction_count()
+    );
+    println!(
+        "RV64V 提供 {} 条指令",
+        RV64Extensions::V.instruction_count()
+    );
+}
+```
+
+该方法为 `const fn`，可在编译期常量环境中使用，便于构建统计面板、测试断言或生成报告。
+
 ## 随机指令生成
 
 ### 基础随机生成

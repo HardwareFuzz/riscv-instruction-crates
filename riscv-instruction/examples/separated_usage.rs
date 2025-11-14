@@ -25,6 +25,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         random_inst_sequence
     );
 
+    println!(
+        "RV32I exposes {} instructions; RV64V exposes {} instructions",
+        RV32Extensions::I.instruction_count(),
+        RV64Extensions::V.instruction_count()
+    );
+
     // 创建寄存器
     let xd = IntegerRegister::new(5)?;
     let xs1 = IntegerRegister::new(6)?;

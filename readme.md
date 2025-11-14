@@ -297,6 +297,9 @@ fn main() {
     );
 
     // 生成包含前置设置指令的完整序列
+        let config = RandomConfig::new();
+
+        // 生成随机指令序列
     let random_rv32_sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &config);
     println!("RV32指令序列:\n{}", random_rv32_sequence);
     
@@ -456,6 +459,9 @@ riscv-instruction-crates/
 运行示例：
 
 ```bash
+
+现在 `RV32Extensions` 与 `RV64Extensions` 都提供了 `instruction_count()` 常量方法，可直接查询任意扩展在对应 ISA 基础上包含的指令数量（自动覆盖共享与特定指令）。
+
 # 基础使用
 cargo run --example merged_usage
 cargo run --example separated_usage
