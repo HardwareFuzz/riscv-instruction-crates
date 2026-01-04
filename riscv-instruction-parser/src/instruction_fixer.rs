@@ -402,7 +402,13 @@ fn fix_fli_instruction_operands(
         .find(|op| matches!(op.name.as_str(), "qs1" | "fs1" | "xs1" | "imm"))
     {
         let old_name = std::mem::replace(&mut operand.name, "uimm".to_string());
-        operand.operand_type = Some(OperandType::FliConstant);
+        operand.operand_type = Some(match instruction.name.as_str() {
+            "fli.h" => OperandType::FloatImmediate16,
+            "fli.s" => OperandType::FloatImmediate32,
+            "fli.d" => OperandType::FloatImmediate64,
+            "fli.q" => OperandType::FloatImmediate128,
+            _ => OperandType::FliConstant,
+        });
 
         if final_syntax_operands.remove(&old_name) {
             final_syntax_operands.insert("uimm".to_string());

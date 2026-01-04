@@ -1,11 +1,38 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction};
+use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction, OperandType};
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
 
 impl CodeGenerator {
+    fn is_numeric_operand(&self, operand: &riscv_instruction_parser::types::Operand) -> bool {
+        matches!(
+            operand.operand_type,
+            Some(
+                OperandType::SignedInteger
+                    | OperandType::UnsignedInteger
+                    | OperandType::ShiftAmount
+                    | OperandType::CompressedSignedImmediate
+                    | OperandType::CompressedUnsignedImmediate
+                    | OperandType::LinearBranchImmediate
+                    | OperandType::LinearCompressedBranchImmediate
+                    | OperandType::LinearJalrImmediate
+                    | OperandType::VectorSignedImmediate
+                    | OperandType::VectorUnsignedImmediate
+                    | OperandType::FloatImmediate16
+                    | OperandType::FloatImmediate32
+                    | OperandType::FloatImmediate64
+                    | OperandType::FloatImmediate128
+                    | OperandType::CSRAddress
+                    | OperandType::RoundMode
+                    | OperandType::FenceMode
+                    | OperandType::FliConstant
+                    | OperandType::SavedRegListWithStackAdj
+            )
+        )
+    }
+
     /// 生成所有指令结构体
     pub fn generate_instruction_structs(
         &self,
@@ -53,6 +80,17 @@ impl CodeGenerator {
                         #attribute_token
                         pub struct #struct_ident;
                     });
+                    all_structs.extend(quote! {
+                        impl NumericOperandMutation for #struct_ident {
+                            fn mutate_numeric_operands<R: rand::Rng>(
+                                &mut self,
+                                _rng: &mut R,
+                                _config: &RandomConfig,
+                            ) -> bool {
+                                false
+                            }
+                        }
+                    });
                 } else {
                     let isa_base = if variant.is_shared {
                         &variant.isa_bases[0] // 对于共享指令使用第一个ISA基础
@@ -83,6 +121,42 @@ impl CodeGenerator {
                             #(#fields),*
                         }
                     });
+
+                    let mut numeric_fields = Vec::new();
+                    for op in &variant.instruction.operands {
+                        if self.is_numeric_operand(op) {
+                            let op_ident = Ident::new(&op.name, Span::call_site());
+                            numeric_fields.push(op_ident);
+                        }
+                    }
+
+                    if numeric_fields.is_empty() {
+                        all_structs.extend(quote! {
+                            impl NumericOperandMutation for #struct_ident {
+                                fn mutate_numeric_operands<R: rand::Rng>(
+                                    &mut self,
+                                    _rng: &mut R,
+                                    _config: &RandomConfig,
+                                ) -> bool {
+                                    false
+                                }
+                            }
+                        });
+                    } else {
+                        all_structs.extend(quote! {
+                            impl NumericOperandMutation for #struct_ident {
+                                fn mutate_numeric_operands<R: rand::Rng>(
+                                    &mut self,
+                                    rng: &mut R,
+                                    config: &RandomConfig,
+                                ) -> bool {
+                                    let mut changed = false;
+                                    #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
+                                    changed
+                                }
+                            }
+                        });
+                    }
                 }
 
                 if let Some(memory_access) = memory_access_info {
@@ -192,6 +266,17 @@ impl CodeGenerator {
                         #attribute_token
                         pub struct #struct_ident;
                     });
+                    all_structs.extend(quote! {
+                        impl NumericOperandMutation for #struct_ident {
+                            fn mutate_numeric_operands<R: rand::Rng>(
+                                &mut self,
+                                _rng: &mut R,
+                                _config: &RandomConfig,
+                            ) -> bool {
+                                false
+                            }
+                        }
+                    });
                 } else {
                     let fields = inst
                         .operands
@@ -214,6 +299,42 @@ impl CodeGenerator {
                             #(#fields),*
                         }
                     });
+
+                    let mut numeric_fields = Vec::new();
+                    for op in &inst.operands {
+                        if self.is_numeric_operand(op) {
+                            let op_ident = Ident::new(&op.name, Span::call_site());
+                            numeric_fields.push(op_ident);
+                        }
+                    }
+
+                    if numeric_fields.is_empty() {
+                        all_structs.extend(quote! {
+                            impl NumericOperandMutation for #struct_ident {
+                                fn mutate_numeric_operands<R: rand::Rng>(
+                                    &mut self,
+                                    _rng: &mut R,
+                                    _config: &RandomConfig,
+                                ) -> bool {
+                                    false
+                                }
+                            }
+                        });
+                    } else {
+                        all_structs.extend(quote! {
+                            impl NumericOperandMutation for #struct_ident {
+                                fn mutate_numeric_operands<R: rand::Rng>(
+                                    &mut self,
+                                    rng: &mut R,
+                                    config: &RandomConfig,
+                                ) -> bool {
+                                    let mut changed = false;
+                                    #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
+                                    changed
+                                }
+                            }
+                        });
+                    }
                 }
 
                 if let Some(memory_access) = memory_access_info {

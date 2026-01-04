@@ -426,7 +426,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 6
         },
@@ -459,7 +459,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5
         },
@@ -499,7 +499,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 6
         },
@@ -532,7 +532,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5
         },
@@ -1256,7 +1256,7 @@
     "operands": [
       {
         "name": "n",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 3,
           "RV64": 3
@@ -2444,7 +2444,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "FliConstant",
+        "operand_type": "FloatImmediate128",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -4463,7 +4463,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "FliConstant",
+        "operand_type": "FloatImmediate32",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -5065,7 +5065,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 6
@@ -5213,7 +5213,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 6
@@ -5242,7 +5242,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -5332,7 +5332,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -7760,7 +7760,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "FliConstant",
+        "operand_type": "FloatImmediate64",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -8272,7 +8272,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 1,
           "RV64": 1
@@ -8315,7 +8315,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 1,
           "RV32": 1
@@ -8429,7 +8429,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 2,
           "RV64": 2
@@ -8491,7 +8491,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 2,
           "RV32": 2
@@ -8532,7 +8532,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 1,
           "RV32": 1
@@ -10132,7 +10132,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -14146,7 +14146,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -14823,7 +14823,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -15606,7 +15606,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -15683,7 +15683,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -17552,7 +17552,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -17738,7 +17738,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -18553,7 +18553,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -18723,7 +18723,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -20194,7 +20194,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -20584,7 +20584,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -21195,7 +21195,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -22029,7 +22029,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -22207,7 +22207,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -22374,7 +22374,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -22456,7 +22456,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -23192,7 +23192,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -23333,7 +23333,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -25861,7 +25861,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -26691,7 +26691,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -28077,7 +28077,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -28727,7 +28727,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -28873,7 +28873,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -29147,7 +29147,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -29240,7 +29240,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -29659,7 +29659,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -30684,7 +30684,7 @@
       },
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "VectorUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -30907,7 +30907,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -30952,7 +30952,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -33461,7 +33461,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -36288,7 +36288,7 @@
       },
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "VectorSignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -37270,7 +37270,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 5
         }
@@ -37456,7 +37456,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -37713,7 +37713,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6
         }
@@ -39034,7 +39034,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "FliConstant",
+        "operand_type": "FloatImmediate16",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -41780,7 +41780,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearCompressedBranchImmediate",
         "bit_lengths": {
           "RV32": 11,
           "RV64": 11
@@ -41791,7 +41791,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "c.j {imm}"
+      "Format": "c.j .+{imm}"
     }
   },
   {
@@ -41812,7 +41812,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -41838,7 +41838,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 6
@@ -41920,7 +41920,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 6
         },
@@ -41959,7 +41959,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -42003,7 +42003,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV32": 6,
           "RV64": 6
@@ -42037,7 +42037,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 6,
           "RV64": 6
@@ -42104,7 +42104,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -42138,7 +42138,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 6
@@ -42166,7 +42166,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearCompressedBranchImmediate",
         "bit_lengths": {
           "RV32": 11
         },
@@ -42176,7 +42176,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "c.jal {imm}"
+      "Format": "c.jal .+{imm}"
     }
   },
   {
@@ -42215,7 +42215,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 6
@@ -42258,7 +42258,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearCompressedBranchImmediate",
         "bit_lengths": {
           "RV64": 8,
           "RV32": 8
@@ -42277,7 +42277,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "c.bnez {xs1}, {imm}"
+      "Format": "c.bnez {xs1}, .+{imm}"
     }
   },
   {
@@ -42289,7 +42289,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5
         },
@@ -42330,7 +42330,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV32": 6,
           "RV64": 6
@@ -42435,7 +42435,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5
         },
@@ -42475,7 +42475,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 6
         },
@@ -42509,7 +42509,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -42543,7 +42543,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 6,
           "RV64": 6
@@ -42579,7 +42579,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearCompressedBranchImmediate",
         "bit_lengths": {
           "RV64": 8,
           "RV32": 8
@@ -42598,7 +42598,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "c.beqz {xs1}, {imm}"
+      "Format": "c.beqz {xs1}, .+{imm}"
     }
   },
   {
@@ -42611,7 +42611,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 8,
           "RV64": 8
@@ -42704,7 +42704,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "CompressedSignedImmediate",
         "bit_lengths": {
           "RV64": 6
         }
@@ -42794,7 +42794,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -43789,7 +43789,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 6
@@ -43825,7 +43825,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
@@ -43869,7 +43869,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 6
@@ -43905,7 +43905,7 @@
     "operands": [
       {
         "name": "uimm",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "CompressedUnsignedImmediate",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 5
@@ -44514,7 +44514,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearJalrImmediate",
         "bit_lengths": {
           "RV64": 12,
           "RV32": 12
@@ -44526,6 +44526,11 @@
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
+        },
+        "restrictions": {
+          "forbidden_values": [
+            0
+          ]
         }
       },
       {
@@ -44555,7 +44560,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 6,
           "RV32": 5
@@ -44665,7 +44670,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 5
         }
@@ -44769,7 +44774,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV32": 12,
           "RV64": 12
@@ -44796,7 +44801,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "blt {xs1}, {xs2}, {imm}"
+      "Format": "blt {xs1}, {xs2}, .+{imm}"
     }
   },
   {
@@ -44850,7 +44855,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV64": 12,
           "RV32": 12
@@ -44877,7 +44882,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "bge {xs1}, {xs2}, {imm}"
+      "Format": "bge {xs1}, {xs2}, .+{imm}"
     }
   },
   {
@@ -44898,7 +44903,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 6
@@ -44927,7 +44932,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV64": 12,
           "RV32": 12
@@ -44954,7 +44959,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "beq {xs1}, {xs2}, {imm}"
+      "Format": "beq {xs1}, {xs2}, .+{imm}"
     }
   },
   {
@@ -45020,7 +45025,7 @@
       },
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV32": 5,
           "RV64": 6
@@ -45119,7 +45124,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV64": 12,
           "RV32": 12
@@ -45146,7 +45151,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "bltu {xs1}, {xs2}, {imm}"
+      "Format": "bltu {xs1}, {xs2}, .+{imm}"
     }
   },
   {
@@ -45196,7 +45201,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV64": 12,
           "RV32": 12
@@ -45223,7 +45228,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "bgeu {xs1}, {xs2}, {imm}"
+      "Format": "bgeu {xs1}, {xs2}, .+{imm}"
     }
   },
   {
@@ -45235,7 +45240,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 5
         }
@@ -45339,7 +45344,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV64": 20,
           "RV32": 20
@@ -45358,7 +45363,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "jal {xd}, {imm}"
+      "Format": "jal {xd}, .+{imm}"
     }
   },
   {
@@ -45448,7 +45453,7 @@
     "operands": [
       {
         "name": "shamt",
-        "operand_type": "UnsignedInteger",
+        "operand_type": "ShiftAmount",
         "bit_lengths": {
           "RV64": 5
         }
@@ -45633,7 +45638,7 @@
     "operands": [
       {
         "name": "imm",
-        "operand_type": "SignedInteger",
+        "operand_type": "LinearBranchImmediate",
         "bit_lengths": {
           "RV32": 12,
           "RV64": 12
@@ -45660,7 +45665,7 @@
       }
     ],
     "assembly_syntax": {
-      "Format": "bne {xs1}, {xs2}, {imm}"
+      "Format": "bne {xs1}, {xs2}, .+{imm}"
     }
   },
   {

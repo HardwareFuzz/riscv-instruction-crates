@@ -1,4 +1,4 @@
-use crate::{CsrConfig, Random, RandomConfig, RandomGenerationError};
+use crate::{CsrConfig, NumericOperandMutation, Random, RandomConfig, RandomGenerationError};
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
@@ -424,6 +424,21 @@ impl Random for WritableCsr {
     }
 }
 
+impl NumericOperandMutation for WritableCsr {
+    fn mutate_numeric_operands<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        if let Some(next) = WritableCsr::random_enabled(rng, &config.csr_config) {
+            let changed = next != *self;
+            *self = next;
+            return changed;
+        }
+        false
+    }
+}
+
 impl fmt::Display for WritableCsr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_csr_lowercase(self, f)
@@ -746,6 +761,21 @@ impl Random for ReadableCsr {
                 "no readable CSR enabled for current extension filter",
             )
         })
+    }
+}
+
+impl NumericOperandMutation for ReadableCsr {
+    fn mutate_numeric_operands<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        if let Some(next) = ReadableCsr::random_enabled(rng, &config.csr_config) {
+            let changed = next != *self;
+            *self = next;
+            return changed;
+        }
+        false
     }
 }
 
