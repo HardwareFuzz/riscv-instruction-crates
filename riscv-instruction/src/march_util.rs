@@ -194,9 +194,6 @@ macro_rules! generate_assemble_march {
                         std_exts.insert('a');
                         other_exts.insert("zalasr".to_string());
                     }
-                    RV32Extensions::Zilsd => {
-                        other_exts.insert("zilsd".to_string());
-                    }
                     RV32Extensions::Smrnmi => {
                         other_exts.insert("smrnmi".to_string());
                     }
@@ -386,9 +383,6 @@ macro_rules! generate_assemble_march {
                     RV64Extensions::Zalasr => {
                         std_exts.insert('a');
                         other_exts.insert("zalasr".to_string());
-                    }
-                    RV64Extensions::Zilsd => {
-                        other_exts.insert("zilsd".to_string());
                     }
                     RV64Extensions::Smrnmi => {
                         other_exts.insert("smrnmi".to_string());
