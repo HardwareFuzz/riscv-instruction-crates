@@ -131,6 +131,26 @@ impl CodeGenerator {
                 "nzimm" => "NZImmediate",
                 _ => "Immediate",
             },
+            riscv_instruction_parser::types::OperandType::ShiftAmount => "ShiftAmount",
+            riscv_instruction_parser::types::OperandType::CompressedSignedImmediate => {
+                "CompressedImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate => {
+                "CompressedUImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::LinearBranchImmediate => {
+                "LinearBranchImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => {
+                "LinearCompressedBranchImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::LinearJalrImmediate => {
+                "LinearJalrImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
+                "VectorUImmediate"
+            }
+            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => "VectorImmediate",
             _ => unreachable!("Invalid operand type for immediate"),
         };
         name_parts.push(base_type.to_string());
@@ -257,8 +277,20 @@ impl CodeGenerator {
         );
 
         let inner_type = match operand_type {
-            riscv_instruction_parser::types::OperandType::UnsignedInteger => quote! { u32 },
-            riscv_instruction_parser::types::OperandType::SignedInteger => quote! { i32 },
+            riscv_instruction_parser::types::OperandType::UnsignedInteger
+            | riscv_instruction_parser::types::OperandType::ShiftAmount
+            | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
+            | riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
+                quote! { u32 }
+            }
+            riscv_instruction_parser::types::OperandType::SignedInteger
+            | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
+            | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearJalrImmediate
+            | riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
+                quote! { i32 }
+            }
             _ => unreachable!("Invalid operand type for immediate"),
         };
 
@@ -266,11 +298,19 @@ impl CodeGenerator {
             (min.to_string(), max.to_string())
         } else {
             match operand_type {
-                riscv_instruction_parser::types::OperandType::UnsignedInteger => (
+                riscv_instruction_parser::types::OperandType::UnsignedInteger
+                | riscv_instruction_parser::types::OperandType::ShiftAmount
+                | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
+                | riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => (
                     "0".to_string(),
                     format!("((1u64 << {}) - 1) as u32", bit_length),
                 ),
-                riscv_instruction_parser::types::OperandType::SignedInteger => (
+                riscv_instruction_parser::types::OperandType::SignedInteger
+                | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
+                | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
+                | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
+                | riscv_instruction_parser::types::OperandType::LinearJalrImmediate
+                | riscv_instruction_parser::types::OperandType::VectorSignedImmediate => (
                     format!("-(1i32 << ({} - 1))", bit_length),
                     format!("(1i32 << ({} - 1)) - 1", bit_length),
                 ),
@@ -308,16 +348,756 @@ impl CodeGenerator {
             operand_name, bit_length, restriction, is_memory_aware
         );
 
+        let base_min = match operand_type {
+            riscv_instruction_parser::types::OperandType::UnsignedInteger
+            | riscv_instruction_parser::types::OperandType::ShiftAmount
+            | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
+            | riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
+                if let Some((min, _)) = restriction.min_max {
+                    quote! { #min as u64 }
+                } else {
+                    quote! { 0u64 }
+                }
+            }
+            riscv_instruction_parser::types::OperandType::SignedInteger
+            | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
+            | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearJalrImmediate
+            | riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
+                if let Some((min, _)) = restriction.min_max {
+                    quote! { #min as i64 }
+                } else {
+                    quote! { (-(1i64 << (#bit_length - 1))) }
+                }
+            }
+            _ => unreachable!("Invalid operand type for immediate"),
+        };
+
+        let base_max = match operand_type {
+            riscv_instruction_parser::types::OperandType::UnsignedInteger
+            | riscv_instruction_parser::types::OperandType::ShiftAmount
+            | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
+            | riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
+                if let Some((_, max)) = restriction.min_max {
+                    quote! { #max as u64 }
+                } else {
+                    quote! { ((1u64 << #bit_length) - 1) }
+                }
+            }
+            riscv_instruction_parser::types::OperandType::SignedInteger
+            | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
+            | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
+            | riscv_instruction_parser::types::OperandType::LinearJalrImmediate
+            | riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
+                if let Some((_, max)) = restriction.min_max {
+                    quote! { #max as i64 }
+                } else {
+                    quote! { ((1i64 << (#bit_length - 1)) - 1) }
+                }
+            }
+            _ => unreachable!("Invalid operand type for immediate"),
+        };
+
+        let mutation_impl = match operand_type {
+            riscv_instruction_parser::types::OperandType::UnsignedInteger => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return false;
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return false;
+                        }
+                        let candidate = sample_unsigned_value(rng, min_u, max_u, #bit_length);
+                        self.set(candidate as u32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::ShiftAmount => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return false;
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return false;
+                        }
+                        let candidate = sample_shamt_value(rng, min_u, max_u, #bit_length);
+                        self.set(candidate as u32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::SignedInteger => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        let candidate = sample_signed_value(rng, min_val, max_val, #bit_length);
+                        self.set(candidate as i32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::CompressedSignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        let candidate = sample_compressed_signed_immediate(rng, min_val, max_val, #bit_length);
+                        self.set(candidate as i32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return false;
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return false;
+                        }
+                        let candidate = sample_compressed_unsigned_immediate(rng, min_u, max_u, #bit_length);
+                        self.set(candidate as u32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearBranchImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        self.set(4).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        self.set(2).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearJalrImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        self.set(0).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return false;
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return false;
+                        }
+                        let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, #bit_length);
+                        self.set(candidate as u32).is_ok()
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> bool {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        let candidate = sample_vector_signed_immediate(rng, min_val, max_val, #bit_length);
+                        self.set(candidate as i32).is_ok()
+                    }
+                }
+            },
+            _ => unreachable!("Invalid operand type for immediate"),
+        };
+
+        let random_impl = match operand_type {
+            riscv_instruction_parser::types::OperandType::UnsignedInteger => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_u, max_u),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_unsigned_value(rng, min_u, max_u, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as u32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as u32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as u32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::ShiftAmount => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_u, max_u),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_shamt_value(rng, min_u, max_u, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as u32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as u32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as u32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::SignedInteger => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if min_val > max_val {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_val, max_val),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_signed_value(rng, min_val, max_val, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as i32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as i32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as i32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearBranchImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        #type_name::new(4).map_err(|err| {
+                            RandomGenerationError::new(stringify!(#type_name), err)
+                        })
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        #type_name::new(2).map_err(|err| {
+                            RandomGenerationError::new(stringify!(#type_name), err)
+                        })
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::LinearJalrImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        #type_name::new(0).map_err(|err| {
+                            RandomGenerationError::new(stringify!(#type_name), err)
+                        })
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::CompressedSignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if min_val > max_val {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_val, max_val),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate =
+                                sample_compressed_signed_immediate(rng, min_val, max_val, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as i32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as i32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as i32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_u, max_u),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_compressed_unsigned_immediate(
+                                rng,
+                                min_u,
+                                max_u,
+                                #bit_length,
+                            );
+                            if Self::FORBIDDEN.contains(&(candidate as u32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as u32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as u32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if max_val < 0 {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let min_u = min_val.max(0) as u64;
+                        let max_u = max_val as u64;
+                        if min_u > max_u {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_u, max_u),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as u32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as u32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as u32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => quote! {
+                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                    type Output = Self;
+
+                    fn random_with_rng<R: rand::Rng>(
+                        rng: &mut R,
+                        config: &RandomConfig,
+                    ) -> Result<Self::Output, RandomGenerationError> {
+                        let (mut min_val, mut max_val) = (#base_min, #base_max);
+                        if MEM_AWARE {
+                            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                            if cfg_min > min_val {
+                                min_val = cfg_min;
+                            }
+                            if cfg_max < max_val {
+                                max_val = cfg_max;
+                            }
+                        }
+                        if min_val > max_val {
+                            return Err(RandomGenerationError::new(
+                                stringify!(#type_name),
+                                format!("invalid combined range [{}, {}]", min_val, max_val),
+                            ));
+                        }
+
+                        const MAX_ATTEMPTS: usize = 10000;
+                        let mut last_error: Option<String> = None;
+                        for _ in 0..MAX_ATTEMPTS {
+                            let candidate = sample_vector_signed_immediate(rng, min_val, max_val, #bit_length);
+                            if Self::FORBIDDEN.contains(&(candidate as i32)) {
+                                continue;
+                            }
+                            if Self::ODD_ONLY && candidate % 2 == 0 {
+                                continue;
+                            }
+                            if let Some(multiple) = Self::MULTIPLE_OF {
+                                if multiple != 0 && (candidate as i32) % multiple != 0 {
+                                    continue;
+                                }
+                            }
+                            match Self::new(candidate as i32) {
+                                Ok(value) => return Ok(value),
+                                Err(err) => last_error = Some(err),
+                            }
+                        }
+
+                        Err(RandomGenerationError::exhausted(
+                            stringify!(#type_name),
+                            MAX_ATTEMPTS,
+                            last_error,
+                        ))
+                    }
+                }
+            },
+            _ => unreachable!("Invalid operand type for immediate"),
+        };
+
         // 为受限类型添加泛型参数，并使用 impl 来指定 MemoryAware
         quote! {
             #[doc = #doc_comment]
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
             #[validated(#(#attrs),*)]
             pub struct #type_name<const MEM_AWARE: bool = false>(#inner_type);
 
             impl<const MEM_AWARE: bool> MemoryAware for #type_name<MEM_AWARE> {
                 fn is_memory_aware() -> bool { MEM_AWARE }
             }
+
+            #random_impl
+            #mutation_impl
         }
     }
 }

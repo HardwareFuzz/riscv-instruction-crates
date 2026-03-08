@@ -138,7 +138,7 @@ pub struct SW {
 
 #### `DeriveRandom`
 
-自动实现 `Random` 和 `RandomInstructionSequence` trait：
+自动实现 `Random` 和 `RandomInstructionSequence` trait，支持Result风格错误处理：
 
 ```rust
 use riscv_instruction_macros::DeriveRandom;
@@ -151,14 +151,17 @@ pub enum RV32IInstructions {
     // ...
 }
 
-// 自动生成的实现：
+// 自动生成的实现（最新版本返回 Result）:
 // impl Random for RV32IInstructions {
 //     type Output = Self;
-//     fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output {
+//     fn random_with_rng<R: rand::Rng>(
+//         rng: &mut R,
+//         config: &RandomConfig
+//     ) -> Result<Self::Output, RandomGenerationError> {
 //         match rng.gen_range(0..3) {
-//             0 => RV32IInstructions::ADD(ADD::random_with_rng(rng, config)),
-//             1 => RV32IInstructions::SUB(SUB::random_with_rng(rng, config)),
-//             2 => RV32IInstructions::ADDI(ADDI::random_with_rng(rng, config)),
+//             0 => Ok(RV32IInstructions::ADD(ADD::random_with_rng(rng, config)?)),
+//             1 => Ok(RV32IInstructions::SUB(SUB::random_with_rng(rng, config)?)),
+//             2 => Ok(RV32IInstructions::ADDI(ADDI::random_with_rng(rng, config)?)),
 //             _ => unreachable!(),
 //         }
 //     }
@@ -167,23 +170,33 @@ pub enum RV32IInstructions {
 // impl RandomInstructionSequence for RV32IInstructions {
 //     type Output = Self;
 //     fn random_sequence_with_rng<R: rand::Rng>(
-//         rng: &mut R, 
+//         rng: &mut R,
 //         config: &RandomConfig
-//     ) -> InstructionSequence<Self::Output> {
-//         let main_instruction = <Self as Random>::random_with_rng(rng, config);
-//         // 智能生成伪指令序列以确保内存访问的有效性
+//     ) -> Result<InstructionSequence<Self::Output>, RandomGenerationError> {
+//         let main_instruction = <Self as Random>::random_with_rng(rng, config)?;
+//         // 智能生成前置和后置伪指令
 //         // ...
+//         Ok(InstructionSequence {
+//             pre_instructions: pseudo_instructions,
+//             instruction: main_instruction,
+//             post_instructions: post_instructions,
+//         })
 //     }
 // }
 ```
 
 **特性**：
 - 支持枚举和结构体
+- 返回 `Result<T, RandomGenerationError>` 以支持错误处理
 - 自动处理 `RegisterConfig` 约束（智能检测寄存器类型）
+- 自动处理 `CsrConfig` 约束（按特权域过滤CSR）
 - 自动处理内存感知立即数的约束
+- 支持边界值生成概率控制 (`boundary_value_probability`)
 - 生成均匀分布的随机选择
 - 递归生成嵌套类型
 - 同时实现 `RandomInstructionSequence` trait 用于生成内存安全的指令序列
+- 自动实现 `NumericOperandMutation` trait 用于数值操作数变换
+- 自动实现序列化支持 (需要 `#[derive(Serialize, Deserialize)]`)
 
 **寄存器配置支持**：
 
@@ -248,6 +261,136 @@ impl RandomInstructionSequence for RV32Instruction {
 - **智能伪指令生成**: 为内存访问指令自动生成必要的基址寄存器设置
 - **配置感知**: 使用 `MemConfig` 中的 `register_ranges` 生成有效的内存地址
 - **类型安全**: 返回 `InstructionSequence<T>` 包装类型，确保类型安全
+- **前置和后置指令**: 支持 `pre_instructions` 和 `post_instructions`
+- **浮点标志捕获**: 根据 `capture_fflags` 配置自动生成后置指令
+- **用途标记**: 为 `LoadImmediate` 伪指令添加 `LoadImmediatePurpose` 标记
+
+**NumericOperandMutation 自动实现**：
+
+`DeriveRandom` 宏自动为所有指令类型实现 `NumericOperandMutation` trait：
+
+```rust
+// 自动生成的 NumericOperandMutation 实现
+impl NumericOperandMutation for RV32_I_ADDI {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        // 只变换立即数，保持寄存器不变
+        if let Ok(new_imm) = Immediate::<12, true>::random_with_rng(rng, config) {
+            self.imm = new_imm;
+            return true;  // 成功变换
+        }
+        false  // 变换失败
+    }
+}
+
+// 对于枚举类型，递归调用成员的方法
+impl NumericOperandMutation for RV32IInstructions {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        match self {
+            RV32IInstructions::ADD(inst) => inst.mutate_numeric_operands(rng, config),
+            RV32IInstructions::ADDI(inst) => inst.mutate_numeric_operands(rng, config),
+            // ADD 没有立即数，返回 false
+            // ADDI 有立即数，成功变换并返回 true
+            _ => false,
+        }
+    }
+}
+```
+
+**边界值生成支持**：
+
+```rust
+// 生成的随机实现会检查 boundary_value_probability
+fn random_with_rng<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig
+) -> Result<Self::Output, RandomGenerationError> {
+    let probability = config.boundary_value_probability;
+
+    // 根据概率决定是否生成边界值
+    if rng.gen::<f64>() < probability {
+        // 生成边界值: MIN, MAX, ZERO, MIN+1, MAX-1
+        let boundary_values = vec![
+            Self::MIN,
+            Self::MAX,
+            0,
+            Self::MIN.saturating_add(1),
+            Self::MAX.saturating_sub(1),
+        ];
+        let value = boundary_values[rng.gen_range(0..boundary_values.len())];
+        Self::new(value)
+    } else {
+        // 生成普通随机值
+        let value = rng.gen_range(range_start..=range_end);
+        Self::new(value)
+    }
+}
+```
+
+**CSR 配置支持**：
+
+对于 CSR 类型（`WritableCsr` 和 `ReadableCsr`），宏会自动应用 `CsrConfig` 过滤：
+
+```rust
+// 自动生成的 CSR 随机选择实现
+impl Random for WritableCsr {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let csr_config = &config.csr_config;
+
+        // 根据特权域过滤可用的 CSR
+        let mut available_csrs = Vec::new();
+
+        if csr_config.enable_machine_csrs {
+            available_csrs.extend(&MACHINE_CSRS);  // mstatus, mtvec, etc.
+        }
+        if csr_config.enable_supervisor_csrs {
+            available_csrs.extend(&SUPERVISOR_CSRS);  // sstatus, stvec, etc.
+        }
+        if csr_config.enable_floating_csrs {
+            available_csrs.extend(&FLOATING_CSRS);  // fflags, frm, fcsr
+        }
+        // ... 其他特权域
+
+        if available_csrs.is_empty() {
+            return Err(RandomGenerationError {
+                message: "No CSRs available with current configuration".to_string(),
+                context: Some(format!("{:?}", csr_config)),
+            });
+        }
+
+        let index = rng.gen_range(0..available_csrs.len());
+        Ok(available_csrs[index].clone())
+    }
+}
+```
+
+**序列化支持**：
+
+当类型同时 derive `Serialize` 和 `Deserialize` 时，所有生成的代码都会包含序列化支持：
+
+```rust
+#[derive(Debug, Clone, DeriveRandom, Serialize, Deserialize)]
+pub struct RV32_I_ADDI {
+    pub imm: Immediate<12, true>,
+    pub xs1: IntegerRegister,
+    pub xd: IntegerRegister,
+}
+
+// 所有字段和类型都支持序列化
+// InstructionSequence 也完全可序列化
+```
 
 #### `DeriveValidatedValue`
 
@@ -438,6 +581,21 @@ pub struct InstructionVariant {
 
 ## 配置系统集成
 
+### RandomConfig 完整支持
+
+`DeriveRandom` 宏完全支持 `RandomConfig` 的所有配置选项：
+
+```rust
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RandomConfig {
+    pub mem_config: MemConfig,
+    pub register_config: RegisterConfig,
+    pub capture_fflags: bool,                    // 是否捕获浮点标志
+    pub csr_config: CsrConfig,                   // CSR 特权域配置
+    pub boundary_value_probability: f64,         // 边界值生成概率 (0.0-1.0)
+}
+```
+
 ### RegisterConfig 自动检测
 
 `DeriveRandom` 宏支持智能的 `RegisterConfig` 检测和应用：
@@ -475,6 +633,99 @@ if type_name.contains("IntegerRegister") {
 if Self::is_memory_aware() {
     let (min_imm, max_imm) = config.mem_config.immediate_ranges;
     let actual_range = (Self::MIN.max(min_imm), Self::MAX.min(max_imm));
+}
+
+// MemConfig 完整结构
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemConfig {
+    pub register_ranges: (i64, i64),          // 基址寄存器的值范围
+    pub immediate_ranges: (i64, i64),         // 偏移立即数的值范围
+    pub register_number_range: (u8, u8),      // 基址寄存器的编号范围
+}
+```
+
+### CsrConfig 特权域过滤
+
+`CsrConfig` 用于控制 CSR 随机选择时的特权域范围：
+
+```rust
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CsrConfig {
+    pub enable_machine_csrs: bool,               // Machine mode (M)
+    pub enable_supervisor_csrs: bool,            // Supervisor mode (S)
+    pub enable_hypervisor_csrs: bool,            // Hypervisor extension (H)
+    pub enable_virtual_supervisor_csrs: bool,    // Virtual Supervisor (VS)
+    pub enable_rnmi_csrs: bool,                  // Resumable NMI (RNMI)
+    pub enable_floating_csrs: bool,              // Floating-point (F/D)
+    pub enable_vector_csrs: bool,                // Vector (V)
+    pub enable_debug_csrs: bool,                 // Debug (Sdext)
+}
+
+// 宏生成的实现会根据配置过滤 CSR
+if config.csr_config.enable_machine_csrs {
+    available_csrs.extend(MACHINE_CSRS);
+}
+if config.csr_config.enable_floating_csrs {
+    available_csrs.extend(FLOATING_CSRS);
+}
+// ... 其他域
+```
+
+**CSR 分类**:
+- **Machine CSRs**: mstatus, mtvec, mepc, mcause, mtval, mip, mie, etc.
+- **Supervisor CSRs**: sstatus, stvec, sepc, scause, stval, sip, sie, satp, etc.
+- **Hypervisor CSRs**: hstatus, hedeleg, hideleg, hgatp, htval, htinst, etc.
+- **Floating CSRs**: fflags, frm, fcsr
+- **Vector CSRs**: vstart, vxsat, vxrm, vcsr, vl, vtype, vlenb, etc.
+- **Debug CSRs**: dcsr, dpc, dscratch0, dscratch1
+
+### 边界值生成配置
+
+`boundary_value_probability` 控制生成边界值的概率：
+
+```rust
+// 默认值: 0.2 (20%)
+let config = RandomConfig::new();
+assert_eq!(config.boundary_value_probability, 0.2);
+
+// 生成逻辑
+if rng.gen::<f64>() < config.boundary_value_probability {
+    // 从边界值集合中选择: [MIN, MAX, 0, MIN+1, MAX-1]
+    generate_boundary_value()
+} else {
+    // 生成普通随机值
+    rng.gen_range(range)
+}
+```
+
+**边界值应用范围**:
+- 所有立即数类型 (`Immediate`, `UImmediate`)
+- 所有寄存器类型的编号
+- CSRAddress 值
+- 其他数值类型
+
+### 浮点标志捕获配置
+
+`capture_fflags` 控制是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
+
+```rust
+// 启用浮点标志捕获
+let config = RandomConfig::new().with_capture_fflags(true);
+
+// 生成的指令序列结构
+if config.capture_fflags && is_floating_point_instruction(&inst) {
+    InstructionSequence {
+        pre_instructions: vec![/* 设置基址等 */],
+        instruction: inst,
+        post_instructions: vec![
+            // 读取 fflags 到某个寄存器
+            PseudoInstruction::LoadImmediate {
+                rd: temp_register,
+                immediate: 0,
+                purpose: Some(LoadImmediatePurpose::Generic),
+            }
+        ],
+    }
 }
 ```
 

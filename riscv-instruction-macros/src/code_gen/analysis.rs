@@ -111,7 +111,13 @@ impl CodeGenerator {
                         }
                     }
                     riscv_instruction_parser::types::OperandType::SignedInteger
-                    | riscv_instruction_parser::types::OperandType::UnsignedInteger => {
+                    | riscv_instruction_parser::types::OperandType::UnsignedInteger
+                    | riscv_instruction_parser::types::OperandType::ShiftAmount
+                    | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
+                    | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
+                    | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
+                    | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
+                    | riscv_instruction_parser::types::OperandType::LinearJalrImmediate => {
                         let bit_length = operand.bit_lengths.get(isa_base).unwrap_or(&32);
 
                         // 检查是否为内存访问偏移量操作数
@@ -121,9 +127,26 @@ impl CodeGenerator {
                             .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
                             .unwrap_or(false);
 
+                        let effective_operand_type = if self
+                            .is_vector_extension(instruction.extension)
+                            && !is_memory_aware
+                        {
+                            match operand_type {
+                                riscv_instruction_parser::types::OperandType::SignedInteger => {
+                                    riscv_instruction_parser::types::OperandType::VectorSignedImmediate
+                                }
+                                riscv_instruction_parser::types::OperandType::UnsignedInteger => {
+                                    riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
+                                }
+                                _ => *operand_type,
+                            }
+                        } else {
+                            *operand_type
+                        };
+
                         // 使用生成的类型名称作为去重键（不包含内存感知状态，因为类型定义是统一的）
                         let type_name_key = self.generate_restricted_immediate_type_name(
-                            operand_type,
+                            &effective_operand_type,
                             &operand.name,
                             *bit_length,
                             restriction,
@@ -132,7 +155,7 @@ impl CodeGenerator {
                         if processed_immediate_combinations.insert(type_name_key) {
                             // 生成支持泛型参数的类型定义（一个类型支持两种内存感知状态）
                             let type_def = self.generate_restricted_immediate_type_def(
-                                operand_type,
+                                &effective_operand_type,
                                 &operand.name,
                                 *bit_length,
                                 restriction,

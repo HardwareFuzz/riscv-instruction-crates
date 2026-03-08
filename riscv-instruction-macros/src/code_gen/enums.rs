@@ -60,7 +60,10 @@ impl CodeGenerator {
 
             let offset_impl =
                 self.generate_instruction_enum_offset_impl(&enum_name, &shared_variants);
+            let numeric_impl = self
+                .generate_instruction_enum_numeric_mutation_impl(&enum_name, &shared_variants);
             all_enums.extend(offset_impl);
+            all_enums.extend(numeric_impl);
         }
         all_enums
     }
@@ -105,7 +108,12 @@ impl CodeGenerator {
 
                 let offset_impl =
                     self.generate_instruction_enum_offset_impl(&enum_name, &isa_specific_variants);
+                let numeric_impl = self.generate_instruction_enum_numeric_mutation_impl(
+                    &enum_name,
+                    &isa_specific_variants,
+                );
                 all_enums.extend(offset_impl);
+                all_enums.extend(numeric_impl);
             }
         }
         all_enums
@@ -145,7 +153,12 @@ impl CodeGenerator {
 
             let offset_impl =
                 self.generate_wrapper_enum_offset_impl(&shared_enum_name, &shared_variant_idents);
+            let numeric_impl = self.generate_wrapper_enum_numeric_mutation_impl(
+                &shared_enum_name,
+                &shared_variant_idents,
+            );
             main_enums.extend(offset_impl);
+            main_enums.extend(numeric_impl);
         }
 
         // 生成 ISA 特定枚举
@@ -191,7 +204,12 @@ impl CodeGenerator {
                     &specific_enum_name,
                     &extension_variant_idents,
                 );
+                let numeric_impl = self.generate_wrapper_enum_numeric_mutation_impl(
+                    &specific_enum_name,
+                    &extension_variant_idents,
+                );
                 main_enums.extend(offset_impl);
+                main_enums.extend(numeric_impl);
             }
         }
 
@@ -228,7 +246,12 @@ impl CodeGenerator {
 
             let offset_impl = self
                 .generate_wrapper_enum_offset_impl(&specific_enum_name, &specific_variant_idents);
+            let numeric_impl = self.generate_wrapper_enum_numeric_mutation_impl(
+                &specific_enum_name,
+                &specific_variant_idents,
+            );
             main_enums.extend(offset_impl);
+            main_enums.extend(numeric_impl);
         }
 
         main_enums
@@ -286,10 +309,13 @@ impl CodeGenerator {
         };
 
         let offset_impl = self.generate_wrapper_enum_offset_impl(&enum_name, &variant_idents);
+        let numeric_impl =
+            self.generate_wrapper_enum_numeric_mutation_impl(&enum_name, &variant_idents);
 
         quote! {
             #enum_tokens
             #offset_impl
+            #numeric_impl
         }
     }
 
@@ -351,7 +377,12 @@ impl CodeGenerator {
 
             let offset_impl =
                 self.generate_separated_instruction_enum_offset_impl(&enum_name, &instructions);
+            let numeric_impl = self.generate_separated_instruction_enum_numeric_mutation_impl(
+                &enum_name,
+                &instructions,
+            );
             all_enums.extend(offset_impl);
+            all_enums.extend(numeric_impl);
         }
 
         all_enums
@@ -412,7 +443,12 @@ impl CodeGenerator {
 
                 let offset_impl = self
                     .generate_wrapper_enum_offset_impl(&isa_enum_name, &extension_variant_idents);
+                let numeric_impl = self.generate_wrapper_enum_numeric_mutation_impl(
+                    &isa_enum_name,
+                    &extension_variant_idents,
+                );
                 isa_enums.push(offset_impl);
+                isa_enums.push(numeric_impl);
             }
         }
 
@@ -455,7 +491,10 @@ impl CodeGenerator {
 
         let offset_impl =
             self.generate_wrapper_enum_offset_impl(&main_enum_name, &main_variant_idents);
+        let numeric_impl =
+            self.generate_wrapper_enum_numeric_mutation_impl(&main_enum_name, &main_variant_idents);
         result.extend(offset_impl);
+        result.extend(numeric_impl);
 
         result
     }

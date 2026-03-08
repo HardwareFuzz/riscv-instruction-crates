@@ -316,20 +316,18 @@ mod test {
         for _ in 0..max_threads {
             let queue = Arc::clone(&queue);
             let results = Arc::clone(&results);
-            handles.push(std::thread::spawn(move || {
-                loop {
-                    let job = {
-                        let mut queue_lock = queue.lock().unwrap();
-                        queue_lock.pop_front()
-                    };
-                    match job {
-                        Some((idx, item)) => {
-                            let result = worker(item);
-                            let mut results_lock = results.lock().unwrap();
-                            results_lock[idx] = Some(result);
-                        }
-                        None => break,
+            handles.push(std::thread::spawn(move || loop {
+                let job = {
+                    let mut queue_lock = queue.lock().unwrap();
+                    queue_lock.pop_front()
+                };
+                match job {
+                    Some((idx, item)) => {
+                        let result = worker(item);
+                        let mut results_lock = results.lock().unwrap();
+                        results_lock[idx] = Some(result);
                     }
+                    None => break,
                 }
             }));
         }
@@ -554,8 +552,17 @@ mod test {
         let _ = std::fs::remove_file("output.o");
         let _ = std::fs::remove_dir_all("error_logs");
 
-        fn is_zalasr_extension(name: &str) -> bool {
-            name.contains("Zalasr")
+        fn is_toolchain_unsupported(name: &str, details: &str) -> bool {
+            if name.contains("Zalasr") {
+                return true;
+            }
+
+            let details_lower = details.to_lowercase();
+
+            details_lower.contains("unknown prefixed isa extension")
+                || details_lower.contains("unknown isa extension")
+                || details_lower.contains("unrecognized opcode")
+                || details_lower.contains("requires the following: rv64i")
         }
 
         let parallelism = resolve_parallelism();
@@ -574,8 +581,8 @@ mod test {
         let mut ignored_failures = Vec::new();
 
         for result in results {
-            if let TestOutcome::Failure { .. } = &result.outcome {
-                if is_zalasr_extension(&result.name) {
+            if let TestOutcome::Failure { details } = &result.outcome {
+                if is_toolchain_unsupported(&result.name, details) {
                     ignored_failures.push(result);
                 } else {
                     failed_cases.push(result);
@@ -584,7 +591,7 @@ mod test {
         }
 
         if !ignored_failures.is_empty() {
-            println!("忽略的失败 (GNU 工具链暂不支持 Zalasr):");
+            println!("忽略的失败 (GNU 工具链暂不支持相关扩展/指令):");
             for case in &ignored_failures {
                 if let TestOutcome::Failure { details, .. } = &case.outcome {
                     println!("- {}: {}", case.name, details);

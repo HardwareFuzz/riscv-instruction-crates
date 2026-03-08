@@ -1,14 +1,14 @@
-use crate::types::*;
+use crate::{operand_extractor::extract_operands_from_asm_without_name, types::*};
 use std::{
     collections::{HashMap, HashSet}, // 确保 HashSet 已导入
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
     riscv_unified_db_repo_path: P,
 ) -> Result<Vec<Instruction>, Box<dyn std::error::Error>> {
-    let inst_path = riscv_unified_db_repo_path.as_ref().join("arch/inst");
+    let inst_path = resolve_inst_path(riscv_unified_db_repo_path.as_ref())?;
 
     let mut all_instructions = Vec::new();
 
@@ -31,7 +31,8 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
         let extension = if let Some(ext) = ISAExtension::from_str(extension_name) {
             ext
         } else {
-            panic!("未知扩展: {}", extension_name);
+            eprintln!("跳过未知扩展目录: {}", extension_name);
+            continue;
         };
 
         // 读取扩展文件夹中的所有YAML文件
@@ -48,13 +49,36 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
                     all_instructions.push(instruction);
                 }
                 Err(e) => {
-                    panic!("解析指令文件 {:?} 失败: {}", inst_path, e);
+                    eprintln!("跳过无法解析的指令文件 {:?}: {}", inst_path, e);
                 }
             }
         }
     }
 
     Ok(all_instructions)
+}
+
+fn resolve_inst_path(repo_path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let candidates = [
+        repo_path.join("arch/inst"),
+        repo_path.join("spec/std/isa/inst"),
+    ];
+
+    for candidate in candidates {
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(format!(
+        "未找到指令目录，尝试路径: {}",
+        [
+            repo_path.join("arch/inst").display().to_string(),
+            repo_path.join("spec/std/isa/inst").display().to_string()
+        ]
+        .join(" | ")
+    )
+    .into())
 }
 
 fn parse_instruction_file(
@@ -217,7 +241,89 @@ fn parse_operands(
         }
     }
 
+    if operands.is_empty() {
+        operands = infer_operands_from_assembly(&yaml_inst.assembly, isa_bases);
+    }
+
     Ok(operands)
+}
+
+fn infer_operands_from_assembly(assembly: &str, isa_bases: &[ISABase]) -> Vec<Operand> {
+    let mut inferred: Vec<String> = extract_operands_from_asm_without_name(assembly)
+        .into_iter()
+        .filter(|name| is_synthesizable_operand_name(name))
+        .collect();
+    inferred.sort();
+
+    inferred
+        .into_iter()
+        .map(|name| Operand {
+            bit_lengths: isa_bases
+                .iter()
+                .copied()
+                .map(|base| (base, infer_operand_bit_length(&name)))
+                .collect(),
+            name,
+            operand_type: None,
+            restrictions: None,
+        })
+        .collect()
+}
+
+fn is_synthesizable_operand_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+
+    // 过滤掉具体寄存器字面量，如 x1/f2/v3。
+    if name.len() > 1
+        && name[1..].chars().all(|c| c.is_ascii_digit())
+        && matches!(name.chars().next(), Some('x' | 'f' | 'v'))
+    {
+        return false;
+    }
+
+    if name.contains("imm") {
+        return true;
+    }
+
+    matches!(
+        name,
+        "aq" | "rl"
+            | "rm"
+            | "vm"
+            | "pred"
+            | "succ"
+            | "nf"
+            | "csr"
+            | "reg_list"
+            | "stack_adj"
+            | "rlist"
+            | "spimm"
+            | "ordering"
+    ) || [
+        "rd", "rs", "rt", "fd", "fs", "ft", "vd", "vs", "vt", "xd", "xs", "hd", "hs", "qd", "qs",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn infer_operand_bit_length(name: &str) -> u8 {
+    if [
+        "rd", "rs", "rt", "fd", "fs", "ft", "vd", "vs", "vt", "xd", "xs", "hd", "hs", "qd", "qs",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+    {
+        return 5;
+    }
+
+    match name {
+        "aq" | "rl" | "vm" => 1,
+        "rm" => 3,
+        _ if name.contains("imm") => 12,
+        _ => 0,
+    }
 }
 
 fn parse_bit_range_simple(

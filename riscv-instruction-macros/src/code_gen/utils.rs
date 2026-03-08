@@ -5,6 +5,23 @@ use riscv_instruction_parser::types::{ISABase, Instruction, Operand};
 use syn::Ident;
 
 impl CodeGenerator {
+    pub(crate) fn is_vector_extension(
+        &self,
+        extension: riscv_instruction_parser::types::ISAExtension,
+    ) -> bool {
+        matches!(
+            extension,
+            riscv_instruction_parser::types::ISAExtension::V
+                | riscv_instruction_parser::types::ISAExtension::Zvbb
+                | riscv_instruction_parser::types::ISAExtension::Zvbc
+                | riscv_instruction_parser::types::ISAExtension::Zvfbfmin
+                | riscv_instruction_parser::types::ISAExtension::Zvfbfwma
+                | riscv_instruction_parser::types::ISAExtension::Zvkg
+                | riscv_instruction_parser::types::ISAExtension::Zvkned
+                | riscv_instruction_parser::types::ISAExtension::Zvknha
+                | riscv_instruction_parser::types::ISAExtension::Zvks
+        )
+    }
     /// 生成导入语句
     pub fn generate_imports(&self) -> TokenStream {
         quote! {
@@ -53,8 +70,23 @@ impl CodeGenerator {
             .operand_type
             .as_ref()
             .unwrap_or_else(|| panic!("No operand_type defined for operand '{}'", operand.name));
+        let effective_operand_type = if self.is_vector_extension(instruction.extension)
+            && !is_memory_aware
+        {
+            match operand_type {
+                riscv_instruction_parser::types::OperandType::SignedInteger => {
+                    &riscv_instruction_parser::types::OperandType::VectorSignedImmediate
+                }
+                riscv_instruction_parser::types::OperandType::UnsignedInteger => {
+                    &riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
+                }
+                _ => operand_type,
+            }
+        } else {
+            operand_type
+        };
 
-        match operand_type {
+        match effective_operand_type {
             riscv_instruction_parser::types::OperandType::IntegerRegister => {
                                         // 如果是基址寄存器且无限制，使用特殊的基址寄存器类型
                                         if is_base_address_register && restrictions.is_none() {
@@ -165,7 +197,193 @@ impl CodeGenerator {
                                         }
 
                                         format!("UImmediate<{}, {}>", bit_length, is_memory_aware)
-                                    }
+            }
+            riscv_instruction_parser::types::OperandType::ShiftAmount => {
+                                        if let Some(restriction) = restrictions {
+                                            if restriction.min_max.is_some()
+                                                || restriction.multiple_of.is_some()
+                                                || !restriction.forbidden_values.is_empty()
+                                                || restriction.odd_only.unwrap_or(false)
+                                            {
+                                                return format!(
+                                                    "{}< {} >",
+                                                    self.generate_restricted_immediate_type_name(
+                                                        operand_type,
+                                                        &operand.name,
+                                                        *bit_length,
+                                                        restriction,
+                                                    ),
+                                                    is_memory_aware
+                                                );
+                                            }
+                                        }
+                                        format!("ShiftAmount<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::CompressedSignedImmediate => {
+                                        if let Some(restriction) = restrictions {
+                                            if restriction.min_max.is_some()
+                                                || restriction.multiple_of.is_some()
+                                                || !restriction.forbidden_values.is_empty()
+                                                || restriction.odd_only.unwrap_or(false)
+                                            {
+                                                return format!(
+                                                    "{}< {} >",
+                                                    self.generate_restricted_immediate_type_name(
+                                                        operand_type,
+                                                        &operand.name,
+                                                        *bit_length,
+                                                        restriction,
+                                                    ),
+                                                    is_memory_aware
+                                                );
+                                            }
+                                        }
+                                        format!("CompressedImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate => {
+                                        if let Some(restriction) = restrictions {
+                                            if restriction.min_max.is_some()
+                                                || restriction.multiple_of.is_some()
+                                                || !restriction.forbidden_values.is_empty()
+                                                || restriction.odd_only.unwrap_or(false)
+                                            {
+                                                return format!(
+                                                    "{}< {} >",
+                                                    self.generate_restricted_immediate_type_name(
+                                                        operand_type,
+                                                        &operand.name,
+                                                        *bit_length,
+                                                        restriction,
+                                                    ),
+                                                    is_memory_aware
+                                                );
+                                            }
+                                        }
+                                        format!("CompressedUImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::LinearBranchImmediate => {
+                if let Some(restriction) = restrictions {
+                    if restriction.min_max.is_some()
+                        || restriction.multiple_of.is_some()
+                        || !restriction.forbidden_values.is_empty()
+                        || restriction.odd_only.unwrap_or(false)
+                    {
+                        return format!(
+                            "{}< {} >",
+                            self.generate_restricted_immediate_type_name(
+                                operand_type,
+                                &operand.name,
+                                *bit_length,
+                                restriction,
+                            ),
+                            is_memory_aware
+                        );
+                    }
+                }
+                format!("LinearBranchImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => {
+                if let Some(restriction) = restrictions {
+                    if restriction.min_max.is_some()
+                        || restriction.multiple_of.is_some()
+                        || !restriction.forbidden_values.is_empty()
+                        || restriction.odd_only.unwrap_or(false)
+                    {
+                        return format!(
+                            "{}< {} >",
+                            self.generate_restricted_immediate_type_name(
+                                operand_type,
+                                &operand.name,
+                                *bit_length,
+                                restriction,
+                            ),
+                            is_memory_aware
+                        );
+                    }
+                }
+                format!(
+                    "LinearCompressedBranchImmediate<{}, {}>",
+                    bit_length, is_memory_aware
+                )
+            }
+            riscv_instruction_parser::types::OperandType::LinearJalrImmediate => {
+                if let Some(restriction) = restrictions {
+                    if restriction.min_max.is_some()
+                        || restriction.multiple_of.is_some()
+                        || !restriction.forbidden_values.is_empty()
+                        || restriction.odd_only.unwrap_or(false)
+                    {
+                        return format!(
+                            "{}< {} >",
+                            self.generate_restricted_immediate_type_name(
+                                operand_type,
+                                &operand.name,
+                                *bit_length,
+                                restriction,
+                            ),
+                            is_memory_aware
+                        );
+                    }
+                }
+                format!("LinearJalrImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
+                if let Some(restriction) = restrictions {
+                    if restriction.min_max.is_some()
+                        || restriction.multiple_of.is_some()
+                        || !restriction.forbidden_values.is_empty()
+                        || restriction.odd_only.unwrap_or(false)
+                    {
+                        return format!(
+                            "{}< {} >",
+                            self.generate_restricted_immediate_type_name(
+                                effective_operand_type,
+                                &operand.name,
+                                *bit_length,
+                                restriction,
+                            ),
+                            is_memory_aware
+                        );
+                    }
+                }
+                format!("VectorImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
+                if *bit_length == 1 {
+                    return "bool".to_string();
+                }
+                if let Some(restriction) = restrictions {
+                    if restriction.min_max.is_some()
+                        || restriction.multiple_of.is_some()
+                        || !restriction.forbidden_values.is_empty()
+                        || restriction.odd_only.unwrap_or(false)
+                    {
+                        return format!(
+                            "{}< {} >",
+                            self.generate_restricted_immediate_type_name(
+                                effective_operand_type,
+                                &operand.name,
+                                *bit_length,
+                                restriction,
+                            ),
+                            is_memory_aware
+                        );
+                    }
+                }
+                format!("VectorUImmediate<{}, {}>", bit_length, is_memory_aware)
+            }
+            riscv_instruction_parser::types::OperandType::FloatImmediate16 => {
+                "FloatImmediate16".to_string()
+            }
+            riscv_instruction_parser::types::OperandType::FloatImmediate32 => {
+                "FloatImmediate32".to_string()
+            }
+            riscv_instruction_parser::types::OperandType::FloatImmediate64 => {
+                "FloatImmediate64".to_string()
+            }
+            riscv_instruction_parser::types::OperandType::FloatImmediate128 => {
+                "FloatImmediate128".to_string()
+            }
             riscv_instruction_parser::types::OperandType::FliConstant => "FliConstant".to_string(),
             riscv_instruction_parser::types::OperandType::SavedRegListWithStackAdj => {
                         match isa_base {
@@ -289,6 +507,55 @@ impl CodeGenerator {
         }
     }
 
+    pub fn generate_instruction_enum_numeric_mutation_impl(
+        &self,
+        enum_name: &Ident,
+        variants: &[&InstructionVariant],
+    ) -> TokenStream {
+        if variants.is_empty() {
+            return quote! {
+                impl NumericOperandMutation for #enum_name {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        false
+                    }
+                }
+            };
+        }
+
+        let match_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        NumericOperandMutation::mutate_numeric_operands(inner, rng, config)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl NumericOperandMutation for #enum_name {
+                fn mutate_numeric_operands<R: rand::Rng>(
+                    &mut self,
+                    rng: &mut R,
+                    config: &RandomConfig,
+                ) -> bool {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
     pub fn generate_wrapper_enum_offset_impl(
         &self,
         enum_name: &Ident,
@@ -316,6 +583,51 @@ impl CodeGenerator {
         quote! {
             impl MemoryAccessInstruction for #enum_name {
                 fn offset_operand_value(&self) -> Option<i64> {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_wrapper_enum_numeric_mutation_impl(
+        &self,
+        enum_name: &Ident,
+        variant_idents: &[Ident],
+    ) -> TokenStream {
+        if variant_idents.is_empty() {
+            return quote! {
+                impl NumericOperandMutation for #enum_name {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        false
+                    }
+                }
+            };
+        }
+
+        let match_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        NumericOperandMutation::mutate_numeric_operands(inner, rng, config)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl NumericOperandMutation for #enum_name {
+                fn mutate_numeric_operands<R: rand::Rng>(
+                    &mut self,
+                    rng: &mut R,
+                    config: &RandomConfig,
+                ) -> bool {
                     match self {
                         #(#match_arms),*
                     }
@@ -362,6 +674,55 @@ impl CodeGenerator {
         quote! {
             impl MemoryAccessInstruction for #enum_name {
                 fn offset_operand_value(&self) -> Option<i64> {
+                    match self {
+                        #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_separated_instruction_enum_numeric_mutation_impl(
+        &self,
+        enum_name: &Ident,
+        instructions: &[&Instruction],
+    ) -> TokenStream {
+        if instructions.is_empty() {
+            return quote! {
+                impl NumericOperandMutation for #enum_name {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        false
+                    }
+                }
+            };
+        }
+
+        let match_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        NumericOperandMutation::mutate_numeric_operands(inner, rng, config)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl NumericOperandMutation for #enum_name {
+                fn mutate_numeric_operands<R: rand::Rng>(
+                    &mut self,
+                    rng: &mut R,
+                    config: &RandomConfig,
+                ) -> bool {
                     match self {
                         #(#match_arms),*
                     }

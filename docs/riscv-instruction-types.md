@@ -34,6 +34,9 @@
     - [RandomConfig](#randomconfig)
     - [RegisterConfig](#registerconfig)
     - [MemConfig](#memconfig)
+    - [CsrConfig](#csrconfig)
+    - [边界值概率配置](#边界值概率配置)
+    - [浮点标志捕获配置](#浮点标志捕获配置)
   - [特殊类型](#特殊类型)
     - [CSRAddress](#csraddress)
     - [RoundingMode](#roundingmode)
@@ -42,13 +45,22 @@
     - [SavedRegListWithStackAdj<XLEN>](#savedreglistwithstackadjxlen)
   - [Trait 系统](#trait-系统)
     - [Random Trait](#random-trait)
+    - [RandomGenerationError](#randomgenerationerror)
     - [ValidatedValue Trait](#validatedvalue-trait)
     - [MemoryAware Trait](#memoryaware-trait)
     - [RandomInstructionSequence Trait](#randominstructionsequence-trait)
+    - [NumericOperandMutation Trait](#numericoperandmutation-trait)
+    - [MemoryAccessInstruction Trait](#memoryaccessinstruction-trait)
+  - [序列化支持](#序列化支持)
+    - [可序列化的类型](#可序列化的类型)
+    - [序列化格式](#序列化格式)
+    - [应用场景](#应用场景)
   - [伪指令系统](#伪指令系统)
     - [PseudoInstruction 枚举](#pseudoinstruction-枚举)
+    - [LoadImmediatePurpose 枚举](#loadimmediatepurpose-枚举)
   - [指令序列](#指令序列)
     - [InstructionSequence<T>](#instructionsequencet)
+    - [序列序列化](#序列序列化)
     - [序列操作](#序列操作)
 
 <!-- /code_chunk_output -->
@@ -363,10 +375,127 @@ use riscv_instruction_types::MemConfig;
 
 let mem_config = MemConfig::new()
     .with_register_ranges(0x10000, 0x20000)   // 基址寄存器值范围
-    .with_immediate_ranges(-512, 511);        // 偏移量范围
+    .with_immediate_ranges(-512, 511)         // 偏移量范围
+    .with_register_number_range(8, 15);       // 基址寄存器编号范围
 
-// 配置用于内存访问指令的随机生成
-// 确保生成的地址在合理范围内
+// 完整的 MemConfig 结构
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemConfig {
+    pub register_ranges: (i64, i64),          // 基址寄存器的值范围
+    pub immediate_ranges: (i64, i64),         // 偏移立即数的值范围
+    pub register_number_range: (u8, u8),      // 基址寄存器的编号范围
+}
+
+// 注意: register_number_range 用于 BaseAddressRegister
+// 不影响 RegisterConfig 的寄存器编号范围
+```
+
+### CsrConfig
+
+CSR (控制状态寄存器) 配置系统，按特权域控制 CSR 的选择范围：
+
+```rust
+use riscv_instruction_types::CsrConfig;
+
+// 创建默认配置（所有域启用）
+let default_csr_config = CsrConfig::new();
+
+// 创建自定义配置
+let custom_csr_config = CsrConfig::new()
+    .with_enable_machine_csrs(true)              // 启用机器模式 CSR
+    .with_enable_supervisor_csrs(false)          // 禁用监管者模式 CSR
+    .with_enable_hypervisor_csrs(false)          // 禁用虚拟化扩展 CSR
+    .with_enable_virtual_supervisor_csrs(false)  // 禁用虚拟监管者 CSR
+    .with_enable_rnmi_csrs(false)                // 禁用 RNMI CSR
+    .with_enable_floating_csrs(true)             // 启用浮点 CSR
+    .with_enable_vector_csrs(false)              // 禁用向量 CSR
+    .with_enable_debug_csrs(false);              // 禁用调试 CSR
+
+// 完整的 CsrConfig 结构
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CsrConfig {
+    pub enable_machine_csrs: bool,               // Machine mode (M)
+    pub enable_supervisor_csrs: bool,            // Supervisor mode (S)
+    pub enable_hypervisor_csrs: bool,            // Hypervisor extension (H)
+    pub enable_virtual_supervisor_csrs: bool,    // Virtual Supervisor (VS)
+    pub enable_rnmi_csrs: bool,                  // Resumable NMI (RNMI)
+    pub enable_floating_csrs: bool,              // Floating-point (F/D)
+    pub enable_vector_csrs: bool,                // Vector (V)
+    pub enable_debug_csrs: bool,                 // Debug (Sdext)
+}
+
+// 应用场景
+let config = RandomConfig::new().with_csr_config(custom_csr_config);
+```
+
+**支持的特权域**：
+- **Machine CSRs**: `mstatus`, `mtvec`, `mepc`, `mcause`, `mtval`, `mip`, `mie` 等
+- **Supervisor CSRs**: `sstatus`, `stvec`, `sepc`, `scause`, `stval`, `sip`, `sie`, `satp` 等
+- **Hypervisor CSRs**: `hstatus`, `hedeleg`, `hideleg`, `hgatp`, `htval`, `htinst` 等
+- **Virtual Supervisor CSRs**: `vsstatus`, `vsie`, `vstvec`, `vsscratch`, `vsepc`, `vscause` 等
+- **RNMI CSRs**: 可恢复的不可屏蔽中断相关 CSR
+- **Floating CSRs**: `fflags`, `frm`, `fcsr`
+- **Vector CSRs**: `vstart`, `vxsat`, `vxrm`, `vcsr`, `vl`, `vtype`, `vlenb` 等
+- **Debug CSRs**: `dcsr`, `dpc`, `dscratch0`, `dscratch1` 等
+
+### 边界值概率配置
+
+`RandomConfig` 支持配置边界值生成概率，用于自动化边缘情况测试：
+
+```rust
+use riscv_instruction_types::RandomConfig;
+
+// 默认配置：边界值概率为 0.2 (20%)
+let default_config = RandomConfig::new();
+assert_eq!(default_config.boundary_value_probability, 0.2);
+
+// 自定义边界值概率
+let high_boundary_config = RandomConfig::new()
+    .with_boundary_value_probability(0.5);  // 50% 概率生成边界值
+
+// 完全禁用边界值
+let no_boundary_config = RandomConfig::new()
+    .with_boundary_value_probability(0.0);  // 0% 概率
+
+// 强制边界值
+let all_boundary_config = RandomConfig::new()
+    .with_boundary_value_probability(1.0);  // 100% 概率
+
+// 应用于立即数生成
+let mut rng = rand::rng();
+for _ in 0..20 {
+    let imm = Immediate::<12, true>::random_with_rng(&mut rng, &high_boundary_config)?;
+    // 约 50% 的立即数将是边界值 (MIN, MAX, 0, ±1)
+}
+```
+
+**边界值类型**：
+- `MIN`: 类型的最小值
+- `MAX`: 类型的最大值
+- `ZERO`: 零值
+- `MIN + 1`: 最小值加一
+- `MAX - 1`: 最大值减一
+
+### 浮点标志捕获配置
+
+配置是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
+
+```rust
+use riscv_instruction_types::RandomConfig;
+
+// 启用浮点标志捕获
+let config_with_fflags = RandomConfig::new()
+    .with_capture_fflags(true);
+
+// 完整的 RandomConfig 结构
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RandomConfig {
+    pub mem_config: MemConfig,
+    pub register_config: RegisterConfig,
+    pub capture_fflags: bool,                    // 是否捕获浮点标志
+    pub csr_config: CsrConfig,
+    pub boundary_value_probability: f64,         // 边界值生成概率 (0.0-1.0)
+}
 ```
 
 ## 特殊类型
@@ -498,29 +627,99 @@ assert!(invalid_stack.is_err());
 
 ### Random Trait
 
-提供约束感知的随机生成功能：
+提供约束感知的随机生成功能，返回 `Result` 类型以支持错误处理：
 
 ```rust
-use riscv_instruction_types::{Random, RandomConfig, IntegerRegister};
+use riscv_instruction_types::{Random, RandomConfig, RandomGenerationError, IntegerRegister};
 
-// Random trait 定义
+// Random trait 定义（最新版本）
 pub trait Random {
     type Output;
-    fn random_with_rng<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> Self::Output;
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig
+    ) -> Result<Self::Output, RandomGenerationError>;
 }
 
 // 使用示例
 let mut rng = rand::rng();
 let config = RandomConfig::new();
 
-let random_reg = IntegerRegister::random_with_rng(&mut rng, &config);
-let random_imm = Immediate::<12>::random_with_rng(&mut rng, &config);
+// 返回 Result，需要处理错误
+let random_reg = IntegerRegister::random_with_rng(&mut rng, &config)?;
+let random_imm = Immediate::<12>::random_with_rng(&mut rng, &config)?;
+
+// 错误处理模式
+match IntegerRegister::random_with_rng(&mut rng, &config) {
+    Ok(reg) => println!("生成的寄存器: {}", reg),
+    Err(e) => eprintln!("生成失败: {:?}", e),
+}
 
 // 基础类型也实现了 Random
-let random_bool = bool::random_with_rng(&mut rng, &config);
-let random_u32 = u32::random_with_rng(&mut rng, &config);
-let random_string = String::random_with_rng(&mut rng, &config); // 生成 "label_123" 格式
+let random_bool = bool::random_with_rng(&mut rng, &config)?;
+let random_u32 = u32::random_with_rng(&mut rng, &config)?;
+let random_string = String::random_with_rng(&mut rng, &config)?; // 生成 "label_123" 格式
 ```
+
+### RandomGenerationError
+
+随机生成过程中的错误类型,提供详细的上下文信息:
+
+```rust
+use riscv_instruction_types::RandomGenerationError;
+
+// 错误类型定义
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RandomGenerationError {
+    pub message: String,
+    pub context: Option<String>,
+}
+
+// 错误实现了 std::error::Error trait
+impl std::error::Error for RandomGenerationError {}
+
+// 错误实现了 Display trait
+impl std::fmt::Display for RandomGenerationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(ctx) = &self.context {
+            write!(f, " (context: {})", ctx)?;
+        }
+        Ok(())
+    }
+}
+
+// 使用示例
+let mut rng = rand::rng();
+let config = RandomConfig::new();
+
+match SomeType::random_with_rng(&mut rng, &config) {
+    Ok(value) => {
+        // 成功生成
+        println!("Generated: {:?}", value);
+    }
+    Err(e) => {
+        // 错误包含详细信息
+        eprintln!("生成失败: {}", e);
+        if let Some(ctx) = &e.context {
+            eprintln!("错误上下文: {}", ctx);
+        }
+    }
+}
+
+// 错误传播
+fn generate_something() -> Result<SomeType, RandomGenerationError> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+    SomeType::random_with_rng(&mut rng, &config) // ? 运算符自动传播错误
+}
+```
+
+**RandomGenerationError 的特点**：
+- **详细上下文**: 包含失败时的配置信息和调用栈
+- **可序列化**: 实现了 `Serialize` 和 `Deserialize`，可保存失败案例
+- **标准兼容**: 实现了 `std::error::Error`，可与其他错误类型互操作
+- **调试友好**: 提供 `Debug` 输出，便于问题诊断
 
 ### ValidatedValue Trait
 
@@ -589,14 +788,221 @@ assert_eq!(Immediate::<12, true>::is_memory_aware(), true);
 ```rust
 pub trait RandomInstructionSequence {
     type Output;
-    
+
     fn random_sequence_with_rng<R: rand::Rng>(
         rng: &mut R,
         config: &RandomConfig,
-    ) -> InstructionSequence<Self::Output>;
+    ) -> Result<InstructionSequence<Self::Output>, RandomGenerationError>;
 }
 
 // 用于生成包含前置设置指令的完整序列
+```
+
+### NumericOperandMutation Trait
+
+提供在保持寄存器不变的情况下变换数值操作数（立即数等）的能力：
+
+```rust
+use riscv_instruction_types::{NumericOperandMutation, RandomConfig};
+
+// Trait 定义
+pub trait NumericOperandMutation {
+    /// 变换数值操作数（立即数），保持寄存器操作数不变
+    ///
+    /// # 返回值
+    /// - `true`: 成功变换了至少一个数值操作数
+    /// - `false`: 该类型没有可变换的数值操作数
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool;
+}
+
+// 使用示例
+use riscv_instruction::separated_instructions::*;
+
+let mut rng = rand::rng();
+let config = RandomConfig::new();
+
+// 创建一条带立即数的指令
+let xd = IntegerRegister::new(5)?;
+let xs1 = IntegerRegister::new(6)?;
+let imm = Immediate::<12, true>::new(100)?;
+
+let mut addi = RV32_I_ADDI { imm, xs1, xd };
+println!("原始指令: {}", addi);  // addi x5, x6, 100
+
+// 变换数值操作数（仅改变立即数）
+if addi.mutate_numeric_operands(&mut rng, &config) {
+    println!("变换后: {}", addi);  // addi x5, x6, <新值>
+    // 寄存器 x5 和 x6 保持不变
+}
+
+// 对于没有数值操作数的指令（如 ADD r1, r2, r3）
+let mut add = RV32_I_ADD { xs2, xs1, xd };
+let changed = add.mutate_numeric_operands(&mut rng, &config);
+assert_eq!(changed, false);  // ADD 没有立即数，返回 false
+```
+
+**应用场景**：
+- **模糊测试**: 基于种子指令生成大量数值变体
+- **边界值探索**: 系统性测试边界值，同时保持寄存器分配
+- **回归测试**: 在相同寄存器分配下测试不同数值
+- **性能测试**: 测试不同立即数值对性能的影响
+
+**实现范围**：
+- 所有指令结构体都实现了此 trait
+- 指令枚举通过模式匹配递归调用成员的方法
+- 对于没有数值操作数的指令，方法返回 `false` 不做修改
+
+### MemoryAccessInstruction Trait
+
+提供运行时访问内存指令偏移量的能力：
+
+```rust
+use riscv_instruction_types::MemoryAccessInstruction;
+
+// Trait 定义
+pub trait MemoryAccessInstruction {
+    /// 获取内存访问指令的偏移量值
+    ///
+    /// # 返回值
+    /// - `Some(i64)`: 该指令有偏移操作数，返回其值
+    /// - `None`: 该指令不是内存访问指令或没有偏移操作数
+    fn offset_operand_value(&self) -> Option<i64>;
+}
+
+// 使用示例
+use riscv_instruction::separated_instructions::*;
+
+let xd = IntegerRegister::new(1)?;
+let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
+let offset = Immediate::<12, true>::new(32)?;
+
+// 在结构体级别使用
+let lw = RV32_I_LW { imm: offset, xs1: base, xd };
+if let Some(offset_value) = lw.offset_operand_value() {
+    println!("LW offset: {}", offset_value);  // 输出: 32
+}
+
+// 在枚举级别使用
+let lw_enum = RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::LW(lw)));
+if let Some(offset_value) = lw_enum.offset_operand_value() {
+    println!("Enum offset: {}", offset_value);  // 输出: 32
+}
+
+// 对于非内存访问指令
+let add = RV32_I_ADD { xs2, xs1, xd };
+assert_eq!(add.offset_operand_value(), None);
+```
+
+**实现范围**：
+- 所有带有 `memory_access` 元信息的指令结构体
+- 所有包含这些结构体的枚举类型
+- 统一返回 `i64` 类型，便于后续计算
+
+## 序列化支持
+
+所有类型都实现了 `serde::Serialize` 和 `serde::Deserialize` trait，支持完整的序列化和反序列化。
+
+### 可序列化的类型
+
+```rust
+use serde_json;
+
+// 所有寄存器类型都可序列化
+let reg = IntegerRegister::new(5)?;
+let json = serde_json::to_string(&reg)?;
+let restored: IntegerRegister = serde_json::from_str(&json)?;
+assert_eq!(reg, restored);
+
+// 所有立即数类型都可序列化
+let imm = Immediate::<12, true>::new(100)?;
+let json = serde_json::to_string(&imm)?;
+let restored: Immediate::<12, true> = serde_json::from_str(&json)?;
+assert_eq!(imm, restored);
+
+// 所有配置类型都可序列化
+let config = RandomConfig::new()
+    .with_boundary_value_probability(0.3)
+    .with_capture_fflags(true);
+let json = serde_json::to_string_pretty(&config)?;
+let restored: RandomConfig = serde_json::from_str(&json)?;
+assert_eq!(config, restored);
+
+// CSR 配置也可序列化
+let csr_config = CsrConfig::new()
+    .with_enable_machine_csrs(true)
+    .with_enable_floating_csrs(true);
+let json = serde_json::to_string(&csr_config)?;
+let restored: CsrConfig = serde_json::from_str(&json)?;
+assert_eq!(csr_config, restored);
+```
+
+### 序列化格式
+
+```rust
+// RandomConfig 的 JSON 表示
+{
+  "mem_config": {
+    "register_ranges": [65536, 131072],
+    "immediate_ranges": [-512, 511],
+    "register_number_range": [0, 31]
+  },
+  "register_config": {
+    "integer_register_range": [0, 31],
+    "floating_point_register_range": [0, 31],
+    "vector_register_range": [0, 31]
+  },
+  "capture_fflags": true,
+  "csr_config": {
+    "enable_machine_csrs": true,
+    "enable_supervisor_csrs": true,
+    "enable_hypervisor_csrs": false,
+    "enable_virtual_supervisor_csrs": false,
+    "enable_rnmi_csrs": false,
+    "enable_floating_csrs": true,
+    "enable_vector_csrs": false,
+    "enable_debug_csrs": false
+  },
+  "boundary_value_probability": 0.2
+}
+```
+
+### 应用场景
+
+**测试用例持久化**:
+```rust
+// 保存失败的测试用例
+fn save_failing_config(config: &RandomConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let json = serde_json::to_string_pretty(config)?;
+    std::fs::write("failing_config.json", json)?;
+    Ok(())
+}
+
+// 加载并重现失败的测试用例
+fn reproduce_failing_case() -> Result<(), Box<dyn std::error::Error>> {
+    let json = std::fs::read_to_string("failing_config.json")?;
+    let config: RandomConfig = serde_json::from_str(&json)?;
+    // 使用相同的配置重新运行测试
+    Ok(())
+}
+```
+
+**配置文件管理**:
+```rust
+// 保存常用配置
+let configs = vec![
+    ("boundary_testing", RandomConfig::new().with_boundary_value_probability(1.0)),
+    ("normal_testing", RandomConfig::new()),
+    ("no_boundary", RandomConfig::new().with_boundary_value_probability(0.0)),
+];
+
+for (name, config) in &configs {
+    let json = serde_json::to_string_pretty(config)?;
+    std::fs::write(format!("{}.json", name), json)?;
+}
 ```
 
 ## 伪指令系统
@@ -608,96 +1014,215 @@ RISC-V 伪指令用于简化常见操作，会被展开为一个或多个实际�
 ```rust
 use riscv_instruction_types::PseudoInstruction;
 
-// 三种伪指令类型
+// 伪指令类型定义
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PseudoInstruction {
     /// Load address - la rd, symbol (expands to auipc + addi)
-    LoadAddress { rd: IntegerRegister, address: u64 },
+    LoadAddress {
+        rd: IntegerRegister,
+        address: u64,
+    },
     /// Load immediate - li rd, imm (expands to lui + addi or just addi)
-    LoadImmediate { rd: IntegerRegister, immediate: i64 },
+    LoadImmediate {
+        rd: IntegerRegister,
+        immediate: i64,
+        purpose: Option<LoadImmediatePurpose>,  // 用途标记
+    },
     /// Load address of label - lla rd, label (expands to auipc + addi)
-    LoadLabelAddress { rd: IntegerRegister, label: String },
+    LoadLabelAddress {
+        rd: IntegerRegister,
+        label: String,
+    },
 }
 
 // 创建伪指令
 let rd = IntegerRegister::new(1)?;
 
-let la = PseudoInstruction::LoadAddress { 
-    rd, 
-    address: 0x10000000 
+let la = PseudoInstruction::LoadAddress {
+    rd,
+    address: 0x10000000
 };
 
-let li = PseudoInstruction::LoadImmediate { 
-    rd, 
-    immediate: 42 
+// 带用途标记的 LoadImmediate
+let li_base = PseudoInstruction::LoadImmediate {
+    rd,
+    immediate: 0x1000,
+    purpose: Some(LoadImmediatePurpose::BaseAddress),  // 用于设置基址
 };
 
-let lla = PseudoInstruction::LoadLabelAddress { 
-    rd, 
-    label: "main".to_string() 
+let li_csr = PseudoInstruction::LoadImmediate {
+    rd,
+    immediate: 0x300,
+    purpose: Some(LoadImmediatePurpose::CsrValue),  // 用于设置 CSR 值
+};
+
+let li_generic = PseudoInstruction::LoadImmediate {
+    rd,
+    immediate: 42,
+    purpose: Some(LoadImmediatePurpose::Generic),  // 通用立即数
+};
+
+let lla = PseudoInstruction::LoadLabelAddress {
+    rd,
+    label: "main".to_string()
 };
 
 // 显示伪指令
-println!("{}", la);   // 输出: la x1, 0x10000000
-println!("{}", li);   // 输出: li x1, 42
-println!("{}", lla);  // 输出: lla x1, main
+println!("{}", la);          // 输出: la x1, 0x10000000
+println!("{}", li_base);     // 输出: li x1, 4096
+println!("{}", lla);         // 输出: lla x1, main
 
 // 随机生成伪指令
 let mut rng = rand::rng();
 let config = RandomConfig::new();
-let random_pseudo = PseudoInstruction::random_with_rng(&mut rng, &config);
+let random_pseudo = PseudoInstruction::random_with_rng(&mut rng, &config)?;
 ```
+
+### LoadImmediatePurpose 枚举
+
+标识 `LoadImmediate` 伪指令的生成目的：
+
+```rust
+use riscv_instruction_types::LoadImmediatePurpose;
+
+// 用途枚举定义
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LoadImmediatePurpose {
+    /// 用于设置内存访问的基址寄存器
+    BaseAddress,
+    /// 用于设置 CSR 写入的值
+    CsrValue,
+    /// 通用立即数加载（默认）
+    Generic,
+}
+
+// 应用示例
+fn analyze_pseudo_instruction(pseudo: &PseudoInstruction) {
+    if let PseudoInstruction::LoadImmediate { rd, immediate, purpose } = pseudo {
+        match purpose {
+            Some(LoadImmediatePurpose::BaseAddress) => {
+                println!("设置基址寄存器 {} = 0x{:x}", rd, immediate);
+            }
+            Some(LoadImmediatePurpose::CsrValue) => {
+                println!("设置 CSR 值到寄存器 {} = 0x{:x}", rd, immediate);
+            }
+            Some(LoadImmediatePurpose::Generic) => {
+                println!("加载立即数 {} = {}", rd, immediate);
+            }
+            None => {
+                println!("加载立即数（未指定用途） {} = {}", rd, immediate);
+            }
+        }
+    }
+}
+```
+
+**用途说明**：
+- **BaseAddress**: 在内存访问指令序列的前置指令中，用于设置基址寄存器的值
+- **CsrValue**: 在 CSR 写入指令序列的前置指令中，用于设置要写入 CSR 的值
+- **Generic**: 通用的立即数加载，没有特定用途
 
 ## 指令序列
 
 ### InstructionSequence<T>
 
-指令序列包含零个或多个伪指令，后跟一个实际指令：
+指令序列包含前置伪指令、主指令和后置伪指令三个部分：
 
 ```rust
 use riscv_instruction_types::{InstructionSequence, PseudoInstruction};
 
+// InstructionSequence 结构定义
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstructionSequence<T> {
+    pub pre_instructions: Vec<PseudoInstruction>,   // 前置设置指令
+    pub instruction: T,                               // 主指令
+    pub post_instructions: Vec<PseudoInstruction>,    // 后置指令
+}
+
 // 创建只有主指令的序列
 let main_instruction = /* 某个指令 */;
 let simple_sequence = InstructionSequence::new(main_instruction);
+assert!(simple_sequence.pre_instructions.is_empty());
+assert!(simple_sequence.post_instructions.is_empty());
 
-// 创建包含伪指令的序列
-let pseudo_instructions = vec![
-    PseudoInstruction::LoadImmediate { 
-        rd: IntegerRegister::new(1)?, 
-        immediate: 0x1000 
+// 创建包含前置伪指令的序列
+let pre_instructions = vec![
+    PseudoInstruction::LoadImmediate {
+        rd: IntegerRegister::new(1)?,
+        immediate: 0x1000,
+        purpose: Some(LoadImmediatePurpose::BaseAddress),
     },
-    PseudoInstruction::LoadAddress { 
-        rd: IntegerRegister::new(2)?, 
-        address: 0x2000 
+    PseudoInstruction::LoadAddress {
+        rd: IntegerRegister::new(2)?,
+        address: 0x2000,
     },
 ];
 
-let complex_sequence = InstructionSequence::with_pseudo_instructions(
-    pseudo_instructions,
-    main_instruction
-);
+let complex_sequence = InstructionSequence {
+    pre_instructions,
+    instruction: main_instruction,
+    post_instructions: vec![],
+};
 
-// 动态添加伪指令
-let mut sequence = InstructionSequence::new(main_instruction);
-sequence.add_pseudo_instruction(PseudoInstruction::LoadImmediate { 
-    rd: IntegerRegister::new(3)?, 
-    immediate: 42 
-});
+// 包含后置指令的序列（例如浮点标志捕获）
+let sequence_with_post = InstructionSequence {
+    pre_instructions: vec![],
+    instruction: some_fp_instruction,
+    post_instructions: vec![
+        PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(10)?,
+            immediate: 0,
+            purpose: Some(LoadImmediatePurpose::Generic),
+        },
+    ],
+};
 
 // 访问序列内容
-let main_inst = sequence.main_instruction();
-let pseudos = sequence.pseudo_instructions();
-
-// 修改序列中的立即数值
-sequence.add_to_load_immediate(100); // 所有 LoadImmediate 的值增加100
+println!("前置指令数: {}", complex_sequence.pre_instructions.len());
+println!("主指令: {}", complex_sequence.instruction);
+println!("后置指令数: {}", complex_sequence.post_instructions.len());
 
 // 显示完整序列
 println!("{}", sequence);
 /* 输出:
-li x1, 1100
-li x3, 142
-actual_instruction
+li x1, 4096   # 前置指令
+la x2, 8192   # 前置指令
+<main_instruction>
+li x10, 0     # 后置指令（如果有）
 */
+```
+
+### 序列序列化
+
+`InstructionSequence` 实现了完整的序列化支持：
+
+```rust
+use serde_json;
+
+// 序列化
+let json = serde_json::to_string_pretty(&inst_sequence)?;
+println!("序列化结果:\n{}", json);
+
+// 反序列化
+let restored: InstructionSequence<RiscvInstruction> = serde_json::from_str(&json)?;
+assert_eq!(restored, inst_sequence);
+
+// JSON 格式示例
+{
+  "pre_instructions": [
+    {
+      "LoadImmediate": {
+        "rd": 1,
+        "immediate": 4096,
+        "purpose": "BaseAddress"
+      }
+    }
+  ],
+  "instruction": {
+    // ... 主指令的序列化表示
+  },
+  "post_instructions": []
+}
 ```
 
 ### 序列操作

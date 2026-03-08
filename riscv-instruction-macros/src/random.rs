@@ -223,7 +223,76 @@ fn generate_random_impl(
                                     const MAX_ATTEMPTS: usize = 10000;
                                     let mut last_error: Option<String> = None;
                                     for _ in 0..MAX_ATTEMPTS {
-                                        let random_value = if let Some(multiple) = Self::MULTIPLE_OF {
+                                        // 决定是否生成边界值
+                                        let use_boundary_value = if config.boundary_value_probability <= 0.0 {
+                                            false
+                                        } else if config.boundary_value_probability >= 1.0 {
+                                            true
+                                        } else {
+                                            rng.gen_range(0.0..1.0) < config.boundary_value_probability
+                                        };
+
+                                        let random_value = if use_boundary_value {
+                                            // 生成边界值候选集合
+                                            let mut boundary_candidates = Vec::new();
+
+                                            // 基础边界值
+                                            boundary_candidates.push(Self::MIN);
+                                            boundary_candidates.push(Self::MAX);
+
+                                            // 添加可能存在的边界值（使用 saturating 操作避免溢出）
+                                            if let Ok(zero) = Self::new(0) {
+                                                boundary_candidates.push(0);
+                                            }
+                                            if let Ok(one) = Self::new(1) {
+                                                boundary_candidates.push(1);
+                                            }
+                                            if let Ok(two) = Self::new(2) {
+                                                boundary_candidates.push(2);
+                                            }
+                                            // 尝试添加 MAX-1 和 MIN+1
+                                            if Self::MAX > Self::MIN {
+                                                if let Ok(max_minus_one) = Self::new(Self::MAX.saturating_sub(1)) {
+                                                    boundary_candidates.push(Self::MAX.saturating_sub(1));
+                                                }
+                                                if let Ok(min_plus_one) = Self::new(Self::MIN.saturating_add(1)) {
+                                                    boundary_candidates.push(Self::MIN.saturating_add(1));
+                                                }
+                                            }
+
+                                            // 范围边界值
+                                            boundary_candidates.push(range_start);
+                                            boundary_candidates.push(range_end);
+
+                                            // 范围中点
+                                            if range_end > range_start {
+                                                let mid = range_start + (range_end - range_start) / 2;
+                                                boundary_candidates.push(mid);
+                                            }
+
+                                            // 过滤：去重 + 不在禁止列表 + 符合约束
+                                            let mut valid_boundaries: Vec<_> = boundary_candidates
+                                                .into_iter()
+                                                .filter(|&v| v >= range_start && v <= range_end)
+                                                .filter(|&v| !Self::FORBIDDEN.contains(&v))
+                                                .collect();
+
+                                            // 去重
+                                            valid_boundaries.sort_unstable();
+                                            valid_boundaries.dedup();
+
+                                            // 从有效边界值中随机选择
+                                            if !valid_boundaries.is_empty() {
+                                                *valid_boundaries.get(rng.gen_range(0..valid_boundaries.len())).unwrap()
+                                            } else {
+                                                // 如果没有有效边界值，回退到常规生成
+                                                if range_start == range_end {
+                                                    range_start
+                                                } else {
+                                                    rng.gen_range(range_start..=range_end)
+                                                }
+                                            }
+                                        } else if let Some(multiple) = Self::MULTIPLE_OF {
                                             let min_multiple = if range_start >= 0 {
                                                 (range_start + multiple - 1) / multiple
                                             } else {
@@ -377,13 +446,17 @@ fn generate_random_sequence_impl(
                 let instruction_trimmed = instruction_str.trim();
 
                 // 生成前置指令序列
-                let pre_instructions = {
+                let (pre_instructions, pc_label) = {
                     use rand::Rng;
                     use regex::Regex;
 
                     // 检查指令是否包含内存访问模式 (寄存器名)
                     // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
                     let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
+                    let jalr_pattern =
+                        Regex::new(r"^jalr\s+[^,]+,\s*[^()]*\((sp|x\d+)\)").unwrap();
+                    let c_jr_pattern = Regex::new(r"^c\.jr\s+(sp|x\d+)\b").unwrap();
+                    let c_jalr_pattern = Regex::new(r"^c\.jalr\s+(sp|x\d+)\b").unwrap();
                     let csr_rs1_pattern = Regex::new(r"^csrr(?:w|s|c)\s+[^,]+,\s+([a-z0-9_]+),\s+(x\d+)\b").unwrap();
                     let mut pre_instructions = Vec::new();
 
@@ -447,23 +520,59 @@ fn generate_random_sequence_impl(
                         }
                     }
 
-                    // 去除重复的前置指令（相同寄存器）
-                    if !pre_instructions.is_empty() {
-                        pre_instructions.sort_by_key(|instr| match instr {
-                            PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
-                            PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
-                            PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
-                            PseudoInstruction::ReadFflags { rd } => rd.get(),
+                    // Add linearized JALR/C.JR/C.JALR setup: rs1 := PC + next (label-based)
+                    let pc_setup = if let Some(cap) = jalr_pattern.captures(instruction_trimmed) {
+                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
+                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
+                        if reg_num != 0 {
+                            Some(reg_num)
+                        } else {
+                            None
+                        }
+                    } else if let Some(cap) = c_jr_pattern.captures(instruction_trimmed) {
+                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
+                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
+                        if reg_num != 0 {
+                            Some(reg_num)
+                        } else {
+                            None
+                        }
+                    } else if let Some(cap) = c_jalr_pattern.captures(instruction_trimmed) {
+                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
+                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
+                        if reg_num != 0 {
+                            Some(reg_num)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let mut pc_label: Option<String> = None;
+                    if let Some(reg_num) = pc_setup {
+                        let label = format!(".Lriscv_jalr_{:016x}", rng.random::<u64>());
+                        // Use lla to compute a PC-relative address without relying on fixed sizes.
+                        pre_instructions.push(PseudoInstruction::Raw {
+                            asm: format!("lla x{}, {}", reg_num, label),
                         });
-                        pre_instructions.dedup_by_key(|instr| match instr {
-                            PseudoInstruction::LoadImmediate { rd, .. } => rd.get(),
-                            PseudoInstruction::LoadAddress { rd, .. } => rd.get(),
-                            PseudoInstruction::LoadLabelAddress { rd, .. } => rd.get(),
-                            PseudoInstruction::ReadFflags { rd } => rd.get(),
+                        pc_label = Some(label);
+                    }
+
+                    // 去除重复的前置指令（相同寄存器）；保留所有 Raw 指令顺序
+                    if !pre_instructions.is_empty() {
+                        use std::collections::HashSet;
+                        let mut seen: HashSet<u8> = HashSet::new();
+                        pre_instructions.retain(|instr| match instr {
+                            PseudoInstruction::LoadImmediate { rd, .. } => seen.insert(rd.get()),
+                            PseudoInstruction::LoadAddress { rd, .. } => seen.insert(rd.get()),
+                            PseudoInstruction::LoadLabelAddress { rd, .. } => seen.insert(rd.get()),
+                            PseudoInstruction::ReadFflags { rd } => seen.insert(rd.get()),
+                            PseudoInstruction::Raw { .. } => true,
                         });
                     }
 
-                    pre_instructions
+                    (pre_instructions, pc_label)
                 };
 
                 let post_instructions = {
@@ -472,6 +581,10 @@ fn generate_random_sequence_impl(
                     let mut post = Vec::new();
                     let fp_register_pattern =
                         Regex::new(r"\bf(?:[12][0-9]|3[01]|[0-9])\b").unwrap();
+
+                    if let Some(label) = &pc_label {
+                        post.push(PseudoInstruction::Raw { asm: format!("{}:", label) });
+                    }
 
                     if config.capture_fflags && fp_register_pattern.is_match(&instruction_str) {
                         let target_reg = <::riscv_instruction_types::IntegerRegister as #random_trait_ident>::random_with_rng(rng, config)?;

@@ -30,7 +30,21 @@
   - [配置系统](#配置系统)
     - [寄存器配置](#寄存器配置)
     - [内存配置](#内存配置)
+    - [CSR 配置](#csr-配置)
+    - [边界值测试配置](#边界值测试配置)
+    - [错误处理](#错误处理)
   - [指令序列生成](#指令序列生成)
+    - [基础序列生成](#基础序列生成)
+    - [浮点标志捕获](#浮点标志捕获)
+    - [伪指令的用途标记](#伪指令的用途标记)
+  - [序列化支持](#序列化支持)
+    - [基础序列化](#基础序列化)
+    - [配置的序列化](#配置的序列化)
+    - [应用场景](#应用场景)
+  - [数值操作数变换](#数值操作数变换)
+    - [基础变换](#基础变换)
+    - [批量变换](#批量变换)
+    - [应用场景](#应用场景-1)
   - [汇编器兼容性测试](#汇编器兼容性测试)
     - [运行测试](#运行测试)
     - [测试原理](#测试原理)
@@ -383,17 +397,157 @@ fn memory_constraints_example() {
 }
 ```
 
+### CSR 配置
+
+CSR 配置系统允许按特权域控制 CSR 的选择范围，确保生成的 CSR 指令符合目标系统的特权级别要求。
+
+```rust
+use riscv_instruction::march_util::*;
+use riscv_instruction::separated_instructions::*;
+use riscv_instruction_types::*;
+
+fn csr_configuration_example() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+
+    // 方法1: 从扩展列表自动推导 CSR 配置
+    let extensions = vec![RV32Extensions::I, RV32Extensions::M, RV32Extensions::F];
+    let csr_config = csr_config_from_rv32_extensions(&extensions);
+
+    // 方法2: 手动配置特权域
+    let custom_csr_config = CsrConfig::new()
+        .with_enable_machine_csrs(true)         // 启用机器模式 CSR
+        .with_enable_supervisor_csrs(false)     // 禁用监管者模式 CSR
+        .with_enable_hypervisor_csrs(false)     // 禁用虚拟化扩展 CSR
+        .with_enable_floating_csrs(true)        // 启用浮点 CSR
+        .with_enable_vector_csrs(false)         // 禁用向量 CSR
+        .with_enable_debug_csrs(false);         // 禁用调试 CSR
+
+    let config = RandomConfig::new().with_csr_config(custom_csr_config);
+
+    // 生成的 CSR 相关指令将只使用配置允许的特权域
+    let inst_seq = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
+    println!("CSR 受限指令序列: {}", inst_seq);
+
+    Ok(())
+}
+```
+
+**支持的特权域**：
+- **Machine CSRs**: 机器模式 CSR (mstatus, mtvec, mepc 等)
+- **Supervisor CSRs**: 监管者模式 CSR (sstatus, stvec, sepc 等)
+- **Hypervisor CSRs**: 虚拟化扩展 CSR (hstatus, hgatp 等)
+- **Virtual Supervisor CSRs**: 虚拟监管者 CSR (vsstatus, vsatp 等)
+- **RNMI CSRs**: 可恢复的不可屏蔽中断 CSR
+- **Floating CSRs**: 浮点相关 CSR (fflags, frm, fcsr)
+- **Vector CSRs**: 向量扩展 CSR (vstart, vxsat, vcsr 等)
+- **Debug CSRs**: 调试扩展 CSR
+
+### 边界值测试配置
+
+边界值测试配置允许控制生成边界值（MIN、MAX、0、±1）的概率，用于自动化边缘情况测试。
+
+```rust
+use riscv_instruction_types::*;
+
+fn boundary_value_testing() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+
+    // 配置边界值生成概率为 50% (默认为 20%)
+    let config = RandomConfig::new().with_boundary_value_probability(0.5);
+
+    // 生成的立即数将有 50% 概率为边界值
+    println!("生成 20 个立即数，约一半应为边界值:");
+    for i in 0..20 {
+        let imm = Immediate::<12, true>::random_with_rng(&mut rng, &config)?;
+        println!("  [{}] imm = {} (范围: {} 到 {})",
+            i, imm.get(),
+            Immediate::<12, true>::MIN,
+            Immediate::<12, true>::MAX
+        );
+    }
+
+    // 完全禁用边界值生成
+    let no_boundary_config = RandomConfig::new().with_boundary_value_probability(0.0);
+
+    // 强制边界值生成
+    let all_boundary_config = RandomConfig::new().with_boundary_value_probability(1.0);
+
+    Ok(())
+}
+```
+
+**边界值类型**：
+- **MIN**: 类型的最小值
+- **MAX**: 类型的最大值
+- **ZERO**: 零值
+- **MIN + 1**: 最小值加一
+- **MAX - 1**: 最大值减一
+
+### 错误处理
+
+从最新版本开始，`Random` trait 返回 `Result<T, RandomGenerationError>` 而非直接返回值，提供更好的错误处理和调试支持。
+
+```rust
+use riscv_instruction::separated_instructions::*;
+use riscv_instruction_types::*;
+
+fn error_handling_example() {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+
+    // Random trait 返回 Result
+    match RV32Instruction::random_sequence_with_rng(&mut rng, &config) {
+        Ok(inst_seq) => {
+            println!("成功生成指令序列: {}", inst_seq);
+        }
+        Err(e) => {
+            // RandomGenerationError 提供详细的错误上下文
+            eprintln!("生成失败: {:?}", e);
+
+            // 错误包含完整的上下文信息，便于调试
+            eprintln!("错误详情: {}", e);
+        }
+    }
+
+    // 使用 ? 运算符简化错误传播
+    fn generate_and_process() -> Result<(), RandomGenerationError> {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new();
+
+        let inst = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
+        println!("Generated: {}", inst);
+        Ok(())
+    }
+}
+```
+
+**RandomGenerationError 的特点**：
+- 提供详细的错误上下文和调用栈信息
+- 支持错误链追踪，便于定位问题根源
+- 实现了 `std::error::Error` trait，可与其他错误类型互操作
+- 包含失败时的配置信息，便于重现问题
+
 ## 指令序列生成
 
-指令序列生成可以创建包含前置设置指令的完整可执行序列：
+指令序列生成可以创建包含前置和后置指令的完整可执行序列。`InstructionSequence` 结构包含三个部分：
+
+```rust
+pub struct InstructionSequence<T> {
+    pub pre_instructions: Vec<PseudoInstruction>,  // 前置设置指令
+    pub instruction: T,                              // 主指令
+    pub post_instructions: Vec<PseudoInstruction>,   // 后置指令
+}
+```
+
+### 基础序列生成
 
 ```rust
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{RandomConfig, RandomInstructionSequence, MemConfig};
 
-fn instruction_sequence_example() {
+fn instruction_sequence_example() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
-    
+
     // 配置内存范围
     let config = RandomConfig::new().with_mem_config(
         MemConfig::new()
@@ -402,22 +556,290 @@ fn instruction_sequence_example() {
     );
 
     // 生成 RV32 指令序列
-    let rv32_sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &config);
-    println!("RV32 Instruction Sequence:");
-    println!("{}", rv32_sequence);
+    let rv32_sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
+    println!("RV32 指令序列:");
+    println!("  前置指令: {:?}", rv32_sequence.pre_instructions);
+    println!("  主指令: {}", rv32_sequence.instruction);
+    println!("  后置指令: {:?}", rv32_sequence.post_instructions);
 
-    // 生成 RV64 指令序列  
-    let rv64_sequence = RV64Instruction::random_sequence_with_rng(&mut rng, &config);
-    println!("RV64 Instruction Sequence:");
+    // 生成 RV64 指令序列
+    let rv64_sequence = RV64Instruction::random_sequence_with_rng(&mut rng, &config)?;
+    println!("\nRV64 指令序列:");
     println!("{}", rv64_sequence);
+
+    Ok(())
+}
+```
+
+### 浮点标志捕获
+
+启用 `capture_fflags` 配置后，浮点指令序列会自动包含捕获浮点异常标志的后置指令。
+
+```rust
+use riscv_instruction::merged_instructions::*;
+use riscv_instruction_types::*;
+
+fn floating_point_flags_capture() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+
+    // 启用浮点标志捕获
+    let config = RandomConfig::new().with_capture_fflags(true);
+
+    let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
+
+    // 对于浮点指令，post_instructions 将包含读取 fflags 的指令
+    if !inst_seq.post_instructions.is_empty() {
+        println!("浮点指令序列:");
+        println!("  前置指令: {:?}", inst_seq.pre_instructions);
+        println!("  浮点指令: {}", inst_seq.instruction);
+        println!("  后置指令 (捕获 fflags): {:?}", inst_seq.post_instructions);
+    }
+
+    Ok(())
+}
+```
+
+### 伪指令的用途标记
+
+前置伪指令可能带有用途标记 (`LoadImmediatePurpose`)，指示其生成目的：
+
+```rust
+use riscv_instruction_types::*;
+
+fn analyze_pseudo_instructions() {
+    // PseudoInstruction 可能包含 purpose 字段
+    // purpose: Option<LoadImmediatePurpose>
+
+    // LoadImmediatePurpose 的可能值:
+    // - BaseAddress: 用于设置内存访问的基址寄存器
+    // - CsrValue: 用于设置 CSR 写入的值
+    // - Generic: 通用立即数加载
 }
 ```
 
 **序列生成的特点**：
-- 自动生成设置基址寄存器的指令
-- 自动生成设置立即数的指令
-- 确保目标指令的操作数有效
-- 生成可直接执行的指令序列
+- **前置指令**: 自动生成设置基址寄存器、CSR 值等必要的伪指令
+- **主指令**: 实际要测试或执行的目标指令
+- **后置指令**: 可选的浮点标志捕获等清理操作
+- **完整性**: 确保目标指令的所有操作数都已正确设置
+- **可执行性**: 生成的序列可直接在模拟器或硬件上执行
+
+## 序列化支持
+
+所有指令类型、配置类型和序列类型都实现了 `serde::Serialize` 和 `serde::Deserialize` trait，支持完整的序列化和反序列化。
+
+### 基础序列化
+
+```rust
+use riscv_instruction::merged_instructions::*;
+use riscv_instruction_types::*;
+use serde_json;
+
+fn serialization_example() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+
+    // 生成随机指令序列
+    let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
+
+    // 序列化为 JSON
+    let json = serde_json::to_string_pretty(&inst_seq)?;
+    println!("序列化结果:\n{}", json);
+
+    // 反序列化恢复
+    let restored: InstructionSequence<RiscvInstruction> = serde_json::from_str(&json)?;
+
+    // 验证一致性
+    assert_eq!(restored, inst_seq);
+    println!("反序列化成功，数据完全一致!");
+
+    Ok(())
+}
+```
+
+### 配置的序列化
+
+```rust
+use riscv_instruction_types::*;
+use serde_json;
+
+fn serialize_config() -> Result<(), Box<dyn std::error::Error>> {
+    // 创建复杂配置
+    let config = RandomConfig::new()
+        .with_boundary_value_probability(0.3)
+        .with_capture_fflags(true)
+        .with_register_config(
+            RegisterConfig::new()
+                .with_integer_register_range(0, 15)
+        )
+        .with_csr_config(
+            CsrConfig::new()
+                .with_enable_machine_csrs(true)
+                .with_enable_floating_csrs(true)
+        );
+
+    // 保存配置
+    let config_json = serde_json::to_string_pretty(&config)?;
+    std::fs::write("test_config.json", &config_json)?;
+
+    // 加载配置
+    let loaded_json = std::fs::read_to_string("test_config.json")?;
+    let loaded_config: RandomConfig = serde_json::from_str(&loaded_json)?;
+
+    assert_eq!(config, loaded_config);
+
+    Ok(())
+}
+```
+
+### 应用场景
+
+**测试用例持久化**：
+```rust
+// 保存失败的测试用例以便重现
+fn save_failing_case(inst_seq: &InstructionSequence<RiscvInstruction>)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let json = serde_json::to_string_pretty(inst_seq)?;
+    std::fs::write("failing_case.json", json)?;
+    Ok(())
+}
+
+// 加载并重现失败的测试用例
+fn reproduce_failing_case() -> Result<(), Box<dyn std::error::Error>> {
+    let json = std::fs::read_to_string("failing_case.json")?;
+    let inst_seq: InstructionSequence<RiscvInstruction> = serde_json::from_str(&json)?;
+    // 重新运行测试
+    Ok(())
+}
+```
+
+**基准测试数据集**：
+```rust
+// 生成并保存基准测试数据集
+fn create_benchmark_dataset() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+    let mut dataset = Vec::new();
+
+    for _ in 0..1000 {
+        let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
+        dataset.push(inst_seq);
+    }
+
+    let json = serde_json::to_string_pretty(&dataset)?;
+    std::fs::write("benchmark_dataset.json", json)?;
+
+    Ok(())
+}
+```
+
+## 数值操作数变换
+
+`NumericOperandMutation` trait 提供了在保持寄存器不变的情况下变换数值操作数（立即数等）的能力，适用于模糊测试和边界值探索。
+
+### 基础变换
+
+```rust
+use riscv_instruction::separated_instructions::*;
+use riscv_instruction_types::*;
+
+fn numeric_mutation_example() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+
+    // 创建一条带立即数的指令
+    let xd = IntegerRegister::new(5)?;
+    let xs1 = IntegerRegister::new(6)?;
+    let imm = Immediate::<12, true>::new(100)?;
+
+    let mut addi = RV32_I_ADDI { imm, xs1, xd };
+    println!("原始指令: addi x5, x6, {}", addi.imm);
+
+    // 变换数值操作数（仅改变立即数，寄存器保持不变）
+    let mutated = addi.mutate_numeric_operands(&mut rng, &config);
+
+    if mutated {
+        println!("变换后指令: addi x5, x6, {} (寄存器 x5, x6 保持不变)", addi.imm);
+    } else {
+        println!("该指令没有可变换的数值操作数");
+    }
+
+    Ok(())
+}
+```
+
+### 批量变换
+
+```rust
+use riscv_instruction::separated_instructions::*;
+use riscv_instruction_types::*;
+
+fn batch_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new().with_boundary_value_probability(0.5);
+
+    // 生成基础指令
+    let mut inst = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
+
+    println!("原始指令: {}", inst.instruction);
+
+    // 执行 10 次变换，生成不同的变体
+    for i in 0..10 {
+        if inst.instruction.mutate_numeric_operands(&mut rng, &config) {
+            println!("变体 {}: {}", i + 1, inst.instruction);
+        }
+    }
+
+    Ok(())
+}
+```
+
+### 应用场景
+
+**模糊测试**：
+```rust
+// 基于一个种子指令生成大量变体进行模糊测试
+fn fuzzing_with_mutation(seed_inst: &mut RV32Instruction) {
+    let mut rng = rand::rng();
+    let config = RandomConfig::new();
+
+    for iteration in 0..10000 {
+        // 保持寄存器分配不变，仅变换立即数
+        if seed_inst.mutate_numeric_operands(&mut rng, &config) {
+            // 在模拟器中执行变换后的指令
+            // execute_in_simulator(seed_inst);
+        }
+    }
+}
+```
+
+**边界值探索**：
+```rust
+// 系统性地测试边界值
+fn boundary_exploration(inst: &mut RV32_I_ADDI) -> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = rand::rng();
+
+    // 强制生成边界值
+    let boundary_config = RandomConfig::new().with_boundary_value_probability(1.0);
+
+    for _ in 0..20 {
+        inst.mutate_numeric_operands(&mut rng, &boundary_config);
+        println!("边界值测试: addi x{}, x{}, {}",
+            inst.xd.get(), inst.xs1.get(), inst.imm.get());
+        // 测试这个边界值情况
+    }
+
+    Ok(())
+}
+```
+
+**变换的特点**：
+- **寄存器保留**: 所有寄存器操作数保持不变，仅变换立即数
+- **类型安全**: 变换后的立即数仍然满足类型约束（位宽、符号等）
+- **配置驱动**: 尊重 `RandomConfig` 中的边界值概率等配置
+- **返回值指示**: 返回 `true` 表示成功变换，`false` 表示无可变换的数值操作数
+- **原地修改**: 直接修改指令对象，避免不必要的内存分配
 
 ## 汇编器兼容性测试
 

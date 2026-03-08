@@ -221,6 +221,8 @@ fn handle_special_instruction(
     fix_hypervisor_load_store_instructions(operands_part, instruction);
     // 修复 aes64ks1i 指令的 rnum 操作数范围限制
     fix_aes64ks1i_rnum_range(instruction);
+    // 修复 amocas.q* 指令寄存器偶数配对约束
+    fix_amocas_q_register_pair_constraints(instruction);
     // 修复 isabase错误(如仅rv32的却被标记为rv32+rv64) 相关指令的特殊情况
     fix_isabase_error_instructions(instruction);
     // 修复 c.mop.n 指令的 n 没有限定为奇数的问题
@@ -256,29 +258,31 @@ fn fix_c_mop_n_instruction(instruction: &mut Instruction) {
 }
 
 fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
-    // 为 adduw 指令添加缺失的操作数
-    if instruction.name == "add.uw" {
-        instruction.operands.push(Operand {
-            name: "xd".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
-            bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
-            restrictions: None,
-        });
-
-        instruction.operands.push(Operand {
-            name: "xs1".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
-            bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
-            restrictions: None,
-        });
-
-        instruction.operands.push(Operand {
-            name: "xs2".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
-            bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
-            restrictions: None,
-        });
+    // 为 add.uw 指令添加缺失的操作数（新数据库已包含时不重复添加）
+    if instruction.name != "add.uw" {
+        return;
     }
+
+    let mut ensure_operand = |operand_name: &str| {
+        if instruction
+            .operands
+            .iter()
+            .any(|operand| operand.name == operand_name)
+        {
+            return;
+        }
+
+        instruction.operands.push(Operand {
+            name: operand_name.to_string(),
+            operand_type: Some(OperandType::IntegerRegister),
+            bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
+            restrictions: None,
+        });
+    };
+
+    ensure_operand("xd");
+    ensure_operand("xs1");
+    ensure_operand("xs2");
 }
 
 fn fix_sp_should_not_in_final_syntax_operands(
@@ -402,7 +406,13 @@ fn fix_fli_instruction_operands(
         .find(|op| matches!(op.name.as_str(), "qs1" | "fs1" | "xs1" | "imm"))
     {
         let old_name = std::mem::replace(&mut operand.name, "uimm".to_string());
-        operand.operand_type = Some(OperandType::FliConstant);
+        operand.operand_type = Some(match instruction.name.as_str() {
+            "fli.h" => OperandType::FloatImmediate16,
+            "fli.s" => OperandType::FloatImmediate32,
+            "fli.d" => OperandType::FloatImmediate64,
+            "fli.q" => OperandType::FloatImmediate128,
+            _ => OperandType::FliConstant,
+        });
 
         if final_syntax_operands.remove(&old_name) {
             final_syntax_operands.insert("uimm".to_string());
@@ -1205,6 +1215,28 @@ fn fix_aes64ks1i_rnum_range(instruction: &mut Instruction) {
                 odd_only: None,
             });
         });
+}
+
+fn fix_amocas_q_register_pair_constraints(instruction: &mut Instruction) {
+    if !matches!(
+        instruction.name.as_str(),
+        "amocas.q" | "amocas.q.aq" | "amocas.q.rl" | "amocas.q.aqrl"
+    ) {
+        return;
+    }
+
+    for operand_name in ["xd", "xs2"] {
+        if let Some(operand) = instruction
+            .operands
+            .iter_mut()
+            .find(|operand| operand.name == operand_name)
+        {
+            let mut restriction = operand.restrictions.clone().unwrap_or_default();
+            restriction.multiple_of = Some(2);
+            restriction.min_max = restriction.min_max.or(Some((0, 30)));
+            operand.restrictions = Some(restriction);
+        }
+    }
 }
 
 /// 生成压缩指令偏移量的汇编代码

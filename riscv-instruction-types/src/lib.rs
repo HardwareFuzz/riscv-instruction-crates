@@ -228,6 +228,10 @@ pub struct RandomConfig {
     /// CSR enable switches per privilege domain
     #[serde(default)]
     pub csr_config: CsrConfig,
+    /// Probability of generating boundary/edge values (0.0 = never, 1.0 = always)
+    /// When non-zero, the generator will prefer MIN, MAX, 0, ±1, and alignment boundaries
+    #[serde(default = "RandomConfig::default_boundary_value_probability")]
+    pub boundary_value_probability: f64,
 }
 
 impl RandomConfig {
@@ -238,7 +242,12 @@ impl RandomConfig {
             register_config: RegisterConfig::new(),
             capture_fflags: true,
             csr_config: CsrConfig::default(),
+            boundary_value_probability: 0.2, // 默认20%概率生成边界值
         }
+    }
+
+    const fn default_boundary_value_probability() -> f64 {
+        0.2
     }
 
     /// Set memory configuration
@@ -310,6 +319,15 @@ impl RandomConfig {
     /// Enable or disable debug CSR selection (dcsr/dpc/dscratch*).
     pub fn with_debug_csrs(mut self, enable: bool) -> Self {
         self.csr_config.enable_debug_csrs = enable;
+        self
+    }
+
+    /// Set the probability of generating boundary/edge values
+    /// - 0.0: Never generate boundary values (pure random)
+    /// - 0.2: 20% boundary values, 80% random (recommended default)
+    /// - 1.0: Always generate boundary values
+    pub fn with_boundary_value_probability(mut self, probability: f64) -> Self {
+        self.boundary_value_probability = probability.clamp(0.0, 1.0);
         self
     }
 
@@ -526,6 +544,757 @@ pub trait MemoryAware {
 pub trait MemoryAccessInstruction {
     /// Returns the offset operand value (in signed 64-bit form) when present.
     fn offset_operand_value(&self) -> Option<i64>;
+}
+
+/// Trait for mutating numeric operands while keeping register numbers stable.
+pub trait NumericOperandMutation {
+    /// Attempt to mutate one or more numeric operands in-place.
+    /// Returns true if any operand was changed.
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool;
+}
+
+impl NumericOperandMutation for bool {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        *self = rng.random();
+        *self != original
+    }
+}
+
+pub fn sample_signed_value<R: rand::Rng>(
+    rng: &mut R,
+    min: i64,
+    max: i64,
+    bits: u8,
+) -> i64 {
+    let bounds = [
+        0i64,
+        1,
+        -1,
+        2,
+        -2,
+        0x7f,
+        -0x80,
+        0x80,
+        -0x81,
+        0x7ff,
+        -0x800,
+        0x800,
+        -0x801,
+        0x7fff,
+        -0x8000,
+        0x8000,
+        -0x8001,
+        0x7fffffff,
+        -0x80000000,
+        0x80000000,
+    ];
+    let mut candidates: Vec<i64> = bounds
+        .iter()
+        .copied()
+        .filter(|v| *v >= min && *v <= max)
+        .collect();
+
+    if bits > 0 && bits <= 63 {
+        let high = (1i64 << (bits - 1)) - 1;
+        let low = -(1i64 << (bits - 1));
+        for &v in &[low, low + 1, high - 1, high] {
+            if v >= min && v <= max {
+                candidates.push(v);
+            }
+        }
+    }
+
+    if !candidates.is_empty() && rng.random_ratio(2, 5) {
+        if let Some(choice) = candidates.choose(rng) {
+            return *choice;
+        }
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+pub fn sample_unsigned_value<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+) -> u64 {
+    let bounds = [
+        0u64,
+        1,
+        2,
+        3,
+        0x7f,
+        0x80,
+        0xff,
+        0x100,
+        0x7ff,
+        0x800,
+        0xfff,
+        0x1000,
+        0x7fff,
+        0x8000,
+        0xffff,
+        0x1_0000,
+        0x7fffffff,
+        0x80000000,
+        0xffffffff,
+    ];
+    let mut candidates: Vec<u64> = bounds
+        .iter()
+        .copied()
+        .filter(|v| *v >= min && *v <= max)
+        .collect();
+
+    if bits > 0 && bits <= 63 {
+        let high = (1u64 << bits) - 1;
+        for &v in &[high, high.saturating_sub(1)] {
+            if v >= min && v <= max {
+                candidates.push(v);
+            }
+        }
+    }
+
+    if !candidates.is_empty() && rng.random_ratio(2, 5) {
+        if let Some(choice) = candidates.choose(rng) {
+            return *choice;
+        }
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+pub fn sample_shamt_value<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+) -> u64 {
+    let mut candidates = vec![0u64, 1, 2, 3, 4];
+
+    if bits > 0 && bits < 64 {
+        let max_bits = (1u64 << bits) - 1;
+        let half = 1u64 << (bits.saturating_sub(1));
+        candidates.extend_from_slice(&[
+            max_bits,
+            max_bits.saturating_sub(1),
+            half,
+            half.saturating_sub(1),
+            max_bits / 2,
+        ]);
+    }
+
+    candidates.retain(|v| *v >= min && *v <= max);
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+        return *candidates.choose(rng).unwrap();
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+pub fn sample_compressed_signed_immediate<R: rand::Rng>(
+    rng: &mut R,
+    min: i64,
+    max: i64,
+    bits: u8,
+) -> i64 {
+    let mut candidates = vec![0i64, 1, -1, 2, -2, 4, -4, 8, -8, 16, -16];
+
+    if bits > 0 && bits <= 63 {
+        let high = (1i64 << (bits - 1)) - 1;
+        let low = -(1i64 << (bits - 1));
+        candidates.extend_from_slice(&[low, low + 1, high - 1, high]);
+    }
+
+    for step in [2i64, 4, 8, 16] {
+        for &mul in &[1i64, -1] {
+            let v = step * mul;
+            candidates.push(v);
+        }
+    }
+
+    candidates.retain(|v| *v >= min && *v <= max);
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+        return *candidates.choose(rng).unwrap();
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+pub fn sample_compressed_unsigned_immediate<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+) -> u64 {
+    let mut candidates = vec![0u64, 1, 2, 3, 4, 8, 16, 32, 64];
+
+    if bits > 0 && bits < 64 {
+        let max_bits = (1u64 << bits) - 1;
+        candidates.extend_from_slice(&[max_bits, max_bits.saturating_sub(1)]);
+    }
+
+    for step in [2u64, 4, 8, 16] {
+        candidates.push(step);
+        candidates.push(step.saturating_mul(2));
+    }
+
+    candidates.retain(|v| *v >= min && *v <= max);
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+        return *candidates.choose(rng).unwrap();
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+fn sign_extend(value: u64, bits: u8) -> i64 {
+    if bits == 0 || bits >= 64 {
+        return value as i64;
+    }
+    let sign_bit = 1u64 << (bits - 1);
+    let mask = (1u64 << bits) - 1;
+    let v = value & mask;
+    if v & sign_bit != 0 {
+        (v | (!mask)) as i64
+    } else {
+        v as i64
+    }
+}
+
+pub fn sample_vector_signed_immediate<R: rand::Rng>(
+    rng: &mut R,
+    min: i64,
+    max: i64,
+    bits: u8,
+    config: &RandomConfig,
+) -> i64 {
+    let mut candidates = vec![0i64, 1, -1, 2, -2];
+    if bits > 0 && bits < 64 {
+        let max_val = (1i64 << (bits - 1)) - 1;
+        let min_val = -(1i64 << (bits - 1));
+        for &v in &[min_val, min_val + 1, max_val - 1, max_val] {
+            candidates.push(v);
+        }
+        let mask = (1u64 << bits) - 1;
+        let patterns = [0x55u64, 0xAAu64, mask, mask.saturating_sub(1)];
+        for &pat in &patterns {
+            candidates.push(sign_extend(pat, bits));
+        }
+    }
+
+    candidates.retain(|v| *v >= min && *v <= max);
+
+    // 使用配置的边界值概率，而不是硬编码的 3/5
+    let use_boundary = if config.boundary_value_probability <= 0.0 {
+        false
+    } else if config.boundary_value_probability >= 1.0 {
+        !candidates.is_empty()
+    } else {
+        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.boundary_value_probability
+    };
+
+    if use_boundary {
+        return *candidates.choose(rng).unwrap();
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+pub fn sample_vector_unsigned_immediate<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+    config: &RandomConfig,
+) -> u64 {
+    let mut candidates = vec![0u64, 1, 2, 3];
+    if bits > 0 && bits < 64 {
+        let max_val = (1u64 << bits) - 1;
+        candidates.push(max_val);
+        candidates.push(max_val.saturating_sub(1));
+        let mask = max_val;
+        let patterns = [0x55u64, 0xAAu64, 0x0Fu64, 0xF0u64];
+        for &pat in &patterns {
+            candidates.push(pat & mask);
+        }
+    }
+
+    candidates.retain(|v| *v >= min && *v <= max);
+
+    // 使用配置的边界值概率，而不是硬编码的 3/5
+    let use_boundary = if config.boundary_value_probability <= 0.0 {
+        false
+    } else if config.boundary_value_probability >= 1.0 {
+        !candidates.is_empty()
+    } else {
+        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.boundary_value_probability
+    };
+
+    if use_boundary {
+        return *candidates.choose(rng).unwrap();
+    }
+
+    if min == max {
+        return min;
+    }
+    rng.random_range(min..=max)
+}
+
+fn format_nan_payload(mantissa: u64) -> u64 {
+    let payload = mantissa & 0x000f_ffff_ffff_ffff;
+    0x7ff0_0000_0000_0000u64 | payload | 0x0008_0000_0000_0000u64
+}
+
+pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &RandomConfig) -> u64 {
+    if width_bits == 32 {
+        let specials: [u32; 10] = [
+            0x0000_0000, // +0.0
+            0x8000_0000, // -0.0
+            0x3f80_0000, // +1.0
+            0xbf80_0000, // -1.0
+            0x7f80_0000, // +Inf
+            0xff80_0000, // -Inf
+            0x7fc0_0000, // NaN
+            0x0080_0000, // smallest normal
+            0x007f_ffff, // largest subnormal
+            0x0000_0001, // smallest subnormal
+        ];
+
+        // 使用配置的边界值概率
+        let use_boundary = if config.boundary_value_probability <= 0.0 {
+            false
+        } else if config.boundary_value_probability >= 1.0 {
+            true
+        } else {
+            rng.random_range(0.0..1.0) < config.boundary_value_probability
+        };
+
+        if use_boundary {
+            return *specials.choose(rng).unwrap() as u64;
+        }
+        return rng.random::<u32>() as u64;
+    }
+
+    if width_bits == 64 {
+        let specials: [u64; 12] = [
+            0x0000_0000_0000_0000, // +0.0
+            0x8000_0000_0000_0000, // -0.0
+            0x3ff0_0000_0000_0000, // +1.0
+            0xbff0_0000_0000_0000, // -1.0
+            0x7ff0_0000_0000_0000, // +Inf
+            0xfff0_0000_0000_0000, // -Inf
+            0x7ff8_0000_0000_0000, // NaN
+            0x0010_0000_0000_0000, // smallest normal
+            0x000f_ffff_ffff_ffff, // largest subnormal
+            0x0000_0000_0000_0001, // smallest subnormal
+            0x7ff0_0000_0000_0001, // NaN with payload
+            0x7fe0_0000_0000_0000, // near max normal
+        ];
+
+        // 使用配置的边界值概率
+        let use_boundary = if config.boundary_value_probability <= 0.0 {
+            false
+        } else if config.boundary_value_probability >= 1.0 {
+            true
+        } else {
+            rng.random_range(0.0..1.0) < config.boundary_value_probability
+        };
+
+        if use_boundary {
+            // 20% 机会生成随机 NaN payload
+            if rng.random_ratio(1, 5) {
+                let mantissa = rng.random::<u64>();
+                return format_nan_payload(mantissa);
+            }
+            return *specials.choose(rng).unwrap();
+        }
+        return rng.random::<u64>();
+    }
+
+    rng.random::<u64>()
+}
+
+pub fn sample_vector_pattern<R: rand::Rng>(
+    rng: &mut R,
+    elem_width_bits: u8,
+) -> u64 {
+    let base = match rng.random_range(0u8..=5u8) {
+        0 => 0u64,
+        1 => u64::MAX,
+        2 => 0x5555_5555_5555_5555,
+        3 => 0xaaaa_aaaa_aaaa_aaaa,
+        4 => 0x0f0f_0f0f_0f0f_0f0f,
+        _ => rng.random::<u64>(),
+    };
+
+    if elem_width_bits >= 64 {
+        return base;
+    }
+    let mask = if elem_width_bits == 0 {
+        0u64
+    } else {
+        (1u64 << elem_width_bits) - 1
+    };
+    base & mask
+}
+
+fn mutate_validated_i32<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    range_start: i32,
+    range_end: i32,
+) -> bool
+where
+    V: ValidatedValue<i32>,
+    R: rand::Rng,
+{
+    if range_start > range_end {
+        return false;
+    }
+
+    let current = value.get();
+    let strategy = rng.random_range(0u8..=4u8);
+    let mut candidate = match strategy {
+        0 => {
+            let delta: i32 = rng.random_range(-16..=16);
+            current.saturating_add(delta)
+        }
+        1 => current.saturating_add(1),
+        2 => current.saturating_sub(1),
+        3 => current.wrapping_neg(),
+        _ => {
+            let bit = rng.random_range(0u32..=15u32);
+            current ^ (1i32 << bit)
+        }
+    };
+
+    if candidate < range_start || candidate > range_end {
+        candidate = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+    }
+
+    if candidate == current {
+        let random_value = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+        if random_value == current {
+            return false;
+        }
+        candidate = random_value;
+    }
+
+    if V::FORBIDDEN.contains(&candidate) {
+        return false;
+    }
+    if V::ODD_ONLY && candidate % 2 == 0 {
+        return false;
+    }
+    if let Some(multiple) = V::MULTIPLE_OF {
+        if multiple != 0 && candidate % multiple != 0 {
+            return false;
+        }
+    }
+
+    value.set(candidate).is_ok()
+}
+
+fn mutate_validated_u32<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    range_start: u32,
+    range_end: u32,
+) -> bool
+where
+    V: ValidatedValue<u32>,
+    R: rand::Rng,
+{
+    if range_start > range_end {
+        return false;
+    }
+
+    let current = value.get();
+    let strategy = rng.random_range(0u8..=4u8);
+    let mut candidate = match strategy {
+        0 => {
+            let delta: i32 = rng.random_range(-16..=16);
+            if delta >= 0 {
+                current.saturating_add(delta as u32)
+            } else {
+                current.saturating_sub((-delta) as u32)
+            }
+        }
+        1 => current.saturating_add(1),
+        2 => current.saturating_sub(1),
+        3 => current,
+        _ => {
+            let bit = rng.random_range(0u32..=15u32);
+            current ^ (1u32 << bit)
+        }
+    };
+
+    if candidate < range_start || candidate > range_end {
+        candidate = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+    }
+
+    if candidate == current {
+        let random_value = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+        if random_value == current {
+            return false;
+        }
+        candidate = random_value;
+    }
+
+    if V::FORBIDDEN.contains(&candidate) {
+        return false;
+    }
+    if V::ODD_ONLY && candidate % 2 == 0 {
+        return false;
+    }
+    if let Some(multiple) = V::MULTIPLE_OF {
+        if multiple != 0 && candidate % multiple != 0 {
+            return false;
+        }
+    }
+
+    value.set(candidate).is_ok()
+}
+
+fn mutate_validated_u16<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    range_start: u16,
+    range_end: u16,
+) -> bool
+where
+    V: ValidatedValue<u16>,
+    R: rand::Rng,
+{
+    if range_start > range_end {
+        return false;
+    }
+
+    let current = value.get();
+    let strategy = rng.random_range(0u8..=4u8);
+    let mut candidate = match strategy {
+        0 => {
+            let delta: i16 = rng.random_range(-16..=16);
+            if delta >= 0 {
+                current.saturating_add(delta as u16)
+            } else {
+                current.saturating_sub((-delta) as u16)
+            }
+        }
+        1 => current.saturating_add(1),
+        2 => current.saturating_sub(1),
+        3 => current,
+        _ => {
+            let bit = rng.random_range(0u32..=15u32);
+            current ^ (1u16 << bit)
+        }
+    };
+
+    if candidate < range_start || candidate > range_end {
+        candidate = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+    }
+
+    if candidate == current {
+        let random_value = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+        if random_value == current {
+            return false;
+        }
+        candidate = random_value;
+    }
+
+    if V::FORBIDDEN.contains(&candidate) {
+        return false;
+    }
+    if V::ODD_ONLY && candidate % 2 == 0 {
+        return false;
+    }
+    if let Some(multiple) = V::MULTIPLE_OF {
+        if multiple != 0 && candidate % multiple != 0 {
+            return false;
+        }
+    }
+
+    value.set(candidate).is_ok()
+}
+
+fn mutate_validated_u8<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    range_start: u8,
+    range_end: u8,
+) -> bool
+where
+    V: ValidatedValue<u8>,
+    R: rand::Rng,
+{
+    if range_start > range_end {
+        return false;
+    }
+
+    let current = value.get();
+    let strategy = rng.random_range(0u8..=4u8);
+    let mut candidate = match strategy {
+        0 => {
+            let delta: i8 = rng.random_range(-16..=16);
+            if delta >= 0 {
+                current.saturating_add(delta as u8)
+            } else {
+                current.saturating_sub((-delta) as u8)
+            }
+        }
+        1 => current.saturating_add(1),
+        2 => current.saturating_sub(1),
+        3 => current,
+        _ => {
+            let bit = rng.random_range(0u32..=7u32);
+            current ^ (1u8 << bit)
+        }
+    };
+
+    if candidate < range_start || candidate > range_end {
+        candidate = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+    }
+
+    if candidate == current {
+        let random_value = if range_start == range_end {
+            range_start
+        } else {
+            rng.random_range(range_start..=range_end)
+        };
+        if random_value == current {
+            return false;
+        }
+        candidate = random_value;
+    }
+
+    if V::FORBIDDEN.contains(&candidate) {
+        return false;
+    }
+    if V::ODD_ONLY && candidate % 2 == 0 {
+        return false;
+    }
+    if let Some(multiple) = V::MULTIPLE_OF {
+        if multiple != 0 && candidate % multiple != 0 {
+            return false;
+        }
+    }
+
+    value.set(candidate).is_ok()
+}
+
+pub fn mutate_validated_i32_with_config<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    config: &RandomConfig,
+    is_memory_aware: bool,
+) -> bool
+where
+    V: ValidatedValue<i32>,
+    R: rand::Rng,
+{
+    let (mut min_val, mut max_val) = (V::MIN, V::MAX);
+    if is_memory_aware {
+        let (config_min, config_max) = config.mem_config.immediate_ranges;
+        if config_min > min_val as i64 {
+            min_val = config_min as i32;
+        }
+        if config_max < max_val as i64 {
+            max_val = config_max as i32;
+        }
+    }
+
+    mutate_validated_i32(value, rng, min_val, max_val)
+}
+
+pub fn mutate_validated_u32_with_config<V, R>(
+    value: &mut V,
+    rng: &mut R,
+    config: &RandomConfig,
+    is_memory_aware: bool,
+) -> bool
+where
+    V: ValidatedValue<u32>,
+    R: rand::Rng,
+{
+    let (mut min_val, mut max_val) = (V::MIN, V::MAX);
+    if is_memory_aware {
+        let (config_min, config_max) = config.mem_config.immediate_ranges;
+        if config_min > min_val as i64 {
+            min_val = config_min.max(0) as u32;
+        }
+        if config_max < max_val as i64 {
+            if config_max < 0 {
+                return false;
+            }
+            max_val = config_max as u32;
+        }
+    }
+
+    mutate_validated_u32(value, rng, min_val, max_val)
 }
 
 /// Common trait for validated value types
@@ -796,6 +1565,21 @@ impl MemoryAware for FloatingPointRegister {
     }
 }
 
+impl NumericOperandMutation for FloatingPointRegister {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        if let Ok(new_value) = FloatingPointRegister::random_with_rng(rng, config) {
+            let changed = new_value != *self;
+            *self = new_value;
+            return changed;
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(min = "0", max = "31", name = "Vector register", display = "v{}")]
 pub struct VectorRegister(u8);
@@ -821,6 +1605,21 @@ impl Random for VectorRegister {
 
 impl MemoryAware for VectorRegister {
     fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+impl NumericOperandMutation for VectorRegister {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        if let Ok(new_value) = VectorRegister::random_with_rng(rng, config) {
+            let changed = new_value != *self;
+            *self = new_value;
+            return changed;
+        }
         false
     }
 }
@@ -884,6 +1683,27 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for Immediate<BITS, MEM_
     }
 }
 
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate<BITS, MEM_AWARE> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        let candidate = sample_signed_value(rng, min_val, max_val, BITS);
+        self.set(candidate as i32).is_ok()
+    }
+}
+
 /// Unsigned immediate value with bit length validation
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
@@ -901,6 +1721,594 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM
     }
 }
 
+/// Shift amount immediate (shamt)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "0",
+    max = "((1u64 << BITS) - 1) as u32",
+    name = "Shift amount"
+)]
+pub struct ShiftAmount<const BITS: u8, const MEM_AWARE: bool = false>(u32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for ShiftAmount<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for ShiftAmount<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return Err(RandomGenerationError::new(
+                stringify!(ShiftAmount),
+                "configured max is negative",
+            ));
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return Err(RandomGenerationError::new(
+                stringify!(ShiftAmount),
+                format!("invalid combined range [{}, {}]", min_u, max_u),
+            ));
+        }
+        let candidate = sample_shamt_value(rng, min_u, max_u, BITS);
+        ShiftAmount::new(candidate as u32)
+            .map_err(|err| RandomGenerationError::new(stringify!(ShiftAmount), err))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for ShiftAmount<BITS, MEM_AWARE> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return false;
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return false;
+        }
+        let candidate = sample_shamt_value(rng, min_u, max_u, BITS);
+        self.set(candidate as u32).is_ok()
+    }
+}
+
+/// Compressed signed immediate value (C/Zc* encodings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "-(1i32 << (BITS - 1))",
+    max = "(1i32 << (BITS - 1)) - 1",
+    name = "Compressed immediate"
+)]
+pub struct CompressedImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for CompressedImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for CompressedImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if min_val > max_val {
+            return Err(RandomGenerationError::new(
+                stringify!(CompressedImmediate),
+                format!("invalid combined range [{}, {}]", min_val, max_val),
+            ));
+        }
+        let candidate = sample_compressed_signed_immediate(rng, min_val, max_val, BITS);
+        CompressedImmediate::new(candidate as i32)
+            .map_err(|err| RandomGenerationError::new(stringify!(CompressedImmediate), err))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for CompressedImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if min_val > max_val {
+            return false;
+        }
+        let candidate = sample_compressed_signed_immediate(rng, min_val, max_val, BITS);
+        self.set(candidate as i32).is_ok()
+    }
+}
+
+/// Compressed unsigned immediate value (C/Zc* encodings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "0",
+    max = "((1u64 << BITS) - 1) as u32",
+    name = "Compressed unsigned immediate"
+)]
+pub struct CompressedUImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for CompressedUImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for CompressedUImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return Err(RandomGenerationError::new(
+                stringify!(CompressedUImmediate),
+                "configured max is negative",
+            ));
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return Err(RandomGenerationError::new(
+                stringify!(CompressedUImmediate),
+                format!("invalid combined range [{}, {}]", min_u, max_u),
+            ));
+        }
+        let candidate = sample_compressed_unsigned_immediate(rng, min_u, max_u, BITS);
+        CompressedUImmediate::new(candidate as u32)
+            .map_err(|err| RandomGenerationError::new(stringify!(CompressedUImmediate), err))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for CompressedUImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return false;
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return false;
+        }
+        let candidate = sample_compressed_unsigned_immediate(rng, min_u, max_u, BITS);
+        self.set(candidate as u32).is_ok()
+    }
+}
+
+/// Fixed immediate for linearized branch/jump (PC-relative, 32-bit)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "-(1i32 << (BITS - 1))",
+    max = "(1i32 << (BITS - 1)) - 1",
+    name = "Linear branch immediate"
+)]
+pub struct LinearBranchImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for LinearBranchImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for LinearBranchImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        LinearBranchImmediate::new(4)
+            .map_err(|err| RandomGenerationError::new(stringify!(LinearBranchImmediate), err))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for LinearBranchImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        self.set(4).is_ok()
+    }
+}
+
+/// Fixed immediate for linearized compressed branch/jump (PC-relative, 16-bit)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "-(1i32 << (BITS - 1))",
+    max = "(1i32 << (BITS - 1)) - 1",
+    name = "Linear compressed branch immediate"
+)]
+pub struct LinearCompressedBranchImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware
+    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
+{
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random
+    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
+{
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        LinearCompressedBranchImmediate::new(2).map_err(|err| {
+            RandomGenerationError::new(stringify!(LinearCompressedBranchImmediate), err)
+        })
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        self.set(2).is_ok()
+    }
+}
+
+/// Fixed immediate for linearized JALR (rs1 + imm, imm = 0)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
+#[validated(
+    min = "-(1i32 << (BITS - 1))",
+    max = "(1i32 << (BITS - 1)) - 1",
+    name = "Linear JALR immediate"
+)]
+pub struct LinearJalrImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for LinearJalrImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for LinearJalrImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        LinearJalrImmediate::new(0)
+            .map_err(|err| RandomGenerationError::new(stringify!(LinearJalrImmediate), err))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for LinearJalrImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        _rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        self.set(0).is_ok()
+    }
+}
+
+/// Vector signed immediate value (used by V-extension immediate forms).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue,
+)]
+#[validated(
+    min = "-(1i32 << (BITS - 1))",
+    max = "(1i32 << (BITS - 1)) - 1",
+    name = "Vector immediate"
+)]
+pub struct VectorImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for VectorImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for VectorImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if min_val > max_val {
+            return Err(RandomGenerationError::new(
+                stringify!(VectorImmediate),
+                format!("invalid combined range [{}, {}]", min_val, max_val),
+            ));
+        }
+
+        const MAX_ATTEMPTS: usize = 10000;
+        let mut last_error: Option<String> = None;
+        for _ in 0..MAX_ATTEMPTS {
+            let candidate = sample_vector_signed_immediate(rng, min_val, max_val, BITS, config);
+            if Self::FORBIDDEN.contains(&(candidate as i32)) {
+                continue;
+            }
+            if Self::ODD_ONLY && candidate % 2 == 0 {
+                continue;
+            }
+            if let Some(multiple) = Self::MULTIPLE_OF {
+                if multiple != 0 && (candidate as i32) % multiple != 0 {
+                    continue;
+                }
+            }
+            match Self::new(candidate as i32) {
+                Ok(value) => return Ok(value),
+                Err(err) => last_error = Some(err),
+            }
+        }
+
+        Err(RandomGenerationError::exhausted(
+            stringify!(VectorImmediate),
+            MAX_ATTEMPTS,
+            last_error,
+        ))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for VectorImmediate<BITS, MEM_AWARE> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if min_val > max_val {
+            return false;
+        }
+        let candidate = sample_vector_signed_immediate(rng, min_val, max_val, BITS, config);
+        self.set(candidate as i32).is_ok()
+    }
+}
+
+/// Vector unsigned immediate value (used by V-extension immediate forms).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue,
+)]
+#[validated(
+    min = "0",
+    max = "((1u64 << BITS) - 1) as u32",
+    name = "Vector unsigned immediate"
+)]
+pub struct VectorUImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
+
+impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for VectorUImmediate<BITS, MEM_AWARE> {
+    fn is_memory_aware() -> bool {
+        MEM_AWARE
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> Random for VectorUImmediate<BITS, MEM_AWARE> {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return Err(RandomGenerationError::new(
+                stringify!(VectorUImmediate),
+                "configured max is negative",
+            ));
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return Err(RandomGenerationError::new(
+                stringify!(VectorUImmediate),
+                format!("invalid combined range [{}, {}]", min_u, max_u),
+            ));
+        }
+
+        const MAX_ATTEMPTS: usize = 10000;
+        let mut last_error: Option<String> = None;
+        for _ in 0..MAX_ATTEMPTS {
+            let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, BITS, config);
+            if Self::FORBIDDEN.contains(&(candidate as u32)) {
+                continue;
+            }
+            if Self::ODD_ONLY && candidate % 2 == 0 {
+                continue;
+            }
+            if let Some(multiple) = Self::MULTIPLE_OF {
+                if multiple != 0 && (candidate as u32) % multiple != 0 {
+                    continue;
+                }
+            }
+            match Self::new(candidate as u32) {
+                Ok(value) => return Ok(value),
+                Err(err) => last_error = Some(err),
+            }
+        }
+
+        Err(RandomGenerationError::exhausted(
+            stringify!(VectorUImmediate),
+            MAX_ATTEMPTS,
+            last_error,
+        ))
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for VectorUImmediate<BITS, MEM_AWARE>
+{
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return false;
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return false;
+        }
+        let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, BITS, config);
+        self.set(candidate as u32).is_ok()
+    }
+}
+
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for UImmediate<BITS, MEM_AWARE> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> bool {
+        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
+        if MEM_AWARE {
+            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+            if cfg_min > min_val {
+                min_val = cfg_min;
+            }
+            if cfg_max < max_val {
+                max_val = cfg_max;
+            }
+        }
+        if max_val < 0 {
+            return false;
+        }
+        let min_u = min_val.max(0) as u64;
+        let max_u = max_val as u64;
+        if min_u > max_u {
+            return false;
+        }
+        let candidate = sample_unsigned_value(rng, min_u, max_u, BITS);
+        self.set(candidate as u32).is_ok()
+    }
+}
+
 /// CSR address
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
@@ -914,6 +2322,16 @@ impl MemoryAware for CSRAddress {
     }
 }
 
+impl NumericOperandMutation for CSRAddress {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        mutate_validated_u16(self, rng, Self::MIN, Self::MAX)
+    }
+}
+
 /// Rounding mode
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
@@ -924,6 +2342,16 @@ pub struct RoundingMode(u8);
 impl MemoryAware for RoundingMode {
     fn is_memory_aware() -> bool {
         false
+    }
+}
+
+impl NumericOperandMutation for RoundingMode {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        mutate_validated_u8(self, rng, Self::MIN, Self::MAX)
     }
 }
 
@@ -964,6 +2392,16 @@ impl MemoryAware for FenceMode {
     }
 }
 
+impl NumericOperandMutation for FenceMode {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        mutate_validated_u8(self, rng, Self::MIN, Self::MAX)
+    }
+}
+
 impl Display for FenceMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = self.0;
@@ -985,7 +2423,7 @@ impl Display for FenceMode {
 }
 
 /// 代表 RISC-V "Zfa" 扩展中 `fli` 指令可以加载的32个硬件常量。
-#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize, DeriveRandom)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FliConstant {
     /// 索引 0: -1.0
     NegativeOne,
@@ -1053,6 +2491,71 @@ pub enum FliConstant {
     NaN,
 }
 
+const FLI_ALL: [FliConstant; 32] = [
+    FliConstant::NegativeOne,
+    FliConstant::MinNormal,
+    FliConstant::PowerOfTwoN16,
+    FliConstant::PowerOfTwoN15,
+    FliConstant::PowerOfTwoN8,
+    FliConstant::PowerOfTwoN7,
+    FliConstant::PowerOfTwoN4,
+    FliConstant::PowerOfTwoN3,
+    FliConstant::Point25,
+    FliConstant::Point3125,
+    FliConstant::Point375,
+    FliConstant::Point4375,
+    FliConstant::Point5,
+    FliConstant::Point625,
+    FliConstant::Point75,
+    FliConstant::Point875,
+    FliConstant::One,
+    FliConstant::OnePoint25,
+    FliConstant::OnePoint5,
+    FliConstant::OnePoint75,
+    FliConstant::Two,
+    FliConstant::TwoPoint5,
+    FliConstant::Three,
+    FliConstant::Four,
+    FliConstant::Eight,
+    FliConstant::Sixteen,
+    FliConstant::PowerOfTwo7,
+    FliConstant::PowerOfTwo8,
+    FliConstant::PowerOfTwo15,
+    FliConstant::PowerOfTwo16,
+    FliConstant::PositiveInfinity,
+    FliConstant::NaN,
+];
+
+const FLI_SPECIAL: [FliConstant; 8] = [
+    FliConstant::NegativeOne,
+    FliConstant::MinNormal,
+    FliConstant::One,
+    FliConstant::Two,
+    FliConstant::PowerOfTwoN16,
+    FliConstant::PowerOfTwo16,
+    FliConstant::PositiveInfinity,
+    FliConstant::NaN,
+];
+
+fn random_fli_constant<R: rand::Rng>(rng: &mut R) -> FliConstant {
+    if rng.random_ratio(2, 3) {
+        *FLI_SPECIAL.choose(rng).unwrap()
+    } else {
+        *FLI_ALL.choose(rng).unwrap()
+    }
+}
+
+impl Random for FliConstant {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(random_fli_constant(rng))
+    }
+}
+
 // 更新后的 Display 实现
 impl fmt::Display for FliConstant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1100,6 +2603,170 @@ impl fmt::Display for FliConstant {
 impl MemoryAware for FliConstant {
     fn is_memory_aware() -> bool {
         false
+    }
+}
+
+impl NumericOperandMutation for FliConstant {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        *self = random_fli_constant(rng);
+        *self != original
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatImmediate16(pub FliConstant);
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatImmediate32(pub FliConstant);
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatImmediate64(pub FliConstant);
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatImmediate128(pub FliConstant);
+
+impl fmt::Display for FloatImmediate16 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for FloatImmediate32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for FloatImmediate64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for FloatImmediate128 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Random for FloatImmediate16 {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(FloatImmediate16(random_fli_constant(rng)))
+    }
+}
+
+impl Random for FloatImmediate32 {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(FloatImmediate32(random_fli_constant(rng)))
+    }
+}
+
+impl Random for FloatImmediate64 {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(FloatImmediate64(random_fli_constant(rng)))
+    }
+}
+
+impl Random for FloatImmediate128 {
+    type Output = Self;
+
+    fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> Result<Self::Output, RandomGenerationError> {
+        Ok(FloatImmediate128(random_fli_constant(rng)))
+    }
+}
+
+impl MemoryAware for FloatImmediate16 {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+impl MemoryAware for FloatImmediate32 {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+impl MemoryAware for FloatImmediate64 {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+impl MemoryAware for FloatImmediate128 {
+    fn is_memory_aware() -> bool {
+        false
+    }
+}
+
+impl NumericOperandMutation for FloatImmediate16 {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        self.0 = random_fli_constant(rng);
+        *self != original
+    }
+}
+
+impl NumericOperandMutation for FloatImmediate32 {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        self.0 = random_fli_constant(rng);
+        *self != original
+    }
+}
+
+impl NumericOperandMutation for FloatImmediate64 {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        self.0 = random_fli_constant(rng);
+        *self != original
+    }
+}
+
+impl NumericOperandMutation for FloatImmediate128 {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = *self;
+        self.0 = random_fli_constant(rng);
+        *self != original
     }
 }
 
@@ -1348,6 +3015,24 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     }
 }
 
+impl<const XLEN: u8> NumericOperandMutation for SavedRegListWithStackAdj<XLEN> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
+        rng: &mut R,
+        _config: &RandomConfig,
+    ) -> bool {
+        let original = self.clone();
+        let valid = self.valid_stack_adjustments();
+        if valid.is_empty() {
+            return false;
+        }
+        if let Some(choice) = valid.choose(rng) {
+            self.stack_adj = *choice;
+        }
+        *self != original
+    }
+}
+
 impl<const XLEN: u8> MemoryAware for SavedRegListWithStackAdj<XLEN> {
     fn is_memory_aware() -> bool {
         false
@@ -1433,6 +3118,8 @@ pub enum PseudoInstruction {
     LoadLabelAddress { rd: IntegerRegister, label: String },
     /// Read fflags CSR into a general-purpose register via csrrs
     ReadFflags { rd: IntegerRegister },
+    /// Raw assembly line (used for controlled sequences like safe JALR)
+    Raw { asm: String },
 }
 
 impl Random for PseudoInstruction {
@@ -1474,6 +3161,7 @@ impl Display for PseudoInstruction {
                 write!(f, "lla {}, {}", rd, label)
             }
             PseudoInstruction::ReadFflags { rd } => write!(f, "csrrs {}, fflags, x0", rd),
+            PseudoInstruction::Raw { asm } => write!(f, "{}", asm),
         }
     }
 }
