@@ -1,8 +1,46 @@
 use super::CodeGenerator;
 use proc_macro2::TokenStream;
 use quote::quote;
+use std::hash::{Hash, Hasher};
 
 impl CodeGenerator {
+    fn format_identifier_number(value: i64) -> String {
+        if value < 0 {
+            format!("Neg{}", value.abs())
+        } else {
+            value.to_string()
+        }
+    }
+
+    fn forbidden_identifier_fragment(&self, values: &[i64]) -> String {
+        if values.is_empty() {
+            return String::new();
+        }
+
+        if values.windows(2).all(|pair| pair[1] == pair[0] + 1) {
+            return format!(
+                "ForbiddenRange{}To{}",
+                Self::format_identifier_number(values[0]),
+                Self::format_identifier_number(*values.last().unwrap())
+            );
+        }
+
+        if values.len() <= 8 {
+            return format!(
+                "Forbidden{}",
+                values
+                    .iter()
+                    .map(|value| Self::format_identifier_number(*value))
+                    .collect::<Vec<_>>()
+                    .join("_")
+            );
+        }
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        values.hash(&mut hasher);
+        format!("ForbiddenSet{:016x}", hasher.finish())
+    }
+
     pub fn get_register_base_type_from_operand_type(
         &self,
         operand_type: &riscv_instruction_parser::types::OperandType,
@@ -93,19 +131,7 @@ impl CodeGenerator {
             name_parts.push(format!("Range{}To{}", min_str, max_str));
         }
         if !restriction.forbidden_values.is_empty() {
-            let forbidden_str = restriction
-                .forbidden_values
-                .iter()
-                .map(|v| {
-                    if *v < 0 {
-                        format!("Neg{}", v.abs())
-                    } else {
-                        v.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("_");
-            name_parts.push(format!("Forbidden{}", forbidden_str));
+            name_parts.push(self.forbidden_identifier_fragment(&restriction.forbidden_values));
         }
         if restriction.odd_only.unwrap_or(false) {
             name_parts.push("OddOnly".to_string());
@@ -150,7 +176,9 @@ impl CodeGenerator {
             riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
                 "VectorUImmediate"
             }
-            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => "VectorImmediate",
+            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
+                "VectorImmediate"
+            }
             _ => unreachable!("Invalid operand type for immediate"),
         };
         name_parts.push(base_type.to_string());
@@ -175,14 +203,7 @@ impl CodeGenerator {
             name_parts.push(format!("Range{}To{}", min_str, max_str));
         }
         if !restriction.forbidden_values.is_empty() {
-            let forbidden_str = restriction
-                .forbidden_values
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-
-            name_parts.push(format!("Forbidden{}", forbidden_str));
+            name_parts.push(self.forbidden_identifier_fragment(&restriction.forbidden_values));
         }
         if restriction.odd_only.unwrap_or(false) {
             name_parts.push("OddOnly".to_string());
@@ -211,7 +232,13 @@ impl CodeGenerator {
         let (min_str, max_str) = if let Some((min, max)) = restriction.min_max {
             (min.to_string(), max.to_string())
         } else {
-            ("0".to_string(), "31".to_string())
+            match base_type {
+                "IntegerRegister" | "FloatingPointRegister" => ("0".to_string(), "31".to_string()),
+                "CompressedIntegerRegister" | "CompressedFloatingPointRegister" => {
+                    ("8".to_string(), "15".to_string())
+                }
+                _ => ("0".to_string(), "31".to_string()),
+            }
         };
 
         let mut attrs = vec![
@@ -546,17 +573,19 @@ impl CodeGenerator {
                     }
                 }
             },
-            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => quote! {
-                impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
-                    fn mutate_numeric_operands<R: rand::Rng>(
-                        &mut self,
-                        _rng: &mut R,
-                        _config: &RandomConfig,
-                    ) -> bool {
-                        self.set(2).is_ok()
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => {
+                quote! {
+                    impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
+                        fn mutate_numeric_operands<R: rand::Rng>(
+                            &mut self,
+                            _rng: &mut R,
+                            _config: &RandomConfig,
+                        ) -> bool {
+                            self.set(2).is_ok()
+                        }
                     }
                 }
-            },
+            }
             riscv_instruction_parser::types::OperandType::LinearJalrImmediate => quote! {
                 impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
                     fn mutate_numeric_operands<R: rand::Rng>(
@@ -816,20 +845,22 @@ impl CodeGenerator {
                     }
                 }
             },
-            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => quote! {
-                impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
-                    type Output = Self;
+            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => {
+                quote! {
+                    impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
+                        type Output = Self;
 
-                    fn random_with_rng<R: rand::Rng>(
-                        _rng: &mut R,
-                        _config: &RandomConfig,
-                    ) -> Result<Self::Output, RandomGenerationError> {
-                        #type_name::new(2).map_err(|err| {
-                            RandomGenerationError::new(stringify!(#type_name), err)
-                        })
+                        fn random_with_rng<R: rand::Rng>(
+                            _rng: &mut R,
+                            _config: &RandomConfig,
+                        ) -> Result<Self::Output, RandomGenerationError> {
+                            #type_name::new(2).map_err(|err| {
+                                RandomGenerationError::new(stringify!(#type_name), err)
+                            })
+                        }
                     }
                 }
-            },
+            }
             riscv_instruction_parser::types::OperandType::LinearJalrImmediate => quote! {
                 impl<const MEM_AWARE: bool> Random for #type_name<MEM_AWARE> {
                     type Output = Self;

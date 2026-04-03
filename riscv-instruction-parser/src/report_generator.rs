@@ -22,7 +22,7 @@ pub fn generate_detailed_extension_report(
 
     for inst in instructions.iter() {
         extension_groups
-            .entry(inst.extension)
+            .entry(inst.extension.clone())
             .or_insert_with(Vec::new)
             .push(inst);
     }
@@ -42,7 +42,7 @@ pub fn generate_detailed_extension_report(
             .filter(|inst| inst.name.starts_with("c."))
             .count();
         let total_count = instructions_in_ext.len();
-        let description = get_extension_description(*extension);
+        let description = get_extension_description(extension);
 
         report.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
@@ -57,7 +57,7 @@ pub fn generate_detailed_extension_report(
         report.push_str(&format!("## 🔧 {} 扩展指令\n\n", extension));
         report.push_str(&format!(
             "**扩展描述**: {}\n\n",
-            get_extension_description(*extension)
+            get_extension_description(extension)
         ));
         report.push_str(&format!(
             "**指令总数**: {} 条\n\n",
@@ -153,15 +153,15 @@ fn generate_isa_compatibility_report(report: &mut String, instructions: &[Instru
         match (has_rv32, has_rv64) {
             (true, true) => {
                 both += 1;
-                both_extensions.insert(inst.extension);
+                both_extensions.insert(inst.extension.clone());
             }
             (true, false) => {
                 rv32_only += 1;
-                rv32_extensions.insert(inst.extension);
+                rv32_extensions.insert(inst.extension.clone());
             }
             (false, true) => {
                 rv64_only += 1;
-                rv64_extensions.insert(inst.extension);
+                rv64_extensions.insert(inst.extension.clone());
             }
             (false, false) => {} // 不应该发生
         }
@@ -201,7 +201,7 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
             operand_in_extensions
                 .entry(operand.name.clone())
                 .or_insert_with(BTreeSet::new)
-                .insert(inst.extension);
+                .insert(inst.extension.clone());
 
             // 收集操作数类型信息
             if let Some(operand_type) = &operand.operand_type {
@@ -347,64 +347,8 @@ fn generate_operand_count_statistics(report: &mut String, instructions: &[Instru
     report.push_str("\n");
 }
 
-fn get_extension_description(extension: ISAExtension) -> &'static str {
-    match extension {
-        ISAExtension::I => "基本整数指令集",
-        ISAExtension::M => "乘法除法扩展",
-        ISAExtension::F => "单精度浮点扩展",
-        ISAExtension::D => "双精度浮点扩展",
-        ISAExtension::Q => "四精度浮点扩展",
-        ISAExtension::C => "压缩指令扩展",
-        ISAExtension::V => "向量扩展",
-        ISAExtension::B => "位操作扩展",
-        ISAExtension::H => "虚拟化扩展",
-        ISAExtension::S => "特权架构扩展",
-        ISAExtension::Zifencei => "指令同步扩展",
-        ISAExtension::Zicsr => "控制状态寄存器扩展",
-        ISAExtension::Zaamo => "原子内存操作扩展",
-        ISAExtension::Zabha => "字节和半字原子操作扩展",
-        ISAExtension::Zacas => "比较交换原子操作扩展",
-        ISAExtension::Zalasr => "加载保留/存储条件扩展",
-        ISAExtension::Zalrsc => "LR/SC原子操作扩展",
-        ISAExtension::Zawrs => "等待保留集扩展",
-        ISAExtension::Zba => "地址生成位操作扩展",
-        ISAExtension::Zbb => "基本位操作扩展",
-        ISAExtension::Zbc => "进位位操作扩展",
-        ISAExtension::Zbkb => "位操作加密扩展(基本)",
-        ISAExtension::Zbkx => "位操作加密扩展(交叉)",
-        ISAExtension::Zbs => "单位位操作扩展",
-        ISAExtension::Zcb => "压缩基本扩展",
-        ISAExtension::Zcd => "压缩双精度浮点扩展",
-        ISAExtension::Zcf => "压缩单精度浮点扩展",
-        ISAExtension::Zcmop => "压缩可能操作扩展",
-        ISAExtension::Zcmp => "压缩指针操作扩展",
-        ISAExtension::Zfbfmin => "标量BF16转换扩展",
-        ISAExtension::Zfh => "半精度浮点扩展",
-        ISAExtension::Zicbom => "缓存块管理扩展",
-        ISAExtension::Zicboz => "缓存块清零扩展",
-        ISAExtension::Zicfilp => "控制流完整性扩展",
-        ISAExtension::Zicfiss => "影子栈扩展",
-        ISAExtension::Zicond => "条件操作扩展",
-        ISAExtension::Zilsd => "负载存储成对扩展",
-        ISAExtension::Zimop => "可能操作扩展",
-        ISAExtension::Zkn => "加密NIST算法扩展",
-        ISAExtension::Zknd => "NIST AES解密扩展",
-        ISAExtension::Zkne => "NIST AES加密扩展",
-        ISAExtension::Zknh => "NIST SHA哈希扩展",
-        ISAExtension::Zks => "加密ShangMi算法扩展",
-        ISAExtension::Zvbb => "向量基本位操作扩展",
-        ISAExtension::Zvbc => "向量进位位操作扩展",
-        ISAExtension::Zvfbfmin => "向量BF16转换扩展",
-        ISAExtension::Zvfbfwma => "向量BF16乘加扩展",
-        ISAExtension::Zvkg => "向量GCM/GMAC扩展",
-        ISAExtension::Zvkned => "向量NIST AES扩展",
-        ISAExtension::Zvknha => "向量NIST SHA-2扩展",
-        ISAExtension::Zvks => "向量ShangMi扩展",
-        ISAExtension::Sdext => "调试扩展",
-        ISAExtension::Smdbltrp => "M模式双陷阱扩展",
-        ISAExtension::Smrnmi => "M模式可恢复非屏蔽中断扩展",
-        ISAExtension::Svinval => "细粒度地址转换缓存无效化扩展",
-    }
+fn get_extension_description(extension: &ISAExtension) -> String {
+    extension.to_string()
 }
 
 fn format_isa_bases(bases: &[ISABase]) -> String {

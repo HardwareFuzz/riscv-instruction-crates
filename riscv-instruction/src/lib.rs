@@ -26,9 +26,10 @@ mod test {
     use super::separated_instructions::*;
     use enum_iterator::all;
     use riscv_instruction_types::{MemConfig, MemoryAccessInstruction, RegisterConfig};
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
+    use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     fn test_random_config() -> RandomConfig {
         let mem_config = MemConfig::new()
@@ -160,6 +161,23 @@ mod test {
         ))
     }
 
+    fn resolve_riscv_assembler() -> PathBuf {
+        if let Ok(path) = std::env::var("RISCV_AS") {
+            let path = path.trim();
+            if !path.is_empty() {
+                return PathBuf::from(path);
+            }
+        }
+
+        let bundled =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/riscv64-unknown-elf-as");
+        if bundled.is_file() {
+            return bundled;
+        }
+
+        PathBuf::from("riscv64-unknown-elf-as")
+    }
+
     fn test_assembly(filename: &str, march: &str, output_path: &str) -> (bool, String) {
         // 在测试前再次验证输入文件存在
         for check_attempt in 1..=3 {
@@ -207,7 +225,10 @@ mod test {
         // 清理可能存在的输出文件
         let _ = std::fs::remove_file(output_path);
 
-        let output = Command::new("riscv64-unknown-elf-as")
+        let assembler = resolve_riscv_assembler();
+        let assembler_display = assembler.display().to_string();
+
+        let output = Command::new(&assembler)
             .arg(format!("-march={}", march))
             .arg("-o")
             .arg(output_path)
@@ -223,8 +244,9 @@ mod test {
 
                 let error_info = if !success || has_error {
                     format!(
-                        "Exit code: {}\nCommand: riscv64-unknown-elf-as -march={} -o {} {}\nSTDOUT:\n{}\nSTDERR:\n{}",
+                        "Exit code: {}\nCommand: {} -march={} -o {} {}\nSTDOUT:\n{}\nSTDERR:\n{}",
                         result.status.code().unwrap_or(-1),
+                        assembler_display,
                         march,
                         output_path,
                         abs_path,
@@ -237,14 +259,129 @@ mod test {
 
                 (success && !has_error, error_info)
             }
-            Err(e) => (false, format!("Command execution failed: {}", e)),
+            Err(e) => (
+                false,
+                format!("Command execution failed for {}: {}", assembler_display, e),
+            ),
         }
+    }
+
+    #[derive(Debug, Clone)]
+    enum MarchProbe {
+        Supported,
+        Unsupported { reason: String },
+        ProbeFailure { reason: String },
+    }
+
+    fn sanitize_filename_component(value: &str) -> String {
+        value
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    fn march_probe_cache() -> &'static Mutex<HashMap<String, MarchProbe>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, MarchProbe>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// 先用一条最小汇编做一次探测。
+    /// Probe the assembler with a tiny assembly file before running the heavy random test.
+    fn probe_march_support(march: &str) -> MarchProbe {
+        if let Some(cached) = march_probe_cache().lock().unwrap().get(march).cloned() {
+            return cached;
+        }
+
+        let probe = run_march_probe(march);
+        march_probe_cache()
+            .lock()
+            .unwrap()
+            .insert(march.to_string(), probe.clone());
+        probe
+    }
+
+    fn run_march_probe(march: &str) -> MarchProbe {
+        let assembler = resolve_riscv_assembler();
+        let assembler_display = assembler.display().to_string();
+        let suffix = format!(
+            "{}_{}_{}",
+            std::process::id(),
+            sanitize_filename_component(march),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        );
+        let asm_path = format!("probe_{}.S", suffix);
+        let output_path = format!("probe_{}.o", suffix);
+        let asm_source = ".section .text\n.global _start\n_start:\n    addi x0, x0, 0\n";
+
+        let probe = (|| {
+            std::fs::write(&asm_path, asm_source)
+                .map_err(|err| format!("无法写入 march 探测文件 {}: {}", asm_path, err))?;
+
+            let abs_path = std::fs::canonicalize(&asm_path)
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_else(|_| asm_path.clone());
+
+            let output = Command::new(&assembler)
+                .arg(format!("-march={}", march))
+                .arg("-o")
+                .arg(&output_path)
+                .arg(&abs_path)
+                .output()
+                .map_err(|err| {
+                    format!(
+                        "march 探测命令执行失败: {} -march={} -o {} {}: {}",
+                        assembler_display, march, output_path, abs_path, err
+                    )
+                })?;
+
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr_lower = stderr.to_ascii_lowercase();
+
+            if stderr_lower.contains("unknown prefixed isa extension")
+                || stderr_lower.contains("unknown isa extension")
+                || stderr_lower.contains("unsupported isa extension")
+            {
+                return Ok(MarchProbe::Unsupported {
+                    reason: format!(
+                        "GNU as 不支持 march `{}`\nCommand: {} -march={} -o {} {}\nSTDOUT:\n{}\nSTDERR:\n{}",
+                        march, assembler_display, march, output_path, abs_path, stdout, stderr
+                    ),
+                });
+            }
+
+            if !output.status.success() || stderr_lower.contains("error") {
+                return Ok(MarchProbe::ProbeFailure {
+                    reason: format!(
+                        "march 探测失败\nCommand: {} -march={} -o {} {}\nSTDOUT:\n{}\nSTDERR:\n{}",
+                        assembler_display, march, output_path, abs_path, stdout, stderr
+                    ),
+                });
+            }
+
+            Ok(MarchProbe::Supported)
+        })();
+
+        let _ = std::fs::remove_file(&asm_path);
+        let _ = std::fs::remove_file(&output_path);
+
+        probe.unwrap_or_else(|reason| MarchProbe::ProbeFailure { reason })
     }
 
     #[derive(Debug, Clone)]
     enum TestOutcome {
         Success,
         Failure { details: String },
+        Skipped { reason: String },
     }
 
     #[derive(Debug, Clone)]
@@ -266,6 +403,15 @@ mod test {
                 name,
                 outcome: TestOutcome::Failure {
                     details: details.into(),
+                },
+            }
+        }
+
+        fn skipped(name: String, reason: impl Into<String>) -> Self {
+            Self {
+                name,
+                outcome: TestOutcome::Skipped {
+                    reason: reason.into(),
                 },
             }
         }
@@ -316,18 +462,20 @@ mod test {
         for _ in 0..max_threads {
             let queue = Arc::clone(&queue);
             let results = Arc::clone(&results);
-            handles.push(std::thread::spawn(move || loop {
-                let job = {
-                    let mut queue_lock = queue.lock().unwrap();
-                    queue_lock.pop_front()
-                };
-                match job {
-                    Some((idx, item)) => {
-                        let result = worker(item);
-                        let mut results_lock = results.lock().unwrap();
-                        results_lock[idx] = Some(result);
+            handles.push(std::thread::spawn(move || {
+                loop {
+                    let job = {
+                        let mut queue_lock = queue.lock().unwrap();
+                        queue_lock.pop_front()
+                    };
+                    match job {
+                        Some((idx, item)) => {
+                            let result = worker(item);
+                            let mut results_lock = results.lock().unwrap();
+                            results_lock[idx] = Some(result);
+                        }
+                        None => break,
                     }
-                    None => break,
                 }
             }));
         }
@@ -349,6 +497,17 @@ mod test {
 
     fn run_rv32_extension(extension: RV32Extensions) -> TestResult {
         let extension_name = format!("RV32_{:?}", extension);
+        let march = build_rv32_march(&vec![extension]);
+
+        match probe_march_support(&march) {
+            MarchProbe::Supported => {}
+            MarchProbe::Unsupported { reason } => {
+                return TestResult::skipped(extension_name, reason);
+            }
+            MarchProbe::ProbeFailure { reason } => {
+                return TestResult::failure(extension_name, reason);
+            }
+        }
 
         let instructions = match generate_rv32_instructions(extension, 1000) {
             Ok(instrs) => instrs,
@@ -374,7 +533,6 @@ mod test {
             );
         }
 
-        let march = build_rv32_march(&vec![extension]);
         let output_path = format!("output_{}.o", extension_name);
         let (success, error_info) = test_assembly(&filename, &march, &output_path);
 
@@ -405,6 +563,17 @@ mod test {
 
     fn run_rv64_extension(extension: RV64Extensions) -> TestResult {
         let extension_name = format!("RV64_{:?}", extension);
+        let march = build_rv64_march(&vec![extension]);
+
+        match probe_march_support(&march) {
+            MarchProbe::Supported => {}
+            MarchProbe::Unsupported { reason } => {
+                return TestResult::skipped(extension_name, reason);
+            }
+            MarchProbe::ProbeFailure { reason } => {
+                return TestResult::failure(extension_name, reason);
+            }
+        }
 
         let instructions = match generate_rv64_instructions(extension, 1000) {
             Ok(instrs) => instrs,
@@ -430,7 +599,6 @@ mod test {
             );
         }
 
-        let march = build_rv64_march(&vec![extension]);
         let output_path = format!("output_{}.o", extension_name);
         let (success, error_info) = test_assembly(&filename, &march, &output_path);
 
@@ -552,17 +720,18 @@ mod test {
         let _ = std::fs::remove_file("output.o");
         let _ = std::fs::remove_dir_all("error_logs");
 
-        fn is_toolchain_unsupported(name: &str, details: &str) -> bool {
+        fn toolchain_unsupported_reason(name: &str, details: &str) -> Option<String> {
             if name.contains("Zalasr") {
-                return true;
+                return Some(details.to_string());
             }
 
             let details_lower = details.to_lowercase();
-
-            details_lower.contains("unknown prefixed isa extension")
+            let unsupported = details_lower.contains("unknown prefixed isa extension")
                 || details_lower.contains("unknown isa extension")
                 || details_lower.contains("unrecognized opcode")
-                || details_lower.contains("requires the following: rv64i")
+                || details_lower.contains("requires the following: rv64i");
+
+            unsupported.then(|| details.to_string())
         }
 
         let parallelism = resolve_parallelism();
@@ -578,24 +747,28 @@ mod test {
         ));
 
         let mut failed_cases = Vec::new();
-        let mut ignored_failures = Vec::new();
+        let mut skipped_cases: Vec<(String, String)> = Vec::new();
 
         for result in results {
-            if let TestOutcome::Failure { details } = &result.outcome {
-                if is_toolchain_unsupported(&result.name, details) {
-                    ignored_failures.push(result);
-                } else {
-                    failed_cases.push(result);
+            match &result.outcome {
+                TestOutcome::Failure { details } => {
+                    if let Some(reason) = toolchain_unsupported_reason(&result.name, details) {
+                        skipped_cases.push((result.name.clone(), reason));
+                    } else {
+                        failed_cases.push(result);
+                    }
                 }
+                TestOutcome::Skipped { reason } => {
+                    skipped_cases.push((result.name.clone(), reason.clone()));
+                }
+                TestOutcome::Success => {}
             }
         }
 
-        if !ignored_failures.is_empty() {
-            println!("忽略的失败 (GNU 工具链暂不支持相关扩展/指令):");
-            for case in &ignored_failures {
-                if let TestOutcome::Failure { details, .. } = &case.outcome {
-                    println!("- {}: {}", case.name, details);
-                }
+        if !skipped_cases.is_empty() {
+            println!("跳过的用例 (当前 GNU 工具链不支持对应 -march):");
+            for (name, reason) in &skipped_cases {
+                println!("- {}: {}", name, reason);
             }
         }
 

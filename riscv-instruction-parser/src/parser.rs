@@ -11,79 +11,95 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
     let inst_path = resolve_inst_path(riscv_unified_db_repo_path.as_ref())?;
 
     let mut all_instructions = Vec::new();
+    let mut extension_dirs = fs::read_dir(&inst_path)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    extension_dirs.sort();
 
     // 读取所有扩展文件夹
-    for entry in fs::read_dir(&inst_path)? {
-        let entry = entry?;
-        let path = entry.path();
-
-        // 跳过非目录文件
-        if !path.is_dir() {
-            continue;
-        }
-
+    for path in extension_dirs {
         let extension_name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-
-        // 解析扩展名
-        let extension = if let Some(ext) = ISAExtension::from_str(extension_name) {
-            ext
-        } else {
-            eprintln!("跳过未知扩展目录: {}", extension_name);
-            continue;
-        };
+        let extension = ISAExtension::new(extension_name);
+        let mut instruction_files = fs::read_dir(&path)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("yaml"))
+            .collect::<Vec<_>>();
+        instruction_files.sort();
 
         // 读取扩展文件夹中的所有YAML文件
-        for inst_entry in fs::read_dir(&path)? {
-            let inst_entry = inst_entry?;
-            let inst_path = inst_entry.path();
-
-            if inst_path.extension().and_then(|s| s.to_str()) != Some("yaml") {
-                continue;
-            }
-
-            match parse_instruction_file(&inst_path, extension) {
-                Ok(instruction) => {
-                    all_instructions.push(instruction);
-                }
-                Err(e) => {
-                    eprintln!("跳过无法解析的指令文件 {:?}: {}", inst_path, e);
-                }
-            }
+        for inst_path in instruction_files {
+            let instruction = parse_instruction_file(&inst_path, &extension)?;
+            all_instructions.push(instruction);
         }
     }
 
     Ok(all_instructions)
 }
 
-fn resolve_inst_path(repo_path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn resolve_inst_path(root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let candidates = [
-        repo_path.join("arch/inst"),
-        repo_path.join("spec/std/isa/inst"),
+        root.join("arch/inst"),
+        root.join("spec/std/isa/inst"),
+        root.to_path_buf(),
     ];
 
     for candidate in candidates {
-        if candidate.is_dir() {
+        if looks_like_inst_root(&candidate)? {
             return Ok(candidate);
         }
     }
 
     Err(format!(
-        "未找到指令目录，尝试路径: {}",
+        "未找到指令定义目录，尝试过: {}",
         [
-            repo_path.join("arch/inst").display().to_string(),
-            repo_path.join("spec/std/isa/inst").display().to_string()
+            root.join("arch/inst"),
+            root.join("spec/std/isa/inst"),
+            root.to_path_buf(),
         ]
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
         .join(" | ")
     )
     .into())
 }
 
+fn looks_like_inst_root(path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    if !path.is_dir() {
+        return Ok(false);
+    }
+
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let child = entry.path();
+        if !child.is_dir() {
+            continue;
+        }
+
+        let has_yaml = fs::read_dir(&child)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .any(|file| file.path().extension().and_then(|s| s.to_str()) == Some("yaml"));
+
+        if has_yaml {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 fn parse_instruction_file(
     file_path: &Path,
-    extension: ISAExtension,
+    extension: &ISAExtension,
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
     let content = fs::read_to_string(file_path)?;
     let yaml_inst: YamlInstruction = serde_yaml::from_str(&content)?;
@@ -92,7 +108,7 @@ fn parse_instruction_file(
     let isa_bases = determine_isa_bases(&yaml_inst);
 
     // 解析操作数
-    let operands = parse_operands(&yaml_inst, &isa_bases)?;
+    let operands = parse_operands(&yaml_inst, &isa_bases, file_path)?;
 
     // 如果汇编语法与指令名称相同，或者与指令名称中点号替换为下划线后相同，则设置为空
     let name_with_underscores = yaml_inst.name.replace('.', "_");
@@ -105,7 +121,7 @@ fn parse_instruction_file(
 
     let instruction = Instruction {
         name: yaml_inst.name,
-        extension,
+        extension: extension.clone(),
         isa_bases,
         operands,
         assembly_syntax,
@@ -118,6 +134,7 @@ fn parse_instruction_file(
 fn parse_operands(
     yaml_inst: &YamlInstruction,
     isa_bases: &[ISABase], // 新增参数
+    file_path: &Path,
 ) -> Result<Vec<Operand>, Box<dyn std::error::Error>> {
     let mut operands = Vec::new();
 
@@ -239,6 +256,8 @@ fn parse_operands(
                 }
             }
         }
+    } else if let Some(format_value) = &yaml_inst.format {
+        operands = parse_operands_from_format(format_value, isa_bases, file_path)?;
     }
 
     if operands.is_empty() {
@@ -326,6 +345,190 @@ fn infer_operand_bit_length(name: &str) -> u8 {
     }
 }
 
+fn parse_operands_from_format(
+    format_value: &serde_yaml::Value,
+    isa_bases: &[ISABase],
+    file_path: &Path,
+) -> Result<Vec<Operand>, Box<dyn std::error::Error>> {
+    let isa_root = resolve_isa_definition_root(file_path)?;
+    let Some(inherits_value) = format_value
+        .as_mapping()
+        .and_then(|mapping| mapping.get(serde_yaml::Value::String("$inherits".to_string())))
+    else {
+        return Ok(Vec::new());
+    };
+
+    let inherit_refs = match inherits_value {
+        serde_yaml::Value::String(value) => vec![value.clone()],
+        serde_yaml::Value::Sequence(values) => values
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+
+    let Some(subtype_ref) = inherit_refs
+        .iter()
+        .find(|inherit_ref| inherit_ref.starts_with("inst_subtype/"))
+    else {
+        return Ok(Vec::new());
+    };
+
+    let subtype_data = load_yaml_ref_value(&isa_root, subtype_ref)?;
+    let Some(variables_mapping) = subtype_data
+        .as_mapping()
+        .and_then(|mapping| mapping.get(serde_yaml::Value::String("variables".to_string())))
+        .and_then(|value| value.as_mapping())
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut operands = Vec::new();
+
+    for (operand_name_value, variable_ref_value) in variables_mapping {
+        let Some(operand_name) = operand_name_value.as_str() else {
+            continue;
+        };
+
+        let Some(variable_ref) = variable_ref_value
+            .as_mapping()
+            .and_then(|mapping| mapping.get(serde_yaml::Value::String("$inherits".to_string())))
+            .and_then(|value| value.as_str())
+        else {
+            continue;
+        };
+
+        let variable_data = load_yaml_ref_value(&isa_root, variable_ref)?;
+        let inherited_variable_ref = variable_data
+            .as_mapping()
+            .and_then(|mapping| mapping.get(serde_yaml::Value::String("$inherits".to_string())))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| {
+                format!(
+                    "格式继承变量 {} 缺少 $inherits: {}",
+                    operand_name, variable_ref
+                )
+            })?;
+
+        let inst_type_variable_data = load_yaml_ref_value(&isa_root, inherited_variable_ref)?;
+        let location = inst_type_variable_data
+            .as_mapping()
+            .and_then(|mapping| mapping.get(serde_yaml::Value::String("location".to_string())))
+            .and_then(|value| match value {
+                serde_yaml::Value::String(s) => Some(s.clone()),
+                serde_yaml::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!(
+                    "无法从格式继承解析 location: {} -> {}",
+                    variable_ref, inherited_variable_ref
+                )
+            })?;
+
+        let bit_lengths_map = parse_bit_range_simple(&location, isa_bases)?;
+        let operand_bit_length = bit_lengths_map.values().next().copied().unwrap_or(0);
+        let max_value_for_operand = if operand_bit_length > 0 && operand_bit_length < 8 {
+            ((1u16 << operand_bit_length) - 1) as u64
+        } else if operand_bit_length >= 8 {
+            u64::MAX
+        } else {
+            0
+        };
+
+        let restrictions = parse_restrictions_from_mapping(&variable_data, max_value_for_operand);
+
+        operands.push(Operand {
+            name: operand_name.to_string(),
+            operand_type: None,
+            bit_lengths: bit_lengths_map,
+            restrictions,
+        });
+    }
+
+    Ok(operands)
+}
+
+fn resolve_isa_definition_root(file_path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    for ancestor in file_path.ancestors() {
+        if ancestor.join("inst_subtype").is_dir() && ancestor.join("inst_type").is_dir() {
+            return Ok(ancestor.to_path_buf());
+        }
+    }
+
+    Err(format!("无法从路径推导 ISA 定义根目录: {}", file_path.display()).into())
+}
+
+fn load_yaml_ref_value(
+    isa_root: &Path,
+    reference: &str,
+) -> Result<serde_yaml::Value, Box<dyn std::error::Error>> {
+    let (relative_path, fragment) = reference
+        .split_once('#')
+        .map(|(path, fragment)| (path, Some(fragment)))
+        .unwrap_or((reference, None));
+    let full_path = isa_root.join(relative_path);
+    let yaml_value: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(&full_path)?)?;
+
+    if let Some(fragment) = fragment {
+        resolve_yaml_fragment(&yaml_value, fragment)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "无法解析 YAML 引用片段 {}#{}",
+                    full_path.display(),
+                    fragment
+                )
+            })
+            .map_err(Into::into)
+    } else {
+        Ok(yaml_value)
+    }
+}
+
+fn resolve_yaml_fragment<'a>(
+    value: &'a serde_yaml::Value,
+    fragment: &str,
+) -> Option<&'a serde_yaml::Value> {
+    let mut current = value;
+    for segment in fragment.trim_start_matches('/').split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        current = current
+            .as_mapping()?
+            .get(serde_yaml::Value::String(segment.to_string()))?;
+    }
+    Some(current)
+}
+
+fn parse_restrictions_from_mapping(
+    mapping_value: &serde_yaml::Value,
+    max_value_for_operand: u64,
+) -> Option<OperandRestriction> {
+    let Some(mapping) = mapping_value.as_mapping() else {
+        return None;
+    };
+
+    let variable = Variable {
+        name: String::new(),
+        location: String::new(),
+        sign_extend: None,
+        left_shift: mapping
+            .get(serde_yaml::Value::String("left_shift".to_string()))
+            .and_then(|value| value.as_u64())
+            .and_then(|value| u8::try_from(value).ok()),
+        alias: mapping
+            .get(serde_yaml::Value::String("alias".to_string()))
+            .and_then(|value| value.as_str())
+            .map(str::to_owned),
+        not_values: mapping
+            .get(serde_yaml::Value::String("not".to_string()))
+            .cloned(),
+    };
+
+    parse_restrictions(&variable, max_value_for_operand)
+}
 fn parse_bit_range_simple(
     location: &str,
     isa_bases: &[ISABase], // 新增参数
@@ -484,6 +687,64 @@ fn determine_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
         }
     }
 
+    let mut xlen_constraints = HashSet::new();
+    collect_defined_by_xlens(&yaml_inst.defined_by, &mut xlen_constraints);
+
+    if xlen_constraints.len() == 1 {
+        if xlen_constraints.contains(&32) {
+            return vec![ISABase::RV32];
+        }
+        if xlen_constraints.contains(&64) {
+            return vec![ISABase::RV64];
+        }
+    }
+
+    if !xlen_constraints.is_empty() {
+        let mut isa_bases = Vec::new();
+        if xlen_constraints.contains(&32) {
+            isa_bases.push(ISABase::RV32);
+        }
+        if xlen_constraints.contains(&64) {
+            isa_bases.push(ISABase::RV64);
+        }
+        if !isa_bases.is_empty() {
+            return isa_bases;
+        }
+    }
+
     // 其他默认全部支持
     vec![ISABase::RV32, ISABase::RV64]
+}
+
+fn collect_defined_by_xlens(value: &serde_yaml::Value, xlens: &mut HashSet<u8>) {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => {
+            if let Some(xlen_value) = mapping.get(serde_yaml::Value::String("xlen".to_string())) {
+                let parsed_xlen = xlen_value
+                    .as_u64()
+                    .and_then(|value| u8::try_from(value).ok())
+                    .or_else(|| {
+                        xlen_value
+                            .as_i64()
+                            .and_then(|value| u8::try_from(value).ok())
+                    });
+
+                if let Some(xlen) = parsed_xlen {
+                    if matches!(xlen, 32 | 64) {
+                        xlens.insert(xlen);
+                    }
+                }
+            }
+
+            for child in mapping.values() {
+                collect_defined_by_xlens(child, xlens);
+            }
+        }
+        serde_yaml::Value::Sequence(sequence) => {
+            for child in sequence {
+                collect_defined_by_xlens(child, xlens);
+            }
+        }
+        _ => {}
+    }
 }

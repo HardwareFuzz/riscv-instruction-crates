@@ -1,0 +1,32 @@
+Bundled assembler: riscv64-unknown-elf-as
+
+Version:
+GNU assembler (GNU Binutils) 2.46.50.20260402
+
+Built from:
+Repository: https://sourceware.org/git/binutils-gdb.git
+Revision: 8ee110de
+Commit subject: Automatic date update in version.in
+Branch context: origin/master
+
+Source checkout:
+/home/canxin/Git/riscv_research/binutils-gdb-master-latest
+
+Build directory:
+/home/canxin/Git/riscv_research/build-binutils-master-riscv64-unknown-elf
+
+Configure command:
+/home/canxin/Git/riscv_research/binutils-gdb-master-latest/configure --target=riscv64-unknown-elf --disable-gdb --disable-gdbserver --disable-sim --disable-libdecnumber --disable-readline --disable-nls --disable-werror --disable-gprofng --without-zstd --without-debuginfod --with-system-zlib
+
+Build command:
+make -j$(nproc) all-binutils all-gas
+
+Bundled binary path:
+/home/canxin/Git/riscv_research/riscv-instruction-crates/assets/riscv64-unknown-elf-as
+
+User-level PATH override:
+/home/canxin/.local/bin/riscv64-unknown-elf-as -> /home/canxin/Git/riscv_research/riscv-instruction-crates/assets/riscv64-unknown-elf-as
+
+Note:
+The system binary under /opt/riscv/bin is root-owned and was not overwritten.
+The user-level symlink in ~/.local/bin takes precedence in PATH and effectively replaces it for this user.

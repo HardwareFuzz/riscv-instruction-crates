@@ -550,11 +550,8 @@ pub trait MemoryAccessInstruction {
 pub trait NumericOperandMutation {
     /// Attempt to mutate one or more numeric operands in-place.
     /// Returns true if any operand was changed.
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool;
+    fn mutate_numeric_operands<R: rand::Rng>(&mut self, rng: &mut R, config: &RandomConfig)
+    -> bool;
 }
 
 impl NumericOperandMutation for bool {
@@ -569,12 +566,7 @@ impl NumericOperandMutation for bool {
     }
 }
 
-pub fn sample_signed_value<R: rand::Rng>(
-    rng: &mut R,
-    min: i64,
-    max: i64,
-    bits: u8,
-) -> i64 {
+pub fn sample_signed_value<R: rand::Rng>(rng: &mut R, min: i64, max: i64, bits: u8) -> i64 {
     let bounds = [
         0i64,
         1,
@@ -625,32 +617,10 @@ pub fn sample_signed_value<R: rand::Rng>(
     rng.random_range(min..=max)
 }
 
-pub fn sample_unsigned_value<R: rand::Rng>(
-    rng: &mut R,
-    min: u64,
-    max: u64,
-    bits: u8,
-) -> u64 {
+pub fn sample_unsigned_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits: u8) -> u64 {
     let bounds = [
-        0u64,
-        1,
-        2,
-        3,
-        0x7f,
-        0x80,
-        0xff,
-        0x100,
-        0x7ff,
-        0x800,
-        0xfff,
-        0x1000,
-        0x7fff,
-        0x8000,
-        0xffff,
-        0x1_0000,
-        0x7fffffff,
-        0x80000000,
-        0xffffffff,
+        0u64, 1, 2, 3, 0x7f, 0x80, 0xff, 0x100, 0x7ff, 0x800, 0xfff, 0x1000, 0x7fff, 0x8000,
+        0xffff, 0x1_0000, 0x7fffffff, 0x80000000, 0xffffffff,
     ];
     let mut candidates: Vec<u64> = bounds
         .iter()
@@ -679,12 +649,7 @@ pub fn sample_unsigned_value<R: rand::Rng>(
     rng.random_range(min..=max)
 }
 
-pub fn sample_shamt_value<R: rand::Rng>(
-    rng: &mut R,
-    min: u64,
-    max: u64,
-    bits: u8,
-) -> u64 {
+pub fn sample_shamt_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits: u8) -> u64 {
     let mut candidates = vec![0u64, 1, 2, 3, 4];
 
     if bits > 0 && bits < 64 {
@@ -950,10 +915,7 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
     rng.random::<u64>()
 }
 
-pub fn sample_vector_pattern<R: rand::Rng>(
-    rng: &mut R,
-    elem_width_bits: u8,
-) -> u64 {
+pub fn sample_vector_pattern<R: rand::Rng>(rng: &mut R, elem_width_bits: u8) -> u64 {
     let base = match rng.random_range(0u8..=5u8) {
         0 => 0u64,
         1 => u64::MAX,
@@ -974,12 +936,7 @@ pub fn sample_vector_pattern<R: rand::Rng>(
     base & mask
 }
 
-fn mutate_validated_i32<V, R>(
-    value: &mut V,
-    rng: &mut R,
-    range_start: i32,
-    range_end: i32,
-) -> bool
+fn mutate_validated_i32<V, R>(value: &mut V, rng: &mut R, range_start: i32, range_end: i32) -> bool
 where
     V: ValidatedValue<i32>,
     R: rand::Rng,
@@ -1039,12 +996,7 @@ where
     value.set(candidate).is_ok()
 }
 
-fn mutate_validated_u32<V, R>(
-    value: &mut V,
-    rng: &mut R,
-    range_start: u32,
-    range_end: u32,
-) -> bool
+fn mutate_validated_u32<V, R>(value: &mut V, rng: &mut R, range_start: u32, range_end: u32) -> bool
 where
     V: ValidatedValue<u32>,
     R: rand::Rng,
@@ -1108,12 +1060,7 @@ where
     value.set(candidate).is_ok()
 }
 
-fn mutate_validated_u16<V, R>(
-    value: &mut V,
-    rng: &mut R,
-    range_start: u16,
-    range_end: u16,
-) -> bool
+fn mutate_validated_u16<V, R>(value: &mut V, rng: &mut R, range_start: u16, range_end: u16) -> bool
 where
     V: ValidatedValue<u16>,
     R: rand::Rng,
@@ -1177,12 +1124,7 @@ where
     value.set(candidate).is_ok()
 }
 
-fn mutate_validated_u8<V, R>(
-    value: &mut V,
-    rng: &mut R,
-    range_start: u8,
-    range_end: u8,
-) -> bool
+fn mutate_validated_u8<V, R>(value: &mut V, rng: &mut R, range_start: u8, range_end: u8) -> bool
 where
     V: ValidatedValue<u8>,
     R: rand::Rng,
@@ -1723,11 +1665,7 @@ impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM
 
 /// Shift amount immediate (shamt)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(
-    min = "0",
-    max = "((1u64 << BITS) - 1) as u32",
-    name = "Shift amount"
-)]
+#[validated(min = "0", max = "((1u64 << BITS) - 1) as u32", name = "Shift amount")]
 pub struct ShiftAmount<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
 impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for ShiftAmount<BITS, MEM_AWARE> {
@@ -1773,7 +1711,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> Random for ShiftAmount<BITS, MEM_AWA
     }
 }
 
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for ShiftAmount<BITS, MEM_AWARE> {
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for ShiftAmount<BITS, MEM_AWARE>
+{
     fn mutate_numeric_operands<R: rand::Rng>(
         &mut self,
         rng: &mut R,
@@ -2078,9 +2018,7 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 }
 
 /// Vector signed immediate value (used by V-extension immediate forms).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
     max = "(1i32 << (BITS - 1)) - 1",
@@ -2147,7 +2085,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> Random for VectorImmediate<BITS, MEM
     }
 }
 
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for VectorImmediate<BITS, MEM_AWARE> {
+impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+    for VectorImmediate<BITS, MEM_AWARE>
+{
     fn mutate_numeric_operands<R: rand::Rng>(
         &mut self,
         rng: &mut R,
@@ -2172,9 +2112,7 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for VectorImm
 }
 
 /// Vector unsigned immediate value (used by V-extension immediate forms).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "((1u64 << BITS) - 1) as u32",

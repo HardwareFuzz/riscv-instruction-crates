@@ -48,10 +48,19 @@ impl CodeGenerator {
                 // 创建结构体名称，包含前缀避免冲突
                 let struct_name_base = self.instruction_name_to_variant(inst_name);
                 let struct_name = if variant.is_shared {
-                    format!("{}_Shared_{}", extension, struct_name_base)
+                    format!(
+                        "{}_Shared_{}",
+                        self.extension_identifier_fragment(extension),
+                        struct_name_base
+                    )
                 } else {
                     let isa_base = &variant.isa_bases[0];
-                    format!("{}_{}_{}", isa_base, extension, struct_name_base)
+                    format!(
+                        "{}_{}_{}",
+                        isa_base,
+                        self.extension_identifier_fragment(extension),
+                        struct_name_base
+                    )
                 };
 
                 if processed_instructions.contains(&struct_name) {
@@ -223,7 +232,7 @@ impl CodeGenerator {
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
-                    .entry((inst.extension, isa_base))
+                    .entry((inst.extension.clone(), isa_base))
                     .or_default()
                     .push(inst);
             }
@@ -236,7 +245,7 @@ impl CodeGenerator {
                 let struct_name = format!(
                     "{}_{}_{}",
                     isa_base,
-                    extension,
+                    self.extension_identifier_fragment(&extension),
                     self.instruction_name_to_variant(&inst.name)
                 );
 

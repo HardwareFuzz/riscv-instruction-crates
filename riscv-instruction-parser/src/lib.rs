@@ -1,4 +1,5 @@
 pub mod instruction_fixer;
+pub mod memory_access;
 pub mod operand_extractor;
 pub mod parser;
 pub mod report_generator;
@@ -6,11 +7,13 @@ pub mod types;
 
 #[cfg(test)]
 mod tests {
-    use super::types::{AssemblySyntax, Instruction, MemoryAddressInfo}; // 确保引入新类型
-    use regex::Regex;
-    use std::fs::File;
-    use std::io::Write;
-    use std::path::Path;
+    use super::memory_access::with_memory_access_info;
+    use super::parser::parse_insts_from_riscv_unified_db;
+    use super::types::Instruction;
+    use std::{
+        path::Path,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn generate_new_json_with_memory_access_info() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,106 +44,26 @@ mod tests {
         let instructions: Vec<Instruction> = serde_json::from_str(&data)?;
         let total_instructions = instructions.len();
 
-        // --- 过滤与提取逻辑开始 ---
-
-        // 更强大的正则表达式，使用命名捕获组
-        // (?P<name>...) 定义了一个名为 'name' 的捕获组
-        let addr_re = Regex::new(
-            r"(?x) # 开启自由间距模式，允许注释和空格
-            # 可选的偏移量部分
-            (?P<offset>\{[^}]+\})?
-            \s*
-            # 括号和基址寄存器部分
-            \(
-            \s*
-            (?P<base>sp|\{[^}]+\})
-            \s*
-            \)
-            ",
-        )?;
-
         println!("\n内存访问指令及其地址构成 (新逻辑):");
         println!(
             "{:<22} | {:<15} | {:<15}",
             "指令名称", "基址寄存器", "偏移量操作数"
         );
         println!("{:-<22}-+-{:-<15}-+-{:-<15}", "", "", "");
+        let (new_instructions, mem_instruction_count) = with_memory_access_info(instructions);
 
-        let mut mem_instruction_count = 0;
-        let mut new_instructions = Vec::with_capacity(instructions.len());
-
-        for mut inst in instructions {
-            let syntax_str = match &inst.assembly_syntax {
-                AssemblySyntax::Format(s) => s.as_str(),
-                AssemblySyntax::RustCode(s) => s.as_str(),
-            };
-
-            let mut mem_info: Option<MemoryAddressInfo> = None;
-
-            // 1. 特殊情况处理
-            if inst.name == "lpad" {
-                mem_info = Some(MemoryAddressInfo {
-                    base_register_fixed: Some("PC".to_string()),
-                    base_register_operand: None,
-                    offset_operand: Some("uimm".to_string()),
-                });
-            } else if inst.name == "c.addi4spn" || inst.name == "c.addi16sp" {
-                // 这类指令虽然不完全是内存访问，但是是地址计算，也处理一下
-                mem_info = Some(MemoryAddressInfo {
-                    base_register_fixed: Some("sp".to_string()),
-                    base_register_operand: None,
-                    offset_operand: inst
-                        .operands
-                        .iter()
-                        .find(|o| o.name == "uimm" || o.name == "imm")
-                        .map(|o| o.name.clone()),
-                });
-            } else if let Some(caps) = addr_re.captures(syntax_str) {
-                // 2. 通用模式匹配
-                let mut base_op = None;
-                let mut base_fix = None;
-
-                if let Some(base_match) = caps.name("base") {
-                    let base_str = base_match.as_str();
-                    if base_str == "sp" {
-                        base_fix = Some("sp".to_string());
-                    } else if base_str.starts_with('{') && base_str.ends_with('}') {
-                        base_op = Some(base_str[1..base_str.len() - 1].to_string());
-                    }
-                }
-
-                // 只有成功解析出基址时才认为是内存访问
-                if base_op.is_some() || base_fix.is_some() {
-                    let offset_op = caps
-                        .name("offset")
-                        .map(|m| m.as_str())
-                        .map(|s| s[1..s.len() - 1].to_string()); // 去掉花括号
-
-                    mem_info = Some(MemoryAddressInfo {
-                        base_register_operand: base_op,
-                        base_register_fixed: base_fix,
-                        offset_operand: offset_op,
-                    });
-                }
-            }
-
-            if let Some(info) = mem_info {
-                mem_instruction_count += 1;
-
-                let base_disp = info
-                    .base_register_operand
-                    .as_deref()
-                    .or(info.base_register_fixed.as_deref())
-                    .unwrap_or("?");
-
-                let off_disp = info.offset_operand.as_deref().unwrap_or("N/A (zero)");
-
-                println!("{:<22} | {:<15} | {:<15}", inst.name, base_disp, off_disp);
-
-                inst.memory_access = Some(info);
-            }
-
-            new_instructions.push(inst);
+        for inst in new_instructions
+            .iter()
+            .filter(|inst| inst.memory_access.is_some())
+        {
+            let info = inst.memory_access.as_ref().unwrap();
+            let base_disp = info
+                .base_register_operand
+                .as_deref()
+                .or(info.base_register_fixed.as_deref())
+                .unwrap_or("?");
+            let off_disp = info.offset_operand.as_deref().unwrap_or("N/A (zero)");
+            println!("{:<22} | {:<15} | {:<15}", inst.name, base_disp, off_disp);
         }
 
         println!("\n--- 总结 ---");
@@ -159,8 +82,9 @@ mod tests {
 
         // 断言检查
         assert!(
-            mem_instruction_count > 0,
-            "未识别到任何内存访问指令，内存访问提取逻辑可能失效"
+            mem_instruction_count >= 428,
+            "过滤出的内存访问指令数量过少: {}",
+            mem_instruction_count
         );
         assert!(
             mem_instruction_count <= total_instructions,
@@ -218,6 +142,69 @@ mod tests {
                 .offset_operand,
             None
         );
+
+        if let Some(prefetch_i_inst) = new_instructions.iter().find(|i| i.name == "prefetch.i") {
+            assert_eq!(
+                prefetch_i_inst
+                    .memory_access
+                    .as_ref()
+                    .unwrap()
+                    .base_register_operand,
+                Some("xs1".to_string())
+            );
+            assert_eq!(
+                prefetch_i_inst
+                    .memory_access
+                    .as_ref()
+                    .unwrap()
+                    .offset_operand,
+                Some("imm".to_string())
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn parser_accepts_dynamic_extension_directories() -> Result<(), Box<dyn std::error::Error>> {
+        let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "riscv-parser-dynamic-extension-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
+        let extension_dir = root.join("arch/inst/Znewext");
+        std::fs::create_dir_all(&extension_dir)?;
+
+        let yaml = r#"
+$schema: https://example.com/schema
+kind: instruction
+name: dyn.add
+long_name: Dynamic Add
+description: dynamic extension smoke test
+definedBy:
+  xlen: 32
+base: 32
+assembly: dyn.add rd, rs1
+encoding:
+  match: "0"
+  variables:
+    - name: rd
+      location: "11-7"
+    - name: rs1
+      location: "19-15"
+"#;
+
+        let instruction_path = extension_dir.join("dyn.add.yaml");
+        std::fs::write(&instruction_path, yaml)?;
+
+        let instructions = parse_insts_from_riscv_unified_db(&root)?;
+
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(instructions.len(), 1);
+        assert_eq!(instructions[0].extension.to_string(), "Znewext");
+        assert_eq!(instructions[0].name, "dyn.add");
 
         Ok(())
     }

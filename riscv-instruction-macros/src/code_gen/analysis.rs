@@ -128,7 +128,7 @@ impl CodeGenerator {
                             .unwrap_or(false);
 
                         let effective_operand_type = if self
-                            .is_vector_extension(instruction.extension)
+                            .is_vector_extension(&instruction.extension)
                             && !is_memory_aware
                         {
                             match operand_type {
@@ -179,7 +179,10 @@ impl CodeGenerator {
         let mut by_extension: HashMap<ISAExtension, Vec<&Instruction>> = HashMap::new();
 
         for inst in instructions {
-            by_extension.entry(inst.extension).or_default().push(inst);
+            by_extension
+                .entry(inst.extension.clone())
+                .or_default()
+                .push(inst);
         }
 
         for (extension, instructions_in_ext) in by_extension {

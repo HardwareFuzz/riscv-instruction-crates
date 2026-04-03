@@ -425,11 +425,7 @@ impl Random for WritableCsr {
 }
 
 impl NumericOperandMutation for WritableCsr {
-    fn mutate_numeric_operands<R: Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
+    fn mutate_numeric_operands<R: Rng>(&mut self, rng: &mut R, config: &RandomConfig) -> bool {
         if let Some(next) = WritableCsr::random_enabled(rng, &config.csr_config) {
             let changed = next != *self;
             *self = next;
@@ -765,11 +761,7 @@ impl Random for ReadableCsr {
 }
 
 impl NumericOperandMutation for ReadableCsr {
-    fn mutate_numeric_operands<R: Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
+    fn mutate_numeric_operands<R: Rng>(&mut self, rng: &mut R, config: &RandomConfig) -> bool {
         if let Some(next) = ReadableCsr::random_enabled(rng, &config.csr_config) {
             let changed = next != *self;
             *self = next;

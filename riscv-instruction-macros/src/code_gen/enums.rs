@@ -41,7 +41,10 @@ impl CodeGenerator {
             }
 
             let enum_name = Ident::new(
-                &format!("{}SharedInstructions", extension),
+                &format!(
+                    "{}SharedInstructions",
+                    self.extension_identifier_fragment(extension)
+                ),
                 Span::call_site(),
             );
             let doc_comment = format!("Shared instructions for {} extension", extension);
@@ -60,8 +63,8 @@ impl CodeGenerator {
 
             let offset_impl =
                 self.generate_instruction_enum_offset_impl(&enum_name, &shared_variants);
-            let numeric_impl = self
-                .generate_instruction_enum_numeric_mutation_impl(&enum_name, &shared_variants);
+            let numeric_impl =
+                self.generate_instruction_enum_numeric_mutation_impl(&enum_name, &shared_variants);
             all_enums.extend(offset_impl);
             all_enums.extend(numeric_impl);
         }
@@ -86,7 +89,11 @@ impl CodeGenerator {
                 }
 
                 let enum_name = Ident::new(
-                    &format!("{}{}SpecificInstructions", isa_base, extension),
+                    &format!(
+                        "{}{}SpecificInstructions",
+                        isa_base,
+                        self.extension_identifier_fragment(extension)
+                    ),
                     Span::call_site(),
                 );
                 let doc_comment = format!(
@@ -131,9 +138,14 @@ impl CodeGenerator {
         let mut shared_variant_idents = Vec::new();
         for (ext, vars) in analysis {
             if vars.iter().any(|v| v.is_shared) {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                let enum_name =
-                    Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
+                let enum_name = Ident::new(
+                    &format!(
+                        "{}SharedInstructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
                 shared_variant_idents.push(ext_ident.clone());
                 shared_variants.push(quote! { #ext_ident(#enum_name) });
             }
@@ -180,9 +192,13 @@ impl CodeGenerator {
                     .iter()
                     .any(|v| !v.is_shared && v.isa_bases.contains(isa_base))
                 {
-                    let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                    let ext_ident = self.extension_variant_ident(ext);
                     let enum_name = Ident::new(
-                        &format!("{}{}SpecificInstructions", isa_base, ext),
+                        &format!(
+                            "{}{}SpecificInstructions",
+                            isa_base,
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     extension_variant_idents.push(ext_ident.clone());
@@ -329,7 +345,7 @@ impl CodeGenerator {
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
-                    .entry((inst.extension, isa_base))
+                    .entry((inst.extension.clone(), isa_base))
                     .or_default()
                     .push(inst);
             }
@@ -338,7 +354,11 @@ impl CodeGenerator {
         // 为每个组合生成枚举
         for ((extension, isa_base), instructions) in by_extension_and_isa {
             let enum_name = Ident::new(
-                &format!("{}{}Instructions", isa_base, extension),
+                &format!(
+                    "{}{}Instructions",
+                    isa_base,
+                    self.extension_identifier_fragment(&extension)
+                ),
                 Span::call_site(),
             );
             let doc_comment = format!("{} {} instructions", isa_base, extension);
@@ -354,7 +374,7 @@ impl CodeGenerator {
                     let struct_name = format!(
                         "{}_{}_{}",
                         isa_base,
-                        extension,
+                        self.extension_identifier_fragment(&extension),
                         self.instruction_name_to_variant(&inst.name)
                     );
                     let struct_ident = Ident::new(&struct_name, Span::call_site());
@@ -397,7 +417,7 @@ impl CodeGenerator {
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
-                    .entry((inst.extension, isa_base))
+                    .entry((inst.extension.clone(), isa_base))
                     .or_default()
                     .push(inst);
             }
@@ -409,7 +429,7 @@ impl CodeGenerator {
             let mut extensions_for_isa: Vec<_> = by_extension_and_isa
                 .keys()
                 .filter(|(_, base)| base == isa_base)
-                .map(|(ext, _)| *ext)
+                .map(|(ext, _)| ext.clone())
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
@@ -422,10 +442,14 @@ impl CodeGenerator {
 
                 let mut extension_variants = Vec::new();
                 let mut extension_variant_idents = Vec::new();
-                for &ext in &extensions_for_isa {
-                    let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                for ext in &extensions_for_isa {
+                    let ext_ident = self.extension_variant_ident(ext);
                     let enum_name = Ident::new(
-                        &format!("{}{}Instructions", isa_base, ext),
+                        &format!(
+                            "{}{}Instructions",
+                            isa_base,
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     extension_variant_idents.push(ext_ident.clone());
@@ -528,10 +552,10 @@ impl CodeGenerator {
                 for &isa_base in &variant.isa_bases {
                     match isa_base {
                         ISABase::RV32 => {
-                            rv32_extensions.insert(*extension);
+                            rv32_extensions.insert(extension.clone());
                         }
                         ISABase::RV64 => {
-                            rv64_extensions.insert(*extension);
+                            rv64_extensions.insert(extension.clone());
                         }
                     }
                 }
@@ -544,8 +568,17 @@ impl CodeGenerator {
             rv32_variants.sort();
 
             let rv32_enum_variants = rv32_variants.iter().map(|ext| {
-                let ident = Ident::new(&ext.to_string(), Span::call_site());
-                quote! { #ident }
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! {
+                    #[serde(rename = #ext_name)]
+                    #ident
+                }
+            });
+            let rv32_display_arms = rv32_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! { Self::#ident => #ext_name }
             });
 
             all_enums.extend(quote! {
@@ -554,6 +587,15 @@ impl CodeGenerator {
                 #[allow(non_camel_case_types)]
                 pub enum RV32Extensions {
                     #(#rv32_enum_variants),*
+                }
+
+                impl std::fmt::Display for RV32Extensions {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        let extension_name = match self {
+                            #(#rv32_display_arms),*
+                        };
+                        write!(f, "{}", extension_name)
+                    }
                 }
             });
         }
@@ -564,8 +606,17 @@ impl CodeGenerator {
             rv64_variants.sort();
 
             let rv64_enum_variants = rv64_variants.iter().map(|ext| {
-                let ident = Ident::new(&ext.to_string(), Span::call_site());
-                quote! { #ident }
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! {
+                    #[serde(rename = #ext_name)]
+                    #ident
+                }
+            });
+            let rv64_display_arms = rv64_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! { Self::#ident => #ext_name }
             });
 
             all_enums.extend(quote! {
@@ -574,6 +625,15 @@ impl CodeGenerator {
                 #[allow(non_camel_case_types)]
                 pub enum RV64Extensions {
                     #(#rv64_enum_variants),*
+                }
+
+                impl std::fmt::Display for RV64Extensions {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        let extension_name = match self {
+                            #(#rv64_display_arms),*
+                        };
+                        write!(f, "{}", extension_name)
+                    }
                 }
             });
         }
@@ -597,10 +657,10 @@ impl CodeGenerator {
                 for &isa_base in &variant.isa_bases {
                     match isa_base {
                         ISABase::RV32 => {
-                            rv32_extensions.insert(*extension);
+                            rv32_extensions.insert(extension.clone());
                         }
                         ISABase::RV64 => {
-                            rv64_extensions.insert(*extension);
+                            rv64_extensions.insert(extension.clone());
                         }
                     }
                 }
@@ -613,7 +673,7 @@ impl CodeGenerator {
             rv32_variants.sort();
 
             let rv32_match_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
 
                 // 检查该扩展是否有共享指令和特定指令
                 let variants = analysis.get(ext).unwrap();
@@ -625,11 +685,19 @@ impl CodeGenerator {
                 if has_shared && has_rv32_specific {
                     // 既有共享又有特定的指令
                     let specific_enum_name = Ident::new(
-                        &format!("RV32{}SpecificInstructions", ext),
+                        &format!(
+                            "RV32{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV32Extensions::#ext_ident => {
                             if rng.random() {
@@ -647,8 +715,13 @@ impl CodeGenerator {
                     }
                 } else if has_shared {
                     // 只有共享指令
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV32Extensions::#ext_ident => {
                             Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
@@ -659,7 +732,10 @@ impl CodeGenerator {
                 } else if has_rv32_specific {
                     // 只有特定指令
                     let specific_enum_name = Ident::new(
-                        &format!("RV32{}SpecificInstructions", ext),
+                        &format!(
+                            "RV32{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     quote! {
@@ -683,7 +759,7 @@ impl CodeGenerator {
             });
 
             let rv32_sequence_match_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
 
                 let variants = analysis.get(ext).unwrap();
                 let has_shared = variants.iter().any(|v| v.is_shared);
@@ -693,11 +769,19 @@ impl CodeGenerator {
 
                 if has_shared && has_rv32_specific {
                     let specific_enum_name = Ident::new(
-                        &format!("RV32{}SpecificInstructions", ext),
+                        &format!(
+                            "RV32{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV32Extensions::#ext_ident => {
                             if rng.random() {
@@ -722,8 +806,13 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_shared {
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV32Extensions::#ext_ident => {
                             let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
@@ -737,7 +826,10 @@ impl CodeGenerator {
                     }
                 } else if has_rv32_specific {
                     let specific_enum_name = Ident::new(
-                        &format!("RV32{}SpecificInstructions", ext),
+                        &format!(
+                            "RV32{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     quote! {
@@ -764,7 +856,7 @@ impl CodeGenerator {
             });
 
             let rv32_instruction_count_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
                 let variants = analysis.get(ext).unwrap();
                 let count = variants
                     .iter()
@@ -816,7 +908,7 @@ impl CodeGenerator {
             rv64_variants.sort();
 
             let rv64_match_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
 
                 // 检查该扩展是否有共享指令和特定指令
                 let variants = analysis.get(ext).unwrap();
@@ -828,11 +920,19 @@ impl CodeGenerator {
                 if has_shared && has_rv64_specific {
                     // 既有共享又有特定的指令
                     let specific_enum_name = Ident::new(
-                        &format!("RV64{}SpecificInstructions", ext),
+                        &format!(
+                            "RV64{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV64Extensions::#ext_ident => {
                             if rng.random() {
@@ -850,8 +950,13 @@ impl CodeGenerator {
                     }
                 } else if has_shared {
                     // 只有共享指令
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV64Extensions::#ext_ident => {
                             Ok(RiscvInstruction::Shared(SharedInstruction::#ext_ident(
@@ -862,7 +967,10 @@ impl CodeGenerator {
                 } else if has_rv64_specific {
                     // 只有特定指令
                     let specific_enum_name = Ident::new(
-                        &format!("RV64{}SpecificInstructions", ext),
+                        &format!(
+                            "RV64{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     quote! {
@@ -886,7 +994,7 @@ impl CodeGenerator {
             });
 
             let rv64_sequence_match_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
 
                 let variants = analysis.get(ext).unwrap();
                 let has_shared = variants.iter().any(|v| v.is_shared);
@@ -896,11 +1004,19 @@ impl CodeGenerator {
 
                 if has_shared && has_rv64_specific {
                     let specific_enum_name = Ident::new(
-                        &format!("RV64{}SpecificInstructions", ext),
+                        &format!(
+                            "RV64{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV64Extensions::#ext_ident => {
                             if rng.random() {
@@ -925,8 +1041,13 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_shared {
-                    let shared_enum_name =
-                        Ident::new(&format!("{}SharedInstructions", ext), Span::call_site());
+                    let shared_enum_name = Ident::new(
+                        &format!(
+                            "{}SharedInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
+                        Span::call_site(),
+                    );
                     quote! {
                         RV64Extensions::#ext_ident => {
                             let seq = #shared_enum_name::random_sequence_with_rng(rng, config)?;
@@ -940,7 +1061,10 @@ impl CodeGenerator {
                     }
                 } else if has_rv64_specific {
                     let specific_enum_name = Ident::new(
-                        &format!("RV64{}SpecificInstructions", ext),
+                        &format!(
+                            "RV64{}SpecificInstructions",
+                            self.extension_identifier_fragment(ext)
+                        ),
                         Span::call_site(),
                     );
                     quote! {
@@ -967,7 +1091,7 @@ impl CodeGenerator {
             });
 
             let rv64_instruction_count_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
                 let variants = analysis.get(ext).unwrap();
                 let count = variants
                     .iter()
@@ -1025,7 +1149,7 @@ impl CodeGenerator {
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
-                    .entry((inst.extension, isa_base))
+                    .entry((inst.extension.clone(), isa_base))
                     .or_default()
                     .push(inst);
             }
@@ -1054,10 +1178,10 @@ impl CodeGenerator {
         for ((extension, isa_base), _) in by_extension_and_isa {
             match isa_base {
                 ISABase::RV32 => {
-                    rv32_extensions.insert(*extension);
+                    rv32_extensions.insert(extension.clone());
                 }
                 ISABase::RV64 => {
-                    rv64_extensions.insert(*extension);
+                    rv64_extensions.insert(extension.clone());
                 }
             }
         }
@@ -1068,8 +1192,17 @@ impl CodeGenerator {
             rv32_variants.sort();
 
             let rv32_enum_variants = rv32_variants.iter().map(|ext| {
-                let ident = Ident::new(&ext.to_string(), Span::call_site());
-                quote! { #ident }
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! {
+                    #[serde(rename = #ext_name)]
+                    #ident
+                }
+            });
+            let rv32_display_arms = rv32_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! { Self::#ident => #ext_name }
             });
 
             all_enums.extend(quote! {
@@ -1078,6 +1211,15 @@ impl CodeGenerator {
                 #[allow(non_camel_case_types)]
                 pub enum RV32Extensions {
                     #(#rv32_enum_variants),*
+                }
+
+                impl std::fmt::Display for RV32Extensions {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        let extension_name = match self {
+                            #(#rv32_display_arms),*
+                        };
+                        write!(f, "{}", extension_name)
+                    }
                 }
             });
         }
@@ -1088,8 +1230,17 @@ impl CodeGenerator {
             rv64_variants.sort();
 
             let rv64_enum_variants = rv64_variants.iter().map(|ext| {
-                let ident = Ident::new(&ext.to_string(), Span::call_site());
-                quote! { #ident }
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! {
+                    #[serde(rename = #ext_name)]
+                    #ident
+                }
+            });
+            let rv64_display_arms = rv64_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let ext_name = ext.to_string();
+                quote! { Self::#ident => #ext_name }
             });
 
             all_enums.extend(quote! {
@@ -1098,6 +1249,15 @@ impl CodeGenerator {
                 #[allow(non_camel_case_types)]
                 pub enum RV64Extensions {
                     #(#rv64_enum_variants),*
+                }
+
+                impl std::fmt::Display for RV64Extensions {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        let extension_name = match self {
+                            #(#rv64_display_arms),*
+                        };
+                        write!(f, "{}", extension_name)
+                    }
                 }
             });
         }
@@ -1119,10 +1279,10 @@ impl CodeGenerator {
         for ((extension, isa_base), _) in by_extension_and_isa {
             match isa_base {
                 ISABase::RV32 => {
-                    rv32_extensions.insert(*extension);
+                    rv32_extensions.insert(extension.clone());
                 }
                 ISABase::RV64 => {
-                    rv64_extensions.insert(*extension);
+                    rv64_extensions.insert(extension.clone());
                 }
             }
         }
@@ -1133,8 +1293,14 @@ impl CodeGenerator {
             rv32_variants.sort();
 
             let rv32_match_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                let enum_name = Ident::new(&format!("RV32{}Instructions", ext), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV32{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
 
                 quote! {
                     RV32Extensions::#ext_ident => {
@@ -1146,8 +1312,14 @@ impl CodeGenerator {
             });
 
             let rv32_sequence_match_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                let enum_name = Ident::new(&format!("RV32{}Instructions", ext), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV32{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
 
                 quote! {
                     RV32Extensions::#ext_ident => {
@@ -1163,7 +1335,7 @@ impl CodeGenerator {
             });
 
             let rv32_instruction_count_arms = rv32_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
                 let key = (ext.clone(), ISABase::RV32);
                 let count = by_extension_and_isa
                     .get(&key)
@@ -1215,8 +1387,14 @@ impl CodeGenerator {
             rv64_variants.sort();
 
             let rv64_match_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                let enum_name = Ident::new(&format!("RV64{}Instructions", ext), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV64{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
 
                 quote! {
                     RV64Extensions::#ext_ident => {
@@ -1228,8 +1406,14 @@ impl CodeGenerator {
             });
 
             let rv64_sequence_match_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
-                let enum_name = Ident::new(&format!("RV64{}Instructions", ext), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV64{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
 
                 quote! {
                     RV64Extensions::#ext_ident => {
@@ -1245,7 +1429,7 @@ impl CodeGenerator {
             });
 
             let rv64_instruction_count_arms = rv64_variants.iter().map(|ext| {
-                let ext_ident = Ident::new(&ext.to_string(), Span::call_site());
+                let ext_ident = self.extension_variant_ident(ext);
                 let key = (ext.clone(), ISABase::RV64);
                 let count = by_extension_and_isa
                     .get(&key)

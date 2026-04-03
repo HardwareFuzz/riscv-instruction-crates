@@ -1,26 +1,18 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, Instruction, Operand};
+use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction, Operand};
 use syn::Ident;
 
 impl CodeGenerator {
     pub(crate) fn is_vector_extension(
         &self,
-        extension: riscv_instruction_parser::types::ISAExtension,
+        extension: &riscv_instruction_parser::types::ISAExtension,
     ) -> bool {
-        matches!(
-            extension,
-            riscv_instruction_parser::types::ISAExtension::V
-                | riscv_instruction_parser::types::ISAExtension::Zvbb
-                | riscv_instruction_parser::types::ISAExtension::Zvbc
-                | riscv_instruction_parser::types::ISAExtension::Zvfbfmin
-                | riscv_instruction_parser::types::ISAExtension::Zvfbfwma
-                | riscv_instruction_parser::types::ISAExtension::Zvkg
-                | riscv_instruction_parser::types::ISAExtension::Zvkned
-                | riscv_instruction_parser::types::ISAExtension::Zvknha
-                | riscv_instruction_parser::types::ISAExtension::Zvks
-        )
+        let extension_name = extension.as_str();
+        extension_name == "V"
+            || extension_name.starts_with("Zv")
+            || extension_name.starts_with("Zve")
     }
     /// 生成导入语句
     pub fn generate_imports(&self) -> TokenStream {
@@ -35,6 +27,60 @@ impl CodeGenerator {
 
     pub fn instruction_name_to_variant(&self, name: &str) -> String {
         name.replace('.', "_").replace('-', "_").to_uppercase()
+    }
+
+    fn sanitize_identifier_fragment(&self, value: &str) -> String {
+        const RUST_KEYWORDS: &[&str] = &[
+            "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
+            "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
+            "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+            "unsafe", "use", "where", "while", "async", "await", "dyn", "abstract", "become",
+            "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual",
+            "yield", "try",
+        ];
+
+        let mut out = String::new();
+
+        for (index, ch) in value.chars().enumerate() {
+            let is_valid_start = ch == '_' || ch.is_ascii_alphabetic();
+            let is_valid_continue = ch == '_' || ch.is_ascii_alphanumeric();
+
+            if index == 0 {
+                if is_valid_start {
+                    out.push(ch);
+                } else if ch.is_ascii_digit() {
+                    out.push('_');
+                    out.push(ch);
+                } else {
+                    out.push_str(&format!("_x{:X}_", ch as u32));
+                }
+            } else if is_valid_continue {
+                out.push(ch);
+            } else {
+                out.push_str(&format!("_x{:X}_", ch as u32));
+            }
+        }
+
+        if out.is_empty() {
+            out.push('_');
+        }
+
+        if RUST_KEYWORDS.contains(&out.as_str()) {
+            out.push('_');
+        }
+
+        out
+    }
+
+    pub fn extension_identifier_fragment(&self, extension: &ISAExtension) -> String {
+        self.sanitize_identifier_fragment(extension.as_str())
+    }
+
+    pub fn extension_variant_ident(&self, extension: &ISAExtension) -> Ident {
+        Ident::new(
+            &self.extension_identifier_fragment(extension),
+            Span::call_site(),
+        )
     }
 
     pub fn operand_to_typed_struct(
@@ -70,21 +116,20 @@ impl CodeGenerator {
             .operand_type
             .as_ref()
             .unwrap_or_else(|| panic!("No operand_type defined for operand '{}'", operand.name));
-        let effective_operand_type = if self.is_vector_extension(instruction.extension)
-            && !is_memory_aware
-        {
-            match operand_type {
-                riscv_instruction_parser::types::OperandType::SignedInteger => {
-                    &riscv_instruction_parser::types::OperandType::VectorSignedImmediate
+        let effective_operand_type =
+            if self.is_vector_extension(&instruction.extension) && !is_memory_aware {
+                match operand_type {
+                    riscv_instruction_parser::types::OperandType::SignedInteger => {
+                        &riscv_instruction_parser::types::OperandType::VectorSignedImmediate
+                    }
+                    riscv_instruction_parser::types::OperandType::UnsignedInteger => {
+                        &riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
+                    }
+                    _ => operand_type,
                 }
-                riscv_instruction_parser::types::OperandType::UnsignedInteger => {
-                    &riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
-                }
-                _ => operand_type,
-            }
-        } else {
-            operand_type
-        };
+            } else {
+                operand_type
+            };
 
         match effective_operand_type {
             riscv_instruction_parser::types::OperandType::IntegerRegister => {
@@ -405,7 +450,7 @@ impl CodeGenerator {
 
     /// 获取变体所属的扩展
     pub fn get_extension_for_variant(&self, variant: &InstructionVariant) -> String {
-        variant.instruction.extension.to_string()
+        self.extension_identifier_fragment(&variant.instruction.extension)
     }
 
     /// 构建枚举变体
@@ -729,5 +774,53 @@ impl CodeGenerator {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGenerator;
+    use riscv_instruction_parser::types::{AssemblySyntax, ISABase, ISAExtension, Instruction};
+
+    #[test]
+    fn sanitize_identifier_fragment_handles_problematic_extensions() {
+        let generator = CodeGenerator::new(vec![]);
+
+        assert_eq!(
+            generator.extension_identifier_fragment(&ISAExtension::new("32-bit-ext")),
+            "_32_x2D_bit_x2D_ext"
+        );
+        assert_eq!(
+            generator.extension_identifier_fragment(&ISAExtension::new("type")),
+            "type_"
+        );
+        assert_eq!(
+            generator.extension_identifier_fragment(&ISAExtension::new("v.ext+foo")),
+            "v_x2E_ext_x2B_foo"
+        );
+    }
+
+    #[test]
+    fn separated_generation_sanitizes_identifiers_but_keeps_raw_extension_names() {
+        let generator = CodeGenerator::new(vec![Instruction {
+            name: "foo.bar".to_string(),
+            extension: ISAExtension::new("32-bit-ext"),
+            isa_bases: vec![ISABase::RV32],
+            operands: vec![],
+            assembly_syntax: AssemblySyntax::Format("foo.bar".to_string()),
+            memory_access: None,
+        }]);
+
+        let generated = generator.generate_separated_instruction_enum().to_string();
+        let normalized: String = generated.split_whitespace().collect();
+
+        assert!(
+            normalized.contains(
+                "pubenumRV32Extensions{#[serde(rename=\"32-bit-ext\")]_32_x2D_bit_x2D_ext"
+            )
+        );
+        assert!(normalized.contains("pubenumRV32_32_x2D_bit_x2D_extInstructions"));
+        assert!(normalized.contains("pubstructRV32__32_x2D_bit_x2D_ext_FOO_BAR;"));
+        assert!(normalized.contains("Self::_32_x2D_bit_x2D_ext=>\"32-bit-ext\""));
     }
 }

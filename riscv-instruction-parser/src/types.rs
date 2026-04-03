@@ -1,123 +1,22 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Display};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ISAExtension {
-    B,
-    C,
-    D,
-    F,
-    H,
-    I,
-    M,
-    Q,
-    S,
-    Sdext,
-    Smdbltrp,
-    Smrnmi,
-    Svinval,
-    V,
-    Zaamo,
-    Zabha,
-    Zacas,
-    Zalasr,
-    Zalrsc,
-    Zawrs,
-    Zba,
-    Zbb,
-    Zbc,
-    Zbkb,
-    Zbkx,
-    Zbs,
-    Zcb,
-    Zcd,
-    Zcf,
-    Zcmop,
-    Zcmp,
-    Zfbfmin,
-    Zfh,
-    Zicbom,
-    Zicboz,
-    Zicfilp,
-    Zicfiss,
-    Zicond,
-    Zicsr,
-    Zifencei,
-    Zilsd,
-    Zimop,
-    Zkn,
-    Zknd,
-    Zkne,
-    Zknh,
-    Zks,
-    Zvbb,
-    Zvbc,
-    Zvfbfmin,
-    Zvfbfwma,
-    Zvkg,
-    Zvkned,
-    Zvknha,
-    Zvks,
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ISAExtension(String);
+
+impl ISAExtension {
+    pub fn new<S: Into<String>>(value: S) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
+
 impl Display for ISAExtension {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ISAExtension::I => write!(f, "I"),
-            ISAExtension::M => write!(f, "M"),
-            ISAExtension::F => write!(f, "F"),
-            ISAExtension::D => write!(f, "D"),
-            ISAExtension::Q => write!(f, "Q"),
-            ISAExtension::C => write!(f, "C"),
-            ISAExtension::V => write!(f, "V"),
-            ISAExtension::B => write!(f, "B"),
-            ISAExtension::H => write!(f, "H"),
-            ISAExtension::S => write!(f, "S"),
-            ISAExtension::Zifencei => write!(f, "Zifencei"),
-            ISAExtension::Zicsr => write!(f, "Zicsr"),
-            ISAExtension::Zaamo => write!(f, "Zaamo"),
-            ISAExtension::Zabha => write!(f, "Zabha"),
-            ISAExtension::Zacas => write!(f, "Zacas"),
-            ISAExtension::Zalasr => write!(f, "Zalasr"),
-            ISAExtension::Zalrsc => write!(f, "Zalrsc"),
-            ISAExtension::Zawrs => write!(f, "Zawrs"),
-            ISAExtension::Zba => write!(f, "Zba"),
-            ISAExtension::Zbb => write!(f, "Zbb"),
-            ISAExtension::Zbc => write!(f, "Zbc"),
-            ISAExtension::Zbkb => write!(f, "Zbkb"),
-            ISAExtension::Zbkx => write!(f, "Zbkx"),
-            ISAExtension::Zbs => write!(f, "Zbs"),
-            ISAExtension::Zcb => write!(f, "Zcb"),
-            ISAExtension::Zcd => write!(f, "Zcd"),
-            ISAExtension::Zcf => write!(f, "Zcf"),
-            ISAExtension::Zcmop => write!(f, "Zcmop"),
-            ISAExtension::Zcmp => write!(f, "Zcmp"),
-            ISAExtension::Zfbfmin => write!(f, "Zfbfmin"),
-            ISAExtension::Zfh => write!(f, "Zfh"),
-            ISAExtension::Zicbom => write!(f, "Zicbom"),
-            ISAExtension::Zicboz => write!(f, "Zicboz"),
-            ISAExtension::Zicfilp => write!(f, "Zicfilp"),
-            ISAExtension::Zicfiss => write!(f, "Zicfiss"),
-            ISAExtension::Zicond => write!(f, "Zicond"),
-            ISAExtension::Zilsd => write!(f, "Zilsd"),
-            ISAExtension::Zimop => write!(f, "Zimop"),
-            ISAExtension::Zkn => write!(f, "Zkn"),
-            ISAExtension::Zknd => write!(f, "Zknd"),
-            ISAExtension::Zkne => write!(f, "Zkne"),
-            ISAExtension::Zknh => write!(f, "Zknh"),
-            ISAExtension::Zks => write!(f, "Zks"),
-            ISAExtension::Zvbb => write!(f, "Zvbb"),
-            ISAExtension::Zvbc => write!(f, "Zvbc"),
-            ISAExtension::Zvfbfmin => write!(f, "Zvfbfmin"),
-            ISAExtension::Zvfbfwma => write!(f, "Zvfbfwma"),
-            ISAExtension::Zvkg => write!(f, "Zvkg"),
-            ISAExtension::Zvkned => write!(f, "Zvkned"),
-            ISAExtension::Zvknha => write!(f, "Zvknha"),
-            ISAExtension::Zvks => write!(f, "Zvks"),
-            ISAExtension::Sdext => write!(f, "Sdext"),
-            ISAExtension::Smdbltrp => write!(f, "Smdbltrp"),
-            ISAExtension::Smrnmi => write!(f, "Smrnmi"),
-            ISAExtension::Svinval => write!(f, "Svinval"),
-        }
+        write!(f, "{}", self.0)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -133,7 +32,7 @@ impl Display for ISABase {
         }
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ISAModule {
     pub base: ISABase,
     pub extension: ISAExtension,
@@ -278,9 +177,11 @@ pub struct YamlInstruction {
     pub long_name: String,
     pub description: Description,
     #[serde(rename = "definedBy")]
-    pub defined_by: DefinedBy,
+    pub defined_by: serde_yaml::Value,
     pub base: Option<u8>,
     pub assembly: String,
+    #[serde(default)]
+    pub format: Option<serde_yaml::Value>,
     pub encoding: Option<Encoding>,
     pub access: Option<Access>,
     #[serde(rename = "data_independent_timing")]
@@ -289,32 +190,6 @@ pub struct YamlInstruction {
     pub operation: Option<String>,
     #[serde(rename = "sail()")]
     pub sail: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DefinedBy {
-    Single(String),
-    Multiple(Vec<String>),
-    Complex(DefinedByComplex),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DefinedByComplex {
-    #[serde(rename = "anyOf")]
-    pub any_of: Option<Vec<DefinedByItem>>,
-    #[serde(rename = "allOf")]
-    pub all_of: Option<Vec<DefinedByItem>>,
-    #[serde(rename = "oneOf")]
-    pub one_of: Option<Vec<DefinedByItem>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DefinedByItem {
-    Single(String),
-    Multiple(Vec<String>),
-    Complex(DefinedByComplex),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -429,69 +304,6 @@ pub struct Access {
     pub u: Option<String>,  // user
     pub vs: Option<String>, // virtual supervisor
     pub vu: Option<String>, // virtual user
-}
-
-impl ISAExtension {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "I" => Some(ISAExtension::I),
-            "M" => Some(ISAExtension::M),
-            "F" => Some(ISAExtension::F),
-            "D" => Some(ISAExtension::D),
-            "Q" => Some(ISAExtension::Q),
-            "C" => Some(ISAExtension::C),
-            "V" => Some(ISAExtension::V),
-            "B" => Some(ISAExtension::B),
-            "H" => Some(ISAExtension::H),
-            "S" => Some(ISAExtension::S),
-            "Zifencei" => Some(ISAExtension::Zifencei),
-            "Zicsr" => Some(ISAExtension::Zicsr),
-            "Zaamo" => Some(ISAExtension::Zaamo),
-            "Zabha" => Some(ISAExtension::Zabha),
-            "Zacas" => Some(ISAExtension::Zacas),
-            "Zalasr" => Some(ISAExtension::Zalasr),
-            "Zalrsc" => Some(ISAExtension::Zalrsc),
-            "Zawrs" => Some(ISAExtension::Zawrs),
-            "Zba" => Some(ISAExtension::Zba),
-            "Zbb" => Some(ISAExtension::Zbb),
-            "Zbc" => Some(ISAExtension::Zbc),
-            "Zbkb" => Some(ISAExtension::Zbkb),
-            "Zbkx" => Some(ISAExtension::Zbkx),
-            "Zbs" => Some(ISAExtension::Zbs),
-            "Zcb" => Some(ISAExtension::Zcb),
-            "Zcd" => Some(ISAExtension::Zcd),
-            "Zcf" => Some(ISAExtension::Zcf),
-            "Zcmop" => Some(ISAExtension::Zcmop),
-            "Zcmp" => Some(ISAExtension::Zcmp),
-            "Zfbfmin" => Some(ISAExtension::Zfbfmin),
-            "Zfh" => Some(ISAExtension::Zfh),
-            "Zicbom" => Some(ISAExtension::Zicbom),
-            "Zicboz" => Some(ISAExtension::Zicboz),
-            "Zicfilp" => Some(ISAExtension::Zicfilp),
-            "Zicfiss" => Some(ISAExtension::Zicfiss),
-            "Zicond" => Some(ISAExtension::Zicond),
-            "Zilsd" => Some(ISAExtension::Zilsd),
-            "Zimop" => Some(ISAExtension::Zimop),
-            "Zkn" => Some(ISAExtension::Zkn),
-            "Zknd" => Some(ISAExtension::Zknd),
-            "Zkne" => Some(ISAExtension::Zkne),
-            "Zknh" => Some(ISAExtension::Zknh),
-            "Zks" => Some(ISAExtension::Zks),
-            "Zvbb" => Some(ISAExtension::Zvbb),
-            "Zvbc" => Some(ISAExtension::Zvbc),
-            "Zvfbfmin" => Some(ISAExtension::Zvfbfmin),
-            "Zvfbfwma" => Some(ISAExtension::Zvfbfwma),
-            "Zvkg" => Some(ISAExtension::Zvkg),
-            "Zvkned" => Some(ISAExtension::Zvkned),
-            "Zvknha" => Some(ISAExtension::Zvknha),
-            "Zvks" => Some(ISAExtension::Zvks),
-            "Sdext" => Some(ISAExtension::Sdext),
-            "Smdbltrp" => Some(ISAExtension::Smdbltrp),
-            "Smrnmi" => Some(ISAExtension::Smrnmi),
-            "Svinval" => Some(ISAExtension::Svinval),
-            _ => None,
-        }
-    }
 }
 
 // 移除 impl Vec<Instruction> 块
