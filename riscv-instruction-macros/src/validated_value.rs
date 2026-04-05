@@ -15,6 +15,7 @@ pub struct ValidatedArgs {
     name: Option<LitStr>,
     display: Option<LitStr>,
     multiple_of: Option<LitStr>,
+    random_domain: Option<LitStr>,
     skip_display: Option<LitBool>,
     forbidden: Option<LitStr>,
     odd_only: Option<LitBool>,
@@ -58,6 +59,12 @@ impl Parse for ValidatedArgs {
                                 args.multiple_of = Some(lit_str.clone());
                             }
                         }
+                    } else if nv.path.is_ident("random_domain") {
+                        if let syn::Expr::Lit(expr_lit) = &nv.value {
+                            if let syn::Lit::Str(lit_str) = &expr_lit.lit {
+                                args.random_domain = Some(lit_str.clone());
+                            }
+                        }
                     } else if nv.path.is_ident("forbidden") {
                         if let syn::Expr::Lit(expr_lit) = &nv.value {
                             if let syn::Lit::Str(lit_str) = &expr_lit.lit {
@@ -90,6 +97,18 @@ impl Parse for ValidatedArgs {
         }
 
         Ok(args)
+    }
+}
+
+fn is_unsigned_inner_type(inner_type: &syn::Type) -> bool {
+    match inner_type {
+        syn::Type::Path(type_path) => type_path.path.segments.last().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+            )
+        }),
+        _ => false,
     }
 }
 
@@ -245,6 +264,142 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         quote! { false }
     };
 
+    let validated_value_ident = quote!(::riscv_instruction_types::ValidatedValue<#inner_type>);
+    let random_range_trait_ident =
+        quote!(::riscv_instruction_types::ValidatedValueRandomRange<#inner_type>);
+    let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
+    let memory_aware_ident = quote!(::riscv_instruction_types::MemoryAware);
+    let inner_is_unsigned = is_unsigned_inner_type(&inner_type);
+
+    let configured_range_body = match args.random_domain.as_ref().map(|d| d.value()) {
+        Some(domain) if domain == "integer_register" => quote! {
+            let (config_min, config_max) = config.register_config.integer_register_range;
+            let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
+            let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
+            Ok((actual_min, actual_max))
+        },
+        Some(domain) if domain == "floating_point_register" => quote! {
+            let (config_min, config_max) = config.register_config.floating_point_register_range;
+            let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
+            let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
+            Ok((actual_min, actual_max))
+        },
+        Some(domain) if domain == "vector_register" => quote! {
+            let (config_min, config_max) = config.register_config.vector_register_range;
+            let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
+            let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
+            Ok((actual_min, actual_max))
+        },
+        Some(domain) if domain == "memory_register" => quote! {
+            let (config_min, config_max) = config.mem_config.register_number_range;
+            let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
+            let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
+            Ok((actual_min, actual_max))
+        },
+        Some(domain) if domain == "auto" || domain.is_empty() => {
+            if inner_is_unsigned {
+                quote! {
+                    if <Self as #memory_aware_ident>::is_memory_aware() {
+                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        if max_imm < 0 {
+                            return Err(#random_error_ident::new(
+                                stringify!(#name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let config_min = if min_imm < 0 { 0 } else { min_imm as #inner_type };
+                        let actual_min = <Self as #validated_value_ident>::MIN.max(config_min);
+                        let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
+                        Ok((actual_min, actual_max))
+                    } else {
+                        Ok((<Self as #validated_value_ident>::MIN, <Self as #validated_value_ident>::MAX))
+                    }
+                }
+            } else {
+                quote! {
+                    if <Self as #memory_aware_ident>::is_memory_aware() {
+                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let actual_min = <Self as #validated_value_ident>::MIN.max(min_imm as #inner_type);
+                        let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
+                        Ok((actual_min, actual_max))
+                    } else {
+                        Ok((<Self as #validated_value_ident>::MIN, <Self as #validated_value_ident>::MAX))
+                    }
+                }
+            }
+        }
+        Some(other) => {
+            return syn::Error::new(
+                args.random_domain.as_ref().unwrap().span(),
+                format!(
+                    "unsupported random_domain '{}', expected one of: auto, integer_register, floating_point_register, vector_register, memory_register",
+                    other
+                ),
+            )
+            .to_compile_error();
+        }
+        None => {
+            if inner_is_unsigned {
+                quote! {
+                    if <Self as #memory_aware_ident>::is_memory_aware() {
+                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        if max_imm < 0 {
+                            return Err(#random_error_ident::new(
+                                stringify!(#name),
+                                "configured max is negative",
+                            ));
+                        }
+                        let config_min = if min_imm < 0 { 0 } else { min_imm as #inner_type };
+                        let actual_min = <Self as #validated_value_ident>::MIN.max(config_min);
+                        let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
+                        Ok((actual_min, actual_max))
+                    } else {
+                        Ok((<Self as #validated_value_ident>::MIN, <Self as #validated_value_ident>::MAX))
+                    }
+                }
+            } else {
+                quote! {
+                    if <Self as #memory_aware_ident>::is_memory_aware() {
+                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let actual_min = <Self as #validated_value_ident>::MIN.max(min_imm as #inner_type);
+                        let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
+                        Ok((actual_min, actual_max))
+                    } else {
+                        Ok((<Self as #validated_value_ident>::MIN, <Self as #validated_value_ident>::MAX))
+                    }
+                }
+            }
+        }
+    };
+
+    let random_range_impl = quote! {
+        impl #impl_generics #random_range_trait_ident for #name #ty_generics #where_clause {
+            fn configured_random_range(
+                config: &::riscv_instruction_types::RandomConfig,
+            ) -> Result<(#inner_type, #inner_type), #random_error_ident> {
+                #configured_range_body
+            }
+        }
+    };
+
+    let sequence_integer_register_impl = match args.random_domain.as_ref().map(|d| d.value()) {
+        Some(domain) if matches!(domain.as_str(), "integer_register" | "memory_register") => {
+            quote! {
+                impl #impl_generics ::riscv_instruction_types::SequenceIntegerRegisterOperand for #name #ty_generics #where_clause {
+                    fn sequence_integer_register(
+                        self,
+                    ) -> Option<::riscv_instruction_types::IntegerRegister> {
+                        ::riscv_instruction_types::IntegerRegister::new(
+                            <Self as ::riscv_instruction_types::ValidatedValue<#inner_type>>::get(&self),
+                        )
+                        .ok()
+                    }
+                }
+            }
+        }
+        _ => quote! {},
+    };
+
     quote! {
         impl #impl_generics ValidatedValue<#inner_type> for #name #ty_generics #where_clause {
             const MIN: #inner_type = #min_expr;
@@ -281,5 +436,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         }
 
         #display_impl
+        #random_range_impl
+        #sequence_integer_register_impl
     }
 }

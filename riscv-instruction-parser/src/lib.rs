@@ -1,15 +1,17 @@
+mod extension_requirements;
 pub mod instruction_fixer;
+mod instruction_semantics;
 pub mod memory_access;
 pub mod operand_extractor;
+pub(crate) mod operand_inference;
 pub mod parser;
 pub mod report_generator;
-pub mod types;
 
 #[cfg(test)]
 mod tests {
     use super::memory_access::with_memory_access_info;
     use super::parser::parse_insts_from_riscv_unified_db;
-    use super::types::Instruction;
+    use riscv_instruction_schema::Instruction;
     use std::{
         path::Path,
         time::{SystemTime, UNIX_EPOCH},
@@ -205,6 +207,49 @@ encoding:
         assert_eq!(instructions.len(), 1);
         assert_eq!(instructions[0].extension.to_string(), "Znewext");
         assert_eq!(instructions[0].name, "dyn.add");
+
+        Ok(())
+    }
+
+    #[test]
+    fn parser_prefers_defined_by_extension_name_over_directory_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "riscv-parser-defined-by-extension-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
+        let extension_dir = root.join("arch/inst/C");
+        std::fs::create_dir_all(&extension_dir)?;
+
+        let yaml = r#"
+$schema: https://example.com/schema
+kind: instruction
+name: dyn.c
+long_name: Dynamic Compressed
+description: dynamic extension smoke test
+definedBy:
+  extension:
+    name: Zca
+assembly: dyn.c xs1
+encoding:
+  match: "0"
+  variables:
+    - name: xs1
+      location: "11-7"
+"#;
+
+        let instruction_path = extension_dir.join("dyn.c.yaml");
+        std::fs::write(&instruction_path, yaml)?;
+
+        let instructions = parse_insts_from_riscv_unified_db(&root)?;
+
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(instructions.len(), 1);
+        assert_eq!(instructions[0].extension.to_string(), "Zca");
+        assert_eq!(instructions[0].name, "dyn.c");
 
         Ok(())
     }

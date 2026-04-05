@@ -1,6 +1,196 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, Ident};
+use syn::{
+    Data, DeriveInput, Field, Fields, FieldsNamed, Ident, Meta, Token, punctuated::Punctuated,
+    spanned::Spanned as _,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct SequenceArgs {
+    memory_base: Option<String>,
+    memory_base_fixed: Option<u8>,
+    csr: Option<String>,
+    csr_source: Option<String>,
+    pc_relative: Option<String>,
+    pc_relative_fixed: Option<u8>,
+    touches_floating_point: bool,
+}
+
+fn parse_string_literal_value(value: &syn::Expr, key: &str) -> syn::Result<String> {
+    let syn::Expr::Lit(expr_lit) = value else {
+        return Err(syn::Error::new(
+            value.span(),
+            format!("`{key}` must be a string literal"),
+        ));
+    };
+    let syn::Lit::Str(lit_str) = &expr_lit.lit else {
+        return Err(syn::Error::new(
+            expr_lit.lit.span(),
+            format!("`{key}` must be a string literal"),
+        ));
+    };
+
+    Ok(lit_str.value())
+}
+
+fn parse_bool_literal_value(value: &syn::Expr, key: &str) -> syn::Result<bool> {
+    let syn::Expr::Lit(expr_lit) = value else {
+        return Err(syn::Error::new(
+            value.span(),
+            format!("`{key}` must be a boolean literal"),
+        ));
+    };
+    let syn::Lit::Bool(lit_bool) = &expr_lit.lit else {
+        return Err(syn::Error::new(
+            expr_lit.lit.span(),
+            format!("`{key}` must be a boolean literal"),
+        ));
+    };
+
+    Ok(lit_bool.value)
+}
+
+fn parse_fixed_register_number(value: &str, span: proc_macro2::Span) -> syn::Result<Option<u8>> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let register_number = match normalized.as_str() {
+        "pc" => return Ok(None),
+        "zero" => 0,
+        "ra" => 1,
+        "sp" => 2,
+        "gp" => 3,
+        "tp" => 4,
+        "t0" => 5,
+        "t1" => 6,
+        "t2" => 7,
+        "s0" | "fp" => 8,
+        "s1" => 9,
+        "a0" => 10,
+        "a1" => 11,
+        "a2" => 12,
+        "a3" => 13,
+        "a4" => 14,
+        "a5" => 15,
+        "a6" => 16,
+        "a7" => 17,
+        "s2" => 18,
+        "s3" => 19,
+        "s4" => 20,
+        "s5" => 21,
+        "s6" => 22,
+        "s7" => 23,
+        "s8" => 24,
+        "s9" => 25,
+        "s10" => 26,
+        "s11" => 27,
+        "t3" => 28,
+        "t4" => 29,
+        "t5" => 30,
+        "t6" => 31,
+        _ => {
+            let Some(number) = normalized.strip_prefix('x') else {
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "unsupported fixed register '{}', expected x0-x31 or an integer ABI alias",
+                        value
+                    ),
+                ));
+            };
+
+            number.parse::<u8>().map_err(|_| {
+                syn::Error::new(
+                    span,
+                    format!(
+                        "unsupported fixed register '{}', expected x0-x31 or an integer ABI alias",
+                        value
+                    ),
+                )
+            })?
+        }
+    };
+
+    if register_number > 31 {
+        return Err(syn::Error::new(
+            span,
+            format!("fixed register '{}' is out of range", value),
+        ));
+    }
+
+    Ok(Some(register_number))
+}
+
+fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
+    let Some(attr) = input_ast
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("sequence"))
+    else {
+        return Ok(SequenceArgs::default());
+    };
+
+    let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    let mut args = SequenceArgs::default();
+
+    for meta in metas {
+        match meta {
+            Meta::Path(path) if path.is_ident("touches_floating_point") => {
+                args.touches_floating_point = true;
+            }
+            Meta::NameValue(name_value) => {
+                if name_value.path.is_ident("memory_base") {
+                    args.memory_base = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "memory_base",
+                    )?);
+                } else if name_value.path.is_ident("memory_base_fixed") {
+                    let raw_value =
+                        parse_string_literal_value(&name_value.value, "memory_base_fixed")?;
+                    args.memory_base_fixed =
+                        parse_fixed_register_number(&raw_value, name_value.value.span())?;
+                } else if name_value.path.is_ident("csr") {
+                    args.csr = Some(parse_string_literal_value(&name_value.value, "csr")?);
+                } else if name_value.path.is_ident("csr_source") {
+                    args.csr_source =
+                        Some(parse_string_literal_value(&name_value.value, "csr_source")?);
+                } else if name_value.path.is_ident("pc_relative") {
+                    args.pc_relative = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "pc_relative",
+                    )?);
+                } else if name_value.path.is_ident("pc_relative_fixed") {
+                    let raw_value =
+                        parse_string_literal_value(&name_value.value, "pc_relative_fixed")?;
+                    args.pc_relative_fixed =
+                        parse_fixed_register_number(&raw_value, name_value.value.span())?;
+                } else if name_value.path.is_ident("touches_floating_point") {
+                    args.touches_floating_point =
+                        parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(args)
+}
+
+fn find_named_field<'a>(fields_named: &'a FieldsNamed, field_name: &str) -> syn::Result<&'a Field> {
+    fields_named
+        .named
+        .iter()
+        .find(|field| {
+            field
+                .ident
+                .as_ref()
+                .is_some_and(|ident| ident == field_name)
+        })
+        .ok_or_else(|| {
+            syn::Error::new(
+                fields_named.span(),
+                format!("unknown field `{field_name}` in #[sequence(...)]"),
+            )
+        })
+}
 
 /// 为 Random trait 生成实现代码
 pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
@@ -10,11 +200,14 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
 
     let random_impl =
         generate_random_impl(input_ast, name, &impl_generics, &ty_generics, &where_clause);
+    let sequence_hints_impl =
+        generate_sequence_hints_impl(input_ast, name, &impl_generics, &ty_generics, &where_clause);
     let random_sequence_impl =
         generate_random_sequence_impl(name, &impl_generics, &ty_generics, &where_clause);
 
     quote! {
         #random_impl
+        #sequence_hints_impl
         #random_sequence_impl
     }
 }
@@ -30,6 +223,7 @@ fn generate_random_impl(
     let random_trait_ident = quote!(::riscv_instruction_types::Random);
     let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
     let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
+    let random_range_trait_ident = quote!(::riscv_instruction_types::ValidatedValueRandomRange);
 
     match &input_ast.data {
         Data::Enum(data_enum) => {
@@ -136,6 +330,8 @@ fn generate_random_impl(
                 Fields::Unnamed(fields_unnamed) => {
                     // 对于元组结构体，检查是否是 ValidatedValue 类型的 newtype
                     if fields_unnamed.unnamed.len() == 1 {
+                        let inner_type = &fields_unnamed.unnamed.first().unwrap().ty;
+
                         // 这可能是一个 ValidatedValue newtype，生成特殊的随机实现
                         quote! {
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
@@ -147,68 +343,8 @@ fn generate_random_impl(
                                 ) -> Result<Self::Output, #random_error_ident> {
                                     use rand::Rng;
 
-                                    // 检查是否是寄存器类型并应用 RegisterConfig
-                                    let (range_start, range_end) = {
-                                        let type_name = stringify!(#name);
-
-                                        // 检查是否是压缩基址寄存器类型（使用 x8-x15 和 MemConfig.register_number_range 的交集）
-                                        if type_name.contains("CompressedBaseAddressRegister") {
-                                            let (config_min, config_max) = config.mem_config.register_number_range;
-                                            let actual_min = Self::MIN.max(config_min as _);
-                                            let actual_max = Self::MAX.min(config_max as _);
-                                            (actual_min, actual_max)
-                                        }
-                                        // 检查是否是基址寄存器类型（使用 MemConfig.register_number_range）
-                                        else if type_name.contains("BaseAddressRegister") {
-                                            let (config_min, config_max) = config.mem_config.register_number_range;
-                                            let actual_min = Self::MIN.max(config_min as _);
-                                            let actual_max = Self::MAX.min(config_max as _);
-                                            (actual_min, actual_max)
-                                        }
-                                        // 检查是否是整数寄存器类型（包括各种变体）
-                                        else if type_name.contains("IntegerRegister") {
-                                            let (config_min, config_max) = config.register_config.integer_register_range;
-                                            let actual_min = Self::MIN.max(config_min as _);
-                                            let actual_max = Self::MAX.min(config_max as _);
-                                            (actual_min, actual_max)
-                                        }
-                                        // 检查是否是浮点寄存器类型（包括各种变体）
-                                        else if type_name.contains("FloatingPointRegister") {
-                                            let (config_min, config_max) = config.register_config.floating_point_register_range;
-                                            let actual_min = Self::MIN.max(config_min as _);
-                                            let actual_max = Self::MAX.min(config_max as _);
-                                            (actual_min, actual_max)
-                                        }
-                                        // 检查是否是向量寄存器类型
-                                        else if type_name.contains("VectorRegister") {
-                                            let (config_min, config_max) = config.register_config.vector_register_range;
-                                            let actual_min = Self::MIN.max(config_min as _);
-                                            let actual_max = Self::MAX.min(config_max as _);
-                                            (actual_min, actual_max)
-                                        }
-                                        // 检查是否是内存感知的立即数类型
-                                        else if Self::is_memory_aware() {
-                                            // 对内存感知的立即数类型使用配置的立即数范围
-                                            let (min_imm, max_imm) = config.mem_config.immediate_ranges;
-
-                                            // 对于无符号类型（UImmediate），确保最小值不是负数
-                                            let type_name = stringify!(#name);
-                                            let actual_min = if type_name.contains("UImmediate") {
-                                                // 无符号类型：min_imm 如果是负数则使用 0，否则取交集
-                                                let config_min = if min_imm < 0 { 0 } else { min_imm as _ };
-                                                Self::MIN.max(config_min)
-                                            } else {
-                                                // 有符号类型：直接取交集
-                                                Self::MIN.max(min_imm as _)
-                                            };
-
-                                            let actual_max = Self::MAX.min(max_imm as _);
-                                            (actual_min, actual_max)
-                                        } else {
-                                            // 非寄存器和非内存感知类型使用原有范围
-                                            (Self::MIN, Self::MAX)
-                                        }
-                                    };
+                                    let (range_start, range_end) =
+                                        <Self as #random_range_trait_ident<#inner_type>>::configured_random_range(config)?;
 
                                     if range_start > range_end {
                                         return Err(#random_error_ident::new(
@@ -417,6 +553,225 @@ fn generate_random_impl(
     }
 }
 
+fn generate_sequence_hints_impl(
+    input_ast: &DeriveInput,
+    name: &Ident,
+    impl_generics: &syn::ImplGenerics,
+    ty_generics: &syn::TypeGenerics,
+    where_clause: &Option<&syn::WhereClause>,
+) -> TokenStream {
+    let sequence_hints_trait_ident = quote!(::riscv_instruction_types::InstructionSequenceHints);
+    let sequence_register_operand_ident =
+        quote!(::riscv_instruction_types::SequenceIntegerRegisterOperand);
+    let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
+    let csr_setup_ident = quote!(::riscv_instruction_types::CsrWriteSequenceSetup);
+
+    let sequence_args = match parse_sequence_args(input_ast) {
+        Ok(args) => args,
+        Err(err) => return err.to_compile_error(),
+    };
+
+    match &input_ast.data {
+        Data::Struct(data_struct) => {
+            let fields_named = match &data_struct.fields {
+                Fields::Named(fields_named) => fields_named,
+                Fields::Unnamed(_) | Fields::Unit => {
+                    if sequence_args != SequenceArgs::default() {
+                        return syn::Error::new_spanned(
+                            name,
+                            "`#[sequence(...)]` is only supported on structs with named fields",
+                        )
+                        .to_compile_error();
+                    }
+
+                    return quote! {
+                        impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {}
+                    };
+                }
+            };
+
+            let memory_base_field_ident = match &sequence_args.memory_base {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
+            let csr_field_ident = match &sequence_args.csr {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
+            let csr_source_field_ident = match &sequence_args.csr_source {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
+            let pc_relative_field_ident = match &sequence_args.pc_relative {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
+
+            let mut memory_register_pushes = Vec::new();
+            if let Some(field_ident) = memory_base_field_ident {
+                memory_register_pushes.push(quote! {
+                    registers.push(
+                        #sequence_register_operand_ident::sequence_integer_register(self.#field_ident)
+                            .expect("sequence memory_base must map to an integer register"),
+                    );
+                });
+            }
+            if let Some(register_number) = sequence_args.memory_base_fixed {
+                memory_register_pushes.push(quote! {
+                    registers.push(
+                        #integer_register_ident::new(#register_number)
+                            .expect("sequence memory_base_fixed must be a valid integer register"),
+                    );
+                });
+            }
+
+            let csr_write_setup_body = match (csr_field_ident, csr_source_field_ident) {
+                (Some(csr_field_ident), Some(csr_source_field_ident)) => quote! {
+                    Some(#csr_setup_ident {
+                        csr: self.#csr_field_ident,
+                        rs1: #sequence_register_operand_ident::sequence_integer_register(self.#csr_source_field_ident)
+                            .expect("sequence csr_source must map to an integer register"),
+                    })
+                },
+                _ => quote! { None },
+            };
+
+            let pc_relative_body = match (pc_relative_field_ident, sequence_args.pc_relative_fixed)
+            {
+                (Some(field_ident), _) => quote! {
+                    #sequence_register_operand_ident::sequence_integer_register(self.#field_ident)
+                },
+                (None, Some(register_number)) => quote! {
+                    #integer_register_ident::new(#register_number).ok()
+                },
+                (None, None) => quote! { None },
+            };
+
+            let touches_floating_point = sequence_args.touches_floating_point;
+
+            quote! {
+                impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                    fn sequence_memory_base_registers(&self) -> Vec<#integer_register_ident> {
+                        let mut registers = Vec::new();
+                        #(#memory_register_pushes)*
+                        registers
+                    }
+
+                    fn sequence_csr_write_setup(&self) -> Option<#csr_setup_ident> {
+                        #csr_write_setup_body
+                    }
+
+                    fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
+                        #pc_relative_body
+                    }
+
+                    fn sequence_touches_floating_point(&self) -> bool {
+                        #touches_floating_point
+                    }
+                }
+            }
+        }
+        Data::Enum(data_enum) => {
+            if sequence_args != SequenceArgs::default() {
+                return syn::Error::new_spanned(
+                    name,
+                    "`#[sequence(...)]` is only supported on structs with named fields",
+                )
+                .to_compile_error();
+            }
+
+            let memory_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_memory_base_registers(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => Vec::new() },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => Vec::new() },
+                    Fields::Unit => quote! { Self::#variant_ident => Vec::new() },
+                }
+            });
+            let csr_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_csr_write_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let pc_relative_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_pc_relative_register(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let floating_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_touches_floating_point(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => false },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => false },
+                    Fields::Unit => quote! { Self::#variant_ident => false },
+                }
+            });
+
+            quote! {
+                impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                    fn sequence_memory_base_registers(&self) -> Vec<#integer_register_ident> {
+                        match self {
+                            #(#memory_match_arms),*
+                        }
+                    }
+
+                    fn sequence_csr_write_setup(&self) -> Option<#csr_setup_ident> {
+                        match self {
+                            #(#csr_match_arms),*
+                        }
+                    }
+
+                    fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
+                        match self {
+                            #(#pc_relative_match_arms),*
+                        }
+                    }
+
+                    fn sequence_touches_floating_point(&self) -> bool {
+                        match self {
+                            #(#floating_match_arms),*
+                        }
+                    }
+                }
+            }
+        }
+        Data::Union(_) => {
+            syn::Error::new_spanned(name, "Random derive macro cannot be used on unions.")
+                .to_compile_error()
+        }
+    }
+}
+
 /// 生成 RandomInstructionSequence trait 的实现
 fn generate_random_sequence_impl(
     name: &Ident,
@@ -425,10 +780,15 @@ fn generate_random_sequence_impl(
     where_clause: &Option<&syn::WhereClause>,
 ) -> TokenStream {
     let random_sequence_trait_ident = quote!(::riscv_instruction_types::RandomInstructionSequence);
+    let sequence_hints_trait_ident = quote!(::riscv_instruction_types::InstructionSequenceHints);
     let random_trait_ident = quote!(::riscv_instruction_types::Random);
     let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
     let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
-    let writable_csr_ident = quote!(::riscv_instruction_types::WritableCsr);
+    let instruction_sequence_ident = quote!(::riscv_instruction_types::InstructionSequence);
+    let pseudo_instruction_ident = quote!(::riscv_instruction_types::PseudoInstruction);
+    let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
+    let load_immediate_purpose_ident = quote!(::riscv_instruction_types::LoadImmediatePurpose);
+    let validated_value_ident = quote!(::riscv_instruction_types::ValidatedValue);
 
     quote! {
         impl #impl_generics #random_sequence_trait_ident for #name #ty_generics #where_clause {
@@ -437,169 +797,153 @@ fn generate_random_sequence_impl(
             fn random_sequence_with_rng<R: rand::Rng>(
                 rng: &mut R,
                 config: &#random_config_ident
-            ) -> Result<InstructionSequence<Self::Output>, #random_error_ident> {
-                // 生成主指令
-                // BaseAddressRegister 类型会自动使用 MemConfig.register_number_range
+            ) -> Result<#instruction_sequence_ident<Self::Output>, #random_error_ident> {
+                use rand::Rng as _;
+
                 let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
 
-                let instruction_str = format!("{}", main_instruction);
-                let instruction_trimmed = instruction_str.trim();
+                let mut pre_instructions = Vec::new();
 
-                // 生成前置指令序列
-                let (pre_instructions, pc_label) = {
-                    use rand::Rng;
-                    use regex::Regex;
-
-                    // 检查指令是否包含内存访问模式 (寄存器名)
-                    // 有内存访问的指令格式化后会包含括号，如 "lw x1, 0(x2)" 或 "c.fsd f9, 0(x12)"
-                    let memory_access_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
-                    let jalr_pattern =
-                        Regex::new(r"^jalr\s+[^,]+,\s*[^()]*\((sp|x\d+)\)").unwrap();
-                    let c_jr_pattern = Regex::new(r"^c\.jr\s+(sp|x\d+)\b").unwrap();
-                    let c_jalr_pattern = Regex::new(r"^c\.jalr\s+(sp|x\d+)\b").unwrap();
-                    let csr_rs1_pattern = Regex::new(r"^csrr(?:w|s|c)\s+[^,]+,\s+([a-z0-9_]+),\s+(x\d+)\b").unwrap();
-                    let mut pre_instructions = Vec::new();
-
-                    // 只有包含内存访问模式的指令才生成伪指令
-                    if memory_access_pattern.is_match(instruction_trimmed) {
-                        // 使用正则表达式提取括号内的寄存器
-                        // 匹配括号内的 sp、x寄存器等
-                        let register_in_parentheses_pattern = Regex::new(r"\([^)]*\b(sp|x\d+)\b[^)]*\)").unwrap();
-
-                        for cap in register_in_parentheses_pattern.captures_iter(instruction_trimmed) {
-                            if let Some(reg_match) = cap.get(1) {
-                                let reg_name = reg_match.as_str();
-
-                                // 从配置中获取随机值
-                                let (min_val, max_val) = config.mem_config.register_ranges;
-                                let random_value = if min_val == max_val {
-                                    min_val as i64
-                                } else {
-                                    rng.gen_range(min_val as i64..=max_val as i64)
-                                };
-
-                                // 解析寄存器号
-                                let reg_num = if reg_name == "sp" {
-                                    2 // sp 是 x2
-                                } else {
-                                    reg_name[1..].parse::<u8>().unwrap_or(0)
-                                };
-
-                                if reg_num != 0 {
-                                    if let Ok(target_reg) = IntegerRegister::new(reg_num) {
-                                        pre_instructions.push(PseudoInstruction::LoadImmediate {
-                                            rd: target_reg,
-                                            immediate: random_value,
-                                            purpose: ::riscv_instruction_types::LoadImmediatePurpose::BaseAddress,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // CSR 指令写入路径需要一个寄存器源，为其注入随机值
-                    if let Some(csr_cap) = csr_rs1_pattern.captures(instruction_trimmed) {
-                        let csr_name = csr_cap.get(1).map(|m| m.as_str());
-                        let reg_name = csr_cap.get(2).map(|m| m.as_str());
-                        if let (Some(csr_name), Some(reg_name)) = (csr_name, reg_name) {
-                            if let Some(csr_variant) = #writable_csr_ident::from_name(csr_name) {
-                                if let Ok(reg_num) = reg_name[1..].parse::<u8>() {
-                                    if reg_num != 0 {
-                                        if let Ok(target_reg) = IntegerRegister::new(reg_num) {
-                                            let random_value = csr_variant.random_legal_value(rng) as i64;
-                                            pre_instructions.push(PseudoInstruction::LoadImmediate {
-                                                rd: target_reg,
-                                                immediate: random_value,
-                                                purpose: ::riscv_instruction_types::LoadImmediatePurpose::CsrValue,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Add linearized JALR/C.JR/C.JALR setup: rs1 := PC + next (label-based)
-                    let pc_setup = if let Some(cap) = jalr_pattern.captures(instruction_trimmed) {
-                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
-                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
-                        if reg_num != 0 {
-                            Some(reg_num)
-                        } else {
-                            None
-                        }
-                    } else if let Some(cap) = c_jr_pattern.captures(instruction_trimmed) {
-                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
-                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
-                        if reg_num != 0 {
-                            Some(reg_num)
-                        } else {
-                            None
-                        }
-                    } else if let Some(cap) = c_jalr_pattern.captures(instruction_trimmed) {
-                        let reg_name = cap.get(1).map(|m| m.as_str()).unwrap_or("x0");
-                        let reg_num = if reg_name == "sp" { 2 } else { reg_name[1..].parse::<u8>().unwrap_or(0) };
-                        if reg_num != 0 {
-                            Some(reg_num)
-                        } else {
-                            None
-                        }
+                for target_reg in #sequence_hints_trait_ident::sequence_memory_base_registers(&main_instruction) {
+                    let (min_val, max_val) = config.mem_config.register_ranges;
+                    let random_value = if min_val == max_val {
+                        min_val as i64
                     } else {
-                        None
+                        rng.random_range(min_val as i64..=max_val as i64)
                     };
 
-                    let mut pc_label: Option<String> = None;
-                    if let Some(reg_num) = pc_setup {
+                    if #validated_value_ident::get(&target_reg) != 0 {
+                        pre_instructions.push(#pseudo_instruction_ident::LoadImmediate {
+                            rd: target_reg,
+                            immediate: random_value,
+                            purpose: #load_immediate_purpose_ident::BaseAddress,
+                        });
+                    }
+                }
+
+                if let Some(csr_setup) =
+                    #sequence_hints_trait_ident::sequence_csr_write_setup(&main_instruction)
+                {
+                    if #validated_value_ident::get(&csr_setup.rs1) != 0 {
+                        let random_value = csr_setup.csr.random_legal_value(rng) as i64;
+                        pre_instructions.push(#pseudo_instruction_ident::LoadImmediate {
+                            rd: csr_setup.rs1,
+                            immediate: random_value,
+                            purpose: #load_immediate_purpose_ident::CsrValue,
+                        });
+                    }
+                }
+
+                let mut pc_label: Option<String> = None;
+                if let Some(target_reg) =
+                    #sequence_hints_trait_ident::sequence_pc_relative_register(&main_instruction)
+                {
+                    if #validated_value_ident::get(&target_reg) != 0 {
                         let label = format!(".Lriscv_jalr_{:016x}", rng.random::<u64>());
-                        // Use lla to compute a PC-relative address without relying on fixed sizes.
-                        pre_instructions.push(PseudoInstruction::Raw {
-                            asm: format!("lla x{}, {}", reg_num, label),
+                        pre_instructions.push(#pseudo_instruction_ident::LoadLabelAddress {
+                            rd: target_reg,
+                            label: label.clone(),
                         });
                         pc_label = Some(label);
                     }
+                }
 
-                    // 去除重复的前置指令（相同寄存器）；保留所有 Raw 指令顺序
-                    if !pre_instructions.is_empty() {
-                        use std::collections::HashSet;
-                        let mut seen: HashSet<u8> = HashSet::new();
-                        pre_instructions.retain(|instr| match instr {
-                            PseudoInstruction::LoadImmediate { rd, .. } => seen.insert(rd.get()),
-                            PseudoInstruction::LoadAddress { rd, .. } => seen.insert(rd.get()),
-                            PseudoInstruction::LoadLabelAddress { rd, .. } => seen.insert(rd.get()),
-                            PseudoInstruction::ReadFflags { rd } => seen.insert(rd.get()),
-                            PseudoInstruction::Raw { .. } => true,
-                        });
-                    }
+                if !pre_instructions.is_empty() {
+                    let mut seen = ::std::collections::HashSet::new();
+                    pre_instructions.retain(|instruction| match instruction {
+                        #pseudo_instruction_ident::LoadImmediate { rd, .. } => {
+                            seen.insert(#validated_value_ident::get(rd))
+                        }
+                        #pseudo_instruction_ident::LoadAddress { rd, .. } => {
+                            seen.insert(#validated_value_ident::get(rd))
+                        }
+                        #pseudo_instruction_ident::LoadLabelAddress { rd, .. } => {
+                            seen.insert(#validated_value_ident::get(rd))
+                        }
+                        #pseudo_instruction_ident::ReadFflags { rd } => {
+                            seen.insert(#validated_value_ident::get(rd))
+                        }
+                        #pseudo_instruction_ident::Raw { .. } => true,
+                    });
+                }
 
-                    (pre_instructions, pc_label)
-                };
+                let mut post_instructions = Vec::new();
 
-                let post_instructions = {
-                    use regex::Regex;
+                if let Some(label) = pc_label {
+                    post_instructions.push(#pseudo_instruction_ident::Raw {
+                        asm: format!("{}:", label),
+                    });
+                }
 
-                    let mut post = Vec::new();
-                    let fp_register_pattern =
-                        Regex::new(r"\bf(?:[12][0-9]|3[01]|[0-9])\b").unwrap();
+                if config.capture_fflags
+                    && #sequence_hints_trait_ident::sequence_touches_floating_point(&main_instruction)
+                {
+                    let target_reg =
+                        <#integer_register_ident as #random_trait_ident>::random_with_rng(rng, config)?;
+                    post_instructions.push(#pseudo_instruction_ident::ReadFflags { rd: target_reg });
+                }
 
-                    if let Some(label) = &pc_label {
-                        post.push(PseudoInstruction::Raw { asm: format!("{}:", label) });
-                    }
-
-                    if config.capture_fflags && fp_register_pattern.is_match(&instruction_str) {
-                        let target_reg = <::riscv_instruction_types::IntegerRegister as #random_trait_ident>::random_with_rng(rng, config)?;
-                        post.push(PseudoInstruction::ReadFflags { rd: target_reg });
-                    }
-
-                    post
-                };
-
-                Ok(InstructionSequence::with_full_instructions(
+                Ok(#instruction_sequence_ident::with_full_instructions(
                     pre_instructions,
                     main_instruction,
                     post_instructions,
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SequenceArgs, parse_fixed_register_number, parse_sequence_args};
+    use proc_macro2::Span;
+    use syn::parse_quote;
+
+    #[test]
+    fn parse_sequence_args_extracts_structured_hints() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(
+                memory_base = "xs1",
+                memory_base_fixed = "sp",
+                csr = "csr",
+                csr_source = "xs1",
+                pc_relative = "xs1",
+                touches_floating_point = true
+            )]
+            struct Example {
+                xs1: IntegerRegister,
+                csr: WritableCsr,
+            }
+        };
+
+        assert_eq!(
+            parse_sequence_args(&input).expect("sequence args should parse"),
+            SequenceArgs {
+                memory_base: Some("xs1".to_string()),
+                memory_base_fixed: Some(2),
+                csr: Some("csr".to_string()),
+                csr_source: Some("xs1".to_string()),
+                pc_relative: Some("xs1".to_string()),
+                pc_relative_fixed: None,
+                touches_floating_point: true,
+            }
+        );
+    }
+
+    #[test]
+    fn fixed_register_parsing_supports_integer_aliases() {
+        assert_eq!(
+            parse_fixed_register_number("sp", Span::call_site()).expect("sp should parse"),
+            Some(2)
+        );
+        assert_eq!(
+            parse_fixed_register_number("a0", Span::call_site()).expect("a0 should parse"),
+            Some(10)
+        );
+        assert_eq!(
+            parse_fixed_register_number("PC", Span::call_site()).expect("pc should be ignored"),
+            None
+        );
     }
 }

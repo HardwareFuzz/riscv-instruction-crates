@@ -1,11 +1,53 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction};
-use std::collections::{HashMap, HashSet};
+use riscv_instruction_schema::{ISABase, ISAExtension, Instruction};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::Ident;
 
 impl CodeGenerator {
+    fn required_extensions_for_variants(
+        &self,
+        variants: &[InstructionVariant],
+        isa_base: ISABase,
+    ) -> Vec<String> {
+        let mut required = BTreeSet::new();
+
+        for variant in variants
+            .iter()
+            .filter(|variant| variant.isa_bases.contains(&isa_base))
+        {
+            required.extend(
+                variant
+                    .instruction
+                    .required_extensions_for(isa_base)
+                    .iter()
+                    .map(ToString::to_string),
+            );
+        }
+
+        required.into_iter().collect()
+    }
+
+    fn required_extensions_for_instruction_set(
+        &self,
+        instructions: &[&Instruction],
+        isa_base: ISABase,
+    ) -> Vec<String> {
+        let mut required = BTreeSet::new();
+
+        for instruction in instructions {
+            required.extend(
+                instruction
+                    .required_extensions_for(isa_base)
+                    .iter()
+                    .map(ToString::to_string),
+            );
+        }
+
+        required.into_iter().collect()
+    }
+
     pub fn generate_instruction_enums(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -580,6 +622,14 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
+            let rv32_required_arms = rv32_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let required = self.required_extensions_for_variants(
+                    analysis.get(ext).expect("extension analysis exists"),
+                    ISABase::RV32,
+                );
+                quote! { Self::#ident => &[#(#required),*] }
+            });
 
             all_enums.extend(quote! {
                 /// Available extensions for RV32 ISA base
@@ -595,6 +645,14 @@ impl CodeGenerator {
                             #(#rv32_display_arms),*
                         };
                         write!(f, "{}", extension_name)
+                    }
+                }
+
+                impl crate::march_util::MarchExtension for RV32Extensions {
+                    fn required_extension_names(&self) -> &'static [&'static str] {
+                        match self {
+                            #(#rv32_required_arms),*
+                        }
                     }
                 }
             });
@@ -618,6 +676,14 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
+            let rv64_required_arms = rv64_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let required = self.required_extensions_for_variants(
+                    analysis.get(ext).expect("extension analysis exists"),
+                    ISABase::RV64,
+                );
+                quote! { Self::#ident => &[#(#required),*] }
+            });
 
             all_enums.extend(quote! {
                 /// Available extensions for RV64 ISA base
@@ -633,6 +699,14 @@ impl CodeGenerator {
                             #(#rv64_display_arms),*
                         };
                         write!(f, "{}", extension_name)
+                    }
+                }
+
+                impl crate::march_util::MarchExtension for RV64Extensions {
+                    fn required_extension_names(&self) -> &'static [&'static str] {
+                        match self {
+                            #(#rv64_required_arms),*
+                        }
                     }
                 }
             });
@@ -1204,6 +1278,16 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
+            let rv32_required_arms = rv32_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let required = self.required_extensions_for_instruction_set(
+                    by_extension_and_isa
+                        .get(&(ext.clone(), ISABase::RV32))
+                        .expect("extension instruction set exists"),
+                    ISABase::RV32,
+                );
+                quote! { Self::#ident => &[#(#required),*] }
+            });
 
             all_enums.extend(quote! {
                 /// Available extensions for RV32 ISA base
@@ -1219,6 +1303,14 @@ impl CodeGenerator {
                             #(#rv32_display_arms),*
                         };
                         write!(f, "{}", extension_name)
+                    }
+                }
+
+                impl crate::march_util::MarchExtension for RV32Extensions {
+                    fn required_extension_names(&self) -> &'static [&'static str] {
+                        match self {
+                            #(#rv32_required_arms),*
+                        }
                     }
                 }
             });
@@ -1242,6 +1334,16 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
+            let rv64_required_arms = rv64_variants.iter().map(|ext| {
+                let ident = self.extension_variant_ident(ext);
+                let required = self.required_extensions_for_instruction_set(
+                    by_extension_and_isa
+                        .get(&(ext.clone(), ISABase::RV64))
+                        .expect("extension instruction set exists"),
+                    ISABase::RV64,
+                );
+                quote! { Self::#ident => &[#(#required),*] }
+            });
 
             all_enums.extend(quote! {
                 /// Available extensions for RV64 ISA base
@@ -1257,6 +1359,14 @@ impl CodeGenerator {
                             #(#rv64_display_arms),*
                         };
                         write!(f, "{}", extension_name)
+                    }
+                }
+
+                impl crate::march_util::MarchExtension for RV64Extensions {
+                    fn required_extension_names(&self) -> &'static [&'static str] {
+                        match self {
+                            #(#rv64_required_arms),*
+                        }
                     }
                 }
             });

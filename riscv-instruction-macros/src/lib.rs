@@ -10,7 +10,7 @@ use std::{env, fs, path::PathBuf};
 use code_gen::CodeGenerator;
 use instruction_display::impl_instruction_display;
 use random::impl_random_derive;
-use riscv_instruction_parser::types::Instruction;
+use riscv_instruction_schema::Instruction;
 use validated_value::impl_validated_value;
 
 use syn::parse_macro_input;
@@ -25,7 +25,7 @@ pub fn instruction_display_derive(input: proc_macro::TokenStream) -> proc_macro:
 }
 
 /// 为枚举和结构体实现 Random trait
-#[proc_macro_derive(DeriveRandom)]
+#[proc_macro_derive(DeriveRandom, attributes(sequence))]
 pub fn random_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input_ast = parse_macro_input!(input as syn::DeriveInput);
     let output_tokens = impl_random_derive(&input_ast);

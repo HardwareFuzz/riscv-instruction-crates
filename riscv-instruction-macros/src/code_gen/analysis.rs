@@ -1,6 +1,6 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::TokenStream;
-use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction, Operand};
+use riscv_instruction_schema::{ISABase, ISAExtension, Instruction, Operand, RegisterRole};
 use std::collections::{HashMap, HashSet};
 
 impl CodeGenerator {
@@ -78,93 +78,54 @@ impl CodeGenerator {
         restricted_register_defs: &mut TokenStream,
         restricted_immediate_defs: &mut TokenStream,
     ) {
-        if let Some(restriction) = &operand.restrictions {
-            if let Some(operand_type) = &operand.operand_type {
-                match operand_type {
-                    riscv_instruction_parser::types::OperandType::IntegerRegister
-                    | riscv_instruction_parser::types::OperandType::FloatingPointRegister
-                    | riscv_instruction_parser::types::OperandType::VectorRegister => {
-                        if !restriction.forbidden_values.is_empty()
-                            || restriction.multiple_of.is_some()
-                            || restriction.min_max.is_some()
-                            || restriction.odd_only.unwrap_or(false)
-                        {
-                            let bit_length = operand.bit_lengths.get(isa_base).unwrap_or(&5); // 默认为5位
-                            let base_type = self.get_register_base_type_from_operand_type(
-                                operand_type,
-                                *bit_length,
-                            );
-                            // 使用生成的类型名称作为去重键
-                            let type_name_key = self.generate_restricted_register_type_name(
-                                base_type,
-                                &operand.name,
-                                restriction,
-                            );
-                            if processed_register_combinations.insert(type_name_key) {
-                                let type_def = self.generate_restricted_register_type_def(
-                                    base_type,
-                                    &operand.name,
-                                    restriction,
-                                );
-                                restricted_register_defs.extend(type_def);
-                            }
-                        }
-                    }
-                    riscv_instruction_parser::types::OperandType::SignedInteger
-                    | riscv_instruction_parser::types::OperandType::UnsignedInteger
-                    | riscv_instruction_parser::types::OperandType::ShiftAmount
-                    | riscv_instruction_parser::types::OperandType::CompressedSignedImmediate
-                    | riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate
-                    | riscv_instruction_parser::types::OperandType::LinearBranchImmediate
-                    | riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate
-                    | riscv_instruction_parser::types::OperandType::LinearJalrImmediate => {
-                        let bit_length = operand.bit_lengths.get(isa_base).unwrap_or(&32);
+        if let Some(restriction) = operand
+            .restrictions
+            .as_ref()
+            .filter(|restriction| restriction.has_explicit_constraints())
+        {
+            if let Some(register_semantics) = operand.register_semantics(*isa_base, instruction) {
+                let base_type = register_semantics.plain_runtime_type_name();
+                let use_memory_register_range = register_semantics.role == RegisterRole::MemoryBase;
+                let type_name_key = self.generate_restricted_register_type_name(
+                    base_type,
+                    &operand.name,
+                    restriction,
+                    use_memory_register_range,
+                );
+                if processed_register_combinations.insert(type_name_key) {
+                    let type_def = self.generate_restricted_register_type_def(
+                        register_semantics,
+                        &operand.name,
+                        restriction,
+                        use_memory_register_range,
+                    );
+                    restricted_register_defs.extend(type_def);
+                }
+                return;
+            }
 
-                        // 检查是否为内存访问偏移量操作数
-                        let is_memory_aware = instruction
-                            .memory_access
-                            .as_ref()
-                            .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
-                            .unwrap_or(false);
+            if let Some(immediate_kind) = operand
+                .runtime_immediate_kind(instruction)
+                .filter(|kind| kind.is_restricted_runtime_family())
+            {
+                let bit_length = operand.bit_length_for(*isa_base);
+                let is_memory_aware = instruction.is_memory_offset_operand(&operand.name);
+                let type_name_key = self.generate_restricted_immediate_type_name(
+                    immediate_kind,
+                    &operand.name,
+                    bit_length,
+                    restriction,
+                );
 
-                        let effective_operand_type = if self
-                            .is_vector_extension(&instruction.extension)
-                            && !is_memory_aware
-                        {
-                            match operand_type {
-                                riscv_instruction_parser::types::OperandType::SignedInteger => {
-                                    riscv_instruction_parser::types::OperandType::VectorSignedImmediate
-                                }
-                                riscv_instruction_parser::types::OperandType::UnsignedInteger => {
-                                    riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
-                                }
-                                _ => *operand_type,
-                            }
-                        } else {
-                            *operand_type
-                        };
-
-                        // 使用生成的类型名称作为去重键（不包含内存感知状态，因为类型定义是统一的）
-                        let type_name_key = self.generate_restricted_immediate_type_name(
-                            &effective_operand_type,
-                            &operand.name,
-                            *bit_length,
-                            restriction,
-                        );
-
-                        if processed_immediate_combinations.insert(type_name_key) {
-                            // 生成支持泛型参数的类型定义（一个类型支持两种内存感知状态）
-                            let type_def = self.generate_restricted_immediate_type_def(
-                                &effective_operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                                is_memory_aware, // 这个只影响文档，类型本身支持两种状态
-                            );
-                            restricted_immediate_defs.extend(type_def);
-                        }
-                    }
-                    _ => {}
+                if processed_immediate_combinations.insert(type_name_key) {
+                    let type_def = self.generate_restricted_immediate_type_def(
+                        immediate_kind,
+                        &operand.name,
+                        bit_length,
+                        restriction,
+                        is_memory_aware,
+                    );
+                    restricted_immediate_defs.extend(type_def);
                 }
             }
         }
@@ -260,16 +221,7 @@ impl CodeGenerator {
         is_potentially_shared: bool,
         variants_list: &mut Vec<InstructionVariant>,
     ) {
-        let has_problematic_operand = instruction_template.operands.iter().any(|op| {
-            op.operand_type.as_ref().map_or(false, |opt| {
-                matches!(
-                    opt,
-                    riscv_instruction_parser::types::OperandType::SavedRegListWithStackAdj
-                )
-            })
-        });
-
-        let needs_split = has_problematic_operand
+        let needs_split = instruction_template.requires_xlen_specific_variant()
             && is_potentially_shared
             && target_isa_bases.contains(&ISABase::RV32)
             && target_isa_bases.contains(&ISABase::RV64);
@@ -311,25 +263,122 @@ impl CodeGenerator {
         if instructions.len() <= 1 {
             return true;
         }
-        let first = instructions[0];
-        for &inst in &instructions[1..] {
-            if first.operands.len() != inst.operands.len() {
-                return false;
+
+        let first_signature = self.normalized_instruction_signature(instructions[0]);
+        instructions[1..].iter().all(|instruction| {
+            self.normalized_instruction_signature(instruction) == first_signature
+        })
+    }
+
+    fn normalized_instruction_signature(&self, instruction: &Instruction) -> Instruction {
+        instruction.normalized_signature()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::CodeGenerator;
+    use riscv_instruction_schema::{
+        AssemblySyntax, ISABase, ISAExtension, ImmediateKind, ImmediateSpec, Instruction,
+        InstructionSemantics, MemoryAddressInfo, Operand, OperandKind, RegisterBank, RegisterSpec,
+    };
+
+    #[test]
+    fn identical_instruction_analysis_uses_semantic_signature() {
+        let generator = CodeGenerator::new(vec![]);
+
+        let rv32_instruction = Instruction {
+            name: "lw".to_string(),
+            extension: ISAExtension::new("I"),
+            isa_bases: vec![ISABase::RV32],
+            required_extensions: BTreeMap::new(),
+            operands: vec![
+                Operand {
+                    name: "xd".to_string(),
+                    kind: OperandKind::Register(RegisterSpec {
+                        bank: RegisterBank::Integer,
+                    }),
+                    bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
+                    restrictions: None,
+                },
+                Operand {
+                    name: "xs1".to_string(),
+                    kind: OperandKind::Register(RegisterSpec {
+                        bank: RegisterBank::Integer,
+                    }),
+                    bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
+                    restrictions: None,
+                },
+                Operand {
+                    name: "imm".to_string(),
+                    kind: OperandKind::Immediate(ImmediateSpec {
+                        kind: ImmediateKind::Signed,
+                    }),
+                    bit_lengths: HashMap::from([(ISABase::RV32, 12), (ISABase::RV64, 12)]),
+                    restrictions: None,
+                },
+            ],
+            assembly_syntax: AssemblySyntax::Format("lw {xd}, {imm}({xs1})".to_string()),
+            memory_access: Some(MemoryAddressInfo {
+                base_register_operand: Some("xs1".to_string()),
+                base_register_fixed: None,
+                offset_operand: Some("imm".to_string()),
+            }),
+            semantics: InstructionSemantics::default(),
+        };
+
+        let rv64_instruction = Instruction {
+            isa_bases: vec![ISABase::RV64],
+            ..rv32_instruction.clone()
+        };
+
+        assert!(generator.are_instructions_identical(&[&rv32_instruction, &rv64_instruction]));
+    }
+
+    #[test]
+    fn xlen_dependent_aggregate_operands_force_split() {
+        let generator = CodeGenerator::new(vec![]);
+
+        let instruction = Instruction {
+            name: "cm.push".to_string(),
+            extension: ISAExtension::new("Zcmp"),
+            isa_bases: vec![ISABase::RV32, ISABase::RV64],
+            required_extensions: BTreeMap::new(),
+            operands: vec![Operand {
+                name: "reg_list".to_string(),
+                kind: OperandKind::SavedRegListWithStackAdj {
+                    xlen_dependent: true,
+                },
+                bit_lengths: HashMap::from([(ISABase::RV32, 4), (ISABase::RV64, 4)]),
+                restrictions: None,
+            }],
+            assembly_syntax: AssemblySyntax::Format("cm.push {reg_list}".to_string()),
+            memory_access: None,
+            semantics: InstructionSemantics::default(),
+        };
+
+        assert!(instruction.requires_xlen_specific_variant());
+        assert!(matches!(
+            instruction.operands[0].kind,
+            OperandKind::SavedRegListWithStackAdj {
+                xlen_dependent: true
             }
-            for (op1, op2) in first.operands.iter().zip(inst.operands.iter()) {
-                if op1.name != op2.name {
-                    return false;
-                }
-                for &isa_base in &[ISABase::RV32, ISABase::RV64] {
-                    if op1.bit_lengths.get(&isa_base) != op2.bit_lengths.get(&isa_base) {
-                        return false;
-                    }
-                }
-            }
-            if first.assembly_syntax != inst.assembly_syntax {
-                return false;
-            }
-        }
-        true
+        ));
+
+        let mut variants = Vec::new();
+        generator.add_or_split_variant(
+            &instruction,
+            vec![ISABase::RV32, ISABase::RV64],
+            true,
+            &mut variants,
+        );
+
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].isa_bases, vec![ISABase::RV32]);
+        assert_eq!(variants[1].isa_bases, vec![ISABase::RV64]);
+        assert!(!variants[0].is_shared);
+        assert!(!variants[1].is_shared);
     }
 }

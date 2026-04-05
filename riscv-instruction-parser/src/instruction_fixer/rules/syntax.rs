@@ -8,7 +8,7 @@
 //! `final_syntax_operands`。这里关注的是“最终汇编该怎么打印”，而不是
 //! operand 类型本身。
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use std::collections::{HashMap, HashSet};
 
 /// Remove the hard-coded stack pointer placeholder from the final syntax set.
@@ -64,7 +64,7 @@ pub(super) fn fix_clui_instruction(
                 multiple_of: None,
                 min_max: Some((-32, 31)),
                 forbidden_values: vec![0],
-                odd_only: None,
+                odd_only: false,
             });
         });
 
@@ -128,7 +128,7 @@ pub(super) fn fix_fli_instruction_operands(
         .find(|op| matches!(op.name.as_str(), "qs1" | "fs1" | "xs1" | "imm"))
     {
         let old_name = std::mem::replace(&mut operand.name, "uimm".to_string());
-        operand.operand_type = Some(OperandType::FliConstant);
+        operand.kind = OperandKind::FliConstant;
 
         if final_syntax_operands.remove(&old_name) {
             final_syntax_operands.insert("uimm".to_string());
@@ -401,7 +401,7 @@ pub(super) fn fix_cm_instructions_reg_list_stack_adj(
 
             let combined_operand = Operand {
                 name: "saved_reg_list_with_stack_adj".to_string(),
-                operand_type: Some(OperandType::SavedRegListWithStackAdj),
+                kind: OperandKind::from_operand_type(OperandType::SavedRegListWithStackAdj),
                 bit_lengths: combined_bit_lengths,
                 restrictions: None,
             };
@@ -448,7 +448,9 @@ pub(super) fn fix_cm_mvsa01_instruction(
 
         let merged_operand = Operand {
             name: "ne_r1s_r2s".to_string(),
-            operand_type: Some(OperandType::NotEqualCompressedSavedIntegerRegisterPair),
+            kind: OperandKind::from_operand_type(
+                OperandType::NotEqualCompressedSavedIntegerRegisterPair,
+            ),
             bit_lengths: combined_bit_lengths,
             restrictions: None,
         };

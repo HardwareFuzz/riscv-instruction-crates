@@ -7,7 +7,7 @@
 //! unified-db 有时会把寄存器家族写错，例如明明应是浮点或向量寄存器，
 //! 却给了整数寄存器占位符。这里负责把 IR 重新拉回到语义正确的状态。
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use std::collections::HashSet;
 
 use super::super::naming::{fix_operand_name, update_syntax_operands};

@@ -1,4 +1,13 @@
-use crate::{operand_extractor::extract_operands_from_asm_without_name, types::*};
+use crate::{
+    extension_requirements::{
+        ExtensionRequirementClosure, load_extension_requirement_closure,
+        resolve_instruction_required_extensions,
+    },
+    instruction_semantics::infer_instruction_semantics,
+    operand_extractor::extract_operands_from_asm_without_name,
+    operand_inference::{infer_operand_bit_length, is_synthesizable_operand_name},
+};
+use riscv_instruction_schema::*;
 use std::{
     collections::{HashMap, HashSet}, // 确保 HashSet 已导入
     fs,
@@ -9,6 +18,8 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
     riscv_unified_db_repo_path: P,
 ) -> Result<Vec<Instruction>, Box<dyn std::error::Error>> {
     let inst_path = resolve_inst_path(riscv_unified_db_repo_path.as_ref())?;
+    let extension_requirement_closure =
+        load_extension_requirement_closure(riscv_unified_db_repo_path.as_ref())?;
 
     let mut all_instructions = Vec::new();
     let mut extension_dirs = fs::read_dir(&inst_path)?
@@ -25,7 +36,7 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        let extension = ISAExtension::new(extension_name);
+        let fallback_extension = ISAExtension::new(extension_name);
         let mut instruction_files = fs::read_dir(&path)?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
@@ -36,7 +47,11 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
 
         // 读取扩展文件夹中的所有YAML文件
         for inst_path in instruction_files {
-            let instruction = parse_instruction_file(&inst_path, &extension)?;
+            let instruction = parse_instruction_file(
+                &inst_path,
+                &fallback_extension,
+                &extension_requirement_closure,
+            )?;
             all_instructions.push(instruction);
         }
     }
@@ -99,16 +114,25 @@ fn looks_like_inst_root(path: &Path) -> Result<bool, Box<dyn std::error::Error>>
 
 fn parse_instruction_file(
     file_path: &Path,
-    extension: &ISAExtension,
+    fallback_extension: &ISAExtension,
+    extension_requirement_closure: &ExtensionRequirementClosure,
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
     let content = fs::read_to_string(file_path)?;
     let yaml_inst: YamlInstruction = serde_yaml::from_str(&content)?;
+    let extension = resolve_instruction_extension(&yaml_inst, fallback_extension);
 
     // 确定支持的ISA基础架构
     let isa_bases = determine_isa_bases(&yaml_inst);
+    let required_extensions = resolve_instruction_required_extensions(
+        &yaml_inst,
+        &extension,
+        &isa_bases,
+        extension_requirement_closure,
+    );
 
     // 解析操作数
     let operands = parse_operands(&yaml_inst, &isa_bases, file_path)?;
+    let semantics = infer_instruction_semantics(&yaml_inst, &operands);
 
     // 如果汇编语法与指令名称相同，或者与指令名称中点号替换为下划线后相同，则设置为空
     let name_with_underscores = yaml_inst.name.replace('.', "_");
@@ -121,14 +145,31 @@ fn parse_instruction_file(
 
     let instruction = Instruction {
         name: yaml_inst.name,
-        extension: extension.clone(),
+        extension,
         isa_bases,
+        required_extensions,
         operands,
         assembly_syntax,
         memory_access: None,
+        semantics,
     };
 
     Ok(instruction)
+}
+
+fn resolve_instruction_extension(
+    yaml_inst: &YamlInstruction,
+    fallback_extension: &ISAExtension,
+) -> ISAExtension {
+    yaml_inst
+        .defined_by
+        .as_mapping()
+        .and_then(|mapping| mapping.get(serde_yaml::Value::String("extension".to_string())))
+        .and_then(|value| value.as_mapping())
+        .and_then(|mapping| mapping.get(serde_yaml::Value::String("name".to_string())))
+        .and_then(|value| value.as_str())
+        .map(ISAExtension::new)
+        .unwrap_or_else(|| fallback_extension.clone())
 }
 
 fn parse_operands(
@@ -163,7 +204,7 @@ fn parse_operands(
 
                         let operand = Operand {
                             name: var.name.clone(),
-                            operand_type: None,
+                            kind: OperandKind::Unknown,
                             bit_lengths: bit_lengths_map,
                             restrictions,
                         };
@@ -247,7 +288,7 @@ fn parse_operands(
 
                     let operand = Operand {
                         name: var_name,
-                        operand_type: None,
+                        kind: OperandKind::Unknown,
                         bit_lengths: bit_lengths_map,
                         restrictions,
                     };
@@ -283,66 +324,10 @@ fn infer_operands_from_assembly(assembly: &str, isa_bases: &[ISABase]) -> Vec<Op
                 .map(|base| (base, infer_operand_bit_length(&name)))
                 .collect(),
             name,
-            operand_type: None,
+            kind: OperandKind::Unknown,
             restrictions: None,
         })
         .collect()
-}
-
-fn is_synthesizable_operand_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-
-    // 过滤掉具体寄存器字面量，如 x1/f2/v3。
-    if name.len() > 1
-        && name[1..].chars().all(|c| c.is_ascii_digit())
-        && matches!(name.chars().next(), Some('x' | 'f' | 'v'))
-    {
-        return false;
-    }
-
-    if name.contains("imm") {
-        return true;
-    }
-
-    matches!(
-        name,
-        "aq" | "rl"
-            | "rm"
-            | "vm"
-            | "pred"
-            | "succ"
-            | "nf"
-            | "csr"
-            | "reg_list"
-            | "stack_adj"
-            | "rlist"
-            | "spimm"
-            | "ordering"
-    ) || [
-        "rd", "rs", "rt", "fd", "fs", "ft", "vd", "vs", "vt", "xd", "xs", "hd", "hs", "qd", "qs",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-}
-
-fn infer_operand_bit_length(name: &str) -> u8 {
-    if [
-        "rd", "rs", "rt", "fd", "fs", "ft", "vd", "vs", "vt", "xd", "xs", "hd", "hs", "qd", "qs",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-    {
-        return 5;
-    }
-
-    match name {
-        "aq" | "rl" | "vm" => 1,
-        "rm" => 3,
-        _ if name.contains("imm") => 12,
-        _ => 0,
-    }
 }
 
 fn parse_operands_from_format(
@@ -440,7 +425,7 @@ fn parse_operands_from_format(
 
         operands.push(Operand {
             name: operand_name.to_string(),
-            operand_type: None,
+            kind: OperandKind::Unknown,
             bit_lengths: bit_lengths_map,
             restrictions,
         });

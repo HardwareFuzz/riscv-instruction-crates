@@ -1,4 +1,4 @@
-use crate::types::{
+use riscv_instruction_schema::{
     AssemblySyntax, ISABase, ISAExtension, Instruction, Operand, OperandRestriction, OperandType,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -204,12 +204,10 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
                 .insert(inst.extension.clone());
 
             // 收集操作数类型信息
-            if let Some(operand_type) = &operand.operand_type {
-                operand_types
-                    .entry(operand.name.clone())
-                    .or_insert_with(BTreeSet::new)
-                    .insert(operand_type.clone());
-            }
+            operand_types
+                .entry(operand.name.clone())
+                .or_insert_with(BTreeSet::new)
+                .insert(operand.classifier(inst));
 
             // 收集操作数长度信息
             let lengths = operand_lengths
@@ -475,6 +473,10 @@ fn format_single_operand_restrictions(restrictions: &OperandRestriction) -> Stri
         parts.push(format!("禁止:{}", forbidden_str));
     }
 
+    if restrictions.odd_only {
+        parts.push("奇数".to_string());
+    }
+
     parts.join(", ")
 }
 fn format_operand_length_distribution(length_map: &HashMap<ISABase, BTreeSet<u8>>) -> String {
@@ -557,6 +559,10 @@ fn generate_operand_restriction_statistics(report: &mut String, instructions: &[
                     *restriction_stats
                         .entry("禁止值限制".to_string())
                         .or_insert(0) += 1;
+                }
+
+                if restrictions.odd_only {
+                    *restriction_stats.entry("奇数限制".to_string()).or_insert(0) += 1;
                 }
             }
         }

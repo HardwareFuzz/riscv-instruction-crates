@@ -111,7 +111,7 @@ fn build_repair_markdown_report(
     out.push_str("\n");
 
     out.push_str("## 报告说明\n\n");
-    out.push_str("- `generate_assembly_syntax` 和 `assign_operand_types` 视为“派生步骤”。它们负责补出最终导出的汇编语法和操作数类型，但单独出现并不意味着 unified-db 上游数据本身有错误。\n");
+    out.push_str("- `generate_assembly_syntax` 和 `assign_operand_kinds` 视为“派生步骤”。它们负责补出最终导出的汇编语法和操作数 kind，但单独出现并不意味着 unified-db 上游数据本身有错误。\n");
     out.push_str("- `reconcile_operand_names` 以及所有 `fix_*` 规则都视为“修复步骤”。这部分才是在导出前真正纠正、规整问题指令定义的逻辑。\n\n");
 
     out.push_str("## 修复概览\n\n");
@@ -405,7 +405,7 @@ fn is_special_fix_step(step: &str) -> bool {
 }
 
 fn is_derivation_step(step: &str) -> bool {
-    matches!(step, "generate_assembly_syntax" | "assign_operand_types")
+    matches!(step, "generate_assembly_syntax" | "assign_operand_kinds")
 }
 
 fn is_repair_step(step: &str) -> bool {

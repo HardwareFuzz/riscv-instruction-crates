@@ -5,7 +5,7 @@
 //! 在名字层面出现轻微漂移，例如 `rd` 对上 `xd`，或者 `rm` 对上 `frm`。
 //! 这里先做一轮保守对齐，避免后续规则在两套名字之间反复猜测。
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use std::collections::{HashMap, HashSet};
 
 /// Reconcile the YAML-derived operand list with the operand placeholders that
@@ -28,14 +28,19 @@ pub(crate) fn reconcile_operand_names(
     let name_mapping = create_operand_name_mapping();
     let mut available_syntax_ops: Vec<String> = syntax_operands.iter().cloned().collect();
     let mut updated_operands = Vec::with_capacity(instruction.operands.len());
+    let original_operands = instruction.operands.clone();
 
-    for operand in &instruction.operands {
+    for operand in &original_operands {
         let new_name =
             find_matching_operand_name(&operand.name, &mut available_syntax_ops, &name_mapping);
 
+        if new_name != operand.name {
+            rename_instruction_operand_references(instruction, &operand.name, &new_name);
+        }
+
         updated_operands.push(Operand {
             name: new_name,
-            operand_type: operand.operand_type,
+            kind: operand.kind.clone(),
             bit_lengths: operand.bit_lengths.clone(),
             restrictions: operand.restrictions.clone(),
         });
@@ -101,6 +106,8 @@ pub(crate) fn fix_operand_name(instruction: &mut Instruction, old_name: &str, ne
             operand.name = new_name.to_string();
         }
     }
+
+    rename_instruction_operand_references(instruction, old_name, new_name);
 }
 
 /// Rename the same operand in the assembly placeholder set/string.
@@ -115,5 +122,26 @@ pub(crate) fn update_syntax_operands(
         final_syntax_operands.remove(old_name);
         final_syntax_operands.insert(new_name.to_string());
         *operands_part = operands_part.replace(old_name, new_name);
+    }
+}
+
+fn rename_instruction_operand_references(
+    instruction: &mut Instruction,
+    old_name: &str,
+    new_name: &str,
+) {
+    if let Some(csr_semantics) = instruction.semantics.csr.as_mut() {
+        if csr_semantics.address_operand == old_name {
+            csr_semantics.address_operand = new_name.to_string();
+        }
+        if csr_semantics.source_register_operand.as_deref() == Some(old_name) {
+            csr_semantics.source_register_operand = Some(new_name.to_string());
+        }
+    }
+
+    if let Some(control_flow_semantics) = instruction.semantics.control_flow.as_mut() {
+        if control_flow_semantics.target_register_operand.as_deref() == Some(old_name) {
+            control_flow_semantics.target_register_operand = Some(new_name.to_string());
+        }
     }
 }

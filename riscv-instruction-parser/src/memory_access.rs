@@ -1,5 +1,5 @@
-use crate::types::{AssemblySyntax, Instruction, MemoryAddressInfo};
 use regex::Regex;
+use riscv_instruction_schema::{AssemblySyntax, Instruction, MemoryAddressInfo};
 
 pub fn with_memory_access_info(mut instructions: Vec<Instruction>) -> (Vec<Instruction>, usize) {
     let count = annotate_memory_access_info(&mut instructions);

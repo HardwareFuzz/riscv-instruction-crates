@@ -6,7 +6,7 @@ pub mod utils;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, Instruction};
+use riscv_instruction_schema::{ISABase, Instruction};
 
 /// 指令变体，用于分析指令在不同 ISA 基础之间的共享性
 #[derive(Debug, Clone)]

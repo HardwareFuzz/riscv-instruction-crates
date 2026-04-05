@@ -1,8 +1,9 @@
 use riscv_instruction_parser::{
     instruction_fixer::fix_instructions_and_write_audit_reports,
     memory_access::with_memory_access_info, parser::parse_insts_from_riscv_unified_db,
-    report_generator::generate_detailed_extension_report, types::save_instructions_to_json,
+    report_generator::generate_detailed_extension_report,
 };
+use riscv_instruction_schema::save_instructions_to_json;
 use std::{env, fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

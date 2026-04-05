@@ -7,7 +7,7 @@
 //! fixer 内部可以做得很激进，但外部调试要想成立，就必须能回答
 //! “到底是哪条规则改了什么”。这个模块负责把这些信息整理成可序列化结构。
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -172,15 +172,12 @@ fn summarize_operands(operands: &[Operand]) -> String {
 }
 
 fn summarize_operand(operand: &Operand) -> String {
-    let operand_type = operand
-        .operand_type
-        .map(|ty| ty.to_string())
-        .unwrap_or_else(|| "?".to_string());
+    let operand_kind = operand.kind.to_string();
     let bit_lengths = summarize_bit_lengths(&operand.bit_lengths);
     let restrictions = summarize_restrictions(&operand.restrictions);
     format!(
         "{}:{} bits{{{}}}{}",
-        operand.name, operand_type, bit_lengths, restrictions
+        operand.name, operand_kind, bit_lengths, restrictions
     )
 }
 
@@ -215,8 +212,8 @@ fn summarize_restrictions(restrictions: &Option<OperandRestriction>) -> String {
             summarize_i64_vec(&restrictions.forbidden_values)
         ));
     }
-    if let Some(odd_only) = restrictions.odd_only {
-        parts.push(format!("odd_only={}", odd_only));
+    if restrictions.odd_only {
+        parts.push("odd_only=true".to_string());
     }
 
     if parts.is_empty() {

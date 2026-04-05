@@ -19,10 +19,11 @@
 //!    按固定顺序执行一组修复规则。
 //! 4. Rebuild the final `AssemblySyntax`.
 //!    依据修复后的状态重建最终导出的 `AssemblySyntax`。
-//! 5. Fill any still-missing `operand_type`.
-//!    最后补齐仍然缺失的 `operand_type`。
+//! 5. Fill any still-missing operand kinds.
+//!    最后补齐仍然缺失的 operand kind。
 
-use crate::{operand_extractor::extract_operands_from_asm_without_name, types::*};
+use crate::operand_extractor::extract_operands_from_asm_without_name;
+use riscv_instruction_schema::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -38,7 +39,7 @@ pub use report::GeneratedFixerReportPaths;
 use assembly::generate_assembly_syntax;
 use naming::reconcile_operand_names;
 use report::write_timestamped_audit_reports;
-use rules::{apply_special_rules, assign_operand_types};
+use rules::{apply_special_rules, assign_operand_kinds};
 
 pub(crate) use audit::{record_step, sorted_syntax_operands};
 
@@ -234,9 +235,9 @@ fn fix_instruction_internal(
         instruction,
         assembly_syntax,
         syntax_operands,
-        "assign_operand_types",
+        "assign_operand_kinds",
         {
-            assign_operand_types(instruction);
+            assign_operand_kinds(instruction);
         }
     );
 

@@ -6,7 +6,8 @@
 //! 这些规则主要不是为了改语法文本，而是修复 operand 约束、ISA base、
 //! 缺失 operand，以及最终的 operand 类型。
 
-use crate::types::*;
+use crate::operand_inference::infer_operand_kind;
+use riscv_instruction_schema::*;
 use std::collections::HashMap;
 
 /// `c.mop.n` requires odd-only `n`, which is easier to express as a restriction
@@ -23,7 +24,7 @@ pub(super) fn fix_c_mop_n_instruction(instruction: &mut Instruction) {
                 op.restrictions = Some(OperandRestriction {
                     multiple_of: None,
                     min_max: None,
-                    odd_only: Some(true),
+                    odd_only: true,
                     forbidden_values: Vec::with_capacity(0),
                 });
             });
@@ -36,21 +37,21 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
     if instruction.name == "add.uw" && instruction.operands.is_empty() {
         instruction.operands.push(Operand {
             name: "xd".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
+            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });
 
         instruction.operands.push(Operand {
             name: "xs1".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
+            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });
 
         instruction.operands.push(Operand {
             name: "xs2".to_string(),
-            operand_type: Some(OperandType::IntegerRegister),
+            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });
@@ -58,52 +59,11 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
 }
 
 /// Fill in missing operand kinds after all name repairs have stabilized.
-/// 在所有命名修复稳定后，为缺失类型的 operand 补齐种类。
-pub(crate) fn assign_operand_types(instruction: &mut Instruction) {
+/// 在所有命名修复稳定后，为缺失种类的 operand 补齐 kind。
+pub(crate) fn assign_operand_kinds(instruction: &mut Instruction) {
     for operand in instruction.operands.iter_mut() {
-        if operand.operand_type.is_none() {
-            operand.operand_type = Some(determine_operand_type(&operand.name));
-        }
-    }
-}
-
-/// Infer a reasonable default operand type from the repaired operand name.
-/// 根据修复后的 operand 名称推断一个合理的默认类型。
-///
-/// This is intentionally a final fallback layer. Earlier rules should already
-/// have handled the weird cases explicitly.
-/// 这一步刻意只是“最后兜底层”。更奇怪的特例应该已经在前面的规则里显式处理掉。
-fn determine_operand_type(operand_name: &str) -> OperandType {
-    match operand_name {
-        "xd" | "xs1" | "xs2" | "rd" | "rs1" | "rs2" | "rs3" => OperandType::IntegerRegister,
-        "fd" | "fs1" | "fs2" | "fs3" | "qd" | "qs1" | "qs2" | "qs3" | "hd" | "dd" => {
-            OperandType::FloatingPointRegister
-        }
-        "vd" | "vs1" | "vs2" | "vs3" => OperandType::VectorRegister,
-        "csr" => OperandType::CSRAddress,
-        "rm" | "frm" => OperandType::RoundMode,
-        "uimm" | "shamt" | "n" | "rnum" | "fm" | "vtypei" | "vm" | "aq" | "rl" | "bs" => {
-            OperandType::UnsignedInteger
-        }
-        "imm" | "imm12" | "offset" => OperandType::SignedInteger,
-        "pred" | "succ" => OperandType::FenceMode,
-        "r1s" | "r2s" => OperandType::SavedIntegerRegister,
-        "ne_r1s_r2s" => OperandType::NotEqualCompressedSavedIntegerRegisterPair,
-        _ => {
-            if operand_name.starts_with('x') {
-                OperandType::IntegerRegister
-            } else if operand_name.starts_with('f')
-                || operand_name.starts_with('q')
-                || operand_name.starts_with('h')
-            {
-                OperandType::FloatingPointRegister
-            } else if operand_name.starts_with('v') {
-                OperandType::VectorRegister
-            } else if operand_name.contains("imm") || operand_name.contains("offset") {
-                OperandType::SignedInteger
-            } else {
-                OperandType::UnsignedInteger
-            }
+        if matches!(operand.kind, OperandKind::Unknown) {
+            operand.kind = infer_operand_kind(&operand.name);
         }
     }
 }
@@ -214,7 +174,7 @@ pub(super) fn fix_aes64ks1i_rnum_range(instruction: &mut Instruction) {
                 multiple_of: None,
                 min_max: Some((0, 10)),
                 forbidden_values: vec![],
-                odd_only: None,
+                odd_only: false,
             });
         });
 }

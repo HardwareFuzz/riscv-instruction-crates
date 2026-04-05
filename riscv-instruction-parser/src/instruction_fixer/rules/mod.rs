@@ -12,12 +12,12 @@ mod constraints;
 mod register_fixes;
 mod syntax;
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use std::collections::HashSet;
 
 use super::{audit::InstructionFixAudit, audited_step};
 
-pub(crate) use constraints::assign_operand_types;
+pub(crate) use constraints::assign_operand_kinds;
 
 use constraints::{
     fix_add_uw_missing_operands, fix_aes64ks1i_rnum_range, fix_amocas_pair_register_constraints,

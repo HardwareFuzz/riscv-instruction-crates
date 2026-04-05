@@ -15,9 +15,8 @@ proc-macro2.workspace = true
 heck.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-regex.workspace = true
 rand.workspace = true
-riscv-instruction-parser = { path = "../riscv-instruction-parser" }
+riscv-instruction-schema = { path = "../riscv-instruction-schema" }
 
 [lib]
 proc-macro = true

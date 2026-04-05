@@ -318,8 +318,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rand",
- "regex",
- "riscv-instruction-parser",
+ "riscv-instruction-schema",
  "serde",
  "serde_json",
  "syn",
@@ -331,6 +330,16 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "regex",
+ "riscv-instruction-schema",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "riscv-instruction-schema"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",

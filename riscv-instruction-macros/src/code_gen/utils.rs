@@ -1,19 +1,13 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction, Operand};
+use riscv_instruction_schema::{
+    ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandRestriction, OperandType,
+    RegisterRole, RegisterSemantics,
+};
 use syn::Ident;
 
 impl CodeGenerator {
-    pub(crate) fn is_vector_extension(
-        &self,
-        extension: &riscv_instruction_parser::types::ISAExtension,
-    ) -> bool {
-        let extension_name = extension.as_str();
-        extension_name == "V"
-            || extension_name.starts_with("Zv")
-            || extension_name.starts_with("Zve")
-    }
     /// 生成导入语句
     pub fn generate_imports(&self) -> TokenStream {
         quote! {
@@ -83,368 +77,162 @@ impl CodeGenerator {
         )
     }
 
+    fn operand_has_explicit_constraints(&self, restrictions: Option<&OperandRestriction>) -> bool {
+        restrictions.is_some_and(OperandRestriction::has_explicit_constraints)
+    }
+
+    fn register_runtime_type_name(
+        &self,
+        operand: &Operand,
+        semantics: RegisterSemantics,
+        restriction: Option<&OperandRestriction>,
+    ) -> String {
+        let has_constraints = self.operand_has_explicit_constraints(restriction);
+
+        if let Some(alias_type) = semantics.preferred_alias_type_name(has_constraints) {
+            return alias_type.to_string();
+        }
+
+        let base_type = semantics.plain_runtime_type_name();
+        if let Some(restriction) = restriction.filter(|r| r.has_explicit_constraints()) {
+            let use_memory_register_range = semantics.role == RegisterRole::MemoryBase;
+            return self.generate_restricted_register_type_name(
+                base_type,
+                &operand.name,
+                restriction,
+                use_memory_register_range,
+            );
+        }
+
+        base_type.to_string()
+    }
+
+    fn restricted_immediate_type_name(
+        &self,
+        immediate_kind: ImmediateKind,
+        operand_name: &str,
+        bit_length: u8,
+        restriction: Option<&OperandRestriction>,
+        is_memory_aware: bool,
+    ) -> Option<String> {
+        let restriction = restriction.filter(|r| r.has_explicit_constraints())?;
+        Some(format!(
+            "{}< {} >",
+            self.generate_restricted_immediate_type_name(
+                immediate_kind,
+                operand_name,
+                bit_length,
+                restriction,
+            ),
+            is_memory_aware
+        ))
+    }
+
+    fn immediate_runtime_type_name(
+        &self,
+        immediate_kind: ImmediateKind,
+        operand_name: &str,
+        bit_length: u8,
+        restriction: Option<&OperandRestriction>,
+        is_memory_aware: bool,
+    ) -> String {
+        if !immediate_kind.is_restricted_runtime_family() {
+            return immediate_kind.runtime_base_type_name().to_string();
+        }
+
+        if immediate_kind.supports_inline_boolean_value() && bit_length == 1 {
+            return "bool".to_string();
+        }
+
+        if let Some(restricted) = self.restricted_immediate_type_name(
+            immediate_kind,
+            operand_name,
+            bit_length,
+            restriction,
+            is_memory_aware,
+        ) {
+            return restricted;
+        }
+
+        format!(
+            "{}<{}, {}>",
+            immediate_kind.runtime_base_type_name(),
+            bit_length,
+            is_memory_aware
+        )
+    }
+
     pub fn operand_to_typed_struct(
         &self,
         operand: &Operand,
         isa_base: &ISABase,
-        instruction: &riscv_instruction_parser::types::Instruction,
+        instruction: &riscv_instruction_schema::Instruction,
     ) -> String {
-        let bit_length = operand.bit_lengths.get(isa_base).unwrap_or_else(|| {
-            panic!(
-                "No bit length defined for operand '{}' in ISA base '{}'",
-                operand.name, isa_base
-            )
-        });
+        let bit_length = operand.bit_length_for(*isa_base);
         let restrictions = operand.restrictions.as_ref();
+        let is_memory_aware = instruction.is_memory_offset_operand(&operand.name);
+        if let Some(register_semantics) = operand.register_semantics(*isa_base, instruction) {
+            return self.register_runtime_type_name(operand, register_semantics, restrictions);
+        }
 
-        // 检查是否为内存访问偏移量操作数
-        let is_memory_aware = instruction
-            .memory_access
-            .as_ref()
-            .map(|ma| ma.offset_operand.as_ref() == Some(&operand.name))
-            .unwrap_or(false);
+        if let Some(immediate_kind) = operand.runtime_immediate_kind(instruction) {
+            return self.immediate_runtime_type_name(
+                immediate_kind,
+                &operand.name,
+                bit_length,
+                restrictions,
+                is_memory_aware,
+            );
+        }
 
-        // 检查是否为内存访问基址寄存器操作数
-        let is_base_address_register = instruction
-            .memory_access
-            .as_ref()
-            .map(|ma| ma.base_register_operand.as_ref() == Some(&operand.name))
-            .unwrap_or(false);
+        let operand_type = operand.classifier(instruction);
 
-        // 必须有 operand_type 字段
-        let operand_type = operand
-            .operand_type
-            .as_ref()
-            .unwrap_or_else(|| panic!("No operand_type defined for operand '{}'", operand.name));
-        let effective_operand_type =
-            if self.is_vector_extension(&instruction.extension) && !is_memory_aware {
-                match operand_type {
-                    riscv_instruction_parser::types::OperandType::SignedInteger => {
-                        &riscv_instruction_parser::types::OperandType::VectorSignedImmediate
-                    }
-                    riscv_instruction_parser::types::OperandType::UnsignedInteger => {
-                        &riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate
-                    }
-                    _ => operand_type,
+        match operand_type {
+            OperandType::CSRAddress => self.map_csr_operand_type(instruction, operand),
+            OperandType::RoundMode => "RoundingMode".to_string(),
+            OperandType::FenceMode => "FenceMode".to_string(),
+            OperandType::FliConstant => "FliConstant".to_string(),
+            OperandType::SavedRegListWithStackAdj => {
+                match isa_base {
+                    ISABase::RV32 => "SavedRegListWithStackAdjRv32".to_string(),
+                    ISABase::RV64 => "SavedRegListWithStackAdjRv64".to_string(),
+                    // ISABase::RV128 => "SavedRegListWithStackAdjRv128".to_string(), // Placeholder for future RV128 support
                 }
-            } else {
-                operand_type
-            };
-
-        match effective_operand_type {
-            riscv_instruction_parser::types::OperandType::IntegerRegister => {
-                                        // 如果是基址寄存器且无限制，使用特殊的基址寄存器类型
-                                        if is_base_address_register && restrictions.is_none() {
-                                            return match *bit_length {
-                                                5 => "BaseAddressRegister".to_string(),          // 普通指令: x0-x31
-                                                3 => "CompressedBaseAddressRegister".to_string(), // 压缩指令: x8-x15
-                                                _ => unreachable!("Invalid bit length for base address register: {}", bit_length),
-                                            };
-                                        }
-
-                                        let base_type =
-                                            self.get_register_base_type_from_operand_type(operand_type, *bit_length);
-
-                                        if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty()
-                                                || restriction.multiple_of.is_some()
-                                                || restriction.min_max.is_some()
-                                                || restriction.odd_only.unwrap_or(false) {
-                                                return self.generate_restricted_register_type_name(
-                                                    base_type,
-                                                    &operand.name,
-                                                    restriction,
-                                                );
-                                            }
-                                        }
-                                        base_type.to_string()
-                                    }
-            riscv_instruction_parser::types::OperandType::FloatingPointRegister => {
-                                        let base_type =
-                                            self.get_register_base_type_from_operand_type(operand_type, *bit_length);
-
-                                        if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty()
-                                                || restriction.multiple_of.is_some()
-                                                || restriction.min_max.is_some()
-                                                || restriction.odd_only.unwrap_or(false) {
-                                                return self.generate_restricted_register_type_name(
-                                                    base_type,
-                                                    &operand.name,
-                                                    restriction,
-                                                );
-                                            }
-                                        }
-                                        base_type.to_string()
-                                    }
-            riscv_instruction_parser::types::OperandType::VectorRegister => {
-                                        if let Some(restriction) = restrictions {
-                                            if !restriction.forbidden_values.is_empty()
-                                                || restriction.multiple_of.is_some()
-                                                || restriction.min_max.is_some()
-                                                || restriction.odd_only.unwrap_or(false) {
-                                                return self.generate_restricted_register_type_name(
-                                                    "VectorRegister",
-                                                    &operand.name,
-                                                    restriction,
-                                                );
-                                            }
-                                        }
-                                        "VectorRegister".to_string()
-                                    }
-            riscv_instruction_parser::types::OperandType::CSRAddress => {
-                self.map_csr_operand_type(instruction, operand)
             }
-            riscv_instruction_parser::types::OperandType::RoundMode => "RoundingMode".to_string(),
-            riscv_instruction_parser::types::OperandType::FenceMode => "FenceMode".to_string(),
-            riscv_instruction_parser::types::OperandType::SignedInteger => {
-                                        if let Some(restriction) = restrictions {
-                                            if restriction.min_max.is_some()
-                                                || restriction.multiple_of.is_some()
-                                                || !restriction.forbidden_values.is_empty()
-                                                || restriction.odd_only.unwrap_or(false)
-                                            {
-                                                return format!("{}< {} >", 
-                                                    self.generate_restricted_immediate_type_name(
-                                                        operand_type,
-                                                        &operand.name,
-                                                        *bit_length,
-                                                        restriction,
-                                                    ),
-                                                    is_memory_aware
-                                                );
-                                            }
-                                        }
-                                        format!("Immediate<{}, {}>", bit_length, is_memory_aware)
-                                    }
-            riscv_instruction_parser::types::OperandType::UnsignedInteger => {
-                                        // 特殊处理1位布尔类型
-                                        if *bit_length == 1 {
-                                            return "bool".to_string();
-                                        }
-
-                                        if let Some(restriction) = restrictions {
-                                            if restriction.min_max.is_some()
-                                                || restriction.multiple_of.is_some()
-                                                || !restriction.forbidden_values.is_empty()
-                                                || restriction.odd_only.unwrap_or(false)
-                                            {
-                                                return format!("{}< {} >", 
-                                                    self.generate_restricted_immediate_type_name(
-                                                        operand_type,
-                                                        &operand.name,
-                                                        *bit_length,
-                                                        restriction,
-                                                    ),
-                                                    is_memory_aware
-                                                );
-                                            }
-                                        }
-
-                                        format!("UImmediate<{}, {}>", bit_length, is_memory_aware)
+            OperandType::SavedIntegerRegister => match bit_length {
+                3 => "CompressedSavedIntegerRegister".to_string(),
+                5 => "SavedIntegerRegister".to_string(),
+                _ => unreachable!(
+                    "Invalid bit length for saved integer register: {}",
+                    bit_length
+                ),
+            },
+            OperandType::NotEqualCompressedSavedIntegerRegisterPair => {
+                "NotEqualCompressedSavedIntegerRegisterPair".to_string()
             }
-            riscv_instruction_parser::types::OperandType::ShiftAmount => {
-                                        if let Some(restriction) = restrictions {
-                                            if restriction.min_max.is_some()
-                                                || restriction.multiple_of.is_some()
-                                                || !restriction.forbidden_values.is_empty()
-                                                || restriction.odd_only.unwrap_or(false)
-                                            {
-                                                return format!(
-                                                    "{}< {} >",
-                                                    self.generate_restricted_immediate_type_name(
-                                                        operand_type,
-                                                        &operand.name,
-                                                        *bit_length,
-                                                        restriction,
-                                                    ),
-                                                    is_memory_aware
-                                                );
-                                            }
-                                        }
-                                        format!("ShiftAmount<{}, {}>", bit_length, is_memory_aware)
+            OperandType::FloatImmediate16
+            | OperandType::FloatImmediate32
+            | OperandType::FloatImmediate64
+            | OperandType::FloatImmediate128 => unreachable!(
+                "immediate operands should have been handled by runtime_immediate_kind"
+            ),
+            OperandType::SignedInteger
+            | OperandType::UnsignedInteger
+            | OperandType::ShiftAmount
+            | OperandType::CompressedSignedImmediate
+            | OperandType::CompressedUnsignedImmediate
+            | OperandType::LinearBranchImmediate
+            | OperandType::LinearCompressedBranchImmediate
+            | OperandType::LinearJalrImmediate
+            | OperandType::VectorSignedImmediate
+            | OperandType::VectorUnsignedImmediate => unreachable!(
+                "immediate operands should have been handled by runtime_immediate_kind"
+            ),
+            OperandType::IntegerRegister
+            | OperandType::FloatingPointRegister
+            | OperandType::VectorRegister => {
+                unreachable!("register operands should have been handled by register_semantics")
             }
-            riscv_instruction_parser::types::OperandType::CompressedSignedImmediate => {
-                                        if let Some(restriction) = restrictions {
-                                            if restriction.min_max.is_some()
-                                                || restriction.multiple_of.is_some()
-                                                || !restriction.forbidden_values.is_empty()
-                                                || restriction.odd_only.unwrap_or(false)
-                                            {
-                                                return format!(
-                                                    "{}< {} >",
-                                                    self.generate_restricted_immediate_type_name(
-                                                        operand_type,
-                                                        &operand.name,
-                                                        *bit_length,
-                                                        restriction,
-                                                    ),
-                                                    is_memory_aware
-                                                );
-                                            }
-                                        }
-                                        format!("CompressedImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::CompressedUnsignedImmediate => {
-                                        if let Some(restriction) = restrictions {
-                                            if restriction.min_max.is_some()
-                                                || restriction.multiple_of.is_some()
-                                                || !restriction.forbidden_values.is_empty()
-                                                || restriction.odd_only.unwrap_or(false)
-                                            {
-                                                return format!(
-                                                    "{}< {} >",
-                                                    self.generate_restricted_immediate_type_name(
-                                                        operand_type,
-                                                        &operand.name,
-                                                        *bit_length,
-                                                        restriction,
-                                                    ),
-                                                    is_memory_aware
-                                                );
-                                            }
-                                        }
-                                        format!("CompressedUImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::LinearBranchImmediate => {
-                if let Some(restriction) = restrictions {
-                    if restriction.min_max.is_some()
-                        || restriction.multiple_of.is_some()
-                        || !restriction.forbidden_values.is_empty()
-                        || restriction.odd_only.unwrap_or(false)
-                    {
-                        return format!(
-                            "{}< {} >",
-                            self.generate_restricted_immediate_type_name(
-                                operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                            ),
-                            is_memory_aware
-                        );
-                    }
-                }
-                format!("LinearBranchImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::LinearCompressedBranchImmediate => {
-                if let Some(restriction) = restrictions {
-                    if restriction.min_max.is_some()
-                        || restriction.multiple_of.is_some()
-                        || !restriction.forbidden_values.is_empty()
-                        || restriction.odd_only.unwrap_or(false)
-                    {
-                        return format!(
-                            "{}< {} >",
-                            self.generate_restricted_immediate_type_name(
-                                operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                            ),
-                            is_memory_aware
-                        );
-                    }
-                }
-                format!(
-                    "LinearCompressedBranchImmediate<{}, {}>",
-                    bit_length, is_memory_aware
-                )
-            }
-            riscv_instruction_parser::types::OperandType::LinearJalrImmediate => {
-                if let Some(restriction) = restrictions {
-                    if restriction.min_max.is_some()
-                        || restriction.multiple_of.is_some()
-                        || !restriction.forbidden_values.is_empty()
-                        || restriction.odd_only.unwrap_or(false)
-                    {
-                        return format!(
-                            "{}< {} >",
-                            self.generate_restricted_immediate_type_name(
-                                operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                            ),
-                            is_memory_aware
-                        );
-                    }
-                }
-                format!("LinearJalrImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::VectorSignedImmediate => {
-                if let Some(restriction) = restrictions {
-                    if restriction.min_max.is_some()
-                        || restriction.multiple_of.is_some()
-                        || !restriction.forbidden_values.is_empty()
-                        || restriction.odd_only.unwrap_or(false)
-                    {
-                        return format!(
-                            "{}< {} >",
-                            self.generate_restricted_immediate_type_name(
-                                effective_operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                            ),
-                            is_memory_aware
-                        );
-                    }
-                }
-                format!("VectorImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::VectorUnsignedImmediate => {
-                if *bit_length == 1 {
-                    return "bool".to_string();
-                }
-                if let Some(restriction) = restrictions {
-                    if restriction.min_max.is_some()
-                        || restriction.multiple_of.is_some()
-                        || !restriction.forbidden_values.is_empty()
-                        || restriction.odd_only.unwrap_or(false)
-                    {
-                        return format!(
-                            "{}< {} >",
-                            self.generate_restricted_immediate_type_name(
-                                effective_operand_type,
-                                &operand.name,
-                                *bit_length,
-                                restriction,
-                            ),
-                            is_memory_aware
-                        );
-                    }
-                }
-                format!("VectorUImmediate<{}, {}>", bit_length, is_memory_aware)
-            }
-            riscv_instruction_parser::types::OperandType::FloatImmediate16 => {
-                "FloatImmediate16".to_string()
-            }
-            riscv_instruction_parser::types::OperandType::FloatImmediate32 => {
-                "FloatImmediate32".to_string()
-            }
-            riscv_instruction_parser::types::OperandType::FloatImmediate64 => {
-                "FloatImmediate64".to_string()
-            }
-            riscv_instruction_parser::types::OperandType::FloatImmediate128 => {
-                "FloatImmediate128".to_string()
-            }
-            riscv_instruction_parser::types::OperandType::FliConstant => "FliConstant".to_string(),
-            riscv_instruction_parser::types::OperandType::SavedRegListWithStackAdj => {
-                        match isa_base {
-                            ISABase::RV32 => "SavedRegListWithStackAdjRv32".to_string(),
-                            ISABase::RV64 => "SavedRegListWithStackAdjRv64".to_string(),
-                            // ISABase::RV128 => "SavedRegListWithStackAdjRv128".to_string(), // Placeholder for future RV128 support
-                        }
-                    }
-            riscv_instruction_parser::types::OperandType::SavedIntegerRegister => {
-                        match *bit_length {
-                            3 => "CompressedSavedIntegerRegister".to_string(),
-                            5 => "SavedIntegerRegister".to_string(),
-                            _ => unreachable!("Invalid bit length for saved integer register: {}", bit_length),
-                        }
-                    }
-            riscv_instruction_parser::types::OperandType::NotEqualCompressedSavedIntegerRegisterPair => "NotEqualCompressedSavedIntegerRegisterPair".to_string(),
         }
     }
 
@@ -498,11 +286,10 @@ impl CodeGenerator {
             return "CSRAddress".to_string();
         }
 
-        match instruction.name.as_str() {
-            "csrrw" | "csrrs" | "csrrc" | "csrrwi" | "csrrsi" | "csrrci" => {
-                "WritableCsr".to_string()
-            }
-            _ => "ReadableCsr".to_string(),
+        if instruction.writable_csr_operand_name() == Some(operand.name.as_str()) {
+            "WritableCsr".to_string()
+        } else {
+            "ReadableCsr".to_string()
         }
     }
 
@@ -780,7 +567,11 @@ impl CodeGenerator {
 #[cfg(test)]
 mod tests {
     use super::CodeGenerator;
-    use riscv_instruction_parser::types::{AssemblySyntax, ISABase, ISAExtension, Instruction};
+    use riscv_instruction_schema::{
+        AssemblySyntax, ISABase, ISAExtension, ImmediateKind, ImmediateSpec, Instruction,
+        InstructionSemantics, MemoryAddressInfo, Operand, OperandKind, RegisterBank, RegisterSpec,
+    };
+    use std::collections::{BTreeMap, HashMap};
 
     #[test]
     fn sanitize_identifier_fragment_handles_problematic_extensions() {
@@ -806,9 +597,11 @@ mod tests {
             name: "foo.bar".to_string(),
             extension: ISAExtension::new("32-bit-ext"),
             isa_bases: vec![ISABase::RV32],
+            required_extensions: BTreeMap::new(),
             operands: vec![],
             assembly_syntax: AssemblySyntax::Format("foo.bar".to_string()),
             memory_access: None,
+            semantics: InstructionSemantics::default(),
         }]);
 
         let generated = generator.generate_separated_instruction_enum().to_string();
@@ -822,5 +615,93 @@ mod tests {
         assert!(normalized.contains("pubenumRV32_32_x2D_bit_x2D_extInstructions"));
         assert!(normalized.contains("pubstructRV32__32_x2D_bit_x2D_ext_FOO_BAR;"));
         assert!(normalized.contains("Self::_32_x2D_bit_x2D_ext=>\"32-bit-ext\""));
+    }
+
+    #[test]
+    fn operand_to_typed_struct_prefers_register_semantics_for_memory_base_and_saved_alias() {
+        let generator = CodeGenerator::new(vec![]);
+        let instruction = Instruction {
+            name: "c.sw".to_string(),
+            extension: ISAExtension::new("C"),
+            isa_bases: vec![ISABase::RV32],
+            required_extensions: BTreeMap::new(),
+            operands: vec![
+                Operand {
+                    name: "xs1".to_string(),
+                    kind: OperandKind::Register(RegisterSpec {
+                        bank: RegisterBank::Integer,
+                    }),
+                    bit_lengths: HashMap::from([(ISABase::RV32, 3)]),
+                    restrictions: None,
+                },
+                Operand {
+                    name: "r1s".to_string(),
+                    kind: OperandKind::Register(RegisterSpec {
+                        bank: RegisterBank::Integer,
+                    }),
+                    bit_lengths: HashMap::from([(ISABase::RV32, 5)]),
+                    restrictions: None,
+                },
+            ],
+            assembly_syntax: AssemblySyntax::Format("c.sw {r1s}, 0({xs1})".to_string()),
+            memory_access: Some(MemoryAddressInfo {
+                base_register_operand: Some("xs1".to_string()),
+                base_register_fixed: None,
+                offset_operand: None,
+            }),
+            semantics: InstructionSemantics::default(),
+        };
+
+        assert_eq!(
+            generator.operand_to_typed_struct(
+                &instruction.operands[0],
+                &ISABase::RV32,
+                &instruction
+            ),
+            "CompressedBaseAddressRegister"
+        );
+        assert_eq!(
+            generator.operand_to_typed_struct(
+                &instruction.operands[1],
+                &ISABase::RV32,
+                &instruction
+            ),
+            "SavedIntegerRegister"
+        );
+    }
+
+    #[test]
+    fn operand_to_typed_struct_uses_shared_immediate_helper() {
+        let generator = CodeGenerator::new(vec![]);
+        let instruction = Instruction {
+            name: "lw".to_string(),
+            extension: ISAExtension::new("I"),
+            isa_bases: vec![ISABase::RV64],
+            required_extensions: BTreeMap::new(),
+            operands: vec![Operand {
+                name: "imm".to_string(),
+                kind: OperandKind::Immediate(ImmediateSpec {
+                    kind: ImmediateKind::Unsigned,
+                }),
+                bit_lengths: HashMap::from([(ISABase::RV64, 1)]),
+                restrictions: None,
+            }],
+            assembly_syntax: AssemblySyntax::Format("lw x1, {imm}(x2)".to_string()),
+            memory_access: Some(MemoryAddressInfo {
+                base_register_operand: Some("xs1".to_string()),
+                base_register_fixed: None,
+                offset_operand: Some("imm".to_string()),
+            }),
+            semantics: InstructionSemantics::default(),
+        };
+
+        assert_eq!(
+            generator.operand_to_typed_struct(
+                &instruction.operands[0],
+                &ISABase::RV64,
+                &instruction
+            ),
+            "bool"
+        );
     }
 }

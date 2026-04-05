@@ -7,7 +7,7 @@
 //! 所有 fixer 规则都会先操作“operands_part + placeholder set”这层中间表示；
 //! 只有等这层状态稳定之后，才在这里统一重建导出的 `AssemblySyntax`。
 
-use crate::types::*;
+use riscv_instruction_schema::*;
 use std::collections::HashSet;
 
 /// Rebuild the final exported `AssemblySyntax` after all repair rules have

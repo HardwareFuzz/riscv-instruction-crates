@@ -31,6 +31,40 @@ impl CsrDomain {
     }
 }
 
+// Readable/Writable CSR selectors share the same “pick one allowed CSR from config”
+// random/mutation behavior; only the enum type and empty-set message differ.
+macro_rules! impl_filtered_csr_selector {
+    ($type_name:ident, $empty_message:literal) => {
+        impl Random for $type_name {
+            type Output = Self;
+
+            fn random_with_rng<R: Rng>(
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> Result<Self::Output, RandomGenerationError> {
+                Self::random_enabled(rng, &config.csr_config).ok_or_else(|| {
+                    RandomGenerationError::new(stringify!($type_name), $empty_message)
+                })
+            }
+        }
+
+        impl NumericOperandMutation for $type_name {
+            fn mutate_numeric_operands<R: Rng>(
+                &mut self,
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> bool {
+                if let Some(next) = Self::random_enabled(rng, &config.csr_config) {
+                    let changed = next != *self;
+                    *self = next;
+                    return changed;
+                }
+                false
+            }
+        }
+    };
+}
+
 /// Writable CSRs that the generator can legally target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum WritableCsr {
@@ -408,32 +442,10 @@ impl WritableCsr {
     }
 }
 
-impl Random for WritableCsr {
-    type Output = Self;
-
-    fn random_with_rng<R: Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        Self::random_enabled(rng, &config.csr_config).ok_or_else(|| {
-            RandomGenerationError::new(
-                stringify!(WritableCsr),
-                "no writable CSR enabled for current extension filter",
-            )
-        })
-    }
-}
-
-impl NumericOperandMutation for WritableCsr {
-    fn mutate_numeric_operands<R: Rng>(&mut self, rng: &mut R, config: &RandomConfig) -> bool {
-        if let Some(next) = WritableCsr::random_enabled(rng, &config.csr_config) {
-            let changed = next != *self;
-            *self = next;
-            return changed;
-        }
-        false
-    }
-}
+impl_filtered_csr_selector!(
+    WritableCsr,
+    "no writable CSR enabled for current extension filter"
+);
 
 impl fmt::Display for WritableCsr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -744,32 +756,10 @@ impl ReadableCsr {
     }
 }
 
-impl Random for ReadableCsr {
-    type Output = Self;
-
-    fn random_with_rng<R: Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        ReadableCsr::random_enabled(rng, &config.csr_config).ok_or_else(|| {
-            RandomGenerationError::new(
-                stringify!(ReadableCsr),
-                "no readable CSR enabled for current extension filter",
-            )
-        })
-    }
-}
-
-impl NumericOperandMutation for ReadableCsr {
-    fn mutate_numeric_operands<R: Rng>(&mut self, rng: &mut R, config: &RandomConfig) -> bool {
-        if let Some(next) = ReadableCsr::random_enabled(rng, &config.csr_config) {
-            let changed = next != *self;
-            *self = next;
-            return changed;
-        }
-        false
-    }
-}
+impl_filtered_csr_selector!(
+    ReadableCsr,
+    "no readable CSR enabled for current extension filter"
+);
 
 impl fmt::Display for ReadableCsr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

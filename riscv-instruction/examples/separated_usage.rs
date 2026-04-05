@@ -33,9 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(restored, random_inst_sequence);
 
     println!(
-        "RV32I exposes {} instructions; RV64V exposes {} instructions",
+        "RV32I exposes {} instructions; RV64I exposes {} instructions",
         RV32Extensions::I.instruction_count(),
-        RV64Extensions::V.instruction_count()
+        RV64Extensions::I.instruction_count()
     );
 
     // 创建寄存器

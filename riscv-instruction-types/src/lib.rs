@@ -2,7 +2,10 @@
 
 extern crate self as riscv_instruction_types;
 
-use std::fmt::{self, Display};
+use std::{
+    fmt::{self, Display},
+    marker::PhantomData,
+};
 
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
@@ -530,6 +533,32 @@ pub trait RandomInstructionSequence {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<InstructionSequence<Self::Output>, RandomGenerationError>;
+}
+
+/// Runtime hints used when assembling a safe random instruction sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsrWriteSequenceSetup {
+    pub csr: WritableCsr,
+    pub rs1: IntegerRegister,
+}
+
+/// Structured sequence-generation metadata for generated instructions and wrappers.
+pub trait InstructionSequenceHints {
+    fn sequence_memory_base_registers(&self) -> Vec<IntegerRegister> {
+        Vec::new()
+    }
+
+    fn sequence_csr_write_setup(&self) -> Option<CsrWriteSequenceSetup> {
+        None
+    }
+
+    fn sequence_pc_relative_register(&self) -> Option<IntegerRegister> {
+        None
+    }
+
+    fn sequence_touches_floating_point(&self) -> bool {
+        false
+    }
 }
 
 /// Trait for types that have a memory-aware const generic parameter
@@ -1239,6 +1268,224 @@ where
     mutate_validated_u32(value, rng, min_val, max_val)
 }
 
+fn configured_signed_random_bounds<V>(
+    config: &RandomConfig,
+) -> Result<(i64, i64), RandomGenerationError>
+where
+    V: ValidatedValueRandomRange<i32>,
+{
+    let (min_val, max_val) =
+        <V as ValidatedValueRandomRange<i32>>::configured_random_range(config)?;
+    Ok((min_val as i64, max_val as i64))
+}
+
+fn configured_unsigned_random_bounds<V>(
+    config: &RandomConfig,
+) -> Result<(u64, u64), RandomGenerationError>
+where
+    V: ValidatedValueRandomRange<u32>,
+{
+    let (min_val, max_val) =
+        <V as ValidatedValueRandomRange<u32>>::configured_random_range(config)?;
+    Ok((min_val as u64, max_val as u64))
+}
+
+fn random_validated_signed_with_sampler<V, R, S>(
+    rng: &mut R,
+    config: &RandomConfig,
+    ty_name: &'static str,
+    sampler: S,
+) -> Result<V, RandomGenerationError>
+where
+    V: ValidatedValue<i32> + ValidatedValueRandomRange<i32>,
+    V::Error: ToString,
+    R: rand::Rng,
+    S: Fn(&mut R, i64, i64) -> i64,
+{
+    let (min_val, max_val) = configured_signed_random_bounds::<V>(config)?;
+    if min_val > max_val {
+        return Err(RandomGenerationError::new(
+            ty_name,
+            format!("invalid combined range [{}, {}]", min_val, max_val),
+        ));
+    }
+
+    const MAX_ATTEMPTS: usize = 10_000;
+    let mut last_error: Option<String> = None;
+    for _ in 0..MAX_ATTEMPTS {
+        let candidate = sampler(rng, min_val, max_val) as i32;
+        if V::FORBIDDEN.contains(&candidate) {
+            continue;
+        }
+        if V::ODD_ONLY && candidate % 2 == 0 {
+            continue;
+        }
+        if let Some(multiple) = V::MULTIPLE_OF {
+            if multiple != 0 && candidate % multiple != 0 {
+                continue;
+            }
+        }
+        match V::new(candidate) {
+            Ok(value) => return Ok(value),
+            Err(err) => last_error = Some(err.to_string()),
+        }
+    }
+
+    Err(RandomGenerationError::exhausted(
+        ty_name,
+        MAX_ATTEMPTS,
+        last_error,
+    ))
+}
+
+fn mutate_validated_signed_with_sampler<V, R, S>(
+    value: &mut V,
+    rng: &mut R,
+    config: &RandomConfig,
+    sampler: S,
+) -> bool
+where
+    V: ValidatedValue<i32> + ValidatedValueRandomRange<i32>,
+    R: rand::Rng,
+    S: Fn(&mut R, i64, i64) -> i64,
+{
+    let (min_val, max_val) = match configured_signed_random_bounds::<V>(config) {
+        Ok(range) => range,
+        Err(_) => return false,
+    };
+    if min_val > max_val {
+        return false;
+    }
+
+    const MAX_ATTEMPTS: usize = 256;
+    for _ in 0..MAX_ATTEMPTS {
+        let candidate = sampler(rng, min_val, max_val) as i32;
+        if V::FORBIDDEN.contains(&candidate) {
+            continue;
+        }
+        if V::ODD_ONLY && candidate % 2 == 0 {
+            continue;
+        }
+        if let Some(multiple) = V::MULTIPLE_OF {
+            if multiple != 0 && candidate % multiple != 0 {
+                continue;
+            }
+        }
+        if value.set(candidate).is_ok() {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn random_validated_unsigned_with_sampler<V, R, S>(
+    rng: &mut R,
+    config: &RandomConfig,
+    ty_name: &'static str,
+    sampler: S,
+) -> Result<V, RandomGenerationError>
+where
+    V: ValidatedValue<u32> + ValidatedValueRandomRange<u32>,
+    V::Error: ToString,
+    R: rand::Rng,
+    S: Fn(&mut R, u64, u64) -> u64,
+{
+    let (min_u, max_u) = configured_unsigned_random_bounds::<V>(config)?;
+    if min_u > max_u {
+        return Err(RandomGenerationError::new(
+            ty_name,
+            format!("invalid combined range [{}, {}]", min_u, max_u),
+        ));
+    }
+
+    const MAX_ATTEMPTS: usize = 10_000;
+    let mut last_error: Option<String> = None;
+    for _ in 0..MAX_ATTEMPTS {
+        let candidate = sampler(rng, min_u, max_u) as u32;
+        if V::FORBIDDEN.contains(&candidate) {
+            continue;
+        }
+        if V::ODD_ONLY && candidate % 2 == 0 {
+            continue;
+        }
+        if let Some(multiple) = V::MULTIPLE_OF {
+            if multiple != 0 && candidate % multiple != 0 {
+                continue;
+            }
+        }
+        match V::new(candidate) {
+            Ok(value) => return Ok(value),
+            Err(err) => last_error = Some(err.to_string()),
+        }
+    }
+
+    Err(RandomGenerationError::exhausted(
+        ty_name,
+        MAX_ATTEMPTS,
+        last_error,
+    ))
+}
+
+fn mutate_validated_unsigned_with_sampler<V, R, S>(
+    value: &mut V,
+    rng: &mut R,
+    config: &RandomConfig,
+    sampler: S,
+) -> bool
+where
+    V: ValidatedValue<u32> + ValidatedValueRandomRange<u32>,
+    R: rand::Rng,
+    S: Fn(&mut R, u64, u64) -> u64,
+{
+    let (min_u, max_u) = match configured_unsigned_random_bounds::<V>(config) {
+        Ok(range) => range,
+        Err(_) => return false,
+    };
+    if min_u > max_u {
+        return false;
+    }
+
+    const MAX_ATTEMPTS: usize = 256;
+    for _ in 0..MAX_ATTEMPTS {
+        let candidate = sampler(rng, min_u, max_u) as u32;
+        if V::FORBIDDEN.contains(&candidate) {
+            continue;
+        }
+        if V::ODD_ONLY && candidate % 2 == 0 {
+            continue;
+        }
+        if let Some(multiple) = V::MULTIPLE_OF {
+            if multiple != 0 && candidate % multiple != 0 {
+                continue;
+            }
+        }
+        if value.set(candidate).is_ok() {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn random_validated_fixed_i32<V>(
+    ty_name: &'static str,
+    value: i32,
+) -> Result<V, RandomGenerationError>
+where
+    V: ValidatedValue<i32>,
+    V::Error: ToString,
+{
+    V::new(value).map_err(|err| RandomGenerationError::new(ty_name, err.to_string()))
+}
+
+fn mutate_validated_fixed_i32<V>(target: &mut V, value: i32) -> bool
+where
+    V: ValidatedValue<i32>,
+{
+    target.set(value).is_ok()
+}
+
 /// Common trait for validated value types
 pub trait ValidatedValue<T: 'static> {
     const MIN: T;
@@ -1254,358 +1501,693 @@ pub trait ValidatedValue<T: 'static> {
     fn set(&mut self, value: T) -> Result<(), Self::Error>;
 }
 
+/// Runtime hook describing how a validated newtype should derive its random range
+/// from `RandomConfig`.
+pub trait ValidatedValueRandomRange<T: 'static>: ValidatedValue<T> {
+    fn configured_random_range(config: &RandomConfig) -> Result<(T, T), RandomGenerationError>;
+}
+
 // --- Basic register and immediate types ---
 
-/// Integer register identifier (x0-x31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(min = "0", max = "31", name = "Integer register", display = "x{}")]
-pub struct IntegerRegister(u8);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterBank {
+    Integer,
+    FloatingPoint,
+    Vector,
+}
 
-impl Random for IntegerRegister {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterRenderStyle {
+    Integer,
+    FloatingPoint,
+    Vector,
+    SavedInteger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterRandomSource {
+    IntegerRegisterRange,
+    FloatingPointRegisterRange,
+    VectorRegisterRange,
+    MemoryRegisterNumberRange,
+}
+
+/// Shared register profile metadata.
+///
+/// 统一的寄存器 profile 元数据。
+/// 它把“存储空间 / 显示风格 / 物理寄存器映射 / 随机配置来源”放在一处，
+/// 这样具体公开类型就不必继续各自复制一整套实现。
+pub trait RegisterProfile: 'static {
+    const TYPE_NAME: &'static str;
+    const NAME: &'static str;
+    const BANK: RegisterBank;
+    const RENDER_STYLE: RegisterRenderStyle;
+    const MIN: u8;
+    const MAX: u8;
+    const FORBIDDEN: &'static [u8] = &[];
+    const MULTIPLE_OF: Option<u8> = None;
+    const ODD_ONLY: bool = false;
+    const RANDOM_SOURCE: Option<RegisterRandomSource>;
+
+    fn physical_index(value: u8) -> u8 {
+        value
+    }
+}
+
+/// Architectural register value with pluggable profile metadata.
+///
+/// 统一寄存器值容器。不同公开寄存器类型只是在 profile 上不同，
+/// 具体存储仍然是单个 `u8`。
+pub struct Register<P: RegisterProfile>(u8, PhantomData<fn() -> P>);
+
+impl<P: RegisterProfile> Clone for Register<P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: RegisterProfile> Copy for Register<P> {}
+
+impl<P: RegisterProfile> PartialEq for Register<P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<P: RegisterProfile> Eq for Register<P> {}
+
+impl<P: RegisterProfile> std::hash::Hash for Register<P> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl<P: RegisterProfile> fmt::Debug for Register<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple(P::TYPE_NAME).field(&self.0).finish()
+    }
+}
+
+impl<P: RegisterProfile> Serialize for Register<P> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de, P: RegisterProfile> Deserialize<'de> for Register<P> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = u8::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl<P: RegisterProfile> Register<P> {
+    pub const fn encoded_value(self) -> u8 {
+        self.0
+    }
+
+    pub fn physical_index(self) -> u8 {
+        P::physical_index(self.0)
+    }
+
+    fn available_values(config: &RandomConfig) -> Result<Vec<u8>, RandomGenerationError> {
+        let mut values: Vec<u8> = (P::MIN..=P::MAX)
+            .filter(|value| !P::FORBIDDEN.contains(value))
+            .filter(|value| match P::MULTIPLE_OF {
+                Some(multiple) => *value % multiple == 0,
+                None => true,
+            })
+            .filter(|value| !P::ODD_ONLY || *value % 2 == 1)
+            .collect();
+
+        if let Some(source) = P::RANDOM_SOURCE {
+            let (config_min, config_max, invalid_message) = match source {
+                RegisterRandomSource::IntegerRegisterRange => {
+                    let (min, max) = config.register_config.integer_register_range;
+                    (min, max, format!("invalid configured range {min}..={max}"))
+                }
+                RegisterRandomSource::FloatingPointRegisterRange => {
+                    let (min, max) = config.register_config.floating_point_register_range;
+                    (min, max, format!("invalid configured range {min}..={max}"))
+                }
+                RegisterRandomSource::VectorRegisterRange => {
+                    let (min, max) = config.register_config.vector_register_range;
+                    (min, max, format!("invalid configured range {min}..={max}"))
+                }
+                RegisterRandomSource::MemoryRegisterNumberRange => {
+                    let (min, max) = config.mem_config.register_number_range;
+                    (min, max, format!("invalid configured range {min}..={max}"))
+                }
+            };
+
+            if config_min > config_max {
+                return Err(RandomGenerationError::new(P::TYPE_NAME, invalid_message));
+            }
+
+            values.retain(|value| {
+                let physical_index = P::physical_index(*value);
+                (config_min..=config_max).contains(&physical_index)
+            });
+
+            if values.is_empty() {
+                let overlap_message = match source {
+                    RegisterRandomSource::IntegerRegisterRange => format!(
+                        "no {} values overlap with configured integer register range (x{}-x{})",
+                        P::TYPE_NAME,
+                        config_min,
+                        config_max
+                    ),
+                    RegisterRandomSource::FloatingPointRegisterRange => format!(
+                        "no {} values overlap with configured floating-point register range (f{}-f{})",
+                        P::TYPE_NAME,
+                        config_min,
+                        config_max
+                    ),
+                    RegisterRandomSource::VectorRegisterRange => format!(
+                        "no {} values overlap with configured vector register range (v{}-v{})",
+                        P::TYPE_NAME,
+                        config_min,
+                        config_max
+                    ),
+                    RegisterRandomSource::MemoryRegisterNumberRange => {
+                        if P::MIN == 8 && P::MAX == 15 {
+                            format!(
+                                "no intersection between compressed register range (x8-x15) and configured range (x{}-x{})",
+                                config_min, config_max
+                            )
+                        } else {
+                            format!(
+                                "no {} values overlap with configured memory register range (x{}-x{})",
+                                P::TYPE_NAME,
+                                config_min,
+                                config_max
+                            )
+                        }
+                    }
+                };
+
+                return Err(RandomGenerationError::new(P::TYPE_NAME, overlap_message));
+            }
+        }
+
+        Ok(values)
+    }
+}
+
+impl<P: RegisterProfile> ValidatedValue<u8> for Register<P> {
+    const MIN: u8 = P::MIN;
+    const MAX: u8 = P::MAX;
+    const MULTIPLE_OF: Option<u8> = P::MULTIPLE_OF;
+    const FORBIDDEN: &'static [u8] = P::FORBIDDEN;
+    const ODD_ONLY: bool = P::ODD_ONLY;
+    type Error = String;
+
+    fn new(value: u8) -> Result<Self, Self::Error> {
+        if Self::FORBIDDEN.contains(&value) {
+            return Err(format!(
+                "{} value {} is forbidden for this register profile",
+                P::NAME,
+                value
+            ));
+        }
+
+        if let Some(multiple) = Self::MULTIPLE_OF {
+            if value % multiple != 0 {
+                return Err(format!("{} must be a multiple of {}", P::NAME, multiple));
+            }
+        }
+
+        if Self::ODD_ONLY && value % 2 == 0 {
+            return Err(format!("{} must be odd", P::NAME));
+        }
+
+        if value < Self::MIN || value > Self::MAX {
+            return Err(format!(
+                "{} {} exceeds range ({} to {})",
+                P::NAME,
+                value,
+                Self::MIN,
+                Self::MAX
+            ));
+        }
+
+        Ok(Self(value, PhantomData))
+    }
+
+    fn get(&self) -> u8 {
+        self.0
+    }
+
+    fn set(&mut self, value: u8) -> Result<(), Self::Error> {
+        *self = Self::new(value)?;
+        Ok(())
+    }
+}
+
+impl<P: RegisterProfile> Display for Register<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match P::RENDER_STYLE {
+            RegisterRenderStyle::Integer => write!(f, "x{}", self.0),
+            RegisterRenderStyle::FloatingPoint => write!(f, "f{}", self.0),
+            RegisterRenderStyle::Vector => write!(f, "v{}", self.0),
+            RegisterRenderStyle::SavedInteger => write!(f, "s{}", self.0),
+        }
+    }
+}
+
+impl<P: RegisterProfile> Random for Register<P> {
     type Output = Self;
 
     fn random_with_rng<R: rand::Rng>(
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
-        let (min, max) = config.register_config.integer_register_range;
-        if min > max {
-            return Err(RandomGenerationError::new(
-                stringify!(IntegerRegister),
-                format!("invalid configured range {min}..={max}"),
-            ));
-        }
-        let value = rng.random_range(min..=max);
-        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(IntegerRegister), err))
+        let available = Self::available_values(config)?;
+
+        let use_boundary_value = if config.boundary_value_probability <= 0.0 {
+            false
+        } else if config.boundary_value_probability >= 1.0 {
+            true
+        } else {
+            rng.random_range(0.0..1.0) < config.boundary_value_probability
+        };
+
+        let choice = if use_boundary_value {
+            let mut boundary_candidates =
+                vec![*available.first().unwrap(), *available.last().unwrap()];
+            if let Some(mid) = available.get(available.len() / 2) {
+                boundary_candidates.push(*mid);
+            }
+            boundary_candidates.sort_unstable();
+            boundary_candidates.dedup();
+            *boundary_candidates.choose(rng).unwrap()
+        } else {
+            *available.choose(rng).unwrap()
+        };
+
+        Self::new(choice).map_err(|err| RandomGenerationError::new(P::TYPE_NAME, err))
     }
 }
 
-impl MemoryAware for IntegerRegister {
+impl<P: RegisterProfile> MemoryAware for Register<P> {
     fn is_memory_aware() -> bool {
         false
     }
 }
 
-/// Base address register for memory access instructions (x0-x31)
-/// This type uses MemConfig.register_number_range instead of RegisterConfig.integer_register_range
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(min = "0", max = "31", name = "Base address register", display = "x{}")]
-pub struct BaseAddressRegister(u8);
-
-impl Random for BaseAddressRegister {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
+impl<P: RegisterProfile> NumericOperandMutation for Register<P> {
+    fn mutate_numeric_operands<R: rand::Rng>(
+        &mut self,
         rng: &mut R,
         config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (min, max) = config.mem_config.register_number_range;
-        if min > max {
-            return Err(RandomGenerationError::new(
-                stringify!(BaseAddressRegister),
-                format!("invalid configured range {min}..={max}"),
-            ));
+    ) -> bool {
+        if let Ok(new_value) = Self::random_with_rng(rng, config) {
+            let changed = new_value != *self;
+            *self = new_value;
+            return changed;
         }
-        let value = rng.random_range(min..=max);
-        Self::new(value)
-            .map_err(|err| RandomGenerationError::new(stringify!(BaseAddressRegister), err))
-    }
-}
-
-impl MemoryAware for BaseAddressRegister {
-    fn is_memory_aware() -> bool {
         false
     }
 }
 
-/// Compressed base address register for memory access instructions (x8-x15)
-/// This type uses the intersection of x8-x15 and MemConfig.register_number_range
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(
-    min = "8",
-    max = "15",
-    name = "Compressed base address register",
-    display = "x{}"
-)]
-pub struct CompressedBaseAddressRegister(u8);
+/// Common register trait for future schema-driven codegen.
+///
+/// 给后续 schema 驱动的代码生成留一个统一接口，
+/// 这样上层可以只关心 bank 和物理寄存器号，而不是具体公开别名类型。
+pub trait ArchitecturalRegister {
+    const BANK: RegisterBank;
 
-impl Random for CompressedBaseAddressRegister {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (config_min, config_max) = config.mem_config.register_number_range;
-
-        // 计算 x8-x15 和配置范围的交集
-        let actual_min = Self::MIN.max(config_min);
-        let actual_max = Self::MAX.min(config_max);
-
-        // 检查是否有交集
-        if actual_min > actual_max {
-            return Err(RandomGenerationError::new(
-                stringify!(CompressedBaseAddressRegister),
-                format!(
-                    "no intersection between compressed register range (x8-x15) and configured range (x{}-x{})",
-                    config_min, config_max
-                ),
-            ));
-        }
-
-        let value = rng.random_range(actual_min..=actual_max);
-        Self::new(value).map_err(|err| {
-            RandomGenerationError::new(stringify!(CompressedBaseAddressRegister), err)
-        })
-    }
+    fn encoded_value(self) -> u8;
+    fn physical_index(self) -> u8;
 }
 
-impl MemoryAware for CompressedBaseAddressRegister {
-    fn is_memory_aware() -> bool {
-        false
+impl<P: RegisterProfile> ArchitecturalRegister for Register<P> {
+    const BANK: RegisterBank = P::BANK;
+
+    fn encoded_value(self) -> u8 {
+        self.encoded_value()
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(
-    min = "0",
-    max = "11",
-    name = "Saved Integer register",
-    display = "s{}"
-)]
-pub struct SavedIntegerRegister(u8);
-
-impl MemoryAware for SavedIntegerRegister {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(
-    min = "0",
-    max = "7",
-    name = "Compressed Saved Integer register",
-    display = "s{}"
-)]
-pub struct CompressedSavedIntegerRegister(u8);
-
-impl MemoryAware for CompressedSavedIntegerRegister {
-    fn is_memory_aware() -> bool {
-        false
+    fn physical_index(self) -> u8 {
+        self.physical_index()
     }
 }
 
 const SAVED_INTEGER_REGISTER_TO_X: [u8; 12] = [8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
 const COMPRESSED_SAVED_INTEGER_REGISTER_TO_X: [u8; 8] = [8, 9, 18, 19, 20, 21, 22, 23];
 
-fn choose_saved_register_index<R: rand::Rng>(
-    rng: &mut R,
-    config: &RandomConfig,
-    physical_registers: &[u8],
-    type_name: &'static str,
-) -> Result<u8, RandomGenerationError> {
-    let (config_min, config_max) = config.register_config.integer_register_range;
-    if config_min > config_max {
-        return Err(RandomGenerationError::new(
-            type_name,
-            format!(
-                "invalid configured integer register range x{}-x{}",
-                config_min, config_max
-            ),
-        ));
-    }
-
-    let mut candidates = Vec::new();
-    for (logical_idx, &physical_idx) in physical_registers.iter().enumerate() {
-        if (config_min..=config_max).contains(&physical_idx) {
-            candidates.push(logical_idx as u8);
-        }
-    }
-
-    if candidates.is_empty() {
-        return Err(RandomGenerationError::new(
-            type_name,
-            format!(
-                "no {} values overlap with configured integer register range (x{}-x{})",
-                type_name, config_min, config_max
-            ),
-        ));
-    }
-
-    let choice = rng.random_range(0..candidates.len());
-    Ok(candidates[choice])
+pub struct IntegerRegisterProfile;
+impl RegisterProfile for IntegerRegisterProfile {
+    const TYPE_NAME: &'static str = "IntegerRegister";
+    const NAME: &'static str = "Integer register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::Integer;
+    const MIN: u8 = 0;
+    const MAX: u8 = 31;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::IntegerRegisterRange);
 }
 
-impl Random for SavedIntegerRegister {
-    type Output = Self;
+pub struct BaseAddressRegisterProfile;
+impl RegisterProfile for BaseAddressRegisterProfile {
+    const TYPE_NAME: &'static str = "BaseAddressRegister";
+    const NAME: &'static str = "Base address register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::Integer;
+    const MIN: u8 = 0;
+    const MAX: u8 = 31;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::MemoryRegisterNumberRange);
+}
 
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        const TYPE_NAME: &str = stringify!(SavedIntegerRegister);
-        let saved_idx =
-            choose_saved_register_index(rng, config, &SAVED_INTEGER_REGISTER_TO_X, TYPE_NAME)?;
+pub struct CompressedBaseAddressRegisterProfile;
+impl RegisterProfile for CompressedBaseAddressRegisterProfile {
+    const TYPE_NAME: &'static str = "CompressedBaseAddressRegister";
+    const NAME: &'static str = "Compressed base address register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::Integer;
+    const MIN: u8 = 8;
+    const MAX: u8 = 15;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::MemoryRegisterNumberRange);
+}
 
-        Self::new(saved_idx).map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
+pub struct SavedIntegerRegisterProfile;
+impl RegisterProfile for SavedIntegerRegisterProfile {
+    const TYPE_NAME: &'static str = "SavedIntegerRegister";
+    const NAME: &'static str = "Saved Integer register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::SavedInteger;
+    const MIN: u8 = 0;
+    const MAX: u8 = 11;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::IntegerRegisterRange);
+
+    fn physical_index(value: u8) -> u8 {
+        SAVED_INTEGER_REGISTER_TO_X[value as usize]
     }
 }
 
-impl Random for CompressedSavedIntegerRegister {
-    type Output = Self;
+pub struct CompressedSavedIntegerRegisterProfile;
+impl RegisterProfile for CompressedSavedIntegerRegisterProfile {
+    const TYPE_NAME: &'static str = "CompressedSavedIntegerRegister";
+    const NAME: &'static str = "Compressed Saved Integer register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::SavedInteger;
+    const MIN: u8 = 0;
+    const MAX: u8 = 7;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::IntegerRegisterRange);
 
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        const TYPE_NAME: &str = stringify!(CompressedSavedIntegerRegister);
-        let saved_idx = choose_saved_register_index(
-            rng,
-            config,
-            &COMPRESSED_SAVED_INTEGER_REGISTER_TO_X,
-            TYPE_NAME,
-        )?;
-
-        Self::new(saved_idx).map_err(|err| RandomGenerationError::new(TYPE_NAME, err))
+    fn physical_index(value: u8) -> u8 {
+        COMPRESSED_SAVED_INTEGER_REGISTER_TO_X[value as usize]
     }
 }
+
+pub struct FloatingPointRegisterProfile;
+impl RegisterProfile for FloatingPointRegisterProfile {
+    const TYPE_NAME: &'static str = "FloatingPointRegister";
+    const NAME: &'static str = "Floating-point register";
+    const BANK: RegisterBank = RegisterBank::FloatingPoint;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::FloatingPoint;
+    const MIN: u8 = 0;
+    const MAX: u8 = 31;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::FloatingPointRegisterRange);
+}
+
+pub struct VectorRegisterProfile;
+impl RegisterProfile for VectorRegisterProfile {
+    const TYPE_NAME: &'static str = "VectorRegister";
+    const NAME: &'static str = "Vector register";
+    const BANK: RegisterBank = RegisterBank::Vector;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::Vector;
+    const MIN: u8 = 0;
+    const MAX: u8 = 31;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::VectorRegisterRange);
+}
+
+pub struct CompressedIntegerRegisterProfile;
+impl RegisterProfile for CompressedIntegerRegisterProfile {
+    const TYPE_NAME: &'static str = "CompressedIntegerRegister";
+    const NAME: &'static str = "Compressed integer register";
+    const BANK: RegisterBank = RegisterBank::Integer;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::Integer;
+    const MIN: u8 = 8;
+    const MAX: u8 = 15;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::IntegerRegisterRange);
+}
+
+pub struct CompressedFloatingPointRegisterProfile;
+impl RegisterProfile for CompressedFloatingPointRegisterProfile {
+    const TYPE_NAME: &'static str = "CompressedFloatingPointRegister";
+    const NAME: &'static str = "Compressed floating-point register";
+    const BANK: RegisterBank = RegisterBank::FloatingPoint;
+    const RENDER_STYLE: RegisterRenderStyle = RegisterRenderStyle::FloatingPoint;
+    const MIN: u8 = 8;
+    const MAX: u8 = 15;
+    const RANDOM_SOURCE: Option<RegisterRandomSource> =
+        Some(RegisterRandomSource::FloatingPointRegisterRange);
+}
+
+/// Integer register identifier (x0-x31)
+pub type IntegerRegister = Register<IntegerRegisterProfile>;
+
+/// Base address register for memory access instructions (x0-x31).
+/// This alias keeps the old public API while reusing the unified register implementation.
+pub type BaseAddressRegister = Register<BaseAddressRegisterProfile>;
+
+/// Compressed base address register for memory access instructions (x8-x15).
+pub type CompressedBaseAddressRegister = Register<CompressedBaseAddressRegisterProfile>;
+
+/// Saved integer register identifier (s0-s11).
+pub type SavedIntegerRegister = Register<SavedIntegerRegisterProfile>;
+
+/// Compressed saved integer register identifier (s0-s7).
+pub type CompressedSavedIntegerRegister = Register<CompressedSavedIntegerRegisterProfile>;
 
 /// Floating-point register identifier (f0-f31)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(
-    min = "0",
-    max = "31",
-    name = "Floating-point register",
-    display = "f{}"
-)]
-pub struct FloatingPointRegister(u8);
+pub type FloatingPointRegister = Register<FloatingPointRegisterProfile>;
 
-impl Random for FloatingPointRegister {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (min, max) = config.register_config.floating_point_register_range;
-        if min > max {
-            return Err(RandomGenerationError::new(
-                stringify!(FloatingPointRegister),
-                format!("invalid configured range {min}..={max}"),
-            ));
-        }
-        let value = rng.random_range(min..=max);
-        Self::new(value)
-            .map_err(|err| RandomGenerationError::new(stringify!(FloatingPointRegister), err))
-    }
-}
-
-impl MemoryAware for FloatingPointRegister {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for FloatingPointRegister {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        if let Ok(new_value) = FloatingPointRegister::random_with_rng(rng, config) {
-            let changed = new_value != *self;
-            *self = new_value;
-            return changed;
-        }
-        false
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
-#[validated(min = "0", max = "31", name = "Vector register", display = "v{}")]
-pub struct VectorRegister(u8);
-
-impl Random for VectorRegister {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (min, max) = config.register_config.vector_register_range;
-        if min > max {
-            return Err(RandomGenerationError::new(
-                stringify!(VectorRegister),
-                format!("invalid configured range {min}..={max}"),
-            ));
-        }
-        let value = rng.random_range(min..=max);
-        Self::new(value).map_err(|err| RandomGenerationError::new(stringify!(VectorRegister), err))
-    }
-}
-
-impl MemoryAware for VectorRegister {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for VectorRegister {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        if let Ok(new_value) = VectorRegister::random_with_rng(rng, config) {
-            let changed = new_value != *self;
-            *self = new_value;
-            return changed;
-        }
-        false
-    }
-}
+/// Vector register identifier (v0-v31)
+pub type VectorRegister = Register<VectorRegisterProfile>;
 
 /// Compressed integer register identifier (x8-x15)
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
-)]
-#[validated(
-    min = "8",
-    max = "15",
-    name = "Compressed integer register",
-    skip_display
-)]
-pub struct CompressedIntegerRegister(u8);
-
-impl MemoryAware for CompressedIntegerRegister {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl Display for CompressedIntegerRegister {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "x{}", self.0)
-    }
-}
+pub type CompressedIntegerRegister = Register<CompressedIntegerRegisterProfile>;
 
 /// Compressed floating-point register identifier (f8-f15)
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
-)]
-#[validated(
-    min = "8",
-    max = "15",
-    name = "Compressed floating-point register",
-    display = "f{}"
-)]
-pub struct CompressedFloatingPointRegister(u8);
+pub type CompressedFloatingPointRegister = Register<CompressedFloatingPointRegisterProfile>;
 
-impl MemoryAware for CompressedFloatingPointRegister {
-    fn is_memory_aware() -> bool {
-        false
+/// Projection used by random sequence setup to recover a physical integer register.
+pub trait SequenceIntegerRegisterOperand {
+    fn sequence_integer_register(self) -> Option<IntegerRegister>;
+}
+
+impl<P: RegisterProfile> SequenceIntegerRegisterOperand for Register<P> {
+    fn sequence_integer_register(self) -> Option<IntegerRegister> {
+        if P::BANK != RegisterBank::Integer {
+            return None;
+        }
+
+        IntegerRegister::new(self.physical_index()).ok()
     }
+}
+
+// 将几类行为完全一致的 immediate/newtype impl 收敛到局部模板里，
+// 这样随机采样与数值变异的策略只需要维护一份。
+// Collapse identical immediate/newtype glue into local templates so
+// sampling and numeric mutation behavior stays defined in one place.
+macro_rules! impl_mem_aware_immediate {
+    ($type_name:ident) => {
+        impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for $type_name<BITS, MEM_AWARE> {
+            fn is_memory_aware() -> bool {
+                MEM_AWARE
+            }
+        }
+    };
+}
+
+macro_rules! impl_signed_sampled_immediate {
+    ($type_name:ident, $display_name:expr, |$rng:ident, $min:ident, $max:ident, $config_ref:ident| $sample:expr) => {
+        impl<const BITS: u8, const MEM_AWARE: bool> Random for $type_name<BITS, MEM_AWARE> {
+            type Output = Self;
+
+            fn random_with_rng<R: rand::Rng>(
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> Result<Self::Output, RandomGenerationError> {
+                random_validated_signed_with_sampler::<Self, _, _>(
+                    rng,
+                    config,
+                    $display_name,
+                    |$rng, $min, $max| {
+                        let $config_ref = config;
+                        $sample
+                    },
+                )
+            }
+        }
+
+        impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+            for $type_name<BITS, MEM_AWARE>
+        {
+            fn mutate_numeric_operands<R: rand::Rng>(
+                &mut self,
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> bool {
+                mutate_validated_signed_with_sampler::<Self, _, _>(
+                    self,
+                    rng,
+                    config,
+                    |$rng, $min, $max| {
+                        let $config_ref = config;
+                        $sample
+                    },
+                )
+            }
+        }
+    };
+}
+
+macro_rules! impl_unsigned_sampled_immediate {
+    ($type_name:ident, $display_name:expr, |$rng:ident, $min:ident, $max:ident, $config_ref:ident| $sample:expr) => {
+        impl<const BITS: u8, const MEM_AWARE: bool> Random for $type_name<BITS, MEM_AWARE> {
+            type Output = Self;
+
+            fn random_with_rng<R: rand::Rng>(
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> Result<Self::Output, RandomGenerationError> {
+                random_validated_unsigned_with_sampler::<Self, _, _>(
+                    rng,
+                    config,
+                    $display_name,
+                    |$rng, $min, $max| {
+                        let $config_ref = config;
+                        $sample
+                    },
+                )
+            }
+        }
+
+        impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+            for $type_name<BITS, MEM_AWARE>
+        {
+            fn mutate_numeric_operands<R: rand::Rng>(
+                &mut self,
+                rng: &mut R,
+                config: &RandomConfig,
+            ) -> bool {
+                mutate_validated_unsigned_with_sampler::<Self, _, _>(
+                    self,
+                    rng,
+                    config,
+                    |$rng, $min, $max| {
+                        let $config_ref = config;
+                        $sample
+                    },
+                )
+            }
+        }
+    };
+}
+
+macro_rules! impl_fixed_i32_immediate {
+    ($type_name:ident, $display_name:expr, $fixed_value:expr) => {
+        impl<const BITS: u8, const MEM_AWARE: bool> Random for $type_name<BITS, MEM_AWARE> {
+            type Output = Self;
+
+            fn random_with_rng<R: rand::Rng>(
+                _rng: &mut R,
+                _config: &RandomConfig,
+            ) -> Result<Self::Output, RandomGenerationError> {
+                random_validated_fixed_i32::<Self>($display_name, $fixed_value)
+            }
+        }
+
+        impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
+            for $type_name<BITS, MEM_AWARE>
+        {
+            fn mutate_numeric_operands<R: rand::Rng>(
+                &mut self,
+                _rng: &mut R,
+                _config: &RandomConfig,
+            ) -> bool {
+                mutate_validated_fixed_i32(self, $fixed_value)
+            }
+        }
+    };
+}
+
+macro_rules! impl_fli_immediate_wrapper {
+    ($type_name:ident) => {
+        impl fmt::Display for $type_name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        impl Random for $type_name {
+            type Output = Self;
+
+            fn random_with_rng<R: rand::Rng>(
+                rng: &mut R,
+                _config: &RandomConfig,
+            ) -> Result<Self::Output, RandomGenerationError> {
+                Ok(Self(random_fli_constant(rng)))
+            }
+        }
+
+        impl MemoryAware for $type_name {
+            fn is_memory_aware() -> bool {
+                false
+            }
+        }
+
+        impl NumericOperandMutation for $type_name {
+            fn mutate_numeric_operands<R: rand::Rng>(
+                &mut self,
+                rng: &mut R,
+                _config: &RandomConfig,
+            ) -> bool {
+                let original = *self;
+                self.0 = random_fli_constant(rng);
+                *self != original
+            }
+        }
+    };
+}
+
+// 小型 validated newtype（如 CSR 地址、舍入模式、fence 模式）都共享同一套
+// “非内存感知 + 基于 MIN/MAX 的数值变异”行为。
+// Small validated scalar wrappers share the same non-memory-aware mutation glue.
+macro_rules! impl_non_memory_aware_validated_mutation {
+    ($type_name:ident, $mutate_fn:ident) => {
+        impl MemoryAware for $type_name {
+            fn is_memory_aware() -> bool {
+                false
+            }
+        }
+
+        impl NumericOperandMutation for $type_name {
+            fn mutate_numeric_operands<R: rand::Rng>(
+                &mut self,
+                rng: &mut R,
+                _config: &RandomConfig,
+            ) -> bool {
+                $mutate_fn(self, rng, Self::MIN, Self::MAX)
+            }
+        }
+    };
 }
 
 /// Immediate value with bit length validation
@@ -1619,11 +2201,7 @@ impl MemoryAware for CompressedFloatingPointRegister {
 )]
 pub struct Immediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for Immediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(Immediate);
 
 impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate<BITS, MEM_AWARE> {
     fn mutate_numeric_operands<R: rand::Rng>(
@@ -1631,18 +2209,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate
         rng: &mut R,
         config: &RandomConfig,
     ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        let candidate = sample_signed_value(rng, min_val, max_val, BITS);
-        self.set(candidate as i32).is_ok()
+        mutate_validated_signed_with_sampler::<Self, _, _>(self, rng, config, |rng, min, max| {
+            sample_signed_value(rng, min, max, BITS)
+        })
     }
 }
 
@@ -1657,90 +2226,20 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate
 )]
 pub struct UImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for UImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(UImmediate);
 
 /// Shift amount immediate (shamt)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(min = "0", max = "((1u64 << BITS) - 1) as u32", name = "Shift amount")]
 pub struct ShiftAmount<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for ShiftAmount<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(ShiftAmount);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for ShiftAmount<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return Err(RandomGenerationError::new(
-                stringify!(ShiftAmount),
-                "configured max is negative",
-            ));
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return Err(RandomGenerationError::new(
-                stringify!(ShiftAmount),
-                format!("invalid combined range [{}, {}]", min_u, max_u),
-            ));
-        }
-        let candidate = sample_shamt_value(rng, min_u, max_u, BITS);
-        ShiftAmount::new(candidate as u32)
-            .map_err(|err| RandomGenerationError::new(stringify!(ShiftAmount), err))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for ShiftAmount<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return false;
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return false;
-        }
-        let candidate = sample_shamt_value(rng, min_u, max_u, BITS);
-        self.set(candidate as u32).is_ok()
-    }
-}
+impl_unsigned_sampled_immediate!(
+    ShiftAmount,
+    stringify!(ShiftAmount),
+    |rng, min, max, _config| sample_shamt_value(rng, min, max, BITS)
+);
 
 /// Compressed signed immediate value (C/Zc* encodings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -1751,66 +2250,13 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct CompressedImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for CompressedImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(CompressedImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for CompressedImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if min_val > max_val {
-            return Err(RandomGenerationError::new(
-                stringify!(CompressedImmediate),
-                format!("invalid combined range [{}, {}]", min_val, max_val),
-            ));
-        }
-        let candidate = sample_compressed_signed_immediate(rng, min_val, max_val, BITS);
-        CompressedImmediate::new(candidate as i32)
-            .map_err(|err| RandomGenerationError::new(stringify!(CompressedImmediate), err))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for CompressedImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if min_val > max_val {
-            return false;
-        }
-        let candidate = sample_compressed_signed_immediate(rng, min_val, max_val, BITS);
-        self.set(candidate as i32).is_ok()
-    }
-}
+impl_signed_sampled_immediate!(
+    CompressedImmediate,
+    stringify!(CompressedImmediate),
+    |rng, min, max, _config| sample_compressed_signed_immediate(rng, min, max, BITS)
+);
 
 /// Compressed unsigned immediate value (C/Zc* encodings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -1821,79 +2267,13 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct CompressedUImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for CompressedUImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(CompressedUImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for CompressedUImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return Err(RandomGenerationError::new(
-                stringify!(CompressedUImmediate),
-                "configured max is negative",
-            ));
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return Err(RandomGenerationError::new(
-                stringify!(CompressedUImmediate),
-                format!("invalid combined range [{}, {}]", min_u, max_u),
-            ));
-        }
-        let candidate = sample_compressed_unsigned_immediate(rng, min_u, max_u, BITS);
-        CompressedUImmediate::new(candidate as u32)
-            .map_err(|err| RandomGenerationError::new(stringify!(CompressedUImmediate), err))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for CompressedUImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return false;
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return false;
-        }
-        let candidate = sample_compressed_unsigned_immediate(rng, min_u, max_u, BITS);
-        self.set(candidate as u32).is_ok()
-    }
-}
+impl_unsigned_sampled_immediate!(
+    CompressedUImmediate,
+    stringify!(CompressedUImmediate),
+    |rng, min, max, _config| sample_compressed_unsigned_immediate(rng, min, max, BITS)
+);
 
 /// Fixed immediate for linearized branch/jump (PC-relative, 32-bit)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -1904,35 +2284,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct LinearBranchImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for LinearBranchImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(LinearBranchImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for LinearBranchImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        LinearBranchImmediate::new(4)
-            .map_err(|err| RandomGenerationError::new(stringify!(LinearBranchImmediate), err))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for LinearBranchImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        self.set(4).is_ok()
-    }
-}
+impl_fixed_i32_immediate!(LinearBranchImmediate, stringify!(LinearBranchImmediate), 4);
 
 /// Fixed immediate for linearized compressed branch/jump (PC-relative, 16-bit)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -1943,40 +2297,13 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct LinearCompressedBranchImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware
-    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
-{
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(LinearCompressedBranchImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random
-    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
-{
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        LinearCompressedBranchImmediate::new(2).map_err(|err| {
-            RandomGenerationError::new(stringify!(LinearCompressedBranchImmediate), err)
-        })
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for LinearCompressedBranchImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        self.set(2).is_ok()
-    }
-}
+impl_fixed_i32_immediate!(
+    LinearCompressedBranchImmediate,
+    stringify!(LinearCompressedBranchImmediate),
+    2
+);
 
 /// Fixed immediate for linearized JALR (rs1 + imm, imm = 0)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -1987,35 +2314,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct LinearJalrImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for LinearJalrImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(LinearJalrImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for LinearJalrImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        LinearJalrImmediate::new(0)
-            .map_err(|err| RandomGenerationError::new(stringify!(LinearJalrImmediate), err))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for LinearJalrImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        _rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        self.set(0).is_ok()
-    }
-}
+impl_fixed_i32_immediate!(LinearJalrImmediate, stringify!(LinearJalrImmediate), 0);
 
 /// Vector signed immediate value (used by V-extension immediate forms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -2026,90 +2327,13 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct VectorImmediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for VectorImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(VectorImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for VectorImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if min_val > max_val {
-            return Err(RandomGenerationError::new(
-                stringify!(VectorImmediate),
-                format!("invalid combined range [{}, {}]", min_val, max_val),
-            ));
-        }
-
-        const MAX_ATTEMPTS: usize = 10000;
-        let mut last_error: Option<String> = None;
-        for _ in 0..MAX_ATTEMPTS {
-            let candidate = sample_vector_signed_immediate(rng, min_val, max_val, BITS, config);
-            if Self::FORBIDDEN.contains(&(candidate as i32)) {
-                continue;
-            }
-            if Self::ODD_ONLY && candidate % 2 == 0 {
-                continue;
-            }
-            if let Some(multiple) = Self::MULTIPLE_OF {
-                if multiple != 0 && (candidate as i32) % multiple != 0 {
-                    continue;
-                }
-            }
-            match Self::new(candidate as i32) {
-                Ok(value) => return Ok(value),
-                Err(err) => last_error = Some(err),
-            }
-        }
-
-        Err(RandomGenerationError::exhausted(
-            stringify!(VectorImmediate),
-            MAX_ATTEMPTS,
-            last_error,
-        ))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for VectorImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if min_val > max_val {
-            return false;
-        }
-        let candidate = sample_vector_signed_immediate(rng, min_val, max_val, BITS, config);
-        self.set(candidate as i32).is_ok()
-    }
-}
+impl_signed_sampled_immediate!(
+    VectorImmediate,
+    stringify!(VectorImmediate),
+    |rng, min, max, config| sample_vector_signed_immediate(rng, min, max, BITS, config)
+);
 
 /// Vector unsigned immediate value (used by V-extension immediate forms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -2120,103 +2344,13 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
 )]
 pub struct VectorUImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
-impl<const BITS: u8, const MEM_AWARE: bool> MemoryAware for VectorUImmediate<BITS, MEM_AWARE> {
-    fn is_memory_aware() -> bool {
-        MEM_AWARE
-    }
-}
+impl_mem_aware_immediate!(VectorUImmediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> Random for VectorUImmediate<BITS, MEM_AWARE> {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return Err(RandomGenerationError::new(
-                stringify!(VectorUImmediate),
-                "configured max is negative",
-            ));
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return Err(RandomGenerationError::new(
-                stringify!(VectorUImmediate),
-                format!("invalid combined range [{}, {}]", min_u, max_u),
-            ));
-        }
-
-        const MAX_ATTEMPTS: usize = 10000;
-        let mut last_error: Option<String> = None;
-        for _ in 0..MAX_ATTEMPTS {
-            let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, BITS, config);
-            if Self::FORBIDDEN.contains(&(candidate as u32)) {
-                continue;
-            }
-            if Self::ODD_ONLY && candidate % 2 == 0 {
-                continue;
-            }
-            if let Some(multiple) = Self::MULTIPLE_OF {
-                if multiple != 0 && (candidate as u32) % multiple != 0 {
-                    continue;
-                }
-            }
-            match Self::new(candidate as u32) {
-                Ok(value) => return Ok(value),
-                Err(err) => last_error = Some(err),
-            }
-        }
-
-        Err(RandomGenerationError::exhausted(
-            stringify!(VectorUImmediate),
-            MAX_ATTEMPTS,
-            last_error,
-        ))
-    }
-}
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation
-    for VectorUImmediate<BITS, MEM_AWARE>
-{
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return false;
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return false;
-        }
-        let candidate = sample_vector_unsigned_immediate(rng, min_u, max_u, BITS, config);
-        self.set(candidate as u32).is_ok()
-    }
-}
+impl_unsigned_sampled_immediate!(
+    VectorUImmediate,
+    stringify!(VectorUImmediate),
+    |rng, min, max, config| sample_vector_unsigned_immediate(rng, min, max, BITS, config)
+);
 
 impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for UImmediate<BITS, MEM_AWARE> {
     fn mutate_numeric_operands<R: rand::Rng>(
@@ -2224,26 +2358,9 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for UImmediat
         rng: &mut R,
         config: &RandomConfig,
     ) -> bool {
-        let (mut min_val, mut max_val) = (Self::MIN as i64, Self::MAX as i64);
-        if MEM_AWARE {
-            let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
-            if cfg_min > min_val {
-                min_val = cfg_min;
-            }
-            if cfg_max < max_val {
-                max_val = cfg_max;
-            }
-        }
-        if max_val < 0 {
-            return false;
-        }
-        let min_u = min_val.max(0) as u64;
-        let max_u = max_val as u64;
-        if min_u > max_u {
-            return false;
-        }
-        let candidate = sample_unsigned_value(rng, min_u, max_u, BITS);
-        self.set(candidate as u32).is_ok()
+        mutate_validated_unsigned_with_sampler::<Self, _, _>(self, rng, config, |rng, min, max| {
+            sample_unsigned_value(rng, min, max, BITS)
+        })
     }
 }
 
@@ -2254,21 +2371,7 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for UImmediat
 #[validated(min = "0", max = "0xFFF", name = "CSR address", display = "0x{:x}")]
 pub struct CSRAddress(u16);
 
-impl MemoryAware for CSRAddress {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for CSRAddress {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        mutate_validated_u16(self, rng, Self::MIN, Self::MAX)
-    }
-}
+impl_non_memory_aware_validated_mutation!(CSRAddress, mutate_validated_u16);
 
 /// Rounding mode
 #[derive(
@@ -2277,21 +2380,7 @@ impl NumericOperandMutation for CSRAddress {
 #[validated(min = "0", max = "7", name = "Rounding mode", skip_display)]
 pub struct RoundingMode(u8);
 
-impl MemoryAware for RoundingMode {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for RoundingMode {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        mutate_validated_u8(self, rng, Self::MIN, Self::MAX)
-    }
-}
+impl_non_memory_aware_validated_mutation!(RoundingMode, mutate_validated_u8);
 
 impl Display for RoundingMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2324,21 +2413,7 @@ impl Display for RoundingMode {
 )]
 pub struct FenceMode(u8);
 
-impl MemoryAware for FenceMode {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for FenceMode {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        mutate_validated_u8(self, rng, Self::MIN, Self::MAX)
-    }
-}
+impl_non_memory_aware_validated_mutation!(FenceMode, mutate_validated_u8);
 
 impl Display for FenceMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2568,145 +2643,10 @@ pub struct FloatImmediate64(pub FliConstant);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FloatImmediate128(pub FliConstant);
 
-impl fmt::Display for FloatImmediate16 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl fmt::Display for FloatImmediate32 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl fmt::Display for FloatImmediate64 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl fmt::Display for FloatImmediate128 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl Random for FloatImmediate16 {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        Ok(FloatImmediate16(random_fli_constant(rng)))
-    }
-}
-
-impl Random for FloatImmediate32 {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        Ok(FloatImmediate32(random_fli_constant(rng)))
-    }
-}
-
-impl Random for FloatImmediate64 {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        Ok(FloatImmediate64(random_fli_constant(rng)))
-    }
-}
-
-impl Random for FloatImmediate128 {
-    type Output = Self;
-
-    fn random_with_rng<R: rand::Rng>(
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> Result<Self::Output, RandomGenerationError> {
-        Ok(FloatImmediate128(random_fli_constant(rng)))
-    }
-}
-
-impl MemoryAware for FloatImmediate16 {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl MemoryAware for FloatImmediate32 {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl MemoryAware for FloatImmediate64 {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl MemoryAware for FloatImmediate128 {
-    fn is_memory_aware() -> bool {
-        false
-    }
-}
-
-impl NumericOperandMutation for FloatImmediate16 {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        let original = *self;
-        self.0 = random_fli_constant(rng);
-        *self != original
-    }
-}
-
-impl NumericOperandMutation for FloatImmediate32 {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        let original = *self;
-        self.0 = random_fli_constant(rng);
-        *self != original
-    }
-}
-
-impl NumericOperandMutation for FloatImmediate64 {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        let original = *self;
-        self.0 = random_fli_constant(rng);
-        *self != original
-    }
-}
-
-impl NumericOperandMutation for FloatImmediate128 {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        _config: &RandomConfig,
-    ) -> bool {
-        let original = *self;
-        self.0 = random_fli_constant(rng);
-        *self != original
-    }
-}
+impl_fli_immediate_wrapper!(FloatImmediate16);
+impl_fli_immediate_wrapper!(FloatImmediate32);
+impl_fli_immediate_wrapper!(FloatImmediate64);
+impl_fli_immediate_wrapper!(FloatImmediate128);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedRegListError {
@@ -3252,6 +3192,7 @@ mod tests {
         let reg = SavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect("expected valid saved register");
         assert_eq!(reg.get(), 2);
+        assert_eq!(reg.physical_index(), 18);
     }
 
     #[test]
@@ -3278,5 +3219,72 @@ mod tests {
         let reg = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect("expected valid compressed saved register");
         assert_eq!(reg.get(), 5);
+        assert_eq!(reg.physical_index(), 21);
+    }
+
+    #[test]
+    fn base_address_register_uses_mem_config_range() {
+        let mut rng = rand::rng();
+        let config = RandomConfig::new()
+            .with_register_config(RegisterConfig::new().with_integer_register_range(20, 22))
+            .with_mem_config(MemConfig::new().with_register_number_range(6, 6));
+
+        let reg = BaseAddressRegister::random_with_rng(&mut rng, &config)
+            .expect("expected valid base address register");
+        assert_eq!(reg.get(), 6);
+    }
+
+    #[test]
+    fn validated_value_random_range_uses_memory_immediate_constraints() {
+        let config =
+            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-5, 7));
+
+        let (min, max) =
+            <Immediate<12, true> as ValidatedValueRandomRange<i32>>::configured_random_range(
+                &config,
+            )
+            .expect("expected valid configured range");
+
+        assert_eq!((min, max), (-5, 7));
+    }
+
+    #[test]
+    fn validated_value_random_range_clamps_unsigned_memory_minimum() {
+        let config =
+            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-11, 5));
+
+        let (min, max) =
+            <UImmediate<5, true> as ValidatedValueRandomRange<u32>>::configured_random_range(
+                &config,
+            )
+            .expect("expected valid configured range");
+
+        assert_eq!((min, max), (0, 5));
+    }
+
+    #[test]
+    fn validated_value_random_range_rejects_negative_unsigned_maximum() {
+        let config =
+            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-11, -1));
+
+        let err = <UImmediate<5, true> as ValidatedValueRandomRange<u32>>::configured_random_range(
+            &config,
+        )
+        .expect_err("expected negative unsigned maximum to be rejected");
+
+        assert_eq!(err.ty(), "UImmediate");
+        assert!(err.to_string().contains("configured max is negative"));
+    }
+
+    #[test]
+    fn validated_value_random_range_keeps_non_memory_values_unrestricted() {
+        let config =
+            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(100, 100));
+
+        let (min, max) =
+            <RoundingMode as ValidatedValueRandomRange<u8>>::configured_random_range(&config)
+                .expect("expected valid configured range");
+
+        assert_eq!((min, max), (RoundingMode::MIN, RoundingMode::MAX));
     }
 }

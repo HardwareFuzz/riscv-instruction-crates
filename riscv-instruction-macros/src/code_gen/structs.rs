@@ -1,36 +1,191 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_parser::types::{ISABase, ISAExtension, Instruction, OperandType};
+use riscv_instruction_schema::{AssemblySyntax, ISABase, ISAExtension, Instruction};
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
 
 impl CodeGenerator {
-    fn is_numeric_operand(&self, operand: &riscv_instruction_parser::types::Operand) -> bool {
-        matches!(
-            operand.operand_type,
-            Some(
-                OperandType::SignedInteger
-                    | OperandType::UnsignedInteger
-                    | OperandType::ShiftAmount
-                    | OperandType::CompressedSignedImmediate
-                    | OperandType::CompressedUnsignedImmediate
-                    | OperandType::LinearBranchImmediate
-                    | OperandType::LinearCompressedBranchImmediate
-                    | OperandType::LinearJalrImmediate
-                    | OperandType::VectorSignedImmediate
-                    | OperandType::VectorUnsignedImmediate
-                    | OperandType::FloatImmediate16
-                    | OperandType::FloatImmediate32
-                    | OperandType::FloatImmediate64
-                    | OperandType::FloatImmediate128
-                    | OperandType::CSRAddress
-                    | OperandType::RoundMode
-                    | OperandType::FenceMode
-                    | OperandType::FliConstant
-                    | OperandType::SavedRegListWithStackAdj
-            )
-        )
+    fn generate_attribute_token(&self, assembly_syntax: &AssemblySyntax) -> TokenStream {
+        match assembly_syntax {
+            AssemblySyntax::RustCode(code) => {
+                let code_str = code.as_str();
+                quote! { #[asm_code(#code_str)] }
+            }
+            AssemblySyntax::Format(format_str) => quote! { #[asm(#format_str)] },
+        }
+    }
+
+    fn generate_instruction_fields(
+        &self,
+        instruction: &Instruction,
+        isa_base: &ISABase,
+    ) -> Vec<TokenStream> {
+        instruction
+            .operands
+            .iter()
+            .map(|operand| {
+                let operand_name = Ident::new(&operand.name, Span::call_site());
+                let operand_type_str = self.operand_to_typed_struct(operand, isa_base, instruction);
+                let operand_type: TokenStream = operand_type_str
+                    .parse()
+                    .expect("Failed to parse operand type string");
+                quote! { pub #operand_name: #operand_type }
+            })
+            .collect()
+    }
+
+    fn generate_sequence_attribute(&self, instruction: &Instruction) -> Option<TokenStream> {
+        let mut args = Vec::new();
+
+        if let Some(memory_base) = instruction.memory_base_operand_name() {
+            args.push(quote! { memory_base = #memory_base });
+        }
+        if let Some(memory_base_fixed) = instruction.memory_base_fixed_register() {
+            args.push(quote! { memory_base_fixed = #memory_base_fixed });
+        }
+        if let Some(csr) = instruction.writable_csr_operand_name() {
+            args.push(quote! { csr = #csr });
+        }
+        if let Some(csr_source) = instruction.csr_source_register_operand_name() {
+            args.push(quote! { csr_source = #csr_source });
+        }
+        if let Some(pc_relative) = instruction.pc_relative_target_operand_name() {
+            args.push(quote! { pc_relative = #pc_relative });
+        }
+        if let Some(pc_relative_fixed) = instruction.pc_relative_target_fixed_register() {
+            args.push(quote! { pc_relative_fixed = #pc_relative_fixed });
+        }
+        if instruction.uses_floating_point_registers() {
+            args.push(quote! { touches_floating_point = true });
+        }
+
+        if args.is_empty() {
+            None
+        } else {
+            Some(quote! { #[sequence(#(#args),*)] })
+        }
+    }
+
+    fn numeric_operand_fields(&self, instruction: &Instruction) -> Vec<Ident> {
+        instruction
+            .operands
+            .iter()
+            .filter(|operand| operand.classifier(instruction).supports_numeric_mutation())
+            .map(|operand| Ident::new(&operand.name, Span::call_site()))
+            .collect()
+    }
+
+    fn generate_numeric_mutation_impl(
+        &self,
+        struct_ident: &Ident,
+        instruction: &Instruction,
+    ) -> TokenStream {
+        let numeric_fields = self.numeric_operand_fields(instruction);
+
+        if numeric_fields.is_empty() {
+            return quote! {
+                impl NumericOperandMutation for #struct_ident {
+                    fn mutate_numeric_operands<R: rand::Rng>(
+                        &mut self,
+                        _rng: &mut R,
+                        _config: &RandomConfig,
+                    ) -> bool {
+                        false
+                    }
+                }
+            };
+        }
+
+        quote! {
+            impl NumericOperandMutation for #struct_ident {
+                fn mutate_numeric_operands<R: rand::Rng>(
+                    &mut self,
+                    rng: &mut R,
+                    config: &RandomConfig,
+                ) -> bool {
+                    let mut changed = false;
+                    #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
+                    changed
+                }
+            }
+        }
+    }
+
+    fn generate_memory_access_impl(
+        &self,
+        struct_ident: &Ident,
+        instruction: &Instruction,
+    ) -> Option<TokenStream> {
+        let memory_access = instruction.memory_access.as_ref()?;
+        let none_offset_method = quote! {
+            fn offset_operand_value(&self) -> Option<i64> {
+                None
+            }
+        };
+
+        let offset_method = if let Some(offset_operand) = &memory_access.offset_operand {
+            let offset_ident = Ident::new(offset_operand, Span::call_site());
+            if let Some(operand) = instruction
+                .operands
+                .iter()
+                .find(|operand| operand.name == *offset_operand)
+            {
+                let value_expr = if operand.uses_inline_boolean_value(instruction) {
+                    quote! { self.#offset_ident as i64 }
+                } else {
+                    quote! { self.#offset_ident.get() as i64 }
+                };
+
+                quote! {
+                    fn offset_operand_value(&self) -> Option<i64> {
+                        Some(#value_expr)
+                    }
+                }
+            } else {
+                none_offset_method.clone()
+            }
+        } else {
+            none_offset_method
+        };
+
+        Some(quote! {
+            impl MemoryAccessInstruction for #struct_ident {
+                #offset_method
+            }
+        })
+    }
+
+    fn generate_instruction_struct_definition(
+        &self,
+        struct_ident: &Ident,
+        doc_comment: &str,
+        instruction: &Instruction,
+        isa_base: &ISABase,
+    ) -> TokenStream {
+        let attribute_token = self.generate_attribute_token(&instruction.assembly_syntax);
+        let sequence_attribute = self.generate_sequence_attribute(instruction);
+
+        if instruction.operands.is_empty() {
+            return quote! {
+                #[doc = #doc_comment]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
+                #sequence_attribute
+                #attribute_token
+                pub struct #struct_ident;
+            };
+        }
+
+        let fields = self.generate_instruction_fields(instruction, isa_base);
+        quote! {
+            #[doc = #doc_comment]
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
+            #sequence_attribute
+            #attribute_token
+            pub struct #struct_ident {
+                #(#fields),*
+            }
+        }
     }
 
     /// 生成所有指令结构体
@@ -70,151 +225,21 @@ impl CodeGenerator {
 
                 let struct_ident = Ident::new(&struct_name, Span::call_site());
                 let doc_comment = format!("{} instruction for {} extension", inst_name, extension);
-                let memory_access_info = variant.instruction.memory_access.as_ref();
+                let isa_base = &variant.isa_bases[0];
 
-                let attribute_token = match &variant.instruction.assembly_syntax {
-                    riscv_instruction_parser::types::AssemblySyntax::RustCode(code) => {
-                        let code_str = code.as_str();
-                        quote! { #[asm_code(#code_str)] }
-                    }
-                    riscv_instruction_parser::types::AssemblySyntax::Format(format_str) => {
-                        quote! { #[asm(#format_str)] }
-                    }
-                };
-
-                if variant.instruction.operands.is_empty() {
-                    all_structs.extend(quote! {
-                        #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
-                        #attribute_token
-                        pub struct #struct_ident;
-                    });
-                    all_structs.extend(quote! {
-                        impl NumericOperandMutation for #struct_ident {
-                            fn mutate_numeric_operands<R: rand::Rng>(
-                                &mut self,
-                                _rng: &mut R,
-                                _config: &RandomConfig,
-                            ) -> bool {
-                                false
-                            }
-                        }
-                    });
-                } else {
-                    let isa_base = if variant.is_shared {
-                        &variant.isa_bases[0] // 对于共享指令使用第一个ISA基础
-                    } else {
-                        &variant.isa_bases[0]
-                    };
-
-                    let fields = variant
-                        .instruction
-                        .operands
-                        .iter()
-                        .map(|op| {
-                            let op_name = Ident::new(&op.name, Span::call_site());
-                            let op_type_str =
-                                self.operand_to_typed_struct(op, isa_base, &variant.instruction);
-                            let op_type: TokenStream = op_type_str
-                                .parse()
-                                .expect("Failed to parse operand type string");
-                            quote! { pub #op_name: #op_type }
-                        })
-                        .collect::<Vec<_>>();
-
-                    all_structs.extend(quote! {
-                        #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
-                        #attribute_token
-                        pub struct #struct_ident {
-                            #(#fields),*
-                        }
-                    });
-
-                    let mut numeric_fields = Vec::new();
-                    for op in &variant.instruction.operands {
-                        if self.is_numeric_operand(op) {
-                            let op_ident = Ident::new(&op.name, Span::call_site());
-                            numeric_fields.push(op_ident);
-                        }
-                    }
-
-                    if numeric_fields.is_empty() {
-                        all_structs.extend(quote! {
-                            impl NumericOperandMutation for #struct_ident {
-                                fn mutate_numeric_operands<R: rand::Rng>(
-                                    &mut self,
-                                    _rng: &mut R,
-                                    _config: &RandomConfig,
-                                ) -> bool {
-                                    false
-                                }
-                            }
-                        });
-                    } else {
-                        all_structs.extend(quote! {
-                            impl NumericOperandMutation for #struct_ident {
-                                fn mutate_numeric_operands<R: rand::Rng>(
-                                    &mut self,
-                                    rng: &mut R,
-                                    config: &RandomConfig,
-                                ) -> bool {
-                                    let mut changed = false;
-                                    #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
-                                    changed
-                                }
-                            }
-                        });
-                    }
-                }
-
-                if let Some(memory_access) = memory_access_info {
-                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand
-                    {
-                        let offset_ident = Ident::new(offset_operand, Span::call_site());
-                        let operand_info = variant
-                            .instruction
-                            .operands
-                            .iter()
-                            .find(|op| op.name == *offset_operand);
-
-                        if let Some(op) = operand_info {
-                            let is_bool_operand = matches!(
-                                op.operand_type,
-                                Some(riscv_instruction_parser::types::OperandType::UnsignedInteger)
-                            ) && op.bit_lengths.values().all(|len| *len == 1);
-
-                            let value_expr = if is_bool_operand {
-                                quote! { self.#offset_ident as i64 }
-                            } else {
-                                quote! { self.#offset_ident.get() as i64 }
-                            };
-
-                            quote! {
-                                fn offset_operand_value(&self) -> Option<i64> {
-                                    Some(#value_expr)
-                                }
-                            }
-                        } else {
-                            quote! {
-                                fn offset_operand_value(&self) -> Option<i64> {
-                                    None
-                                }
-                            }
-                        }
-                    } else {
-                        quote! {
-                            fn offset_operand_value(&self) -> Option<i64> {
-                                None
-                            }
-                        }
-                    };
-
-                    all_structs.extend(quote! {
-                        impl MemoryAccessInstruction for #struct_ident {
-                            #offset_method
-                        }
-                    });
+                all_structs.extend(self.generate_instruction_struct_definition(
+                    &struct_ident,
+                    &doc_comment,
+                    &variant.instruction,
+                    isa_base,
+                ));
+                all_structs.extend(
+                    self.generate_numeric_mutation_impl(&struct_ident, &variant.instruction),
+                );
+                if let Some(memory_access_impl) =
+                    self.generate_memory_access_impl(&struct_ident, &variant.instruction)
+                {
+                    all_structs.extend(memory_access_impl);
                 }
             }
         }
@@ -256,140 +281,17 @@ impl CodeGenerator {
 
                 let struct_ident = Ident::new(&struct_name, Span::call_site());
                 let doc_comment = format!("{} {} instruction: {}", isa_base, extension, inst.name);
-                let memory_access_info = inst.memory_access.as_ref();
-
-                let attribute_token = match &inst.assembly_syntax {
-                    riscv_instruction_parser::types::AssemblySyntax::RustCode(code) => {
-                        let code_str = code.as_str();
-                        quote! { #[asm_code(#code_str)] }
-                    }
-                    riscv_instruction_parser::types::AssemblySyntax::Format(format_str) => {
-                        quote! { #[asm(#format_str)] }
-                    }
-                };
-
-                if inst.operands.is_empty() {
-                    all_structs.extend(quote! {
-                        #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
-                        #attribute_token
-                        pub struct #struct_ident;
-                    });
-                    all_structs.extend(quote! {
-                        impl NumericOperandMutation for #struct_ident {
-                            fn mutate_numeric_operands<R: rand::Rng>(
-                                &mut self,
-                                _rng: &mut R,
-                                _config: &RandomConfig,
-                            ) -> bool {
-                                false
-                            }
-                        }
-                    });
-                } else {
-                    let fields = inst
-                        .operands
-                        .iter()
-                        .map(|op| {
-                            let op_name = Ident::new(&op.name, Span::call_site());
-                            let op_type_str = self.operand_to_typed_struct(op, &isa_base, inst);
-                            let op_type: TokenStream = op_type_str
-                                .parse()
-                                .expect("Failed to parse operand type string");
-                            quote! { pub #op_name: #op_type }
-                        })
-                        .collect::<Vec<_>>();
-
-                    all_structs.extend(quote! {
-                        #[doc = #doc_comment]
-                        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
-                        #attribute_token
-                        pub struct #struct_ident {
-                            #(#fields),*
-                        }
-                    });
-
-                    let mut numeric_fields = Vec::new();
-                    for op in &inst.operands {
-                        if self.is_numeric_operand(op) {
-                            let op_ident = Ident::new(&op.name, Span::call_site());
-                            numeric_fields.push(op_ident);
-                        }
-                    }
-
-                    if numeric_fields.is_empty() {
-                        all_structs.extend(quote! {
-                            impl NumericOperandMutation for #struct_ident {
-                                fn mutate_numeric_operands<R: rand::Rng>(
-                                    &mut self,
-                                    _rng: &mut R,
-                                    _config: &RandomConfig,
-                                ) -> bool {
-                                    false
-                                }
-                            }
-                        });
-                    } else {
-                        all_structs.extend(quote! {
-                            impl NumericOperandMutation for #struct_ident {
-                                fn mutate_numeric_operands<R: rand::Rng>(
-                                    &mut self,
-                                    rng: &mut R,
-                                    config: &RandomConfig,
-                                ) -> bool {
-                                    let mut changed = false;
-                                    #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
-                                    changed
-                                }
-                            }
-                        });
-                    }
-                }
-
-                if let Some(memory_access) = memory_access_info {
-                    let offset_method = if let Some(offset_operand) = &memory_access.offset_operand
-                    {
-                        let offset_ident = Ident::new(offset_operand, Span::call_site());
-                        let operand_info =
-                            inst.operands.iter().find(|op| op.name == *offset_operand);
-
-                        if let Some(op) = operand_info {
-                            let is_bool_operand = matches!(
-                                op.operand_type,
-                                Some(riscv_instruction_parser::types::OperandType::UnsignedInteger)
-                            ) && op.bit_lengths.values().all(|len| *len == 1);
-
-                            let value_expr = if is_bool_operand {
-                                quote! { self.#offset_ident as i64 }
-                            } else {
-                                quote! { self.#offset_ident.get() as i64 }
-                            };
-
-                            quote! {
-                                fn offset_operand_value(&self) -> Option<i64> {
-                                    Some(#value_expr)
-                                }
-                            }
-                        } else {
-                            quote! {
-                                fn offset_operand_value(&self) -> Option<i64> {
-                                    None
-                                }
-                            }
-                        }
-                    } else {
-                        quote! {
-                            fn offset_operand_value(&self) -> Option<i64> {
-                                None
-                            }
-                        }
-                    };
-
-                    all_structs.extend(quote! {
-                        impl MemoryAccessInstruction for #struct_ident {
-                            #offset_method
-                        }
-                    });
+                all_structs.extend(self.generate_instruction_struct_definition(
+                    &struct_ident,
+                    &doc_comment,
+                    inst,
+                    &isa_base,
+                ));
+                all_structs.extend(self.generate_numeric_mutation_impl(&struct_ident, inst));
+                if let Some(memory_access_impl) =
+                    self.generate_memory_access_impl(&struct_ident, inst)
+                {
+                    all_structs.extend(memory_access_impl);
                 }
             }
         }
