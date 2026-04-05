@@ -18,7 +18,8 @@ mod tests {
     };
 
     #[test]
-    fn generate_new_json_with_memory_access_info() -> Result<(), Box<dyn std::error::Error>> {
+    fn memory_access_annotation_covers_expected_instructions()
+    -> Result<(), Box<dyn std::error::Error>> {
         // --- 文件加载部分，与之前相同 ---
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let candidates = [
@@ -75,12 +76,6 @@ mod tests {
             total_instructions,
             mem_instruction_count
         );
-
-        // 将带有内存访问信息的新指令集写回同目录的新文件
-        let out_path = path.with_file_name("riscv_instructions_new.json");
-        let json = serde_json::to_string_pretty(&new_instructions)?;
-        std::fs::write(&out_path, json)?;
-        println!("已生成新文件: {}", out_path.display());
 
         // 断言检查
         assert!(
@@ -250,6 +245,64 @@ encoding:
         assert_eq!(instructions.len(), 1);
         assert_eq!(instructions[0].extension.to_string(), "Zca");
         assert_eq!(instructions[0].name, "dyn.c");
+
+        Ok(())
+    }
+
+    #[test]
+    fn parser_uses_extension_metadata_to_constrain_supported_isa_bases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "riscv-parser-extension-base-support-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
+        let extension_dir = root.join("arch/inst/Zcf");
+        let ext_metadata_dir = root.join("arch/ext");
+        std::fs::create_dir_all(&extension_dir)?;
+        std::fs::create_dir_all(&ext_metadata_dir)?;
+
+        let extension_yaml = r#"
+name: Zcf
+requirements:
+  allOf:
+    - extension:
+        name: F
+    - xlen: 32
+"#;
+        std::fs::write(ext_metadata_dir.join("Zcf.yaml"), extension_yaml)?;
+
+        let instruction_yaml = r#"
+$schema: https://example.com/schema
+kind: instruction
+name: dyn.zcf
+long_name: Dynamic Zcf
+description: extension metadata xlen smoke test
+definedBy:
+  extension:
+    name: Zcf
+assembly: dyn.zcf xs1
+encoding:
+  match: "0"
+  variables:
+    - name: xs1
+      location: "11-7"
+"#;
+
+        let instruction_path = extension_dir.join("dyn.zcf.yaml");
+        std::fs::write(&instruction_path, instruction_yaml)?;
+
+        let instructions = parse_insts_from_riscv_unified_db(&root)?;
+
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(instructions.len(), 1);
+        assert_eq!(instructions[0].extension.to_string(), "Zcf");
+        assert_eq!(
+            instructions[0].isa_bases,
+            vec![riscv_instruction_schema::ISABase::RV32]
+        );
 
         Ok(())
     }

@@ -72,14 +72,6 @@ pub(crate) fn assign_operand_kinds(instruction: &mut Instruction) {
 /// downstream codegen.
 /// 修复已知的 ISA base 错误，避免把错误继续传播到位宽和下游代码生成。
 pub(super) fn fix_isabase_error_instructions(instruction: &mut Instruction) {
-    if instruction.extension.as_str() == "Zcf" {
-        instruction.isa_bases = vec![ISABase::RV32];
-        instruction.operands.iter_mut().for_each(|op| {
-            op.bit_lengths.remove(&ISABase::RV64);
-        });
-        return;
-    }
-
     if instruction.name == "ssamoswap.d" {
         instruction.isa_bases = vec![ISABase::RV64];
         instruction.operands.iter_mut().for_each(|op| {

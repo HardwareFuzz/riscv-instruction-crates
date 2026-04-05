@@ -33,23 +33,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fixer_report_paths.repair_markdown_path.display()
     );
 
-    let raw_json_path = output_dir.join("riscv_instructions.json");
-    save_instructions_to_json(&instructions, &raw_json_path)?;
-    println!("已保存为 {}", raw_json_path.display());
+    let (instructions, mem_instruction_count) = with_memory_access_info(instructions);
+
+    let json_path = output_dir.join("riscv_instructions.json");
+    save_instructions_to_json(&instructions, &json_path)?;
+    println!(
+        "已保存为 {} (含内存访问信息，共 {} 条内存相关指令)",
+        json_path.display(),
+        mem_instruction_count
+    );
 
     let report_path = output_dir.join("riscv_detailed_extension_report.md");
     generate_detailed_extension_report(&instructions, &report_path.to_string_lossy())?;
     println!("已生成详细扩展报告 {}", report_path.display());
-
-    let (instructions_with_memory_access, mem_instruction_count) =
-        with_memory_access_info(instructions);
-    let new_json_path = output_dir.join("riscv_instructions_new.json");
-    save_instructions_to_json(&instructions_with_memory_access, &new_json_path)?;
-    println!(
-        "已保存为 {} (含内存访问信息，共 {} 条内存相关指令)",
-        new_json_path.display(),
-        mem_instruction_count
-    );
 
     Ok(())
 }

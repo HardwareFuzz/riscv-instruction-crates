@@ -51,12 +51,10 @@ flowchart TD
     A[riscv-unified-db<br/>arch/inst/**/*.yaml] --> B[riscv-instruction-parser::parser]
     B --> C[Vec<Instruction><br/>原始解析结果]
     C --> D[riscv-instruction-parser::instruction_fixer]
-    D --> E[规范化 Instruction]
+    D --> E[规范化并补充 memory_access 的 Instruction]
     E --> F[assets/riscv_instructions.json]
     E --> G[详细扩展报告]
-    F --> H[补充 memory_access 元数据]
-    H --> I[assets/riscv_instructions_new.json]
-    I --> J[riscv-instruction-macros<br/>编译期读取 JSON]
+    F --> J[riscv-instruction-macros<br/>编译期读取 JSON]
     J --> K[生成指令结构体/枚举/扩展枚举]
     K --> L[riscv-instruction crate]
     L --> M[merged_instructions / separated_instructions]
@@ -220,8 +218,9 @@ fixer 的最后一步是 `assign_operand_types`，根据操作数名给每个 op
 
 1. 解析 `assets/riscv-unified-db`
 2. 执行 `fix_instructions`
-3. 输出 `assets/riscv_instructions.json`
-4. 生成 `assets/riscv_detailed_extension_report.md`
+3. 补充 `memory_access` 元数据
+4. 输出 `assets/riscv_instructions.json`
+5. 生成 `assets/riscv_detailed_extension_report.md`
 
 这份 `riscv_instructions.json` 已经包含：
 
@@ -232,18 +231,7 @@ fixer 的最后一步是 `assign_operand_types`，根据操作数名给每个 op
 - 操作数约束
 - 最终汇编语法
 - 操作数类型
-
-但它还不包含 `memory_access` 信息。
-
-### 5.2 `riscv_instructions_new.json`
-
-当前仓库里真正被 `riscv-instruction` crate 消费的，不是 `riscv_instructions.json`，而是：
-
-- `assets/riscv_instructions_new.json`
-
-这份文件是在 `riscv-instruction-parser` 的测试 `generate_new_json_with_memory_access_info` 中生成的。
-
-它的作用是：在已有 JSON 基础上，再补一层访存元数据 `memory_access`。
+- `memory_access` 信息
 
 当前资产的规模是：
 
@@ -293,13 +281,13 @@ fixer 的最后一步是 `assign_operand_types`，根据操作数名给每个 op
 ```rust
 pub mod merged_instructions {
     riscv_instruction_macros::generate_merged_riscv_instructions!(
-        "../assets/riscv_instructions_new.json"
+        "../assets/riscv_instructions.json"
     );
 }
 
 pub mod separated_instructions {
     riscv_instruction_macros::generate_separated_riscv_instructions!(
-        "../assets/riscv_instructions_new.json"
+        "../assets/riscv_instructions.json"
     );
 }
 ```
@@ -307,7 +295,7 @@ pub mod separated_instructions {
 这意味着：
 
 - 最终用户看到的全部指令 API 都不是手写的。
-- crate 暴露什么指令、字段类型是什么、随机生成怎么工作，全部受 `riscv_instructions_new.json` 驱动。
+- crate 暴露什么指令、字段类型是什么、随机生成怎么工作，全部受 `riscv_instructions.json` 驱动。
 
 ### 6.1 宏内部做了什么
 
@@ -639,7 +627,7 @@ RiscvInstruction
 - 标准扩展
 - 多数 `Z*`、`S*`、`Zv*` 扩展
 
-当前 `assets/riscv_instructions_new.json` 对应：
+当前 `assets/riscv_instructions.json` 对应：
 
 - `1151` 条指令
 - `55` 个扩展
@@ -669,11 +657,13 @@ RiscvInstruction
 
 ## 13. 当前仓库里最值得记住的三个关键点
 
-### 13.1 真正驱动最终 crate 的是 `riscv_instructions_new.json`
+### 13.1 真正驱动最终 crate 的是 `riscv_instructions.json`
 
-`riscv_instructions.json` 是 parser 主流程的标准化输出。
+当前只有一份正式 JSON 资产：
 
-`riscv_instructions_new.json` 才是当前 `riscv-instruction` 宏真正读取的文件，因为它比前者多了 `memory_access` 元数据。
+- `assets/riscv_instructions.json`
+
+它由 parser 主流程直接生成，并且已经包含 `memory_access` 元数据。
 
 ### 13.2 `instruction_fixer.rs` 是工作流的“规范化核心”
 
@@ -704,13 +694,10 @@ RiscvInstruction
 - 你已经把 `riscv-unified-db` 仓库内容准备到 `assets/riscv-unified-db`。
 
 ```bash
-# 1. 从 riscv-unified-db 重新解析并生成标准化 JSON 与报告
+# 1. 从 riscv-unified-db 重新解析并生成最终 JSON 与报告
 cargo run -p riscv-instruction-parser
 
-# 2. 基于 riscv_instructions.json 补充 memory_access，生成真正被 crate 使用的 new JSON
-cargo test -p riscv-instruction-parser generate_new_json_with_memory_access_info -- --nocapture
-
-# 3. 编译最终 crate，触发过程宏重新读取 new JSON 并生成全部指令代码
+# 2. 编译最终 crate，触发过程宏重新读取 JSON 并生成全部指令代码
 cargo check -p riscv-instruction
 
 # 4. 如需做完整校验，再运行测试

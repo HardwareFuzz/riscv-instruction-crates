@@ -10,6 +10,14 @@ use std::{
 /// 扩展依赖闭包，按扩展名与 ISA base 组织。
 /// Transitive extension dependency closure keyed by extension name and ISA base.
 pub(crate) type ExtensionRequirementClosure = HashMap<String, BTreeMap<ISABase, BTreeSet<String>>>;
+/// 扩展自身支持的 ISA base 集合。
+/// ISA bases on which an extension itself can exist, inferred from extension metadata.
+pub(crate) type ExtensionSupportedBases = HashMap<String, BTreeSet<ISABase>>;
+
+pub(crate) struct ExtensionMetadataIndex {
+    pub requirement_closure: ExtensionRequirementClosure,
+    pub supported_bases: ExtensionSupportedBases,
+}
 
 #[derive(Debug, Deserialize)]
 struct YamlExtension {
@@ -26,15 +34,19 @@ struct YamlExtensionVersion {
     pub requirements: Option<Value>,
 }
 
-pub(crate) fn load_extension_requirement_closure(
+pub(crate) fn load_extension_metadata_index(
     unified_db_root: &Path,
-) -> Result<ExtensionRequirementClosure, Box<dyn std::error::Error>> {
+) -> Result<ExtensionMetadataIndex, Box<dyn std::error::Error>> {
     let Some(ext_path) = resolve_ext_path(unified_db_root)? else {
-        return Ok(HashMap::new());
+        return Ok(ExtensionMetadataIndex {
+            requirement_closure: HashMap::new(),
+            supported_bases: HashMap::new(),
+        });
     };
 
     let mut direct_requirements: HashMap<String, BTreeMap<ISABase, BTreeSet<String>>> =
         HashMap::new();
+    let mut supported_bases = HashMap::new();
     let mut extension_files = fs::read_dir(&ext_path)?
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
@@ -46,6 +58,7 @@ pub(crate) fn load_extension_requirement_closure(
     for file_path in extension_files {
         let content = fs::read_to_string(&file_path)?;
         let yaml_ext: YamlExtension = serde_yaml::from_str(&content)?;
+        let extension_name = yaml_ext.name.clone();
         let mut per_base = BTreeMap::new();
 
         for isa_base in [ISABase::RV32, ISABase::RV64] {
@@ -61,16 +74,49 @@ pub(crate) fn load_extension_requirement_closure(
                 }
             }
 
-            deps.remove(&yaml_ext.name);
+            deps.remove(&extension_name);
             if !deps.is_empty() {
                 per_base.insert(isa_base, deps);
             }
         }
 
-        direct_requirements.insert(yaml_ext.name, per_base);
+        direct_requirements.insert(extension_name.clone(), per_base);
+        supported_bases.insert(extension_name, determine_supported_bases(&yaml_ext));
     }
 
-    Ok(compute_requirement_closure(&direct_requirements))
+    Ok(ExtensionMetadataIndex {
+        requirement_closure: compute_requirement_closure(&direct_requirements),
+        supported_bases,
+    })
+}
+
+fn determine_supported_bases(yaml_ext: &YamlExtension) -> BTreeSet<ISABase> {
+    [ISABase::RV32, ISABase::RV64]
+        .into_iter()
+        .filter(|&isa_base| extension_supports_base(yaml_ext, isa_base))
+        .collect()
+}
+
+fn extension_supports_base(yaml_ext: &YamlExtension, isa_base: ISABase) -> bool {
+    let top_level_allows = yaml_ext
+        .requirements
+        .as_ref()
+        .is_none_or(|requirements| base_condition_truth(requirements, isa_base) != Some(false));
+
+    if !top_level_allows {
+        return false;
+    }
+
+    if yaml_ext.versions.is_empty() {
+        return true;
+    }
+
+    yaml_ext.versions.iter().any(|version| {
+        version
+            .requirements
+            .as_ref()
+            .is_none_or(|requirements| base_condition_truth(requirements, isa_base) != Some(false))
+    })
 }
 
 pub(crate) fn resolve_instruction_required_extensions(
@@ -524,7 +570,7 @@ fn extension_name_from_mapping(mapping: &Mapping) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExtensionRequirementClosure, mandatory_extensions_for_base,
+        ExtensionRequirementClosure, determine_supported_bases, mandatory_extensions_for_base,
         resolve_instruction_required_extensions,
     };
     use riscv_instruction_schema::{ISABase, ISAExtension, YamlInstruction};
@@ -548,6 +594,29 @@ mod tests {
             operation: None,
             sail: None,
         }
+    }
+
+    fn yaml_extension(yaml: &str) -> super::YamlExtension {
+        serde_yaml::from_str(yaml).expect("valid yaml")
+    }
+
+    #[test]
+    fn supported_bases_respect_extension_level_xlen_constraints() {
+        let yaml_ext = yaml_extension(
+            r#"
+name: Zcf
+requirements:
+  allOf:
+    - extension:
+        name: F
+    - xlen: 32
+"#,
+        );
+
+        assert_eq!(
+            determine_supported_bases(&yaml_ext),
+            BTreeSet::from([ISABase::RV32])
+        );
     }
 
     #[test]

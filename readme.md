@@ -57,8 +57,8 @@
     - `separated_instructions`: 为 RV32 和 RV64 提供完全分离的指令集视图。顶层枚举为 `RiscvInstruction { RV32(RV32Instruction), RV64(RV64Instruction) }`，其中 `RV32Instruction` 和 `RV64Instruction` 分别包含对应架构的所有扩展指令。
 - **核心代码由JSON驱动生成**:
     - 指令的原始定义来源于 RISC-V International 的 `riscv-unified-db` 项目中的官方 YAML 文件。
-    - 这些 YAML 文件经过 `riscv-instruction-parser` 工具（本项目的一部分）处理后，生成 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 文件。
-    - **最重要的一点是：`riscv-instruction` 主库中所有指令的枚举、结构体及其核心实现，均由 `riscv-instruction-macros` 子包中的过程宏在编译时根据 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 的内容自动生成。这意味着 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 文件直接决定了库提供的指令集和功能。**
+    - 这些 YAML 文件经过 `riscv-instruction-parser` 工具（本项目的一部分）处理后，生成 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 文件。
+    - **最重要的一点是：`riscv-instruction` 主库中所有指令的枚举、结构体及其核心实现，均由 `riscv-instruction-macros` 子包中的过程宏在编译时根据 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 的内容自动生成。这意味着 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 文件直接决定了库提供的指令集和功能。**
 
 
 ### 🎲 强大的随机生成与测试
@@ -570,8 +570,7 @@ riscv-instruction-crates/
 ├── riscv-instruction-parser/   # 从 YAML 解析指令定义并进行修复和转换的工具
 └── assets/
     ├── riscv-unified-db/       # 需要时手动获取 RISC-V 官方指令定义的 YAML 文件
-    ├── riscv_instructions.json # 从 YAML 解析并转换后供宏使用的 JSON 指令定义文件
-    ├── riscv_instructions_new.json # 当前的指令定义文件（包含内存访问信息）
+    ├── riscv_instructions.json # 从 YAML 解析、修复并补充 memory_access 后供宏使用的 JSON 指令定义文件
     ├── riscv_detailed_extension_report.md # 自动生成的指令集情况报告
     └── memory_addressing_summary.md # 内存寻址指令汇总分析报告
 ```
@@ -594,8 +593,8 @@ riscv-instruction-crates/
 
 #### `riscv-instruction-macros`
 -   实现了核心的过程宏：
-    -   `generate_merged_riscv_instructions!`: 从 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 生成合并视图的指令枚举。
-    -   `generate_separated_riscv_instructions!`: 从 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 生成分离视图的指令枚举。
+    -   `generate_merged_riscv_instructions!`: 从 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 生成合并视图的指令枚举。
+    -   `generate_separated_riscv_instructions!`: 从 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 生成分离视图的指令枚举。
     -   `DeriveInstructionDisplay`: 为指令枚举自动实现 `std::fmt::Display` 以输出汇编代码。
     -   `DeriveRandom`: 为指令枚举和操作数类型自动实现随机生成逻辑，支持配置约束。
     -   `DeriveValidatedValue`: 为操作数新类型自动实现值验证和约束逻辑。
@@ -604,14 +603,14 @@ riscv-instruction-crates/
 #### `riscv-instruction-parser`
 -   负责解析 `riscv-unified-db` 中的 YAML 指令定义文件。
 -   对解析的原始指令数据进行必要的修正和规范化（例如，统一操作数名称，处理汇编语法变体）。
--   将处理后的指令数据序列化为 [`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json) 文件，供宏使用。
+-   将处理后的指令数据连同 `memory_access` 元数据一起序列化为 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 文件，供宏使用。
 -   生成详细的指令集支持报告 [`assets/riscv_detailed_extension_report.md`](assets/riscv_detailed_extension_report.md)。
 -   生成内存寻址指令分析报告 [`assets/memory_addressing_summary.md`](assets/memory_addressing_summary.md)。
 
 
 ## 🛠️ 管理生成的资源文件
 
-本项目的核心指令定义 ([`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json)) 和详细的扩展支持报告 ([`assets/riscv_detailed_extension_report.md`](assets/riscv_detailed_extension_report.md)) 是通过 `riscv-instruction-parser` 子包中的工具自动生成的。项目还包含内存寻址指令的详细分析报告 ([`assets/memory_addressing_summary.md`](assets/memory_addressing_summary.md))。如果您需要基于当前的 `riscv-unified-db`（RISC-V 官方指令定义 YAML 文件）或对解析/修复逻辑进行了修改，可以按以下步骤重新生成这些文件。
+本项目的核心指令定义 ([`assets/riscv_instructions.json`](assets/riscv_instructions.json)) 和详细的扩展支持报告 ([`assets/riscv_detailed_extension_report.md`](assets/riscv_detailed_extension_report.md)) 是通过 `riscv-instruction-parser` 子包中的工具自动生成的。项目还包含内存寻址指令的详细分析报告 ([`assets/memory_addressing_summary.md`](assets/memory_addressing_summary.md))。如果您需要基于当前的 `riscv-unified-db`（RISC-V 官方指令定义 YAML 文件）或对解析/修复逻辑进行了修改，可以按以下步骤重新生成这些文件。
 
 ### 生成步骤
 
@@ -627,7 +626,7 @@ riscv-instruction-crates/
     # 在项目根目录下运行
     cargo run --package riscv-instruction-parser
     ```
-    执行此命令后，[`assets/riscv_instructions_new.json`](assets/riscv_instructions_new.json)、[`assets/riscv_detailed_extension_report.md`](assets/riscv_detailed_extension_report.md) 和 [`assets/memory_addressing_summary.md`](assets/memory_addressing_summary.md) 将会被生成。
+    执行此命令后，[`assets/riscv_instructions.json`](assets/riscv_instructions.json)、[`assets/riscv_detailed_extension_report.md`](assets/riscv_detailed_extension_report.md) 和 [`assets/memory_addressing_summary.md`](assets/memory_addressing_summary.md) 将会被生成。
 
 
 ## 📚 示例程序

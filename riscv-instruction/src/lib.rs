@@ -3,7 +3,7 @@ pub mod march_util;
 pub mod merged_instructions {
     use crate::generate_assemble_march;
     riscv_instruction_macros::generate_merged_riscv_instructions!(
-        "../assets/riscv_instructions_new.json"
+        "../assets/riscv_instructions.json"
     );
     generate_assemble_march!();
 }
@@ -11,7 +11,7 @@ pub mod merged_instructions {
 pub mod separated_instructions {
     use crate::generate_assemble_march;
     riscv_instruction_macros::generate_separated_riscv_instructions!(
-        "../assets/riscv_instructions_new.json"
+        "../assets/riscv_instructions.json"
     );
     generate_assemble_march!();
 }

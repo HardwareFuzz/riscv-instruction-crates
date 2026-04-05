@@ -1,6 +1,6 @@
 use crate::{
     extension_requirements::{
-        ExtensionRequirementClosure, load_extension_requirement_closure,
+        ExtensionRequirementClosure, ExtensionSupportedBases, load_extension_metadata_index,
         resolve_instruction_required_extensions,
     },
     instruction_semantics::infer_instruction_semantics,
@@ -18,8 +18,8 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
     riscv_unified_db_repo_path: P,
 ) -> Result<Vec<Instruction>, Box<dyn std::error::Error>> {
     let inst_path = resolve_inst_path(riscv_unified_db_repo_path.as_ref())?;
-    let extension_requirement_closure =
-        load_extension_requirement_closure(riscv_unified_db_repo_path.as_ref())?;
+    let extension_metadata_index =
+        load_extension_metadata_index(riscv_unified_db_repo_path.as_ref())?;
 
     let mut all_instructions = Vec::new();
     let mut extension_dirs = fs::read_dir(&inst_path)?
@@ -50,7 +50,8 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
             let instruction = parse_instruction_file(
                 &inst_path,
                 &fallback_extension,
-                &extension_requirement_closure,
+                &extension_metadata_index.requirement_closure,
+                &extension_metadata_index.supported_bases,
             )?;
             all_instructions.push(instruction);
         }
@@ -116,13 +117,14 @@ fn parse_instruction_file(
     file_path: &Path,
     fallback_extension: &ISAExtension,
     extension_requirement_closure: &ExtensionRequirementClosure,
+    extension_supported_bases: &ExtensionSupportedBases,
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
     let content = fs::read_to_string(file_path)?;
     let yaml_inst: YamlInstruction = serde_yaml::from_str(&content)?;
     let extension = resolve_instruction_extension(&yaml_inst, fallback_extension);
 
     // 确定支持的ISA基础架构
-    let isa_bases = determine_isa_bases(&yaml_inst);
+    let isa_bases = determine_isa_bases(&yaml_inst, &extension, extension_supported_bases);
     let required_extensions = resolve_instruction_required_extensions(
         &yaml_inst,
         &extension,
@@ -662,7 +664,11 @@ fn parse_restrictions(var: &Variable, max_value_for_operand: u64) -> Option<Oper
     }
 }
 
-fn determine_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
+fn determine_isa_bases(
+    yaml_inst: &YamlInstruction,
+    extension: &ISAExtension,
+    extension_supported_bases: &ExtensionSupportedBases,
+) -> Vec<ISABase> {
     // 首先检查是否有明确的 base 字段
     if let Some(base_value) = &yaml_inst.base {
         match base_value {
@@ -684,7 +690,7 @@ fn determine_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
         }
     }
 
-    if !xlen_constraints.is_empty() {
+    let mut isa_bases = if !xlen_constraints.is_empty() {
         let mut isa_bases = Vec::new();
         if xlen_constraints.contains(&32) {
             isa_bases.push(ISABase::RV32);
@@ -692,13 +698,27 @@ fn determine_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
         if xlen_constraints.contains(&64) {
             isa_bases.push(ISABase::RV64);
         }
-        if !isa_bases.is_empty() {
-            return isa_bases;
+        if isa_bases.is_empty() {
+            vec![ISABase::RV32, ISABase::RV64]
+        } else {
+            isa_bases
+        }
+    } else {
+        vec![ISABase::RV32, ISABase::RV64]
+    };
+
+    if let Some(supported_bases) = extension_supported_bases.get(extension.as_str()) {
+        let filtered = isa_bases
+            .iter()
+            .copied()
+            .filter(|isa_base| supported_bases.contains(isa_base))
+            .collect::<Vec<_>>();
+        if !filtered.is_empty() {
+            isa_bases = filtered;
         }
     }
 
-    // 其他默认全部支持
-    vec![ISABase::RV32, ISABase::RV64]
+    isa_bases
 }
 
 fn collect_defined_by_xlens(value: &serde_yaml::Value, xlens: &mut HashSet<u8>) {
