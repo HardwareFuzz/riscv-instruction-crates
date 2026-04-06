@@ -1,4 +1,7 @@
-use crate::{CsrConfig, NumericOperandMutation, Random, RandomConfig, RandomGenerationError};
+use crate::{
+    AsmParseError, CsrConfig, NumericOperandMutation, ParseAsmOperand, Random, RandomConfig,
+    RandomGenerationError,
+};
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
@@ -652,6 +655,18 @@ const READABLE_CSRS: &[ReadableCsr] = &[
 ];
 
 impl ReadableCsr {
+    /// Parse a CSR name (lowercase assembly mnemonic) back into a readable CSR variant.
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.is_empty() {
+            return None;
+        }
+        let needle = name.trim().to_ascii_lowercase();
+        READABLE_CSRS
+            .iter()
+            .copied()
+            .find(|csr| csr.to_string() == needle)
+    }
+
     fn domain(self) -> CsrDomain {
         match self {
             Self::Mstatus
@@ -764,6 +779,28 @@ impl_filtered_csr_selector!(
 impl fmt::Display for ReadableCsr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_csr_lowercase(self, f)
+    }
+}
+
+impl ParseAsmOperand for WritableCsr {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        Self::from_name(input).ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "WritableCsr",
+                format!("unknown writable CSR `{}`", input.trim()),
+            )
+        })
+    }
+}
+
+impl ParseAsmOperand for ReadableCsr {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        Self::from_name(input).ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "ReadableCsr",
+                format!("unknown readable CSR `{}`", input.trim()),
+            )
+        })
     }
 }
 

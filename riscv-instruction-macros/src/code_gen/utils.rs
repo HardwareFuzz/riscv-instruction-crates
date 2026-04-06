@@ -12,6 +12,7 @@ impl CodeGenerator {
     pub fn generate_imports(&self) -> TokenStream {
         quote! {
             use std::fmt::{self, Display};
+            use std::str::FromStr;
             pub use riscv_instruction_types::*;
             use riscv_instruction_macros::{DeriveValidatedValue, DeriveInstructionDisplay, DeriveRandom};
             use serde::{Deserialize, Serialize};

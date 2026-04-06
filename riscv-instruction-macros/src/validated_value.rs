@@ -251,6 +251,54 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         quote! {}
     };
 
+    let parse_operand_impl = if !skip_display {
+        let display_format = args
+            .display
+            .as_ref()
+            .map(|d| d.value())
+            .unwrap_or("{}".to_string());
+
+        let parse_value = if let Some((prefix, suffix)) = display_format.split_once("{}") {
+            let expected_format = display_format.clone();
+            quote! {
+                let trimmed = input.trim();
+                let value_text = trimmed
+                    .strip_prefix(#prefix)
+                    .and_then(|rest| rest.strip_suffix(#suffix))
+                    .ok_or_else(|| ::riscv_instruction_types::AsmParseError::invalid_operand(
+                        stringify!(#name),
+                        format!(
+                            "expected operand matching display format `{}`, got `{}`",
+                            #expected_format,
+                            trimmed,
+                        ),
+                    ))?;
+                let value = <#inner_type as ::riscv_instruction_types::AsmScalar>::parse_asm_scalar(value_text)?;
+            }
+        } else {
+            quote! {
+                let value = <#inner_type as ::riscv_instruction_types::AsmScalar>::parse_asm_scalar(input)?;
+            }
+        };
+
+        quote! {
+            impl #impl_generics ::riscv_instruction_types::ParseAsmOperand for #name #ty_generics #where_clause {
+                fn parse_asm_operand(
+                    input: &str,
+                ) -> Result<Self, ::riscv_instruction_types::AsmParseError> {
+                    #parse_value
+                    <Self as ::riscv_instruction_types::ValidatedValue<#inner_type>>::new(value)
+                        .map_err(|err| ::riscv_instruction_types::AsmParseError::invalid_operand(
+                            stringify!(#name),
+                            err,
+                        ))
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     let multiple_of_value = if let Some(multiple_str) = &args.multiple_of {
         let multiple_expr: TokenStream = multiple_str.value().parse().unwrap();
         quote! { Some(#multiple_expr) }
@@ -436,6 +484,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         }
 
         #display_impl
+        #parse_operand_impl
         #random_range_impl
         #sequence_integer_register_impl
     }

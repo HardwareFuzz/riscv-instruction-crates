@@ -2,10 +2,233 @@ use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{ISABase, ISAExtension, Instruction};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use syn::Ident;
 
 impl CodeGenerator {
+    fn extract_format_string_for_enum_parse(&self, code: &str) -> Option<String> {
+        let marker = "format!(\"";
+        let start = code.find(marker)? + marker.len();
+        let rest = &code[start..];
+        let mut escaped = false;
+
+        for (idx, ch) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+
+            match ch {
+                '\\' => escaped = true,
+                '"' => return Some(rest[..idx].to_string()),
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    fn instruction_display_mnemonic(&self, instruction: &Instruction) -> Option<String> {
+        let token = match &instruction.assembly_syntax {
+            riscv_instruction_schema::AssemblySyntax::Format(pattern) => {
+                pattern.split_ascii_whitespace().next()?.to_string()
+            }
+            riscv_instruction_schema::AssemblySyntax::RustCode(code) => self
+                .extract_format_string_for_enum_parse(code)?
+                .split_ascii_whitespace()
+                .next()?
+                .to_string(),
+        };
+
+        Some(
+            token
+                .split('{')
+                .next()
+                .expect("split always returns at least one segment")
+                .to_string(),
+        )
+    }
+
+    fn instruction_parse_keys(&self, instruction: &Instruction) -> Vec<String> {
+        if instruction.name.starts_with("ssamoswap.") {
+            return vec![
+                instruction.name.clone(),
+                format!("{}.aq", instruction.name),
+                format!("{}.rl", instruction.name),
+                format!("{}.aqrl", instruction.name),
+            ];
+        }
+
+        self.instruction_display_mnemonic(instruction)
+            .map(|mnemonic| vec![mnemonic])
+            .unwrap_or_else(|| vec![instruction.name.clone()])
+    }
+
+    fn struct_ident_for_variant(
+        &self,
+        variant: &InstructionVariant,
+        isa_base_override: Option<&ISABase>,
+    ) -> Ident {
+        let struct_name = if variant.is_shared {
+            format!(
+                "{}_Shared_{}",
+                self.get_extension_for_variant(variant),
+                self.instruction_name_to_variant(&variant.instruction.name)
+            )
+        } else {
+            let isa_base = isa_base_override.unwrap_or_else(|| &variant.isa_bases[0]);
+            format!(
+                "{}_{}_{}",
+                isa_base,
+                self.get_extension_for_variant(variant),
+                self.instruction_name_to_variant(&variant.instruction.name)
+            )
+        };
+
+        Ident::new(&struct_name, Span::call_site())
+    }
+
+    fn struct_ident_for_instruction(
+        &self,
+        instruction: &Instruction,
+        extension: &ISAExtension,
+        isa_base: &ISABase,
+    ) -> Ident {
+        Ident::new(
+            &format!(
+                "{}_{}_{}",
+                isa_base,
+                self.extension_identifier_fragment(extension),
+                self.instruction_name_to_variant(&instruction.name)
+            ),
+            Span::call_site(),
+        )
+    }
+
+    fn generate_leaf_enum_from_str(
+        &self,
+        enum_name: &Ident,
+        cases: Vec<(Vec<String>, Ident, Ident)>,
+    ) -> TokenStream {
+        let mut grouped: BTreeMap<String, Vec<(Ident, Ident)>> = BTreeMap::new();
+        for (keys, variant_ident, inner_ident) in cases {
+            for key in keys {
+                grouped
+                    .entry(key)
+                    .or_default()
+                    .push((variant_ident.clone(), inner_ident.clone()));
+            }
+        }
+
+        let match_arms: Vec<_> = grouped
+            .into_iter()
+            .map(|(key, candidates)| {
+                let attempts: Vec<_> = candidates
+                    .into_iter()
+                    .map(|(variant_ident, inner_ident)| {
+                        quote! {
+                            match <#inner_ident as FromStr>::from_str(trimmed) {
+                                Ok(value) => return Ok(Self::#variant_ident(value)),
+                                Err(err) => {
+                                    if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                                        first_error = Some(err);
+                                    }
+                                }
+                            };
+                        }
+                    })
+                    .collect();
+
+                quote! {
+                    #key => {
+                        let mut first_error = None;
+                        #(#attempts)*
+                        Err(first_error.unwrap_or_else(|| {
+                            AsmParseError::invalid_instruction(
+                                stringify!(#enum_name),
+                                format!("unable to parse `{}`", trimmed),
+                            )
+                        }))
+                    }
+                }
+            })
+            .collect();
+
+        quote! {
+            impl FromStr for #enum_name {
+                type Err = AsmParseError;
+
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(AsmParseError::empty_input(stringify!(#enum_name)));
+                    }
+
+                    let mnemonic = asm_first_token(trimmed)
+                        .ok_or_else(|| AsmParseError::empty_input(stringify!(#enum_name)))?;
+
+                    match mnemonic {
+                        #(#match_arms),*,
+                        _ => Err(AsmParseError::new(
+                            stringify!(#enum_name),
+                            AsmParseErrorKind::MnemonicMismatch,
+                            format!("unsupported mnemonic `{}`", mnemonic),
+                        )),
+                    }
+                }
+            }
+        }
+    }
+
+    fn generate_wrapper_enum_from_str(
+        &self,
+        enum_name: &Ident,
+        wrappers: &[(Ident, Ident)],
+    ) -> TokenStream {
+        let attempts: Vec<_> = wrappers
+            .iter()
+            .map(|(variant_ident, inner_ident)| {
+                quote! {
+                    match <#inner_ident as FromStr>::from_str(trimmed) {
+                        Ok(value) => return Ok(Self::#variant_ident(value)),
+                        Err(err) => {
+                            if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    };
+                }
+            })
+            .collect();
+
+        quote! {
+            impl FromStr for #enum_name {
+                type Err = AsmParseError;
+
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(AsmParseError::empty_input(stringify!(#enum_name)));
+                    }
+
+                    let mut first_error = None;
+                    #(#attempts)*
+
+                    if let Some(err) = first_error {
+                        Err(err)
+                    } else {
+                        let mnemonic = asm_first_token(trimmed).unwrap_or(trimmed);
+                        Err(AsmParseError::new(
+                            stringify!(#enum_name),
+                            AsmParseErrorKind::MnemonicMismatch,
+                            format!("unsupported mnemonic `{}`", mnemonic),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
     fn required_extensions_for_variants(
         &self,
         variants: &[InstructionVariant],
@@ -103,6 +326,21 @@ impl CodeGenerator {
                 }
             });
 
+            let parse_cases: Vec<_> = shared_variants
+                .iter()
+                .map(|variant| {
+                    (
+                        self.instruction_parse_keys(&variant.instruction),
+                        Ident::new(
+                            &self.instruction_name_to_variant(&variant.instruction.name),
+                            Span::call_site(),
+                        ),
+                        self.struct_ident_for_variant(variant, None),
+                    )
+                })
+                .collect();
+            all_enums.extend(self.generate_leaf_enum_from_str(&enum_name, parse_cases));
+
             let offset_impl =
                 self.generate_instruction_enum_offset_impl(&enum_name, &shared_variants);
             let numeric_impl =
@@ -155,6 +393,21 @@ impl CodeGenerator {
                     }
                 });
 
+                let parse_cases: Vec<_> = isa_specific_variants
+                    .iter()
+                    .map(|variant| {
+                        (
+                            self.instruction_parse_keys(&variant.instruction),
+                            Ident::new(
+                                &self.instruction_name_to_variant(&variant.instruction.name),
+                                Span::call_site(),
+                            ),
+                            self.struct_ident_for_variant(variant, Some(isa_base)),
+                        )
+                    })
+                    .collect();
+                all_enums.extend(self.generate_leaf_enum_from_str(&enum_name, parse_cases));
+
                 let offset_impl =
                     self.generate_instruction_enum_offset_impl(&enum_name, &isa_specific_variants);
                 let numeric_impl = self.generate_instruction_enum_numeric_mutation_impl(
@@ -178,6 +431,7 @@ impl CodeGenerator {
         // 生成共享指令枚举
         let mut shared_variants = Vec::new();
         let mut shared_variant_idents = Vec::new();
+        let mut shared_inner_enums = Vec::new();
         for (ext, vars) in analysis {
             if vars.iter().any(|v| v.is_shared) {
                 let ext_ident = self.extension_variant_ident(ext);
@@ -189,6 +443,7 @@ impl CodeGenerator {
                     Span::call_site(),
                 );
                 shared_variant_idents.push(ext_ident.clone());
+                shared_inner_enums.push(enum_name.clone());
                 shared_variants.push(quote! { #ext_ident(#enum_name) });
             }
         }
@@ -211,6 +466,13 @@ impl CodeGenerator {
                 &shared_enum_name,
                 &shared_variant_idents,
             );
+            let parse_wrappers: Vec<_> = shared_variant_idents
+                .iter()
+                .cloned()
+                .zip(shared_inner_enums.iter().cloned())
+                .collect();
+            main_enums
+                .extend(self.generate_wrapper_enum_from_str(&shared_enum_name, &parse_wrappers));
             main_enums.extend(offset_impl);
             main_enums.extend(numeric_impl);
         }
@@ -229,6 +491,7 @@ impl CodeGenerator {
 
             let mut extension_variants = Vec::new();
             let mut extension_variant_idents = Vec::new();
+            let mut extension_inner_enums = Vec::new();
             for (ext, vars) in analysis {
                 if vars
                     .iter()
@@ -244,6 +507,7 @@ impl CodeGenerator {
                         Span::call_site(),
                     );
                     extension_variant_idents.push(ext_ident.clone());
+                    extension_inner_enums.push(enum_name.clone());
                     extension_variants.push(quote! { #ext_ident(#enum_name) });
                 }
             }
@@ -266,6 +530,14 @@ impl CodeGenerator {
                     &specific_enum_name,
                     &extension_variant_idents,
                 );
+                let parse_wrappers: Vec<_> = extension_variant_idents
+                    .iter()
+                    .cloned()
+                    .zip(extension_inner_enums.iter().cloned())
+                    .collect();
+                main_enums.extend(
+                    self.generate_wrapper_enum_from_str(&specific_enum_name, &parse_wrappers),
+                );
                 main_enums.extend(offset_impl);
                 main_enums.extend(numeric_impl);
             }
@@ -274,6 +546,7 @@ impl CodeGenerator {
         // 生成特定指令枚举
         let mut specific_variants = Vec::new();
         let mut specific_variant_idents = Vec::new();
+        let mut specific_inner_enums = Vec::new();
         for isa_base in [ISABase::RV32, ISABase::RV64].iter() {
             let has_specific = analysis.values().any(|vars| {
                 vars.iter()
@@ -286,6 +559,7 @@ impl CodeGenerator {
                     Span::call_site(),
                 );
                 specific_variant_idents.push(isa_base_ident.clone());
+                specific_inner_enums.push(enum_name.clone());
                 specific_variants.push(quote! { #isa_base_ident(#enum_name) });
             }
         }
@@ -308,6 +582,13 @@ impl CodeGenerator {
                 &specific_enum_name,
                 &specific_variant_idents,
             );
+            let parse_wrappers: Vec<_> = specific_variant_idents
+                .iter()
+                .cloned()
+                .zip(specific_inner_enums.iter().cloned())
+                .collect();
+            main_enums
+                .extend(self.generate_wrapper_enum_from_str(&specific_enum_name, &parse_wrappers));
             main_enums.extend(offset_impl);
             main_enums.extend(numeric_impl);
         }
@@ -369,9 +650,23 @@ impl CodeGenerator {
         let offset_impl = self.generate_wrapper_enum_offset_impl(&enum_name, &variant_idents);
         let numeric_impl =
             self.generate_wrapper_enum_numeric_mutation_impl(&enum_name, &variant_idents);
+        let parse_wrappers: Vec<_> = variant_idents
+            .iter()
+            .cloned()
+            .map(|variant_ident| {
+                let inner_ident = match variant_ident.to_string().as_str() {
+                    "Shared" => Ident::new("SharedInstruction", Span::call_site()),
+                    "Specific" => Ident::new("SpecificInstruction", Span::call_site()),
+                    _ => unreachable!("unexpected main enum variant"),
+                };
+                (variant_ident, inner_ident)
+            })
+            .collect();
+        let parse_impl = self.generate_wrapper_enum_from_str(&enum_name, &parse_wrappers);
 
         quote! {
             #enum_tokens
+            #parse_impl
             #offset_impl
             #numeric_impl
         }
@@ -437,6 +732,21 @@ impl CodeGenerator {
                 }
             });
 
+            let parse_cases: Vec<_> = instructions
+                .iter()
+                .map(|instruction| {
+                    (
+                        self.instruction_parse_keys(instruction),
+                        Ident::new(
+                            &self.instruction_name_to_variant(&instruction.name),
+                            Span::call_site(),
+                        ),
+                        self.struct_ident_for_instruction(instruction, &extension, &isa_base),
+                    )
+                })
+                .collect();
+            all_enums.extend(self.generate_leaf_enum_from_str(&enum_name, parse_cases));
+
             let offset_impl =
                 self.generate_separated_instruction_enum_offset_impl(&enum_name, &instructions);
             let numeric_impl = self.generate_separated_instruction_enum_numeric_mutation_impl(
@@ -484,6 +794,7 @@ impl CodeGenerator {
 
                 let mut extension_variants = Vec::new();
                 let mut extension_variant_idents = Vec::new();
+                let mut extension_inner_enums = Vec::new();
                 for ext in &extensions_for_isa {
                     let ext_ident = self.extension_variant_ident(ext);
                     let enum_name = Ident::new(
@@ -495,6 +806,7 @@ impl CodeGenerator {
                         Span::call_site(),
                     );
                     extension_variant_idents.push(ext_ident.clone());
+                    extension_inner_enums.push(enum_name.clone());
                     extension_variants.push(quote! { #ext_ident(#enum_name) });
                 }
 
@@ -513,6 +825,13 @@ impl CodeGenerator {
                     &isa_enum_name,
                     &extension_variant_idents,
                 );
+                let parse_wrappers: Vec<_> = extension_variant_idents
+                    .iter()
+                    .cloned()
+                    .zip(extension_inner_enums.iter().cloned())
+                    .collect();
+                isa_enums
+                    .push(self.generate_wrapper_enum_from_str(&isa_enum_name, &parse_wrappers));
                 isa_enums.push(offset_impl);
                 isa_enums.push(numeric_impl);
             }
@@ -521,6 +840,7 @@ impl CodeGenerator {
         // 生成最终的主枚举
         let mut main_variants = Vec::new();
         let mut main_variant_idents = Vec::new();
+        let mut main_inner_enums = Vec::new();
         for isa_base in &[ISABase::RV32, ISABase::RV64] {
             let has_instructions = by_extension_and_isa
                 .keys()
@@ -529,6 +849,7 @@ impl CodeGenerator {
                 let isa_ident = Ident::new(&isa_base.to_string(), Span::call_site());
                 let enum_name = Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
                 main_variant_idents.push(isa_ident.clone());
+                main_inner_enums.push(enum_name.clone());
                 main_variants.push(quote! { #isa_ident(#enum_name) });
             }
         }
@@ -559,6 +880,12 @@ impl CodeGenerator {
             self.generate_wrapper_enum_offset_impl(&main_enum_name, &main_variant_idents);
         let numeric_impl =
             self.generate_wrapper_enum_numeric_mutation_impl(&main_enum_name, &main_variant_idents);
+        let parse_wrappers: Vec<_> = main_variant_idents
+            .iter()
+            .cloned()
+            .zip(main_inner_enums.iter().cloned())
+            .collect();
+        result.extend(self.generate_wrapper_enum_from_str(&main_enum_name, &parse_wrappers));
         result.extend(offset_impl);
         result.extend(numeric_impl);
 

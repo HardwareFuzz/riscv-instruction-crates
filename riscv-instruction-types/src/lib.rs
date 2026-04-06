@@ -5,6 +5,7 @@ extern crate self as riscv_instruction_types;
 use std::{
     fmt::{self, Display},
     marker::PhantomData,
+    str::FromStr,
 };
 
 use rand::seq::IndexedRandom as _;
@@ -406,6 +407,344 @@ impl fmt::Display for RandomGenerationError {
 }
 
 impl std::error::Error for RandomGenerationError {}
+
+/// Error returned when parsing canonical assembly text back into a typed model fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsmParseErrorKind {
+    EmptyInput,
+    MnemonicMismatch,
+    SyntaxMismatch,
+    InvalidOperand,
+    InvalidInstruction,
+}
+
+/// Structured assembly parsing error with lightweight category information.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsmParseError {
+    ty: &'static str,
+    kind: AsmParseErrorKind,
+    message: String,
+}
+
+impl AsmParseError {
+    pub fn new(ty: &'static str, kind: AsmParseErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            ty,
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn empty_input(ty: &'static str) -> Self {
+        Self::new(ty, AsmParseErrorKind::EmptyInput, "assembly text is empty")
+    }
+
+    pub fn mnemonic_mismatch(ty: &'static str, expected: &str, actual: &str) -> Self {
+        Self::new(
+            ty,
+            AsmParseErrorKind::MnemonicMismatch,
+            format!("expected mnemonic `{expected}`, got `{actual}`"),
+        )
+    }
+
+    pub fn syntax_mismatch(ty: &'static str, message: impl Into<String>) -> Self {
+        Self::new(ty, AsmParseErrorKind::SyntaxMismatch, message)
+    }
+
+    pub fn invalid_operand(ty: &'static str, message: impl Into<String>) -> Self {
+        Self::new(ty, AsmParseErrorKind::InvalidOperand, message)
+    }
+
+    pub fn invalid_instruction(ty: &'static str, message: impl Into<String>) -> Self {
+        Self::new(ty, AsmParseErrorKind::InvalidInstruction, message)
+    }
+
+    pub fn with_context(self, context: impl Into<String>) -> Self {
+        let context: String = context.into();
+        if context.is_empty() {
+            return self;
+        }
+
+        let mut message = self.message;
+        if !message.is_empty() {
+            message.push_str("; ");
+        }
+        message.push_str(&context);
+
+        Self { message, ..self }
+    }
+
+    pub fn ty(&self) -> &'static str {
+        self.ty
+    }
+
+    pub fn kind(&self) -> AsmParseErrorKind {
+        self.kind
+    }
+
+    pub fn is_mnemonic_mismatch(&self) -> bool {
+        matches!(self.kind, AsmParseErrorKind::MnemonicMismatch)
+    }
+}
+
+impl fmt::Display for AsmParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.message.is_empty() {
+            write!(f, "failed to parse asm {}", self.ty)
+        } else {
+            write!(f, "failed to parse asm {}: {}", self.ty, self.message)
+        }
+    }
+}
+
+impl std::error::Error for AsmParseError {}
+
+/// Scalar literal parsing used by validated newtypes generated from schema metadata.
+pub trait AsmScalar: Sized {
+    fn parse_asm_scalar(input: &str) -> Result<Self, AsmParseError>;
+}
+
+/// Trait for parsing a single assembly operand back into its typed model.
+pub trait ParseAsmOperand: Sized {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError>;
+}
+
+fn parse_prefixed_u64(input: &str) -> Result<(bool, u64), String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("literal is empty".to_string());
+    }
+
+    let (negative, rest) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+
+    if rest.is_empty() {
+        return Err("literal is missing digits".to_string());
+    }
+
+    let (radix, digits) =
+        if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+            (16, hex)
+        } else if let Some(bin) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+            (2, bin)
+        } else if let Some(oct) = rest.strip_prefix("0o").or_else(|| rest.strip_prefix("0O")) {
+            (8, oct)
+        } else {
+            (10, rest)
+        };
+
+    if digits.is_empty() {
+        return Err("literal is missing digits after radix prefix".to_string());
+    }
+
+    let value = u64::from_str_radix(digits, radix)
+        .map_err(|err| format!("invalid numeric literal `{trimmed}`: {err}"))?;
+    Ok((negative, value))
+}
+
+fn parse_signed_i64_literal(input: &str) -> Result<i64, String> {
+    let trimmed = input.trim();
+    let (negative, magnitude) = parse_prefixed_u64(trimmed)?;
+    if negative {
+        let signed = i64::try_from(magnitude)
+            .map_err(|_| format!("signed literal `{trimmed}` is out of range for i64"))?;
+        Ok(-signed)
+    } else {
+        i64::try_from(magnitude)
+            .map_err(|_| format!("signed literal `{trimmed}` is out of range for i64"))
+    }
+}
+
+fn parse_unsigned_u64_literal(input: &str) -> Result<u64, String> {
+    let trimmed = input.trim();
+    let (negative, magnitude) = parse_prefixed_u64(trimmed)?;
+    if negative {
+        return Err(format!("unsigned literal `{trimmed}` must not be negative"));
+    }
+    Ok(magnitude)
+}
+
+pub fn parse_asm_i64_literal(input: &str) -> Result<i64, AsmParseError> {
+    parse_signed_i64_literal(input).map_err(|err| AsmParseError::invalid_operand("i64", err))
+}
+
+pub fn parse_asm_u64_literal(input: &str) -> Result<u64, AsmParseError> {
+    parse_unsigned_u64_literal(input).map_err(|err| AsmParseError::invalid_operand("u64", err))
+}
+
+pub fn parse_asm_sign_extended_literal(
+    input: &str,
+    rendered_bits: u8,
+) -> Result<i64, AsmParseError> {
+    let raw = parse_asm_u64_literal(input)?;
+    Ok(sign_extend(raw, rendered_bits))
+}
+
+pub fn asm_first_token(input: &str) -> Option<&str> {
+    input.split_ascii_whitespace().next()
+}
+
+pub fn parse_asm_pattern(
+    ty: &'static str,
+    pattern: &str,
+    input: &str,
+) -> Result<std::collections::BTreeMap<String, String>, AsmParseError> {
+    let pattern = pattern.trim();
+    let input = input.trim();
+
+    if pattern.is_empty() {
+        if input.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        return Err(AsmParseError::syntax_mismatch(
+            ty,
+            format!("expected empty assembly, got `{input}`"),
+        ));
+    }
+
+    if input.is_empty() {
+        return Err(AsmParseError::empty_input(ty));
+    }
+
+    let mut captures = std::collections::BTreeMap::new();
+    let mut pattern_pos = 0usize;
+    let mut input_pos = 0usize;
+
+    while let Some(open_offset) = pattern[pattern_pos..].find('{') {
+        let open = pattern_pos + open_offset;
+        let close = pattern[open..].find('}').ok_or_else(|| {
+            AsmParseError::syntax_mismatch(ty, format!("malformed asm pattern `{pattern}`"))
+        })? + open;
+
+        let literal = &pattern[pattern_pos..open];
+        if !input[input_pos..].starts_with(literal) {
+            return Err(AsmParseError::syntax_mismatch(
+                ty,
+                format!("expected literal segment `{literal}` while matching `{input}`"),
+            ));
+        }
+        input_pos += literal.len();
+
+        let placeholder = &pattern[open + 1..close];
+        pattern_pos = close + 1;
+
+        let next_open = pattern[pattern_pos..]
+            .find('{')
+            .map(|offset| pattern_pos + offset)
+            .unwrap_or(pattern.len());
+        let next_literal = &pattern[pattern_pos..next_open];
+
+        let capture_end = if next_literal.is_empty() {
+            input.len()
+        } else {
+            input[input_pos..]
+                .find(next_literal)
+                .map(|offset| input_pos + offset)
+                .ok_or_else(|| {
+                    AsmParseError::syntax_mismatch(
+                        ty,
+                        format!(
+                            "expected trailing literal `{next_literal}` while matching `{input}`"
+                        ),
+                    )
+                })?
+        };
+
+        let captured = input[input_pos..capture_end].trim();
+        if captured.is_empty() {
+            return Err(AsmParseError::syntax_mismatch(
+                ty,
+                format!("missing value for operand `{placeholder}` in `{input}`"),
+            ));
+        }
+
+        captures.insert(placeholder.to_string(), captured.to_string());
+        input_pos = capture_end;
+    }
+
+    let trailing = &pattern[pattern_pos..];
+    if !input[input_pos..].starts_with(trailing) {
+        return Err(AsmParseError::syntax_mismatch(
+            ty,
+            format!("expected trailing literal `{trailing}` while matching `{input}`"),
+        ));
+    }
+    input_pos += trailing.len();
+
+    if input[input_pos..].trim().is_empty() {
+        Ok(captures)
+    } else {
+        Err(AsmParseError::syntax_mismatch(
+            ty,
+            format!("unexpected trailing text `{}`", input[input_pos..].trim()),
+        ))
+    }
+}
+
+macro_rules! impl_signed_asm_scalar {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl AsmScalar for $ty {
+                fn parse_asm_scalar(input: &str) -> Result<Self, AsmParseError> {
+                    let value = parse_signed_i64_literal(input)
+                        .map_err(|err| AsmParseError::invalid_operand(stringify!($ty), err))?;
+                    <$ty>::try_from(value).map_err(|_| {
+                        AsmParseError::invalid_operand(
+                            stringify!($ty),
+                            format!("literal `{}` is out of range for {}", input.trim(), stringify!($ty)),
+                        )
+                    })
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_unsigned_asm_scalar {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl AsmScalar for $ty {
+                fn parse_asm_scalar(input: &str) -> Result<Self, AsmParseError> {
+                    let value = parse_unsigned_u64_literal(input)
+                        .map_err(|err| AsmParseError::invalid_operand(stringify!($ty), err))?;
+                    <$ty>::try_from(value).map_err(|_| {
+                        AsmParseError::invalid_operand(
+                            stringify!($ty),
+                            format!("literal `{}` is out of range for {}", input.trim(), stringify!($ty)),
+                        )
+                    })
+                }
+            }
+        )*
+    };
+}
+
+impl_signed_asm_scalar!(i8, i16, i32, i64);
+impl_unsigned_asm_scalar!(u8, u16, u32, u64);
+
+impl ParseAsmOperand for bool {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        match input.trim() {
+            "0" | "false" => Ok(false),
+            "1" | "true" => Ok(true),
+            other => Err(AsmParseError::invalid_operand(
+                "bool",
+                format!("expected one of `0`, `1`, `false`, `true`, got `{other}`"),
+            )),
+        }
+    }
+}
+
+impl ParseAsmOperand for String {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        Ok(input.trim().to_string())
+    }
+}
 
 pub trait Random {
     type Output;
@@ -1761,6 +2100,31 @@ impl<P: RegisterProfile> Display for Register<P> {
     }
 }
 
+impl<P: RegisterProfile> ParseAsmOperand for Register<P> {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(AsmParseError::empty_input(P::TYPE_NAME));
+        }
+
+        let prefix = match P::RENDER_STYLE {
+            RegisterRenderStyle::Integer => "x",
+            RegisterRenderStyle::FloatingPoint => "f",
+            RegisterRenderStyle::Vector => "v",
+            RegisterRenderStyle::SavedInteger => "s",
+        };
+
+        let value_text = trimmed.strip_prefix(prefix).ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                P::TYPE_NAME,
+                format!("expected register with `{prefix}` prefix, got `{trimmed}`"),
+            )
+        })?;
+        let value = <u8 as AsmScalar>::parse_asm_scalar(value_text)?;
+        Self::new(value).map_err(|err| AsmParseError::invalid_operand(P::TYPE_NAME, err))
+    }
+}
+
 impl<P: RegisterProfile> Random for Register<P> {
     type Output = Self;
 
@@ -2400,6 +2764,26 @@ impl Display for RoundingMode {
     }
 }
 
+impl ParseAsmOperand for RoundingMode {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        let value = match input.trim().to_ascii_lowercase().as_str() {
+            "rne" => 0,
+            "rtz" => 1,
+            "rdn" => 2,
+            "rup" => 3,
+            "rmm" => 4,
+            "dyn" => 7,
+            other => {
+                return Err(AsmParseError::invalid_operand(
+                    "RoundingMode",
+                    format!("unknown rounding mode `{other}`"),
+                ));
+            }
+        };
+        Self::new(value).map_err(|err| AsmParseError::invalid_operand("RoundingMode", err))
+    }
+}
+
 /// Fence mode
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
@@ -2432,6 +2816,33 @@ impl Display for FenceMode {
             mnemonic.push('w');
         }
         write!(f, "{}", mnemonic)
+    }
+}
+
+impl ParseAsmOperand for FenceMode {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        let trimmed = input.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            return Err(AsmParseError::empty_input("FenceMode"));
+        }
+
+        let mut value = 0u8;
+        for ch in trimmed.chars() {
+            match ch {
+                'i' => value |= 8,
+                'o' => value |= 4,
+                'r' => value |= 2,
+                'w' => value |= 1,
+                other => {
+                    return Err(AsmParseError::invalid_operand(
+                        "FenceMode",
+                        format!("unknown fence mode flag `{other}`"),
+                    ));
+                }
+            }
+        }
+
+        Self::new(value).map_err(|err| AsmParseError::invalid_operand("FenceMode", err))
     }
 }
 
@@ -2613,6 +3024,49 @@ impl fmt::Display for FliConstant {
     }
 }
 
+impl ParseAsmOperand for FliConstant {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "-1.0" => Ok(Self::NegativeOne),
+            "min" => Ok(Self::MinNormal),
+            "0x1.0p-16" => Ok(Self::PowerOfTwoN16),
+            "0x1.0p-15" => Ok(Self::PowerOfTwoN15),
+            "0x1.0p-8" => Ok(Self::PowerOfTwoN8),
+            "0x1.0p-7" => Ok(Self::PowerOfTwoN7),
+            "0x1.0p-4" => Ok(Self::PowerOfTwoN4),
+            "0x1.0p-3" => Ok(Self::PowerOfTwoN3),
+            "0.25" => Ok(Self::Point25),
+            "0.3125" => Ok(Self::Point3125),
+            "0.375" => Ok(Self::Point375),
+            "0.4375" => Ok(Self::Point4375),
+            "0.5" => Ok(Self::Point5),
+            "0.625" => Ok(Self::Point625),
+            "0.75" => Ok(Self::Point75),
+            "0.875" => Ok(Self::Point875),
+            "1.0" => Ok(Self::One),
+            "1.25" => Ok(Self::OnePoint25),
+            "1.5" => Ok(Self::OnePoint5),
+            "1.75" => Ok(Self::OnePoint75),
+            "2.0" => Ok(Self::Two),
+            "2.5" => Ok(Self::TwoPoint5),
+            "3.0" => Ok(Self::Three),
+            "4.0" => Ok(Self::Four),
+            "8.0" => Ok(Self::Eight),
+            "16.0" => Ok(Self::Sixteen),
+            "128.0" => Ok(Self::PowerOfTwo7),
+            "256.0" => Ok(Self::PowerOfTwo8),
+            "32768.0" => Ok(Self::PowerOfTwo15),
+            "65536.0" => Ok(Self::PowerOfTwo16),
+            "inf" => Ok(Self::PositiveInfinity),
+            "nan" => Ok(Self::NaN),
+            other => Err(AsmParseError::invalid_operand(
+                "FliConstant",
+                format!("unknown fli literal `{other}`"),
+            )),
+        }
+    }
+}
+
 impl MemoryAware for FliConstant {
     fn is_memory_aware() -> bool {
         false
@@ -2647,6 +3101,25 @@ impl_fli_immediate_wrapper!(FloatImmediate16);
 impl_fli_immediate_wrapper!(FloatImmediate32);
 impl_fli_immediate_wrapper!(FloatImmediate64);
 impl_fli_immediate_wrapper!(FloatImmediate128);
+
+macro_rules! impl_fli_operand_parse {
+    ($($type_name:ident),* $(,)?) => {
+        $(
+            impl ParseAsmOperand for $type_name {
+                fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+                    Ok(Self(FliConstant::parse_asm_operand(input)?))
+                }
+            }
+        )*
+    };
+}
+
+impl_fli_operand_parse!(
+    FloatImmediate16,
+    FloatImmediate32,
+    FloatImmediate64,
+    FloatImmediate128,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedRegListError {
@@ -2814,6 +3287,66 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
     pub fn get_stack_adjustment(&self) -> u32 {
         self.stack_adj
     }
+
+    fn parse_reg_list_text(reg_list_text: &str) -> Result<Option<u8>, AsmParseError> {
+        let trimmed = reg_list_text.trim();
+        if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+            return Err(AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("expected register list like `{{ra}}`, got `{trimmed}`"),
+            ));
+        }
+
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        if inner == "ra" {
+            return Ok(None);
+        }
+
+        let suffix = inner.strip_prefix("ra, ").ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("expected register list to start with `ra`, got `{trimmed}`"),
+            )
+        })?;
+
+        if suffix == "s0" {
+            return Ok(Some(0));
+        }
+
+        let end_text = suffix.strip_prefix("s0-s").ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("unsupported saved register list `{trimmed}`"),
+            )
+        })?;
+        let end = <u8 as AsmScalar>::parse_asm_scalar(end_text)?;
+        Ok(Some(end))
+    }
+
+    pub fn parse_display_parts(reg_list_text: &str, stack_adj: i64) -> Result<Self, AsmParseError> {
+        if stack_adj <= 0 {
+            return Err(AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("stack adjustment must be positive, got `{stack_adj}`"),
+            ));
+        }
+
+        let stack_adj = u32::try_from(stack_adj).map_err(|_| {
+            AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("stack adjustment `{stack_adj}` is out of range for u32"),
+            )
+        })?;
+
+        match Self::parse_reg_list_text(reg_list_text)? {
+            None => Self::ra_only(stack_adj).map_err(|err| {
+                AsmParseError::invalid_operand("SavedRegListWithStackAdj", err.to_string())
+            }),
+            Some(end) => Self::new(end, stack_adj).map_err(|err| {
+                AsmParseError::invalid_operand("SavedRegListWithStackAdj", err.to_string())
+            }),
+        }
+    }
 }
 
 impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
@@ -2834,6 +3367,19 @@ impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
         }
 
         write!(f, "}}, {}", self.stack_adj)
+    }
+}
+
+impl<const XLEN: u8> ParseAsmOperand for SavedRegListWithStackAdj<XLEN> {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        let (reg_list_text, stack_adj_text) = input.rsplit_once(',').ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "SavedRegListWithStackAdj",
+                format!("expected `{{ra}}, <stack_adj>`, got `{}`", input.trim()),
+            )
+        })?;
+        let stack_adj = parse_asm_i64_literal(stack_adj_text)?;
+        Self::parse_display_parts(reg_list_text, stack_adj)
     }
 }
 
@@ -2968,6 +3514,28 @@ impl Display for NotEqualCompressedSavedIntegerRegisterPair {
     }
 }
 
+impl ParseAsmOperand for NotEqualCompressedSavedIntegerRegisterPair {
+    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+        let (reg1_text, reg2_text) = input.split_once(',').ok_or_else(|| {
+            AsmParseError::invalid_operand(
+                "NotEqualCompressedSavedIntegerRegisterPair",
+                format!("expected `<reg1>, <reg2>`, got `{}`", input.trim()),
+            )
+        })?;
+
+        let reg1 = CompressedSavedIntegerRegister::parse_asm_operand(reg1_text)?;
+        let reg2 = CompressedSavedIntegerRegister::parse_asm_operand(reg2_text)?;
+        if reg1 == reg2 {
+            return Err(AsmParseError::invalid_operand(
+                "NotEqualCompressedSavedIntegerRegisterPair",
+                "compressed saved register pair must contain distinct registers",
+            ));
+        }
+
+        Ok(Self { reg1, reg2 })
+    }
+}
+
 // --- Pseudo Instructions ---
 
 /// Purpose metadata for `li` pseudo instructions injected ahead of real instructions.
@@ -3041,6 +3609,94 @@ impl Display for PseudoInstruction {
             PseudoInstruction::ReadFflags { rd } => write!(f, "csrrs {}, fflags, x0", rd),
             PseudoInstruction::Raw { asm } => write!(f, "{}", asm),
         }
+    }
+}
+
+fn parse_known_pseudo_instruction(
+    trimmed: &str,
+) -> Result<Option<PseudoInstruction>, AsmParseError> {
+    if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "la {rd}, {address}", trimmed)
+    {
+        let rd =
+            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+        let address = parse_asm_u64_literal(&captures.remove("address").expect("capture exists"))?;
+        return Ok(Some(PseudoInstruction::LoadAddress { rd, address }));
+    }
+
+    if let Ok(mut captures) =
+        parse_asm_pattern("PseudoInstruction", "li {rd}, {immediate}", trimmed)
+    {
+        let rd =
+            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+        let immediate =
+            parse_asm_i64_literal(&captures.remove("immediate").expect("capture exists"))?;
+        return Ok(Some(PseudoInstruction::LoadImmediate {
+            rd,
+            immediate,
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+
+    if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "lla {rd}, {label}", trimmed) {
+        let rd =
+            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+        let label = captures.remove("label").expect("capture exists");
+        return Ok(Some(PseudoInstruction::LoadLabelAddress { rd, label }));
+    }
+
+    if let Ok(mut captures) =
+        parse_asm_pattern("PseudoInstruction", "csrrs {rd}, fflags, x0", trimmed)
+    {
+        let rd =
+            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+        return Ok(Some(PseudoInstruction::ReadFflags { rd }));
+    }
+
+    Ok(None)
+}
+
+fn parse_instruction_sequence_pseudo_line(input: &str) -> Result<PseudoInstruction, AsmParseError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(AsmParseError::empty_input("InstructionSequence"));
+    }
+
+    if let Some(pseudo) = parse_known_pseudo_instruction(trimmed)? {
+        return Ok(pseudo);
+    }
+
+    let is_label = trimmed.ends_with(':')
+        && !trimmed[..trimmed.len() - 1]
+            .chars()
+            .any(|ch| ch.is_ascii_whitespace());
+    if is_label {
+        return Ok(PseudoInstruction::Raw {
+            asm: trimmed.to_string(),
+        });
+    }
+
+    Err(AsmParseError::invalid_instruction(
+        "InstructionSequence",
+        format!("line `{trimmed}` is neither a canonical pseudo instruction nor a label raw line"),
+    ))
+}
+
+impl FromStr for PseudoInstruction {
+    type Err = AsmParseError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(AsmParseError::empty_input("PseudoInstruction"));
+        }
+
+        if let Some(pseudo) = parse_known_pseudo_instruction(trimmed)? {
+            return Ok(pseudo);
+        }
+
+        Ok(Self::Raw {
+            asm: trimmed.to_string(),
+        })
     }
 }
 
@@ -3149,6 +3805,76 @@ impl<T: Display> Display for InstructionSequence<T> {
             }
         }
         Ok(())
+    }
+}
+
+impl<T> FromStr for InstructionSequence<T>
+where
+    T: FromStr<Err = AsmParseError>,
+{
+    type Err = AsmParseError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let lines: Vec<_> = input
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        if lines.is_empty() {
+            return Err(AsmParseError::empty_input("InstructionSequence"));
+        }
+
+        if lines.len() == 1 {
+            return Ok(Self::new(lines[0].parse::<T>()?));
+        }
+
+        let mut matches = Vec::new();
+
+        for main_idx in 0..lines.len() {
+            let instruction = match lines[main_idx].parse::<T>() {
+                Ok(instruction) => instruction,
+                Err(_) => continue,
+            };
+
+            let pre_instructions: Result<Vec<_>, _> = lines[..main_idx]
+                .iter()
+                .map(|line| parse_instruction_sequence_pseudo_line(line))
+                .collect();
+            let pre_instructions = match pre_instructions {
+                Ok(pre_instructions) => pre_instructions,
+                Err(_) => continue,
+            };
+
+            let post_instructions: Result<Vec<_>, _> = lines[main_idx + 1..]
+                .iter()
+                .map(|line| parse_instruction_sequence_pseudo_line(line))
+                .collect();
+            let post_instructions = match post_instructions {
+                Ok(post_instructions) => post_instructions,
+                Err(_) => continue,
+            };
+
+            matches.push(Self::with_full_instructions(
+                pre_instructions,
+                instruction,
+                post_instructions,
+            ));
+        }
+
+        match matches.len() {
+            1 => Ok(matches.pop().expect("single match exists")),
+            0 => Err(AsmParseError::invalid_instruction(
+                "InstructionSequence",
+                "could not identify a unique main instruction line in the provided multi-line asm",
+            )),
+            count => Err(AsmParseError::invalid_instruction(
+                "InstructionSequence",
+                format!(
+                    "found {count} possible main instruction lines; multi-line asm is ambiguous"
+                ),
+            )),
+        }
     }
 }
 
@@ -3286,5 +4012,125 @@ mod tests {
                 .expect("expected valid configured range");
 
         assert_eq!((min, max), (RoundingMode::MIN, RoundingMode::MAX));
+    }
+
+    #[test]
+    fn pseudo_instruction_parses_canonical_asm() {
+        let load_address = "la x1, 0x10"
+            .parse::<PseudoInstruction>()
+            .expect("expected `la` to parse");
+        assert_eq!(
+            load_address,
+            PseudoInstruction::LoadAddress {
+                rd: IntegerRegister::new(1).expect("valid register"),
+                address: 0x10,
+            }
+        );
+        assert_eq!(load_address.to_string(), "la x1, 0x10");
+
+        let load_immediate = "li x2, -4"
+            .parse::<PseudoInstruction>()
+            .expect("expected `li` to parse");
+        assert_eq!(
+            load_immediate,
+            PseudoInstruction::LoadImmediate {
+                rd: IntegerRegister::new(2).expect("valid register"),
+                immediate: -4,
+                purpose: LoadImmediatePurpose::Generic,
+            }
+        );
+        assert_eq!(load_immediate.to_string(), "li x2, -4");
+
+        let load_label = "lla x3, label_7"
+            .parse::<PseudoInstruction>()
+            .expect("expected `lla` to parse");
+        assert_eq!(
+            load_label,
+            PseudoInstruction::LoadLabelAddress {
+                rd: IntegerRegister::new(3).expect("valid register"),
+                label: "label_7".to_string(),
+            }
+        );
+        assert_eq!(load_label.to_string(), "lla x3, label_7");
+
+        let read_fflags = "csrrs x4, fflags, x0"
+            .parse::<PseudoInstruction>()
+            .expect("expected pseudo `csrrs` to parse");
+        assert_eq!(
+            read_fflags,
+            PseudoInstruction::ReadFflags {
+                rd: IntegerRegister::new(4).expect("valid register"),
+            }
+        );
+        assert_eq!(read_fflags.to_string(), "csrrs x4, fflags, x0");
+    }
+
+    #[test]
+    fn pseudo_instruction_falls_back_to_raw_asm() {
+        let raw = "custom.op x1, x2"
+            .parse::<PseudoInstruction>()
+            .expect("raw assembly should be preserved");
+
+        assert_eq!(
+            raw,
+            PseudoInstruction::Raw {
+                asm: "custom.op x1, x2".to_string(),
+            }
+        );
+        assert_eq!(raw.to_string(), "custom.op x1, x2");
+    }
+
+    #[test]
+    fn asm_operand_parsers_roundtrip_special_operands() {
+        let rounding_mode = RoundingMode::parse_asm_operand("dyn")
+            .expect("expected canonical rounding mode to parse");
+        assert_eq!(rounding_mode.to_string(), "dyn");
+
+        let fence_mode =
+            FenceMode::parse_asm_operand("iorw").expect("expected canonical fence mode to parse");
+        assert_eq!(fence_mode.to_string(), "iorw");
+
+        let fli_constant =
+            FliConstant::parse_asm_operand("0x1.0p-16").expect("expected FLI constant to parse");
+        assert_eq!(fli_constant, FliConstant::PowerOfTwoN16);
+        assert_eq!(fli_constant.to_string(), "0x1.0p-16");
+
+        let saved_reg_list = SavedRegListWithStackAdjRv32::parse_display_parts("{ra, s0-s1}", 32)
+            .expect("expected saved register list to parse");
+        assert_eq!(saved_reg_list.to_string(), "{ra, s0-s1}, 32");
+
+        let readable_csr =
+            ReadableCsr::parse_asm_operand("fflags").expect("expected readable CSR to parse");
+        assert_eq!(readable_csr.to_string(), "fflags");
+
+        let writable_csr =
+            WritableCsr::parse_asm_operand("frm").expect("expected writable CSR to parse");
+        assert_eq!(writable_csr.to_string(), "frm");
+    }
+
+    #[test]
+    fn parse_asm_sign_extended_literal_supports_c_lui_display_form() {
+        let parsed = parse_asm_sign_extended_literal("0xfffff", 20)
+            .expect("expected c.lui display literal to parse");
+        assert_eq!(parsed, -1);
+    }
+
+    #[test]
+    fn instruction_sequence_parser_accepts_label_raw_lines() {
+        let label = parse_instruction_sequence_pseudo_line(".Lloop:")
+            .expect("expected canonical label raw line to parse");
+        assert_eq!(
+            label,
+            PseudoInstruction::Raw {
+                asm: ".Lloop:".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn instruction_sequence_parser_rejects_non_label_raw_lines() {
+        let err = parse_instruction_sequence_pseudo_line("addi x1, x2, 3")
+            .expect_err("non-pseudo non-label line should be rejected");
+        assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
     }
 }

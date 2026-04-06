@@ -1,7 +1,9 @@
 use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use riscv_instruction_schema::{AssemblySyntax, ISABase, ISAExtension, Instruction};
+use riscv_instruction_schema::{
+    AssemblySyntax, ISABase, ISAExtension, Instruction, Operand, OperandKind, RegisterBank,
+};
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
 
@@ -157,6 +159,398 @@ impl CodeGenerator {
         })
     }
 
+    fn normalize_rust_code(&self, code: &str) -> String {
+        code.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn extract_format_string_from_rust_code(&self, code: &str) -> Option<String> {
+        let marker = "format!(\"";
+        let start = code.find(marker)? + marker.len();
+        let rest = &code[start..];
+        let mut escaped = false;
+
+        for (idx, ch) in rest.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+
+            match ch {
+                '\\' => escaped = true,
+                '"' => return Some(rest[..idx].to_string()),
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    fn extract_placeholder_names(&self, pattern: &str) -> HashSet<String> {
+        let mut placeholders = HashSet::new();
+        let mut rest = pattern;
+
+        while let Some(open) = rest.find('{') {
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find('}') else {
+                break;
+            };
+            let placeholder = after_open[..close].trim();
+            if !placeholder.is_empty() && !placeholder.contains(':') {
+                placeholders.insert(placeholder.to_string());
+            }
+            rest = &after_open[close + 1..];
+        }
+
+        placeholders
+    }
+
+    fn hidden_operand_default_text(
+        &self,
+        operand: &Operand,
+        instruction: &Instruction,
+    ) -> Option<String> {
+        match &operand.kind {
+            OperandKind::Register(spec) => Some(match spec.bank {
+                RegisterBank::Integer => "x0".to_string(),
+                RegisterBank::FloatingPoint => "f0".to_string(),
+                RegisterBank::Vector => "v0".to_string(),
+            }),
+            OperandKind::Immediate(spec) => Some(
+                operand
+                    .runtime_immediate_kind(instruction)
+                    .and_then(|kind| kind.fixed_value())
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| match spec.kind {
+                        _ => "0".to_string(),
+                    }),
+            ),
+            OperandKind::RoundMode => Some("dyn".to_string()),
+            OperandKind::FenceMode => Some("iorw".to_string()),
+            _ => None,
+        }
+    }
+
+    fn generate_standard_operand_bindings(
+        &self,
+        struct_ident: &Ident,
+        instruction: &Instruction,
+        isa_base: &ISABase,
+        pattern: &str,
+    ) -> Vec<TokenStream> {
+        let placeholders = self.extract_placeholder_names(pattern);
+        instruction
+            .operands
+            .iter()
+            .map(|operand| {
+                let operand_ident = Ident::new(&operand.name, Span::call_site());
+                let operand_type: TokenStream = self
+                    .operand_to_typed_struct(operand, isa_base, instruction)
+                    .parse()
+                    .expect("Failed to parse operand type string");
+                let operand_name = operand.name.clone();
+                if placeholders.contains(&operand.name) {
+                    quote! {
+                        let #operand_ident = {
+                            let text = captures.remove(#operand_name).ok_or_else(|| {
+                                AsmParseError::syntax_mismatch(
+                                    stringify!(#struct_ident),
+                                    format!("missing operand `{}`", #operand_name),
+                                )
+                            })?;
+                            <#operand_type as ParseAsmOperand>::parse_asm_operand(&text)
+                                .map_err(|err| err.with_context(format!("while parsing operand `{}`", #operand_name)))?
+                        };
+                    }
+                } else {
+                    let default_text = self.hidden_operand_default_text(operand, instruction)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "unsupported hidden asm operand `{}` for instruction {}",
+                                operand.name, instruction.name
+                            )
+                        });
+                    quote! {
+                        let #operand_ident =
+                            <#operand_type as ParseAsmOperand>::parse_asm_operand(#default_text)
+                                .map_err(|err| err.with_context(format!(
+                                    "while synthesizing hidden operand `{}`",
+                                    #operand_name,
+                                )))?;
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn generate_struct_from_str_impl(
+        &self,
+        struct_ident: &Ident,
+        instruction: &Instruction,
+        isa_base: &ISABase,
+    ) -> TokenStream {
+        let field_idents: Vec<_> = instruction
+            .operands
+            .iter()
+            .map(|operand| Ident::new(&operand.name, Span::call_site()))
+            .collect();
+        let construct = if instruction.operands.is_empty() {
+            quote! { Self }
+        } else {
+            quote! { Self { #(#field_idents),* } }
+        };
+
+        let body = match &instruction.assembly_syntax {
+            AssemblySyntax::Format(pattern) => {
+                let bindings = self.generate_standard_operand_bindings(
+                    struct_ident,
+                    instruction,
+                    isa_base,
+                    pattern,
+                );
+                quote! {
+                    let mut captures = parse_asm_pattern(stringify!(#struct_ident), #pattern, s)?;
+                    #(#bindings)*
+                    Ok(#construct)
+                }
+            }
+            AssemblySyntax::RustCode(code) => {
+                let normalized = self.normalize_rust_code(code);
+                if normalized.contains("let vm_suffix = if *vm { \"\" } else { \", v0.t\" };") {
+                    let format_str = self
+                        .extract_format_string_from_rust_code(code)
+                        .expect("vm_suffix asm_code should contain format! string");
+                    let base_pattern = format_str.replace("{vm_suffix}", "");
+                    let bindings: Vec<_> = instruction
+                        .operands
+                        .iter()
+                        .map(|operand| {
+                            let operand_ident = Ident::new(&operand.name, Span::call_site());
+                            let operand_name = operand.name.clone();
+                            if operand.name == "vm" {
+                                quote! { let #operand_ident = vm; }
+                            } else {
+                                let operand_type: TokenStream = self
+                                    .operand_to_typed_struct(operand, isa_base, instruction)
+                                    .parse()
+                                    .expect("Failed to parse operand type string");
+                                quote! {
+                                    let #operand_ident = {
+                                        let text = captures.remove(#operand_name).ok_or_else(|| {
+                                            AsmParseError::syntax_mismatch(
+                                                stringify!(#struct_ident),
+                                                format!("missing operand `{}`", #operand_name),
+                                            )
+                                        })?;
+                                        <#operand_type as ParseAsmOperand>::parse_asm_operand(&text)
+                                            .map_err(|err| err.with_context(format!("while parsing operand `{}`", #operand_name)))?
+                                    };
+                                }
+                            }
+                        })
+                        .collect();
+                    quote! {
+                        let trimmed = s.trim();
+                        let (body, vm) = if let Some(prefix) = trimmed.strip_suffix(", v0.t") {
+                            (prefix, false)
+                        } else {
+                            (trimmed, true)
+                        };
+                        let mut captures =
+                            parse_asm_pattern(stringify!(#struct_ident), #base_pattern, body)?;
+                        #(#bindings)*
+                        Ok(#construct)
+                    }
+                } else if normalized
+                    .contains("let suffix = if *aq && *rl { \".aqrl\" } else if *aq { \".aq\" } else if *rl { \".rl\" } else { \"\" };")
+                {
+                    let format_str = self
+                        .extract_format_string_from_rust_code(code)
+                        .expect("aq/rl asm_code should contain format! string");
+                    let base_pattern = format_str.replace("{suffix}", "");
+                    let mnemonic = instruction.name.clone();
+                    let bindings: Vec<_> = instruction
+                        .operands
+                        .iter()
+                        .map(|operand| {
+                            let operand_ident = Ident::new(&operand.name, Span::call_site());
+                            let operand_name = operand.name.clone();
+                            match operand.name.as_str() {
+                                "aq" => quote! { let #operand_ident = aq; },
+                                "rl" => quote! { let #operand_ident = rl; },
+                                _ => {
+                                    let operand_type: TokenStream = self
+                                        .operand_to_typed_struct(operand, isa_base, instruction)
+                                        .parse()
+                                        .expect("Failed to parse operand type string");
+                                    quote! {
+                                        let #operand_ident = {
+                                            let text = captures.remove(#operand_name).ok_or_else(|| {
+                                                AsmParseError::syntax_mismatch(
+                                                    stringify!(#struct_ident),
+                                                    format!("missing operand `{}`", #operand_name),
+                                                )
+                                            })?;
+                                            <#operand_type as ParseAsmOperand>::parse_asm_operand(&text)
+                                                .map_err(|err| err.with_context(format!("while parsing operand `{}`", #operand_name)))?
+                                        };
+                                    }
+                                }
+                            }
+                        })
+                        .collect();
+                    quote! {
+                        let trimmed = s.trim();
+                        let (rest, aq, rl) = if let Some(rest) = trimmed.strip_prefix(concat!(#mnemonic, ".aqrl")) {
+                            (rest, true, true)
+                        } else if let Some(rest) = trimmed.strip_prefix(concat!(#mnemonic, ".aq")) {
+                            (rest, true, false)
+                        } else if let Some(rest) = trimmed.strip_prefix(concat!(#mnemonic, ".rl")) {
+                            (rest, false, true)
+                        } else if let Some(rest) = trimmed.strip_prefix(#mnemonic) {
+                            (rest, false, false)
+                        } else {
+                            let actual = asm_first_token(trimmed).unwrap_or(trimmed);
+                            return Err(AsmParseError::mnemonic_mismatch(
+                                stringify!(#struct_ident),
+                                #mnemonic,
+                                actual,
+                            ));
+                        };
+                        let normalized = format!("{}{}", #mnemonic, rest);
+                        let mut captures = parse_asm_pattern(
+                            stringify!(#struct_ident),
+                            #base_pattern,
+                            &normalized,
+                        )?;
+                        #(#bindings)*
+                        Ok(#construct)
+                    }
+                } else if normalized.contains("get_saved_reg_list_string()")
+                    && normalized.contains("get_stack_adjustment()")
+                {
+                    let mnemonic = instruction.name.clone();
+                    let field_ident = Ident::new(&instruction.operands[0].name, Span::call_site());
+                    let field_type: TokenStream = self
+                        .operand_to_typed_struct(&instruction.operands[0], isa_base, instruction)
+                        .parse()
+                        .expect("Failed to parse operand type string");
+                    let stack_value = if instruction.name == "cm.push" {
+                        quote! {
+                            let printed_stack_adj = parse_asm_i64_literal(stack_adj_text)?;
+                            printed_stack_adj.checked_neg().ok_or_else(|| {
+                                AsmParseError::invalid_operand(
+                                    stringify!(#struct_ident),
+                                    format!("expected negative stack adjustment in `{}`", s.trim()),
+                                )
+                            })?
+                        }
+                    } else {
+                        quote! { parse_asm_i64_literal(stack_adj_text)? }
+                    };
+                    quote! {
+                        let trimmed = s.trim();
+                        let rest = trimmed
+                            .strip_prefix(concat!(#mnemonic, " "))
+                            .ok_or_else(|| {
+                                let actual = asm_first_token(trimmed).unwrap_or(trimmed);
+                                AsmParseError::mnemonic_mismatch(
+                                    stringify!(#struct_ident),
+                                    #mnemonic,
+                                    actual,
+                                )
+                            })?;
+                        let (reg_list_text, stack_adj_text) = rest.rsplit_once(',').ok_or_else(|| {
+                            AsmParseError::syntax_mismatch(
+                                stringify!(#struct_ident),
+                                format!("expected register list and stack adjustment in `{}`", trimmed),
+                            )
+                        })?;
+                        let stack_adj = { #stack_value };
+                        let #field_ident = <#field_type>::parse_display_parts(reg_list_text, stack_adj)?;
+                        Ok(#construct)
+                    }
+                } else if instruction.name == "c.lui" {
+                    let bindings: Vec<_> = instruction
+                        .operands
+                        .iter()
+                        .map(|operand| {
+                            let operand_ident = Ident::new(&operand.name, Span::call_site());
+                            let operand_name = operand.name.clone();
+                            let operand_type: TokenStream = self
+                                .operand_to_typed_struct(operand, isa_base, instruction)
+                                .parse()
+                                .expect("Failed to parse operand type string");
+                            if operand.name == "imm" {
+                                quote! {
+                                    let #operand_ident = {
+                                        let text = captures.remove(#operand_name).ok_or_else(|| {
+                                            AsmParseError::syntax_mismatch(
+                                                stringify!(#struct_ident),
+                                                "missing operand `imm`",
+                                            )
+                                        })?;
+                                        let sign_extended = parse_asm_sign_extended_literal(&text, 20)?;
+                                        <#operand_type as ParseAsmOperand>::parse_asm_operand(
+                                            &sign_extended.to_string(),
+                                        )
+                                        .map_err(|err| err.with_context("while parsing operand `imm`"))?
+                                    };
+                                }
+                            } else {
+                                quote! {
+                                    let #operand_ident = {
+                                        let text = captures.remove(#operand_name).ok_or_else(|| {
+                                            AsmParseError::syntax_mismatch(
+                                                stringify!(#struct_ident),
+                                                format!("missing operand `{}`", #operand_name),
+                                            )
+                                        })?;
+                                        <#operand_type as ParseAsmOperand>::parse_asm_operand(&text)
+                                            .map_err(|err| err.with_context(format!("while parsing operand `{}`", #operand_name)))?
+                                    };
+                                }
+                            }
+                        })
+                        .collect();
+                    quote! {
+                        let mut captures =
+                            parse_asm_pattern(stringify!(#struct_ident), "c.lui {xd}, {imm}", s)?;
+                        #(#bindings)*
+                        Ok(#construct)
+                    }
+                } else if let Some(format_str) = self.extract_format_string_from_rust_code(code) {
+                    let bindings = self.generate_standard_operand_bindings(
+                        struct_ident,
+                        instruction,
+                        isa_base,
+                        &format_str,
+                    );
+                    quote! {
+                        let mut captures =
+                            parse_asm_pattern(stringify!(#struct_ident), #format_str, s)?;
+                        #(#bindings)*
+                        Ok(#construct)
+                    }
+                } else {
+                    panic!(
+                        "unsupported asm_code parser generation for instruction {}",
+                        instruction.name
+                    );
+                }
+            }
+        };
+
+        quote! {
+            impl FromStr for #struct_ident {
+                type Err = AsmParseError;
+
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    #body
+                }
+            }
+        }
+    }
+
     fn generate_instruction_struct_definition(
         &self,
         struct_ident: &Ident,
@@ -234,6 +628,11 @@ impl CodeGenerator {
                     &variant.instruction,
                     isa_base,
                 ));
+                all_structs.extend(self.generate_struct_from_str_impl(
+                    &struct_ident,
+                    &variant.instruction,
+                    isa_base,
+                ));
                 all_structs.extend(
                     self.generate_numeric_mutation_impl(&struct_ident, &variant.instruction),
                 );
@@ -285,6 +684,11 @@ impl CodeGenerator {
                 all_structs.extend(self.generate_instruction_struct_definition(
                     &struct_ident,
                     &doc_comment,
+                    inst,
+                    &isa_base,
+                ));
+                all_structs.extend(self.generate_struct_from_str_impl(
+                    &struct_ident,
                     inst,
                     &isa_base,
                 ));
