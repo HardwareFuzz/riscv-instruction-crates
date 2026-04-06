@@ -713,7 +713,7 @@ cargo test --release -- --show-output
   - 高级使用模式和最佳实践
 
 - **[riscv-instruction-types](docs/riscv-instruction-types.md)** - 类型定义系统
-  - 基础类型定义 (ISAExtension, ISABase, OperandType)
+  - 基础类型定义 (ISAExtension, ISABase, OperandKind / InstructionSemantics)
   - 寄存器类型层次结构
   - 立即数约束和验证
   - 内存寻址信息

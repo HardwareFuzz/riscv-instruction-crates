@@ -28,7 +28,7 @@
     - [核心数据类型](#核心数据类型)
       - [`Instruction` - 指令定义](#instruction---指令定义)
       - [`Operand` - 操作数定义](#operand---操作数定义)
-      - [`OperandType` - 操作数类型](#operandtype---操作数类型)
+      - [`OperandKind` - 操作数种类](#operandkind---操作数种类)
       - [`OperandRestriction` - 操作数约束](#operandrestriction---操作数约束)
       - [`MemoryAddressInfo` - 内存访问信息](#memoryaddressinfo---内存访问信息)
       - [`AssemblySyntax` - 汇编语法](#assemblysyntax---汇编语法)
@@ -36,7 +36,7 @@
       - [`ISAExtension` - 指令集扩展](#isaextension---指令集扩展)
       - [`ISABase` - 架构基础](#isabase---架构基础)
       - [Operand](#operand)
-      - [OperandType](#operandtype)
+      - [OperandKind](#operandkind)
       - [OperandRestriction](#operandrestriction)
     - [ISA 类型](#isa-类型)
       - [ISAExtension](#isaextension)
@@ -78,7 +78,7 @@
 **生成的JSON数据支持以下新特性**:
 - 所有数据结构都实现了 `Serialize` 和 `Deserialize`，支持完整的序列化
 - 内存访问信息包含基址寄存器和偏移操作数的详细元数据
-- 操作数类型定义支持 `NumericOperandMutation` 的类型识别
+- 操作数 `kind` 与语义 helper 支持 `NumericOperandMutation` 的类型识别
 - ISA扩展和基础架构信息支持指令计数和配置推导
 
 ## 核心功能
@@ -159,7 +159,7 @@ riscv-instruction-parser/
 ├── src/
 │   ├── lib.rs                  # 库入口和内存访问分析测试
 │   ├── main.rs                 # 可执行程序入口
-│   ├── types.rs                # 核心数据结构定义
+│   ├── operand_inference.rs    # 操作数 kind 兜底推断
 │   ├── parser.rs               # YAML 解析器
 │   ├── instruction_fixer.rs    # 指令修复器
 │   ├── operand_extractor.rs    # 操作数提取器
@@ -196,7 +196,7 @@ RISC-V Unified DB (YAML)
 1. **目录扫描**: 扫描 `arch/inst` 目录下的所有扩展文件夹
 2. **YAML 解析**: 解析每个扩展中的指令 YAML 文件
 3. **数据提取**: 提取指令名称、操作数、汇编格式等信息
-4. **类型推断**: 推断操作数类型和约束
+4. **语义推断**: 推断操作数 `kind` 和约束
 5. **数据修复**: 修正已知的数据问题和不一致性
 6. **验证检查**: 验证数据完整性和一致性
 7. **格式转换**: 序列化为 JSON 格式
@@ -230,29 +230,26 @@ pub struct Instruction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Operand {
     pub name: String,                              // 操作数名称，如 "rd", "rs1", "imm"
-    pub operand_type: Option<OperandType>,        // 操作数类型
-    pub bit_lengths: HashMap<ISABase, u8>,        // 在不同架构下的位长度
-    pub restrictions: Option<OperandRestriction>, // 约束条件
+    pub kind: OperandKind,                         // 结构化操作数种类
+    pub bit_lengths: HashMap<ISABase, u8>,         // 在不同架构下的位长度
+    pub restrictions: Option<OperandRestriction>,  // 约束条件
 }
 ```
 
-#### `OperandType` - 操作数类型
+#### `OperandKind` - 操作数种类
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum OperandType {
-    IntegerRegister,                              // 整数寄存器
-    SavedIntegerRegister,                         // 保存的整数寄存器
-    FloatingPointRegister,                        // 浮点寄存器
-    VectorRegister,                               // 向量寄存器
-    SignedInteger,                                // 有符号立即数
-    UnsignedInteger,                              // 无符号立即数
-    CSRAddress,                                   // CSR 地址
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperandKind {
+    Unknown,
+    Register(RegisterSpec),                       // 寄存器 bank
+    Immediate(ImmediateSpec),                     // 立即数家族
+    Csr(CsrSpec),                                 // CSR 地址
     RoundMode,                                    // 舍入模式
     FenceMode,                                    // 内存屏障模式
     FliConstant,                                  // FLI 常量
-    SavedRegListWithStackAdj,                     // 带栈调整的保存寄存器列表
-    NotEqualCompressedSavedIntegerRegisterPair,   // 不相等的压缩保存整数寄存器对
+    SavedRegListWithStackAdj { xlen_dependent: bool },
+    RegisterPair(RegisterPairSpec),               // 跨字段聚合寄存器对
 }
 ```
 
@@ -325,28 +322,27 @@ pub enum ISABase {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Operand {
     pub name: String,                           // 操作数名称
-    pub operand_type: OperandType,              // 操作数类型
+    pub kind: OperandKind,                      // 结构化操作数种类
     pub bit_lengths: HashMap<ISABase, u8>,      // 不同架构下的位长
     pub restrictions: Option<OperandRestriction>, // 约束条件
 }
 ```
 
-#### OperandType
+#### OperandKind
 
-操作数类型枚举：
+操作数种类枚举：
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum OperandType {
-    IntReg,         // 整数寄存器
-    FpReg,          // 浮点寄存器
-    VecReg,         // 向量寄存器
-    Immediate,      // 立即数
-    UImmediate,     // 无符号立即数
-    CSR,            // CSR 地址
-    RoundingMode,   // 舍入模式
-    FenceMode,      // 屏障模式
-    // ... 其他类型
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperandKind {
+    Register(RegisterSpec),
+    Immediate(ImmediateSpec),
+    Csr(CsrSpec),
+    RoundMode,
+    FenceMode,
+    FliConstant,
+    SavedRegListWithStackAdj { xlen_dependent: bool },
+    RegisterPair(RegisterPairSpec),
 }
 ```
 

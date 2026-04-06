@@ -788,13 +788,20 @@ impl CodeGenerator {
 ```rust
 pub fn generate_restricted_register_type_def(
     &self,
-    operand_type: &OperandType,
+    register_semantics: RegisterSemantics,
+    operand_name: &str,
     restriction: &OperandRestriction,
+    use_memory_register_range: bool,
 ) -> TokenStream {
-    let type_name = self.generate_restricted_register_type_name(operand_type, restriction);
-    let base_type = self.get_register_base_type_from_operand_type(operand_type);
-    let display_format = self.get_register_display_format(base_type);
-    let type_name_str = self.get_register_type_name(base_type);
+    let base_type = register_semantics.plain_runtime_type_name();
+    let type_name = self.generate_restricted_register_type_name(
+        base_type,
+        operand_name,
+        restriction,
+        use_memory_register_range,
+    );
+    let display_format = register_semantics.runtime_display_format();
+    let type_name_str = register_semantics.runtime_type_label();
     
     let min_val = restriction.min_value.unwrap_or(0);
     let max_val = restriction.max_value.unwrap_or(31);

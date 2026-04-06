@@ -37,21 +37,27 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
     if instruction.name == "add.uw" && instruction.operands.is_empty() {
         instruction.operands.push(Operand {
             name: "xd".to_string(),
-            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
+            kind: OperandKind::Register(RegisterSpec {
+                bank: RegisterBank::Integer,
+            }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });
 
         instruction.operands.push(Operand {
             name: "xs1".to_string(),
-            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
+            kind: OperandKind::Register(RegisterSpec {
+                bank: RegisterBank::Integer,
+            }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });
 
         instruction.operands.push(Operand {
             name: "xs2".to_string(),
-            kind: OperandKind::from_operand_type(OperandType::IntegerRegister),
+            kind: OperandKind::Register(RegisterSpec {
+                bank: RegisterBank::Integer,
+            }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
         });

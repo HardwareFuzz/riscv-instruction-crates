@@ -401,7 +401,9 @@ pub(super) fn fix_cm_instructions_reg_list_stack_adj(
 
             let combined_operand = Operand {
                 name: "saved_reg_list_with_stack_adj".to_string(),
-                kind: OperandKind::from_operand_type(OperandType::SavedRegListWithStackAdj),
+                kind: OperandKind::SavedRegListWithStackAdj {
+                    xlen_dependent: true,
+                },
                 bit_lengths: combined_bit_lengths,
                 restrictions: None,
             };
@@ -448,9 +450,10 @@ pub(super) fn fix_cm_mvsa01_instruction(
 
         let merged_operand = Operand {
             name: "ne_r1s_r2s".to_string(),
-            kind: OperandKind::from_operand_type(
-                OperandType::NotEqualCompressedSavedIntegerRegisterPair,
-            ),
+            kind: OperandKind::RegisterPair(RegisterPairSpec {
+                bank: RegisterBank::Integer,
+                distinct: true,
+            }),
             bit_lengths: combined_bit_lengths,
             restrictions: None,
         };

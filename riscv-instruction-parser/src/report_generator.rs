@@ -1,5 +1,6 @@
 use riscv_instruction_schema::{
-    AssemblySyntax, ISABase, ISAExtension, Instruction, Operand, OperandRestriction, OperandType,
+    AssemblySyntax, ISABase, ISAExtension, Instruction, Operand, OperandKind, OperandRestriction,
+    RegisterRole,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -193,7 +194,7 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
     let mut operand_in_extensions: HashMap<String, BTreeSet<ISAExtension>> = HashMap::new();
     let mut operand_lengths: HashMap<String, HashMap<ISABase, BTreeSet<u8>>> = HashMap::new();
     let mut operand_restrictions_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut operand_types: HashMap<String, BTreeSet<OperandType>> = HashMap::new();
+    let mut operand_semantics: HashMap<String, BTreeSet<String>> = HashMap::new();
 
     for inst in instructions.iter() {
         for operand in &inst.operands {
@@ -203,11 +204,11 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
                 .or_insert_with(BTreeSet::new)
                 .insert(inst.extension.clone());
 
-            // 收集操作数类型信息
-            operand_types
+            // 收集操作数语义信息
+            operand_semantics
                 .entry(operand.name.clone())
                 .or_insert_with(BTreeSet::new)
-                .insert(operand.classifier(inst));
+                .insert(format_operand_semantics(operand, inst));
 
             // 收集操作数长度信息
             let lengths = operand_lengths
@@ -238,24 +239,20 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
 
     report.push_str("### 🏷️ 操作数详细统计\n\n");
     report.push_str(
-        "| 操作数名称 | 使用次数 | 操作数类型 | 出现在扩展 | 长度分布(RV32/RV64) | 限制条件 |\n",
+        "| 操作数名称 | 使用次数 | 操作数语义 | 出现在扩展 | 长度分布(RV32/RV64) | 限制条件 |\n",
     );
     report.push_str(
         "|------------|----------|------------|------------|-------------------|----------|\n",
     );
 
     for (operand_name, count) in operand_vec.iter() {
-        let operand_type_str = operand_types
+        let operand_semantics_str = operand_semantics
             .get(*operand_name)
-            .map(|types| {
-                if types.len() == 1 {
-                    format!("{}", types.iter().next().unwrap())
+            .map(|kinds| {
+                if kinds.len() == 1 {
+                    kinds.iter().next().cloned().unwrap()
                 } else {
-                    types
-                        .iter()
-                        .map(|t| format!("{}", t))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    kinds.iter().cloned().collect::<Vec<_>>().join(", ")
                 }
             })
             .unwrap_or_else(|| "未知".to_string());
@@ -288,7 +285,7 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
 
         report.push_str(&format!(
             "| `{}` | {} | {} | {} | {} | {} |\n",
-            operand_name, count, operand_type_str, extensions, lengths, restrictions
+            operand_name, count, operand_semantics_str, extensions, lengths, restrictions
         ));
     }
 
@@ -343,6 +340,52 @@ fn generate_operand_count_statistics(report: &mut String, instructions: &[Instru
     }
 
     report.push_str("\n");
+}
+
+fn format_operand_semantics(operand: &Operand, instruction: &Instruction) -> String {
+    if let Some(immediate_kind) = operand.runtime_immediate_kind(instruction) {
+        return format!("{} Immediate", immediate_kind);
+    }
+
+    let isa_base = instruction
+        .isa_bases
+        .first()
+        .copied()
+        .or_else(|| operand.bit_lengths.keys().next().copied());
+    if let Some(isa_base) = isa_base {
+        if let Some(register_semantics) = operand.register_semantics(isa_base, instruction) {
+            let mut label = register_semantics.runtime_type_label().to_string();
+            match register_semantics.role {
+                RegisterRole::Plain => {}
+                RegisterRole::MemoryBase => label.push_str(" (memory base)"),
+                RegisterRole::SavedAlias => label.push_str(" (ABI alias preferred)"),
+            }
+            return label;
+        }
+    }
+
+    match &operand.kind {
+        OperandKind::Unknown => "Unknown".to_string(),
+        OperandKind::Register(_) | OperandKind::Immediate(_) => operand.kind.to_string(),
+        OperandKind::Csr(_) => "CSR".to_string(),
+        OperandKind::RoundMode => "Round Mode".to_string(),
+        OperandKind::FenceMode => "Fence Mode".to_string(),
+        OperandKind::FliConstant => "FLI Constant".to_string(),
+        OperandKind::SavedRegListWithStackAdj { xlen_dependent } => {
+            if *xlen_dependent {
+                "Saved Register List With Stack Adjustment (xlen-dependent)".to_string()
+            } else {
+                "Saved Register List With Stack Adjustment".to_string()
+            }
+        }
+        OperandKind::RegisterPair(spec) => {
+            let mut label = format!("{} Register Pair", spec.bank);
+            if spec.distinct {
+                label.push_str(" (distinct)");
+            }
+            label
+        }
+    }
 }
 
 fn get_extension_description(extension: &ISAExtension) -> String {

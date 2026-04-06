@@ -9,7 +9,7 @@
 
 问题不只是“两套类型重复”，而是两套类型的抽象边界完全不一致：
 
-- IR 只表达了 `OperandType + bit_lengths + restrictions`，语义粒度太粗。
+- 旧 IR 曾经只表达了“扁平操作数分类 + bit_lengths + restrictions”，语义粒度太粗。
 - 最终模型把“物理值类型、约束、随机策略、显示风格、操作数角色”全都压进 Rust 类型名。
 - 宏代码只能靠大量特判把 IR 投影成最终类型，所以越写越歪。
 
@@ -20,17 +20,17 @@
 - 已完成阶段 0 的第一步：共享 IR 类型已从 parser 私有模块抽离到 [riscv-instruction-schema/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs)。
 - `riscv-instruction-parser` 与 `riscv-instruction-macros` 现在都直接依赖共享 schema crate，不再经过 parser 私有 `types.rs`。
 - [riscv-instruction-parser/src/types.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-parser/src/types.rs) 已删除，旧兼容壳已经清理掉。
-- 统一语义骨架目前先内嵌在 [riscv-instruction-schema/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs) 里，通过 `Operand.kind / usage / presentation` 这些接口逐步替代旧的薄 `OperandType` 心智模型。
-- schema 层新增了更偏“生成语义”的 helper，例如 `OperandType::is_restricted_immediate_family`、`OperandType::supports_numeric_mutation`、`Operand::uses_inline_boolean_value`，宏不再自己维护另一份相同规则。
+- 统一语义骨架目前先内嵌在 [riscv-instruction-schema/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs) 里，通过 `Operand.kind / usage / presentation` 这些接口替代旧的薄扁平分类心智模型。
+- schema 层新增了更偏“生成语义”的 helper，例如 `Operand::supports_numeric_mutation`、`Operand::uses_inline_boolean_value`、`Operand::runtime_immediate_kind`，宏不再自己维护另一份相同规则。
 - [riscv-instruction-macros/src/code_gen/analysis.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/analysis.rs) 已开始消费 schema 层提供的规范化签名做共享分析，而不是继续完全盯着旧薄 IR 字段。
-- [riscv-instruction-macros/src/code_gen/analysis.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/analysis.rs) 的受限寄存器生成现在直接基于 `register_semantics`，不再先退化成旧 `OperandType` 再反推寄存器基类。
+- [riscv-instruction-macros/src/code_gen/analysis.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/analysis.rs) 的受限寄存器生成现在直接基于 `register_semantics`，不再先退化成旧的扁平分类再反推寄存器基类。
 - 运行时寄存器层已经开始收敛到统一实现：[riscv-instruction-types/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-types/src/lib.rs) 现在引入了 `Register<P>` + `RegisterProfile`，用共享实现承载整数 / 基址 / saved / 浮点 / 向量寄存器族，旧公开类型名暂时保留为别名壳。
 - [riscv-instruction-macros/src/code_gen/structs.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/structs.rs) 里共享/分离结构体生成流程已经抽成公共 helper，结构体字段、数值变异、内存偏移提取都开始统一走一套流程。
-- [riscv-instruction-macros/src/code_gen/types.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/types.rs) 的受限立即数生成不再为每个 `OperandType` 各自手写一整份 `Random` / `NumericOperandMutation` 模板，而是先归一成 `ImmediateRuntimeKind` 再复用 signed / unsigned / fixed 三类生成路径。
+- [riscv-instruction-macros/src/code_gen/types.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/types.rs) 的受限立即数生成不再为每个旧分类各自手写一整份 `Random` / `NumericOperandMutation` 模板，而是先归一成 `ImmediateRuntimeKind` 再复用 signed / unsigned / fixed 三类生成路径。
 - parser/fixer 的名字驱动兜底推断也开始收敛到共享模块：[riscv-instruction-parser/src/operand_inference.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-parser/src/operand_inference.rs) 现在统一承载 `is_synthesizable_operand_name`、位宽兜底、`Unknown -> kind` 这些规则，避免 parser 和 fixer 各自维护一套重复表。
 - schema 层现在已经补上序列生成语义：[riscv-instruction-schema/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs) 新增了 `InstructionSequenceSemantics` 与 `Instruction::sequence_semantics()`，把内存基址、CSR 写源、PC 相对跳转目标、浮点副作用这些信息收敛成结构化 metadata。
 - 这一步又继续往前收了一层：schema 现在已经有了显式的 `InstructionSemantics`，不再只保留“给 sequence 用的一层薄 hints”；parser 会直接从 unified-db 的 `operation()` / operand 集合里推断 CSR 读写、寄存器跳转目标、浮点/向量寄存器触达等行为语义。
-- `Instruction::sequence_semantics()` 也不再硬编码匹配 `csrrw` / `jalr` / `c.jr` 这些指令名，而是改成从 `InstructionSemantics + memory_access` 投影出来；宏侧 `map_csr_operand_type()` 同样已经改成消费这份语义，而不是继续靠指令名字猜 `ReadableCsr` / `WritableCsr`。
+- `Instruction::sequence_semantics()` 也不再硬编码匹配 `csrrw` / `jalr` / `c.jr` 这些指令名，而是改成从 `InstructionSemantics + memory_access` 投影出来；宏侧的 CSR 运行时类型映射同样已经改成消费这份语义，而不是继续靠指令名字猜 `ReadableCsr` / `WritableCsr`。
 - 这一轮继续把 sequence 这条路径从“专用投影 struct 直连宏”往回收：schema 现在直接暴露了 `memory_base_operand_name / writable_csr_operand_name / pc_relative_target_operand_name` 这一类 helper，宏侧生成 `#[sequence(...)]` 和 CSR 类型映射时已经优先消费这些统一 helper；`InstructionSequenceSemantics` 仍保留为兼容投影壳，但不再是主通路。
 - parser 现在不再把 unified-db 的目录名直接当作最终 extension 归属，而是优先读取 `definedBy.extension.name`。这意味着最终生成的 `riscv-instruction` crate 里的 extension 集合真正来自 unified-db 本身，而不是来自仓库目录组织方式；像压缩/向量这一类之前被目录分组掩盖的真实边界，现在已经能反映出来。
 - 运行时层新增了 [riscv-instruction-types/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-types/src/lib.rs) 里的 `InstructionSequenceHints`、`CsrWriteSequenceSetup`、`SequenceIntegerRegisterOperand`，让“如何为一条指令补前后置伪指令”开始有统一接口，而不是散落在宏里硬猜。
@@ -56,9 +56,9 @@
 
 当前 IR 的核心定义现在位于 [riscv-instruction-schema/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs)。
 
-- [`OperandType`](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs#L41) 只区分 `IntegerRegister`、`FloatingPointRegister`、`SignedInteger` 这类大类。
-- [`Operand`](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs#L81) 只带 `name`、`bit_lengths`、`restrictions`。
-- [`Instruction`](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs#L103) 也只挂了一个非常薄的 `memory_access`。
+- 旧的扁平分类只区分 `IntegerRegister`、`FloatingPointRegister`、`SignedInteger` 这类大类。
+- [`Operand`](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs) 早期只带 `name`、`bit_lengths`、`restrictions`。
+- [`Instruction`](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-schema/src/lib.rs) 早期也只挂了一个非常薄的 `memory_access`。
 
 这导致 IR 无法显式表达下面这些本来就独立的维度：
 
@@ -509,7 +509,7 @@ impl InstructionSpecProvider for RV32_I_LW {
 
 - 先切断“代码生成器直接吃 parser 私有实现”的耦合。
 
-### 阶段 1：把 IR 从“粗粒度 OperandType”升级成“语义拆分模型”
+### 阶段 1：把 IR 从“粗粒度扁平分类”升级成“语义拆分模型”
 
 目标：
 

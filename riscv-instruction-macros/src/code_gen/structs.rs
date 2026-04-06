@@ -26,11 +26,12 @@ impl CodeGenerator {
             .iter()
             .map(|operand| {
                 let operand_name = Ident::new(&operand.name, Span::call_site());
-                let operand_type_str = self.operand_to_typed_struct(operand, isa_base, instruction);
-                let operand_type: TokenStream = operand_type_str
+                let operand_runtime_type =
+                    self.operand_to_typed_struct(operand, isa_base, instruction);
+                let field_type: TokenStream = operand_runtime_type
                     .parse()
                     .expect("Failed to parse operand type string");
-                quote! { pub #operand_name: #operand_type }
+                quote! { pub #operand_name: #field_type }
             })
             .collect()
     }
@@ -71,7 +72,7 @@ impl CodeGenerator {
         instruction
             .operands
             .iter()
-            .filter(|operand| operand.classifier(instruction).supports_numeric_mutation())
+            .filter(|operand| operand.supports_numeric_mutation(instruction))
             .map(|operand| Ident::new(&operand.name, Span::call_site()))
             .collect()
     }

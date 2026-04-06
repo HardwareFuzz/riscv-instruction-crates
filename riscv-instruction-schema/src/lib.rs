@@ -44,109 +44,6 @@ pub struct ISAModule {
     pub extension: ISAExtension,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum OperandType {
-    IntegerRegister,
-    SavedIntegerRegister,
-    FloatingPointRegister,
-    VectorRegister,
-    SignedInteger,
-    UnsignedInteger,
-    ShiftAmount,
-    CompressedSignedImmediate,
-    CompressedUnsignedImmediate,
-    LinearBranchImmediate,
-    LinearCompressedBranchImmediate,
-    LinearJalrImmediate,
-    VectorSignedImmediate,
-    VectorUnsignedImmediate,
-    FloatImmediate16,
-    FloatImmediate32,
-    FloatImmediate64,
-    FloatImmediate128,
-    CSRAddress,
-    RoundMode,
-    FenceMode,
-    FliConstant,
-    SavedRegListWithStackAdj,
-    NotEqualCompressedSavedIntegerRegisterPair,
-}
-
-impl Display for OperandType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OperandType::IntegerRegister => write!(f, "Integer Register"),
-            OperandType::SavedIntegerRegister => write!(f, "Saved Integer Register"),
-            OperandType::FloatingPointRegister => write!(f, "Floating Point Register"),
-            OperandType::VectorRegister => write!(f, "Vector Register"),
-            OperandType::SignedInteger => write!(f, "Signed Integer"),
-            OperandType::UnsignedInteger => write!(f, "Unsigned Integer"),
-            OperandType::ShiftAmount => write!(f, "Shift Amount"),
-            OperandType::CompressedSignedImmediate => write!(f, "Compressed Signed Immediate"),
-            OperandType::CompressedUnsignedImmediate => {
-                write!(f, "Compressed Unsigned Immediate")
-            }
-            OperandType::LinearBranchImmediate => write!(f, "Linear Branch Immediate"),
-            OperandType::LinearCompressedBranchImmediate => {
-                write!(f, "Linear Compressed Branch Immediate")
-            }
-            OperandType::LinearJalrImmediate => write!(f, "Linear JALR Immediate"),
-            OperandType::VectorSignedImmediate => write!(f, "Vector Signed Immediate"),
-            OperandType::VectorUnsignedImmediate => write!(f, "Vector Unsigned Immediate"),
-            OperandType::FloatImmediate16 => write!(f, "Float16 Immediate"),
-            OperandType::FloatImmediate32 => write!(f, "Float32 Immediate"),
-            OperandType::FloatImmediate64 => write!(f, "Float64 Immediate"),
-            OperandType::FloatImmediate128 => write!(f, "Float128 Immediate"),
-            OperandType::CSRAddress => write!(f, "CSR Address"),
-            OperandType::RoundMode => write!(f, "Round Mode"),
-            OperandType::FenceMode => write!(f, "Fence Mode"),
-            OperandType::FliConstant => write!(f, "FLI Constant"),
-            OperandType::SavedRegListWithStackAdj => write!(f, "Saved Reg List With Stack Adj"),
-            OperandType::NotEqualCompressedSavedIntegerRegisterPair => {
-                write!(f, "Not Equal Compressed Saved Integer Register Pair")
-            }
-        }
-    }
-}
-
-impl OperandType {
-    /// 判断该操作数分类是否需要走“受限立即数类型”生成路径。
-    /// Determines whether this classifier maps to a restricted immediate runtime type.
-    pub fn is_restricted_immediate_family(self) -> bool {
-        matches!(
-            self,
-            OperandType::SignedInteger
-                | OperandType::UnsignedInteger
-                | OperandType::ShiftAmount
-                | OperandType::CompressedSignedImmediate
-                | OperandType::CompressedUnsignedImmediate
-                | OperandType::LinearBranchImmediate
-                | OperandType::LinearCompressedBranchImmediate
-                | OperandType::LinearJalrImmediate
-                | OperandType::VectorSignedImmediate
-                | OperandType::VectorUnsignedImmediate
-        )
-    }
-
-    /// 判断该操作数分类在最终运行时模型里是否走数值变异流程。
-    /// Determines whether this classifier participates in runtime numeric mutation.
-    pub fn supports_numeric_mutation(self) -> bool {
-        self.is_restricted_immediate_family()
-            || matches!(
-                self,
-                OperandType::FloatImmediate16
-                    | OperandType::FloatImmediate32
-                    | OperandType::FloatImmediate64
-                    | OperandType::FloatImmediate128
-                    | OperandType::CSRAddress
-                    | OperandType::RoundMode
-                    | OperandType::FenceMode
-                    | OperandType::FliConstant
-                    | OperandType::SavedRegListWithStackAdj
-            )
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OperandKind {
     #[default]
@@ -181,79 +78,6 @@ impl Display for OperandKind {
                 write!(f, "Saved Register List With Stack Adjustment")
             }
             OperandKind::RegisterPair(spec) => write!(f, "{} Register Pair", spec.bank),
-        }
-    }
-}
-
-impl OperandKind {
-    pub fn from_operand_type(operand_type: OperandType) -> Self {
-        match operand_type {
-            OperandType::IntegerRegister | OperandType::SavedIntegerRegister => {
-                OperandKind::Register(RegisterSpec {
-                    bank: RegisterBank::Integer,
-                })
-            }
-            OperandType::FloatingPointRegister => OperandKind::Register(RegisterSpec {
-                bank: RegisterBank::FloatingPoint,
-            }),
-            OperandType::VectorRegister => OperandKind::Register(RegisterSpec {
-                bank: RegisterBank::Vector,
-            }),
-            OperandType::SignedInteger => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Signed,
-            }),
-            OperandType::UnsignedInteger => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Unsigned,
-            }),
-            OperandType::ShiftAmount => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::ShiftAmount,
-            }),
-            OperandType::CompressedSignedImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::CompressedSigned,
-            }),
-            OperandType::CompressedUnsignedImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::CompressedUnsigned,
-            }),
-            OperandType::LinearBranchImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::LinearBranch,
-            }),
-            OperandType::LinearCompressedBranchImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::LinearCompressedBranch,
-            }),
-            OperandType::LinearJalrImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::LinearJalr,
-            }),
-            OperandType::VectorSignedImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::VectorSigned,
-            }),
-            OperandType::VectorUnsignedImmediate => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::VectorUnsigned,
-            }),
-            OperandType::FloatImmediate16 => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Float16,
-            }),
-            OperandType::FloatImmediate32 => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Float32,
-            }),
-            OperandType::FloatImmediate64 => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Float64,
-            }),
-            OperandType::FloatImmediate128 => OperandKind::Immediate(ImmediateSpec {
-                kind: ImmediateKind::Float128,
-            }),
-            OperandType::CSRAddress => OperandKind::Csr(CsrSpec),
-            OperandType::RoundMode => OperandKind::RoundMode,
-            OperandType::FenceMode => OperandKind::FenceMode,
-            OperandType::FliConstant => OperandKind::FliConstant,
-            OperandType::SavedRegListWithStackAdj => OperandKind::SavedRegListWithStackAdj {
-                xlen_dependent: true,
-            },
-            OperandType::NotEqualCompressedSavedIntegerRegisterPair => {
-                OperandKind::RegisterPair(RegisterPairSpec {
-                    bank: RegisterBank::Integer,
-                    distinct: true,
-                })
-            }
         }
     }
 }
@@ -527,7 +351,7 @@ impl OperandRestriction {
 
 pub type OperandConstraints = OperandRestriction;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Operand {
     pub name: String,
     #[serde(default)]
@@ -535,38 +359,6 @@ pub struct Operand {
     pub bit_lengths: HashMap<ISABase, u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restrictions: Option<OperandRestriction>,
-}
-
-impl<'de> Deserialize<'de> for Operand {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        struct OperandSerde {
-            name: String,
-            #[serde(default)]
-            kind: Option<OperandKind>,
-            #[serde(default)]
-            operand_type: Option<OperandType>,
-            bit_lengths: HashMap<ISABase, u8>,
-            #[serde(default)]
-            restrictions: Option<OperandRestriction>,
-        }
-
-        let helper = OperandSerde::deserialize(deserializer)?;
-        let kind = helper
-            .kind
-            .or_else(|| helper.operand_type.map(OperandKind::from_operand_type))
-            .unwrap_or_default();
-
-        Ok(Self {
-            name: helper.name,
-            kind,
-            bit_lengths: helper.bit_lengths,
-            restrictions: helper.restrictions,
-        })
-    }
 }
 
 impl Operand {
@@ -625,56 +417,6 @@ impl Operand {
         })
     }
 
-    pub fn classifier(&self, instruction: &Instruction) -> OperandType {
-        match self.kind {
-            OperandKind::Unknown => panic!("operand '{}' still has unknown kind", self.name),
-            OperandKind::Register(spec) => match spec.bank {
-                RegisterBank::Integer => {
-                    if self.prefers_abi_aliases() && matches!(self.name.as_str(), "r1s" | "r2s") {
-                        OperandType::SavedIntegerRegister
-                    } else {
-                        OperandType::IntegerRegister
-                    }
-                }
-                RegisterBank::FloatingPoint => OperandType::FloatingPointRegister,
-                RegisterBank::Vector => OperandType::VectorRegister,
-            },
-            OperandKind::Immediate(_) => match self
-                .runtime_immediate_kind(instruction)
-                .expect("immediate operands must resolve to a runtime immediate kind")
-            {
-                ImmediateKind::Signed => OperandType::SignedInteger,
-                ImmediateKind::Unsigned => OperandType::UnsignedInteger,
-                ImmediateKind::ShiftAmount => OperandType::ShiftAmount,
-                ImmediateKind::CompressedSigned => OperandType::CompressedSignedImmediate,
-                ImmediateKind::CompressedUnsigned => OperandType::CompressedUnsignedImmediate,
-                ImmediateKind::LinearBranch => OperandType::LinearBranchImmediate,
-                ImmediateKind::LinearCompressedBranch => {
-                    OperandType::LinearCompressedBranchImmediate
-                }
-                ImmediateKind::LinearJalr => OperandType::LinearJalrImmediate,
-                ImmediateKind::VectorSigned => OperandType::VectorSignedImmediate,
-                ImmediateKind::VectorUnsigned => OperandType::VectorUnsignedImmediate,
-                ImmediateKind::Float16 => OperandType::FloatImmediate16,
-                ImmediateKind::Float32 => OperandType::FloatImmediate32,
-                ImmediateKind::Float64 => OperandType::FloatImmediate64,
-                ImmediateKind::Float128 => OperandType::FloatImmediate128,
-            },
-            OperandKind::Csr(_) => OperandType::CSRAddress,
-            OperandKind::RoundMode => OperandType::RoundMode,
-            OperandKind::FenceMode => OperandType::FenceMode,
-            OperandKind::FliConstant => OperandType::FliConstant,
-            OperandKind::SavedRegListWithStackAdj { .. } => OperandType::SavedRegListWithStackAdj,
-            OperandKind::RegisterPair(RegisterPairSpec {
-                bank: RegisterBank::Integer,
-                distinct: true,
-            }) => OperandType::NotEqualCompressedSavedIntegerRegisterPair,
-            OperandKind::RegisterPair(_) => {
-                panic!("unsupported register-pair classifier for '{}'", self.name)
-            }
-        }
-    }
-
     pub fn usage(&self, instruction: &Instruction) -> OperandUsage {
         if instruction.is_memory_base_operand(&self.name) {
             return OperandUsage::MemoryBase;
@@ -708,6 +450,19 @@ impl Operand {
         self.runtime_immediate_kind(instruction)
             .is_some_and(ImmediateKind::supports_inline_boolean_value)
             && self.bit_lengths.values().all(|bit_length| *bit_length == 1)
+    }
+
+    pub fn supports_numeric_mutation(&self, instruction: &Instruction) -> bool {
+        match self.kind {
+            OperandKind::Unknown => panic!("operand '{}' still has unknown kind", self.name),
+            OperandKind::Register(_) | OperandKind::RegisterPair(_) => false,
+            OperandKind::Immediate(_) => self.runtime_immediate_kind(instruction).is_some(),
+            OperandKind::Csr(_)
+            | OperandKind::RoundMode
+            | OperandKind::FenceMode
+            | OperandKind::FliConstant
+            | OperandKind::SavedRegListWithStackAdj { .. } => true,
+        }
     }
 
     pub fn prefers_abi_aliases(&self) -> bool {
@@ -1179,21 +934,21 @@ mod tests {
     use super::{
         AssemblySyntax, CsrSpec, ISABase, ISAExtension, ImmediateKind, ImmediateSpec, Instruction,
         InstructionCsrSemantics, InstructionSemantics, InstructionSequenceSemantics,
-        MemoryAddressInfo, Operand, OperandKind, OperandType, OperandUsage, RegisterBank,
-        RegisterEncoding, RegisterRole, RegisterSpec,
+        MemoryAddressInfo, Operand, OperandKind, OperandUsage, RegisterBank, RegisterEncoding,
+        RegisterRole, RegisterSpec,
     };
     use std::collections::{BTreeMap, HashMap};
 
     #[test]
-    fn old_operand_type_json_still_deserializes_into_kind() {
+    fn operand_kind_json_deserializes_directly() {
         let operand: Operand = serde_json::from_str(
             r#"{
                 "name": "xd",
-                "operand_type": "IntegerRegister",
+                "kind": { "Register": { "bank": "Integer" } },
                 "bit_lengths": { "RV32": 5, "RV64": 5 }
             }"#,
         )
-        .expect("legacy operand json should deserialize");
+        .expect("operand json should deserialize");
 
         assert!(matches!(
             operand.kind,
@@ -1233,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_and_classifier_come_from_unified_instruction_model() {
+    fn usage_and_runtime_immediate_kind_come_from_unified_instruction_model() {
         let instruction = Instruction {
             name: "lw".to_string(),
             extension: ISAExtension::new("I"),
@@ -1287,8 +1042,8 @@ mod tests {
             OperandUsage::MemoryOffset
         );
         assert_eq!(
-            instruction.operands[2].classifier(&instruction),
-            OperandType::SignedInteger
+            instruction.operands[2].runtime_immediate_kind(&instruction),
+            Some(ImmediateKind::Signed)
         );
     }
 
@@ -1394,10 +1149,7 @@ mod tests {
         };
 
         let operand = &instruction.operands[0];
-        let classifier = operand.classifier(&instruction);
-
-        assert!(classifier.is_restricted_immediate_family());
-        assert!(classifier.supports_numeric_mutation());
+        assert!(operand.supports_numeric_mutation(&instruction));
         assert_eq!(
             operand.runtime_immediate_kind(&instruction),
             Some(ImmediateKind::Unsigned)
@@ -1442,10 +1194,7 @@ mod tests {
             operand.runtime_immediate_kind(&instruction),
             Some(ImmediateKind::VectorUnsigned)
         );
-        assert_eq!(
-            operand.classifier(&instruction),
-            OperandType::VectorUnsignedImmediate
-        );
+        assert!(operand.supports_numeric_mutation(&instruction));
     }
 
     #[test]

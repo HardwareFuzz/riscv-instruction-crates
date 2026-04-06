@@ -2,8 +2,8 @@ use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
-    ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandRestriction, OperandType,
-    RegisterRole, RegisterSemantics,
+    ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandKind, OperandRestriction,
+    RegisterBank, RegisterPairSpec, RegisterRole, RegisterSemantics,
 };
 use syn::Ident;
 
@@ -185,53 +185,31 @@ impl CodeGenerator {
             );
         }
 
-        let operand_type = operand.classifier(instruction);
-
-        match operand_type {
-            OperandType::CSRAddress => self.map_csr_operand_type(instruction, operand),
-            OperandType::RoundMode => "RoundingMode".to_string(),
-            OperandType::FenceMode => "FenceMode".to_string(),
-            OperandType::FliConstant => "FliConstant".to_string(),
-            OperandType::SavedRegListWithStackAdj => {
-                match isa_base {
-                    ISABase::RV32 => "SavedRegListWithStackAdjRv32".to_string(),
-                    ISABase::RV64 => "SavedRegListWithStackAdjRv64".to_string(),
-                    // ISABase::RV128 => "SavedRegListWithStackAdjRv128".to_string(), // Placeholder for future RV128 support
-                }
-            }
-            OperandType::SavedIntegerRegister => match bit_length {
-                3 => "CompressedSavedIntegerRegister".to_string(),
-                5 => "SavedIntegerRegister".to_string(),
-                _ => unreachable!(
-                    "Invalid bit length for saved integer register: {}",
-                    bit_length
-                ),
-            },
-            OperandType::NotEqualCompressedSavedIntegerRegisterPair => {
-                "NotEqualCompressedSavedIntegerRegisterPair".to_string()
-            }
-            OperandType::FloatImmediate16
-            | OperandType::FloatImmediate32
-            | OperandType::FloatImmediate64
-            | OperandType::FloatImmediate128 => unreachable!(
-                "immediate operands should have been handled by runtime_immediate_kind"
-            ),
-            OperandType::SignedInteger
-            | OperandType::UnsignedInteger
-            | OperandType::ShiftAmount
-            | OperandType::CompressedSignedImmediate
-            | OperandType::CompressedUnsignedImmediate
-            | OperandType::LinearBranchImmediate
-            | OperandType::LinearCompressedBranchImmediate
-            | OperandType::LinearJalrImmediate
-            | OperandType::VectorSignedImmediate
-            | OperandType::VectorUnsignedImmediate => unreachable!(
-                "immediate operands should have been handled by runtime_immediate_kind"
-            ),
-            OperandType::IntegerRegister
-            | OperandType::FloatingPointRegister
-            | OperandType::VectorRegister => {
+        match &operand.kind {
+            OperandKind::Unknown => panic!("operand '{}' still has unknown kind", operand.name),
+            OperandKind::Register(_) => {
                 unreachable!("register operands should have been handled by register_semantics")
+            }
+            OperandKind::Immediate(_) => {
+                unreachable!(
+                    "immediate operands should have been handled by runtime_immediate_kind"
+                )
+            }
+            OperandKind::Csr(_) => self.map_csr_runtime_type(instruction, operand),
+            OperandKind::RoundMode => "RoundingMode".to_string(),
+            OperandKind::FenceMode => "FenceMode".to_string(),
+            OperandKind::FliConstant => "FliConstant".to_string(),
+            OperandKind::SavedRegListWithStackAdj { .. } => match isa_base {
+                ISABase::RV32 => "SavedRegListWithStackAdjRv32".to_string(),
+                ISABase::RV64 => "SavedRegListWithStackAdjRv64".to_string(),
+                // ISABase::RV128 => "SavedRegListWithStackAdjRv128".to_string(), // Placeholder for future RV128 support
+            },
+            OperandKind::RegisterPair(RegisterPairSpec {
+                bank: RegisterBank::Integer,
+                distinct: true,
+            }) => "NotEqualCompressedSavedIntegerRegisterPair".to_string(),
+            OperandKind::RegisterPair(_) => {
+                unreachable!("unsupported register pair operand '{}'", operand.name)
             }
         }
     }
@@ -281,7 +259,7 @@ impl CodeGenerator {
             .collect()
     }
 
-    fn map_csr_operand_type(&self, instruction: &Instruction, operand: &Operand) -> String {
+    fn map_csr_runtime_type(&self, instruction: &Instruction, operand: &Operand) -> String {
         if operand.name.to_ascii_lowercase() != "csr" {
             return "CSRAddress".to_string();
         }

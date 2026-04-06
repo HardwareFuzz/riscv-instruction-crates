@@ -7,7 +7,10 @@
 //! parser 侧的 assembly 兜底推断，以及 fixer 侧的 `Unknown -> kind` 补全，
 //! 之前各自维护了一套高度重叠的命名规则。现在集中到这里，后续重构只需要改一处。
 
-use riscv_instruction_schema::{OperandKind, OperandType};
+use riscv_instruction_schema::{
+    CsrSpec, ImmediateKind, ImmediateSpec, OperandKind, RegisterBank, RegisterPairSpec,
+    RegisterSpec,
+};
 
 const REGISTER_PREFIXES: &[&str] = &[
     "rd", "rs", "rt", "fd", "fs", "ft", "vd", "vs", "vt", "xd", "xs", "hd", "hs", "qd", "qs",
@@ -62,36 +65,62 @@ pub(crate) fn infer_operand_bit_length(name: &str) -> u8 {
 }
 
 pub(crate) fn infer_operand_kind(name: &str) -> OperandKind {
-    OperandKind::from_operand_type(infer_operand_type(name))
-}
-
-fn infer_operand_type(name: &str) -> OperandType {
     match name {
-        "xd" | "xs1" | "xs2" | "rd" | "rs1" | "rs2" | "rs3" => OperandType::IntegerRegister,
+        "xd" | "xs1" | "xs2" | "rd" | "rs1" | "rs2" | "rs3" => {
+            OperandKind::Register(RegisterSpec {
+                bank: RegisterBank::Integer,
+            })
+        }
         "fd" | "fs1" | "fs2" | "fs3" | "qd" | "qs1" | "qs2" | "qs3" | "hd" | "dd" => {
-            OperandType::FloatingPointRegister
+            OperandKind::Register(RegisterSpec {
+                bank: RegisterBank::FloatingPoint,
+            })
         }
-        "vd" | "vs1" | "vs2" | "vs3" => OperandType::VectorRegister,
-        "csr" => OperandType::CSRAddress,
-        "rm" | "frm" => OperandType::RoundMode,
-        "uimm" | "shamt" | "n" | "rnum" | "fm" | "vtypei" | "vm" | "aq" | "rl" | "bs" | "nf" => {
-            OperandType::UnsignedInteger
+        "vd" | "vs1" | "vs2" | "vs3" => OperandKind::Register(RegisterSpec {
+            bank: RegisterBank::Vector,
+        }),
+        "csr" => OperandKind::Csr(CsrSpec),
+        "rm" | "frm" => OperandKind::RoundMode,
+        "shamt" => OperandKind::Immediate(ImmediateSpec {
+            kind: ImmediateKind::ShiftAmount,
+        }),
+        "uimm" | "n" | "rnum" | "fm" | "vtypei" | "vm" | "aq" | "rl" | "bs" | "nf" => {
+            OperandKind::Immediate(ImmediateSpec {
+                kind: ImmediateKind::Unsigned,
+            })
         }
-        "imm" | "imm12" | "offset" | "spimm" => OperandType::SignedInteger,
-        "pred" | "succ" | "ordering" => OperandType::FenceMode,
-        "r1s" | "r2s" => OperandType::SavedIntegerRegister,
-        "ne_r1s_r2s" => OperandType::NotEqualCompressedSavedIntegerRegisterPair,
+        "imm" | "imm12" | "offset" | "spimm" => OperandKind::Immediate(ImmediateSpec {
+            kind: ImmediateKind::Signed,
+        }),
+        "pred" | "succ" | "ordering" => OperandKind::FenceMode,
+        "r1s" | "r2s" => OperandKind::Register(RegisterSpec {
+            bank: RegisterBank::Integer,
+        }),
+        "ne_r1s_r2s" => OperandKind::RegisterPair(RegisterPairSpec {
+            bank: RegisterBank::Integer,
+            distinct: true,
+        }),
         _ => {
             if name.starts_with('x') {
-                OperandType::IntegerRegister
+                OperandKind::Register(RegisterSpec {
+                    bank: RegisterBank::Integer,
+                })
             } else if name.starts_with('f') || name.starts_with('q') || name.starts_with('h') {
-                OperandType::FloatingPointRegister
+                OperandKind::Register(RegisterSpec {
+                    bank: RegisterBank::FloatingPoint,
+                })
             } else if name.starts_with('v') {
-                OperandType::VectorRegister
+                OperandKind::Register(RegisterSpec {
+                    bank: RegisterBank::Vector,
+                })
             } else if name.contains("imm") || name.contains("offset") {
-                OperandType::SignedInteger
+                OperandKind::Immediate(ImmediateSpec {
+                    kind: ImmediateKind::Signed,
+                })
             } else {
-                OperandType::UnsignedInteger
+                OperandKind::Immediate(ImmediateSpec {
+                    kind: ImmediateKind::Unsigned,
+                })
             }
         }
     }

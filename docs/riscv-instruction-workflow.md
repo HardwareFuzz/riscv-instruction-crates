@@ -195,20 +195,21 @@ fixer 中包含大量“仓库级知识”，它们是工作流能成立的关�
 
 换句话说，`instruction_fixer.rs` 实际上承担了“把通用数据库定义变成本项目可执行规范”的职责。
 
-### 4.5 操作数类型推断
+### 4.5 操作数语义补全
 
-fixer 的最后一步是 `assign_operand_types`，根据操作数名给每个 operand 打上内部类型标签，例如：
+fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 operand 补上结构化 `OperandKind`，例如：
 
-- `xd/xs1/xs2` -> `IntegerRegister`
-- `fd/fs1/fs2` -> `FloatingPointRegister`
-- `vd/vs1/vs2` -> `VectorRegister`
-- `imm/offset` -> `SignedInteger`
-- `uimm/shamt/vm/aq/rl` -> `UnsignedInteger`
-- `csr` -> `CSRAddress`
-- `rm/frm` -> `RoundMode`
-- `pred/succ` -> `FenceMode`
+- `xd/xs1/xs2` -> `OperandKind::Register(RegisterSpec { bank: Integer })`
+- `fd/fs1/fs2` -> `OperandKind::Register(RegisterSpec { bank: FloatingPoint })`
+- `vd/vs1/vs2` -> `OperandKind::Register(RegisterSpec { bank: Vector })`
+- `imm/offset` -> `OperandKind::Immediate(ImmediateSpec { kind: Signed })`
+- `uimm/vm/aq/rl` -> `OperandKind::Immediate(ImmediateSpec { kind: Unsigned })`
+- `shamt` -> `OperandKind::Immediate(ImmediateSpec { kind: ShiftAmount })`
+- `csr` -> `OperandKind::Csr(CsrSpec)`
+- `rm/frm` -> `OperandKind::RoundMode`
+- `pred/succ` -> `OperandKind::FenceMode`
 
-从这一刻开始，后续的代码生成就可以根据 `operand_type` 把字段映射到具体 Rust 类型。
+从这一刻开始，后续的代码生成直接消费 `kind + bit_lengths + restrictions + memory_access + semantics`，而不再依赖旧的扁平枚举分类。
 
 ## 5. 第三阶段：生成 JSON 资产
 
@@ -230,7 +231,7 @@ fixer 的最后一步是 `assign_operand_types`，根据操作数名给每个 op
 - 操作数位宽
 - 操作数约束
 - 最终汇编语法
-- 操作数类型
+- 结构化操作数 `kind`
 - `memory_access` 信息
 
 当前资产的规模是：
@@ -342,10 +343,11 @@ pub mod separated_instructions {
 
 宏在生成结构体字段时，会依据：
 
-- `operand_type`
+- `kind`
 - `bit_lengths`
 - `restrictions`
 - `memory_access`
+- `semantics`
 
 来决定具体字段类型。
 
