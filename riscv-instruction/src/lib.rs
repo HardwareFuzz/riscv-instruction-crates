@@ -1,4 +1,5 @@
 pub mod march_util;
+pub mod sequence_generator;
 
 pub mod merged_instructions {
     use crate::generate_assemble_march;
