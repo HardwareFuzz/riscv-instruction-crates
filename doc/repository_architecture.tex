@@ -8,740 +8,554 @@
 \usepackage{booktabs}
 \usepackage{enumitem}
 \usepackage{hyperref}
-\usepackage{listings}
-\usepackage{longtable}
-\usepackage{multirow}
 \usepackage{tabularx}
 \usepackage{tikz}
 \usepackage{xcolor}
 
-\usetikzlibrary{arrows.meta,backgrounds,calc,fit,positioning,shapes.geometric}
+\usetikzlibrary{arrows.meta,calc,positioning,shapes.geometric}
 
 \hypersetup{
     colorlinks=true,
-    linkcolor=blue!55!black,
-    urlcolor=blue!55!black,
-    pdftitle={RISC-V Instruction Crates Repository Architecture},
-    pdfauthor={Codex for canxin121}
+    linkcolor=blue!45!black,
+    urlcolor=blue!45!black,
+    pdftitle={RISC-V Instruction Semantic Modeling Whitepaper},
+    pdfauthor={canxin121 workspace}
 }
 
-\definecolor{paperblue}{RGB}{30,67,124}
-\definecolor{paperteal}{RGB}{34,117,111}
-\definecolor{paperorange}{RGB}{190,104,44}
-\definecolor{papergray}{RGB}{83,89,98}
+\definecolor{paperblue}{RGB}{26,68,112}
+\definecolor{paperteal}{RGB}{33,108,110}
+\definecolor{paperorange}{RGB}{180,101,49}
+\definecolor{papergray}{RGB}{88,95,104}
+\definecolor{paperline}{RGB}{211,217,224}
 \definecolor{paperlight}{RGB}{245,247,250}
-\definecolor{paperline}{RGB}{206,214,224}
-\definecolor{paperaccent}{RGB}{216,235,248}
-\definecolor{papergreen}{RGB}{227,242,233}
-\definecolor{paperyellow}{RGB}{252,245,221}
-\definecolor{paperpink}{RGB}{247,234,235}
+\definecolor{paperaccent}{RGB}{232,241,249}
+\definecolor{papergreen}{RGB}{231,244,238}
+\definecolor{paperyellow}{RGB}{252,246,224}
+\definecolor{paperrose}{RGB}{246,238,239}
 
-\setlist[itemize]{nosep,leftmargin=1.6em}
-\setlist[enumerate]{nosep,leftmargin=1.8em}
+\setlist[itemize]{leftmargin=1.8em,itemsep=0.28em,topsep=0.4em}
+\setlist[enumerate]{leftmargin=1.8em,itemsep=0.28em,topsep=0.4em}
+\setlength{\parskip}{0.35em}
 \setlength{\emergencystretch}{2em}
-
-\lstdefinestyle{repo}{
-    basicstyle=\ttfamily\small,
-    backgroundcolor=\color{paperlight},
-    frame=single,
-    rulecolor=\color{paperline},
-    breaklines=true,
-    columns=fullflexible,
-    keepspaces=true
-}
+\linespread{1.12}
 
 \tikzset{
     >={Latex[length=2.4mm]},
-    line/.style={draw=papergray!80, line width=0.9pt, -{Latex[length=2.4mm]}},
-    dashedline/.style={draw=papergray!70, line width=0.8pt, dashed, -{Latex[length=2.2mm]}},
+    line/.style={draw=papergray!85, line width=0.95pt, -{Latex[length=2.4mm]}},
+    dashedline/.style={draw=papergray!75, line width=0.85pt, dashed, -{Latex[length=2.2mm]}},
     layer/.style={
         draw=paperblue!70,
         rounded corners=3pt,
         fill=paperaccent,
-        minimum width=3.6cm,
+        minimum width=3.9cm,
         minimum height=1.1cm,
         align=center,
         font=\small
     },
     module/.style={
-        draw=paperteal!70!black,
+        draw=paperteal!75!black,
         rounded corners=3pt,
         fill=papergreen,
-        minimum width=3.2cm,
-        minimum height=1.0cm,
+        minimum width=3.5cm,
+        minimum height=1.05cm,
         align=center,
         font=\small
     },
     asset/.style={
-        draw=paperorange!70!black,
+        draw=paperorange!75!black,
         rounded corners=3pt,
         fill=paperyellow,
-        minimum width=3.0cm,
-        minimum height=1.0cm,
+        minimum width=3.5cm,
+        minimum height=1.05cm,
         align=center,
         font=\small
     },
-    proc/.style={
+    process/.style={
         draw=paperblue!70!black,
         rounded corners=3pt,
         fill=paperlight,
-        minimum width=3.0cm,
+        minimum width=3.35cm,
         minimum height=0.95cm,
         align=center,
-        font=\small
-    },
-    decision/.style={
-        draw=paperorange!80!black,
-        fill=paperpink,
-        diamond,
-        aspect=2.0,
-        align=center,
-        inner sep=1.2pt,
         font=\small
     },
     note/.style={
         draw=paperline,
         rounded corners=2pt,
         fill=white,
+        inner sep=4pt,
         align=left,
-        font=\footnotesize,
-        inner sep=4pt
+        font=\footnotesize
     }
 }
 
-\title{\textbf{RISC-V Instruction Crates 仓库架构论文式说明}\\
-\large 基于当前 Workspace 源码、资产与生成链路的系统解剖}
-\author{面向仓库维护、扩展开发与代码生成研究的技术文档}
-\date{基于工作区状态：2026-04-05}
+\title{\textbf{RISC-V 指令语义建模与自动化生成框架白皮书}\\
+\large 面向规范化、类型安全与验证闭环的仓库体系研究}
+\author{基于当前工作区实现与中间资产的技术白皮书}
+\date{2026年4月7日}
 
 \begin{document}
 
 \maketitle
 
 \begin{abstract}
-本文以论文式结构系统梳理 \texttt{riscv-instruction-crates} 仓库。该仓库并不是一个单纯的“指令枚举库”，而是一个围绕 RISC-V 指令定义、规范化、代码生成、随机测试与汇编兼容性验证而组织起来的五层工作区。其核心设计思想是：先将外部 \texttt{riscv-unified-db} 的 YAML 指令定义解析为统一中间表示，再以 JSON 资产为稳定边界，通过过程宏在编译期生成最终 Rust API，同时复用一套强类型运行时基础设施承载寄存器、立即数、CSR、随机生成和指令序列组装逻辑。
+本文将当前仓库视为一个面向 RISC-V 指令知识组织、类型化接口生成与约束感知测试的完整技术系统，而不是一个静态的“指令列表”或单纯的代码生成器。其核心难点在于：上游规范来源并不直接服务于编译期类型系统；不同扩展、不同基宽、不同操作数编码方式之间存在显著异质性；汇编文本的表现形式既有规则模板，也有需要程序化重建的复杂情形；而最终系统又必须同时满足可维护、可扩展、可随机生成、可被真实工具链接受等多重要求。
 
-本文重点回答四个问题。第一，仓库为何拆成 \texttt{parser}、\texttt{schema}、\texttt{macros}、\texttt{types} 与 \texttt{instruction} 五个 crate。第二，从 YAML 到最终用户 API 的完整数据流如何演化。第三，为什么该仓库需要一套显式的 fixer 流水线来修复上游定义。第四，运行时随机序列生成、\texttt{-march} 拼装和汇编器验证如何与前述元数据闭环。
+基于这些约束，仓库形成了一条以语义规范化为中轴的技术路线：先把外部指令定义转化为统一的语义中间模型，再将该模型固化为稳定的数据资产边界，随后在编译期生成强类型指令接口，并在运行时利用同一套语义信息驱动受限随机生成、序列合成与汇编器兼容性验证。换言之，该系统的关键价值不在于“生成了多少条指令”，而在于把数据清洗、约束传播、行为提示与外部验证整合成了一条可重复、可审计、可长期演化的方法链。
 
-文中所有统计均来自当前工作区内的源码与 \texttt{assets/riscv\_instructions.json}：总计 1351 条指令、65 个扩展、572 条带访存元数据的指令；源码规模约 1.93 万行，其中 \texttt{parser} 与 \texttt{macros} 是最重的两个子系统。本文通过多张架构图与流程图把这些部分重新组织成一个完整、可维护、可扩展的解释框架。
+本文从问题定义、设计原则、总体架构、语义规范化方法、编译期生成策略、运行时测试合成、验证闭环与工程权衡八个方面对该系统进行系统化阐释。基于当前中间资产，系统已覆盖 1351 条指令与 65 个扩展，其中 572 条指令携带显式访存地址信息，858 条指令携带显式语义标记，356 条指令携带扩展依赖信息；在汇编呈现层面，声明式模板与程序式渲染分别对应 755 与 596 条指令。这些数据表明，该仓库已经具备研究型白皮书所应讨论的规模、复杂度与方法论价值。
 \end{abstract}
+
+\noindent\textbf{关键词：}RISC-V；指令语义；中间表示；自动代码生成；类型安全；约束随机测试；工具链验证
 
 \tableofcontents
 \newpage
 
 \section{引言}
 
-\subsection{问题背景}
+RISC-V 的开放性使其天然适合构建自动化研究工具，但同样也把实现者置于一个高度异质的规范环境中。不同扩展对操作数的解释方式并不完全一致，同一条指令在不同基宽下的可用性和约束条件也可能发生变化，而文本形式上的汇编模板又未必足以完整表达一条指令的最终呈现逻辑。因此，一套面向研究与工程实践的 RISC-V 指令框架，不能只停留在“收集指令名称并打印汇编文本”的阶段，而必须进一步回答三个问题：其一，如何将上游规范中的不规则信息转化为稳定的语义对象；其二，如何把这些语义对象持续传递到编译期与运行时；其三，如何证明最终产出的接口与随机测试样本对真实工具链具有可接受性。
 
-RISC-V 指令建模看似只是把 ISA 手册中的指令名称、操作数字段和汇编格式搬进代码，但一旦目标从“静态列举”上升到“自动生成完整 API、随机生成合法指令、验证汇编器兼容性”，系统复杂度会迅速提高。该仓库处理的是一个典型的研究型工程问题：
+当前仓库的技术路线，本质上是把“规范解析”“语义补全”“接口生成”“随机测试”和“工具链验证”五个原本容易彼此割裂的工程过程，组织成一条连续的数据与语义传播链。正因为如此，它并不适合用传统 README 风格的模块说明来概括；更合适的写法，应当是白皮书或论文式的系统叙述，即从目标、假设、方法、闭环、权衡与局限等角度展开论证。
 
-\begin{itemize}
-    \item 上游数据源来自外部数据库，格式不是为 Rust 类型系统直接设计的；
-    \item 不同扩展、不同 ISA base、不同操作数编码方式之间存在大量规则差异；
-    \item 需要同时满足“静态类型安全”和“运行时可随机生成”的双重需求；
-    \item 最终导出的 API 不能暴露上游 YAML 的脏边界，而必须是稳定、统一且可序列化的 Rust 模型。
-\end{itemize}
-
-因此，仓库采取了“解析层、统一表示层、生成层、运行时类型层、最终 API 层”分离的方案。这样的分层不是抽象上的美观，而是为了给下游使用者提供一个足够稳定的接口边界。
-
-\subsection{本文观察对象}
-
-本文直接基于当前工作区进行说明，分析对象包括：
+本文的主要贡献可概括为以下四点：
 
 \begin{itemize}
-    \item 顶层 Rust workspace 与 5 个 crate；
-    \item \texttt{assets/} 下的 JSON 资产与工具链资源；
-    \item \texttt{docs/} 中现有的模块级设计文档；
-    \item \texttt{.github/workflows/ci.yml} 中的构建和测试流水线；
-    \item \texttt{examples/} 中的最终用户使用方式。
+    \item 将仓库重新表述为一个语义驱动的自动化框架，明确其研究对象不是单个 crate 或单段生成代码，而是贯穿数据输入、编译生成与运行时验证的整体方法。
+    \item 提炼出系统的核心架构原则，包括稳定中间资产边界、显式修补层、约束类型化以及面向外部工具链的正确性定义。
+    \item 说明语义信息如何在不同阶段被提升、固化并重新消费，从而支撑指令接口、随机样本和指令序列的统一生成。
+    \item 在现有资产规模基础上分析系统的复杂性与边界条件，为后续扩展、重构和研究复用提供理论化的解释框架。
 \end{itemize}
 
-\section{仓库总体观察}
+\section{问题定义与需求模型}
 
-\subsection{工作区组成}
+\subsection{问题的形式化表述}
 
-表 \ref{tab:workspace} 给出当前工作区的核心组成及其职责。LOC 为基于当前仓库统计得到的近似源码行数，仅用于说明复杂度分布。
+从方法论上看，整个系统可以抽象为如下变换链：
+
+\[
+\mathcal{S}
+\xrightarrow{\mathcal{N}}
+\mathcal{I}
+\xrightarrow{\mathcal{G}}
+\mathcal{T}
+\xrightarrow{\mathcal{R}(\mathbf{c})}
+\mathcal{Q}
+\xrightarrow{\mathcal{V}}
+\{0,1\},
+\]
+
+其中，$\mathcal{S}$ 表示外部规范源集合，$\mathcal{N}$ 表示规范化与语义提升算子，$\mathcal{I}$ 表示统一语义中间模型，$\mathcal{G}$ 表示编译期类型化生成，$\mathcal{T}$ 表示可供用户直接使用的指令接口，$\mathcal{R}(\mathbf{c})$ 表示在配置 $\mathbf{c}$ 约束下的随机样本与序列合成，$\mathcal{Q}$ 表示最终测试样本集合，而 $\mathcal{V}$ 则表示面向真实工具链的可接受性验证过程。
+
+在这一表述下，仓库的核心任务不是实现某个局部变换，而是保证整条链在信息保真、约束一致、异常可追踪和结果可验证四个维度上的连续性。若其中任何一段失真，最终导出的强类型接口、随机样本乃至测试结论都会失去可信度。
+
+\subsection{统一语义对象的角色}
+
+为了在不同阶段之间保持信息闭合，系统需要一个足够稳定的中间对象。本文将其记为
+
+\[
+\mathcal{I}_k = \langle n_k, e_k, b_k, o_k, a_k, r_k, m_k, s_k \rangle,
+\]
+
+其中 $n_k$ 表示指令标识，$e_k$ 表示扩展归属，$b_k$ 表示适用基宽集合，$o_k$ 表示操作数集合，$a_k$ 表示汇编呈现规则，$r_k$ 表示依赖扩展闭包，$m_k$ 表示访存地址语义，$s_k$ 表示控制流、控制状态或寄存器接触等高层语义。这个对象既不等价于上游原始定义，也不等价于最终公开 API；它更像是一个“编译前已完成语义闭包的数据契约”。
+
+该契约的意义在于，所有后续阶段都只需围绕统一对象工作，而无需直接面对上游规范的不规则性。这种做法降低了实现耦合，也使问题定位更容易：如果错误出现在中间对象之前，属于数据获取与规范化问题；如果错误出现在中间对象之后，则应归因于生成、运行时组合或验证策略。
+
+\subsection{需求模型}
+
+表 \ref{tab:requirements} 总结了该系统必须同时满足的核心需求。需要强调的是，这些需求并非彼此独立，而是互相牵制。例如，过度追求自动化可能损害可审计性，而过度追求类型细分又可能增加生成复杂度和维护成本。
 
 \begin{table}[htbp]
 \centering
-\caption{Workspace 模块组成与职责划分}
-\label{tab:workspace}
-\begin{tabularx}{\textwidth}{>{\ttfamily}l>{\raggedright\arraybackslash}Xc}
+\caption{系统需求模型与设计响应}
+\label{tab:requirements}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.6cm}X X}
 \toprule
-模块 & 核心职责 & LOC \\
+需求维度 & 问题含义 & 设计响应 \\
 \midrule
-riscv-instruction-parser & 扫描 unified-db、解析 YAML、推导扩展依赖、修复数据、补充语义与访存元数据、导出 JSON/报告 & 6127 \\
-riscv-instruction-macros & 过程宏入口、指令共享性分析、受限类型生成、结构体与枚举代码生成、随机与显示 trait 派生 & 5492 \\
-riscv-instruction-types & 寄存器 profile、立即数族、CSR 枚举、随机配置、伪指令、指令序列、验证与变异 trait & 4315 \\
-riscv-instruction & 最终面向用户的 API、merged/separated 双视图、\texttt{-march} 组装逻辑、汇编器兼容性测试 & 1832 \\
-riscv-instruction-schema & 统一中间表示 IR，承载 Instruction/Operand/Encoding/Semantics 等跨层共享模型 & 1509 \\
+完整性 & 尽可能完整覆盖扩展、基宽、操作数与汇编形式 & 采用统一语义对象承载全部关键字段，并在中间资产层固化结果 \\
+一致性 & 保证解析、生成、随机测试与显示逻辑使用同一套语义解释 & 在规范化阶段提前完成约束提升与语义补全，避免后续重复推断 \\
+类型安全 & 把非法寄存器、立即数和特殊操作数尽早排除在接口之外 & 将操作数约束编译为受限值域和专门类型，而非留到调用端手工检查 \\
+可审计性 & 让系统能够说明“为什么某条指令被这样理解” & 将项目级修补知识显式分层，并保留独立报告与中间资产边界 \\
+可扩展性 & 上游规范演化时，系统应能局部吸收变化而不破坏整体 & 将数据获取、语义规范化、生成和运行时机制解耦 \\
+可验证性 & 最终产出不仅要能构造，还要能被真实工具链接受 & 将外部汇编器接入持续验证链，形成面向工具链的正确性闭环 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\subsection{资产与文档目录}
+\section{设计原则}
 
-除了源码之外，仓库还有三个对理解系统非常关键的目录：
+\subsection{语义先于接口}
 
-\begin{itemize}
-    \item \texttt{assets/}：保存 \texttt{riscv\_instructions.json}、扩展报告、修复审计报告以及预编译的 GNU RISC-V 汇编器；
-    \item \texttt{docs/}：已有的模块级 Markdown 文档，便于快速定位特定 crate 的细节；
-    \item \texttt{.github/workflows/}：CI 会拉取 \texttt{riscv-unified-db}、运行 parser、构建工作区并执行汇编器兼容性测试。
-\end{itemize}
+该系统最根本的设计取向，是先建立语义上稳定的中间层，再考虑最终公开接口的组织形式。若直接从上游规范生成最终 API，看似步骤更短，实际却会把上游的不一致性、缺失项和例外规则直接投射到用户接口中，导致后续维护成本急剧上升。相比之下，语义优先的路线虽然增加了一层抽象，却换来了更清晰的职责边界。
+
+\subsection{稳定边界优于过程耦合}
+
+仓库选择将规范化后的结果固化为独立的数据资产，而不是在编译期临时读取上游定义。这一决策使系统自然分成两个阶段：前一阶段负责把原始规范收敛成稳定的中间成果，后一阶段只围绕稳定成果完成生成、构造、随机化与验证。对白皮书而言，这条边界的重要性甚至超过具体语法细节，因为它决定了整套方法是否具备可重复性与可审计性。
+
+\subsection{显式修补优于隐式容错}
+
+任何真实的规范数据库都可能存在不完整或不一致之处。该系统没有把这类问题零散地掩埋到解析逻辑或模板细节中，而是把项目级知识集中在独立的规范化修补层。这意味着异常规则是可见、可讨论、可删除、可迁移的；一旦上游修正，局部修补便可被显式回收，而不会在多个实现层中留下隐蔽耦合。
+
+\subsection{约束必须可传播}
+
+操作数限制若仅作为注释存在，那么随机生成、接口校验和后续变异都无法共享同一份规则，系统很快会出现“文档正确、实现失配”的问题。因此，本仓库将约束视为一等信息，使其从中间对象延续到编译期生成与运行时行为之中。这种设计直接决定了系统能否进行高质量自动测试。
+
+\subsection{正确性应面向真实工具链定义}
+
+一个能够打印汇编文本的接口，并不自动等价于一个可用于工程验证的接口。只有当生成结果能被真实工具链接受，并且随机样本在必要的准备语句支持下保持可装配性，系统才具有工程上的可信度。基于此，仓库把汇编器兼容性纳入持续验证闭环，而不是把它当作可有可无的附加测试。
+
+\section{总体架构}
+
+\subsection{五层技术体系}
+
+从逻辑上看，当前仓库可被概括为图 \ref{fig:global-architecture} 所示的五层技术体系。需要注意，这里的“层”是方法学意义上的层，而不是简单的目录划分。它强调的是信息在何处被获取、何处被修正、何处被固化、何处被生成、又在何处被兑现为运行时行为。
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[node distance=1.1cm and 1.2cm]
-    \node[layer] (yaml) {外部数据源\\\texttt{riscv-unified-db}\\YAML 指令定义};
-    \node[module, below=of yaml] (parser) {\texttt{riscv-instruction-parser}\\解析 + 规范化 + 修复};
-    \node[asset, below=of parser] (json) {\texttt{assets/riscv\_instructions.json}\\稳定中间资产边界};
-    \node[module, below left=1.4cm and 1.8cm of json] (macros) {\texttt{riscv-instruction-macros}\\编译期代码生成};
-    \node[module, below right=1.4cm and 1.8cm of json] (types) {\texttt{riscv-instruction-types}\\运行时基础类型};
-    \node[layer, below=2.2cm of json] (api) {\texttt{riscv-instruction}\\最终用户 API 与测试入口};
-    \node[asset, right=2.2cm of parser] (reports) {报告产物\\扩展报告 / 修复审计};
-    \node[asset, right=2.2cm of api] (ci) {验证闭环\\GNU \texttt{as} + CI};
+\begin{tikzpicture}[scale=0.94, transform shape, node distance=1.15cm and 1.25cm]
+    \node[layer] (src) {上游规范源\\指令定义与扩展描述};
+    \node[module, below=of src] (norm) {规范化与语义修补层\\解析、对齐、依赖闭包、异常收敛};
+    \node[asset, below=of norm] (asset) {稳定中间资产\\可复现、可审计、可生成};
+    \node[module, below left=1.55cm and 2.0cm of asset] (gen) {编译期生成层\\类型化接口与组织视图};
+    \node[module, below right=1.55cm and 2.0cm of asset] (runtime) {运行时能力层\\随机采样、序列合成、约束执行};
+    \node[layer, below=2.35cm of asset] (verify) {应用与验证层\\接口使用、\texttt{-march} 组装、外部汇编器检验};
 
-    \draw[line] (yaml) -- (parser);
-    \draw[line] (parser) -- (json);
-    \draw[line] (parser) -- (reports);
-    \draw[line] (json) -- (macros);
-    \draw[line] (json) -- (types);
-    \draw[line] (macros) -- (api);
-    \draw[line] (types) -- (api);
-    \draw[line] (api) -- (ci);
-    \draw[dashedline] (ci.north) to[out=110,in=-30] node[pos=0.45, right, font=\footnotesize]{反馈兼容性问题} (parser.east);
+    \draw[line] (src) -- (norm);
+    \draw[line] (norm) -- (asset);
+    \draw[line] (asset) -- (gen);
+    \draw[line] (asset) -- (runtime);
+    \draw[line] (gen) -- (verify);
+    \draw[line] (runtime) -- (verify);
+    \draw[dashedline] (verify.east) to[out=20,in=-20] node[pos=0.55,right,font=\footnotesize]{兼容性反馈} (norm.east);
 \end{tikzpicture}
-\caption{仓库总览：从外部 YAML 到最终 API 的五层体系}
+\caption{系统总体架构：从规范源到验证闭环的五层链路}
 \label{fig:global-architecture}
 \end{figure}
 
-\subsection{当前资产规模}
+\subsection{各层职责分工}
 
-基于当前 \texttt{assets/riscv\_instructions.json} 可得到表 \ref{tab:asset-stats} 中的统计。这些数字对理解系统设计很重要：当指令数达到千级，手写结构体与枚举已经不现实，必须依赖中间表示和自动生成。
+表 \ref{tab:layers} 给出了五层体系的职责分工。可以看到，系统并不是简单的线性流水线：中间资产同时服务于编译期与运行时，而验证结果又能够反向暴露规范化阶段的盲点。
 
 \begin{table}[htbp]
 \centering
-\caption{当前 JSON 资产统计}
-\label{tab:asset-stats}
+\caption{五层体系的职责划分}
+\label{tab:layers}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.8cm}X X}
+\toprule
+逻辑层 & 核心任务 & 架构意义 \\
+\midrule
+上游规范层 & 接收外部指令定义、扩展信息与语法描述 & 提供覆盖面，但不直接承担类型化和测试友好性 \\
+规范化层 & 完成命名对齐、约束提升、扩展依赖闭包与异常修补 & 把“可读规范”转为“可执行语义” \\
+中间资产层 & 固化统一语义对象及其统计、审计结果 & 形成稳定边界，支撑回归、复现与调试 \\
+编译期生成层 & 生成强类型指令接口、组织视图和显示逻辑 & 将语义转译为最终 API 结构 \\
+运行时能力层 & 执行约束采样、序列拼装、边界值选择与提示消费 & 让生成接口具有测试与构造价值 \\
+应用验证层 & 负责 ISA 描述组装、外部汇编器装配与持续集成验证 & 将系统正确性锚定到真实工具链 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{当前规模快照}
+
+仓库的白皮书价值，与其覆盖规模和复杂性直接相关。表 \ref{tab:stats} 总结了当前中间资产所反映的系统规模。若没有足够大的语义空间，许多设计选择都可能显得过度；而在当前量级下，这些设计恰恰成为必要条件。
+
+\begin{table}[htbp]
+\centering
+\caption{当前中间资产规模快照}
+\label{tab:stats}
 \begin{tabular}{lr}
 \toprule
 指标 & 数值 \\
 \midrule
 指令总数 & 1351 \\
 扩展总数 & 65 \\
-带 \texttt{memory\_access} 元数据的指令数 & 572 \\
-使用 \texttt{AssemblySyntax::Format} 的指令数 & 755 \\
-使用 \texttt{AssemblySyntax::RustCode} 的指令数 & 596 \\
-同时覆盖 RV32 与 RV64 的指令数 & 1214 \\
-带 \texttt{required\_extensions} 的指令数 & 356 \\
-依赖闭包中出现过的唯一扩展数 & 32 \\
+带显式访存地址信息的指令数 & 572 \\
+带显式语义标记的指令数 & 858 \\
+带扩展依赖信息的指令数 & 356 \\
+采用声明式汇编表达的指令数 & 755 \\
+采用程序式汇编表达的指令数 & 596 \\
+涉及浮点寄存器语义的指令数 & 214 \\
+涉及向量寄存器语义的指令数 & 669 \\
+涉及控制流语义的指令数 & 10 \\
+涉及控制状态语义的指令数 & 6 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\section{依赖图与统一中间表示}
+\section{语义规范化方法}
 
-\subsection{crate 依赖关系}
+\subsection{从“可读取的规范”到“可执行的语义”}
 
-当前 workspace 的 crate 依赖图并不是简单链式，而是一个围绕 \texttt{schema} 展开的菱形结构。其关键点是：
+规范化层的主要目标，不是机械地反序列化上游数据，而是把它们转化为后续可直接消费的语义对象。这一过程至少包含四项关键任务：确定指令的扩展归属与适用基宽；重建操作数的位宽、值域与限制条件；统一汇编表示方式；补全对测试与构造至关重要的高层语义。只有当这些任务在中间资产形成之前已经完成，后续生成器与运行时系统才可能保持稳定。
 
-\begin{itemize}
-    \item \texttt{schema} 是 parser 与宏生成器共享的统一数据层；
-    \item \texttt{macros} 依赖 \texttt{schema}，因为它要按 IR 进行代码生成；
-    \item \texttt{types} 依赖 \texttt{macros}，因为其中一部分基础类型本身也通过 derive 宏实现能力；
-    \item \texttt{instruction} 同时依赖 \texttt{macros} 与 \texttt{types}，负责把自动生成代码和运行时类型拼成最终 API。
-\end{itemize}
+\subsection{上游布局适配与输入稳健性}
+
+从实际实现来看，系统并不假设上游规范仓库只有唯一的目录布局。相反，输入层会在多个候选位置中解析指令定义与扩展元数据，以吸收上游仓库因版本演进带来的结构差异。这一点虽然不直接改变指令语义，却对系统可持续运行非常关键，因为它把“仓库组织形式的变化”与“语义模型本身的变化”区分开来，避免前者对后者造成不必要的扰动。
+
+这种输入稳健性同样体现在缺省信息处理上。若某些字段没有被上游显式写全，系统不会立即把其视为致命错误，而是先通过统一的兜底推断机制补足那些能够被稳定推断的属性，如可综合操作数名、默认位宽和基础类别。其目的不是放宽模型，而是尽量把可恢复的不完整性在规范化阶段消化掉，使后续阶段继续面对结构完整的对象。
+
+\subsection{扩展适用性与依赖闭包}
+
+RISC-V 指令的可用性不仅取决于“所属扩展”，还取决于该扩展在不同基宽上的存在条件以及它与其他扩展之间的依赖关系。如果系统只记录一条指令的主扩展，而忽略伴随扩展和传递依赖，那么在后续生成 ISA 描述字符串或判定指令合法性时就会出现遗漏。
+
+因此，仓库在规范化阶段显式计算扩展依赖闭包，并把结果写入中间对象。这一设计使得“指令归属”不再是一个单标签问题，而是一个带上下文的集合问题。它同样解释了为何系统能够在后续阶段生成更符合工具链期望的 ISA 描述，而不必在用户层重新追索扩展间关系。
+
+\subsection{操作数重建与约束提升}
+
+上游规范中的操作数信息往往是编码导向的，它告诉系统哪些位段对应哪个变量，却不天然告诉系统这些变量在接口层面应被视为哪一类值。要让接口具备真正的类型安全，必须把原始位段描述提升为值域、符号性、对齐关系、禁用值集合、寄存器族归属等更高层的语义。
+
+这一过程可称为“约束提升”。提升后的结果不再只是“某字段宽度为若干位”，而是“某字段属于有符号立即数域”“某字段必须为压缩寄存器集合中的元素”“某字段只能取满足对齐条件的整数值”等。只有在这一层把约束表达清楚，后续生成器才有可能将其进一步编译为受限类型。
+
+\subsection{占位符抽取与兜底推断的分层策略}
+
+仅靠编码字段并不足以恢复最终接口所需的全部操作数信息，尤其当汇编文本中存在省略、复合寻址、寄存器索引和带负号的栈调整表达时更是如此。当前系统实际采用的是分层抽取策略：先读取显式占位符，再识别诸如偏移量与基址寄存器这样的结构性模式，最后才使用更宽松的词法扫描作为兜底。这种顺序既保证了高置信度信息优先，又避免弱推断过早污染结果。
+
+值得强调的是，这套兜底推断逻辑并未在多个模块中各自复制，而是被集中维护为共享规则。这意味着“一个名称看起来像什么操作数”“一个缺省位段大致应属于什么范围”之类的弱知识不会在不同阶段产生分叉解释。对白皮书而言，这一安排说明系统在处理不完全规范时依然保持了方法上的一致性。
+
+\subsection{汇编表示的双路径分类}
+
+理论上，若所有指令都能由简单模板字符串表示，那么汇编显示问题会非常直接。然而当前资产统计表明，接近一半的指令需要程序式渲染。这意味着仓库面对的并不是单一的文本替换任务，而是两类性质不同的表示问题：一类是声明式模板可覆盖的规则情形，另一类则需要在显示阶段进行条件拼装、字段拆解或后缀重建。
+
+将这两类情形在中间资产层明确区分，有两个直接好处。第一，生成器无需在接口层重新判定显示策略，避免重复推断；第二，复杂指令的汇编输出逻辑得以被视为显式语义，而不是零散的特例代码。对白皮书而言，这一点十分关键，因为它说明系统不仅在处理“数据”，也在处理“表现形式中的结构性复杂度”。
+
+\subsection{高层语义的显式提炼}
+
+访存、控制流、控制状态、浮点寄存器接触和向量寄存器接触等信息，并不是为了让文档更丰富而附加的标签，它们直接决定了运行时随机测试是否能够生成可执行的序列。例如，一条访存指令若没有基址准备，其随机生成结果就很容易变成不可装配或不具备测试意义的样本；一条涉及控制状态的指令若缺乏前置值准备，也无法在测试中体现真实行为。
+
+因此，仓库在规范化阶段主动提炼高层语义，而不是把这些问题推迟到运行时再从汇编文本中“猜”。这种做法提升了稳定性，也保证了不同阶段对同一条指令采用一致的行为解释。
+
+更进一步看，当前实现对高层语义的提炼并不局限于简单的名称匹配。控制状态相关信息来自对操作语义片段的模式识别，控制流目标则会在表达式层面被分解为“来自某个寄存器”“来自固定寄存器”或“仅与程序计数器相关”的不同情形；访存信息除了常见的偏移加基址模式外，还显式覆盖了固定栈指针、固定程序计数器等特殊地址来源。换言之，系统真正追求的不是“给指令打标签”，而是形成一组足以支持后续序列合成的结构化前提。
+
+\subsection{显式修补机制的工程意义}
+
+在实际工程中，最难维护的往往不是复杂逻辑，而是那些被悄悄分散到各处的例外规则。当前仓库将项目级修补集中在独立层处理，使其既能修复上游规范与工程需求之间的落差，又不会污染整体模型。更重要的是，这些修补会伴随审计结果一起输出，使“修了什么、为什么修、修补是否还必要”成为可追踪的问题。
+
+从架构成熟度看，显式修补层不是权宜之计，恰恰是仓库能够长期演化的重要前提。它把不可避免的例外性压缩在一个可讨论的边界内，避免例外知识渗透到所有阶段。
+
+实际实现还表明，这一修补层并非无序规则集合，而是按依赖关系组织的有序流水线。命名与占位符对齐先行，寄存器类别与语法形状修复随后，依赖正确命名的语义约束修复居中，最终才进入汇编表示重建与缺省类型补齐。与此同时，每次运行都会生成带时间戳的结构化审计结果与面向人工阅读的修复报告，使得系统不仅“修得动”，而且“说得清”。
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[node distance=1.4cm and 1.4cm]
-    \node[module] (schema) {\texttt{schema}\\统一 IR};
-    \node[module, above left=of schema] (parser) {\texttt{parser}\\YAML $\rightarrow$ IR};
-    \node[module, above right=of schema] (macros) {\texttt{macros}\\IR $\rightarrow$ Rust AST};
-    \node[module, below right=of macros] (types) {\texttt{types}\\基础运行时类型};
-    \node[layer, below=2.0cm of schema] (instruction) {\texttt{instruction}\\最终 API / tests};
-    \node[asset, left=2.1cm of parser] (yaml2) {\texttt{arch/inst/*.yaml}\\\texttt{arch/ext/*.yaml}};
-    \node[asset, right=2.1cm of macros] (json2) {\texttt{assets/riscv\_instructions.json}};
+\begin{tikzpicture}[node distance=0.95cm and 1.0cm]
+    \node[process] (p0) {原始指令定义读取};
+    \node[process, below=of p0] (p1) {名称与结构对齐};
+    \node[process, below=of p1] (p2) {位宽、值域与限制条件提升};
+    \node[process, below=of p2] (p3) {汇编表示分类};
+    \node[process, below=of p3] (p4) {访存、控制流与状态语义提炼};
+    \node[asset, below left=1.0cm and 1.1cm of p4] (a1) {统一中间资产};
+    \node[asset, below right=1.0cm and 1.1cm of p4] (a2) {审计与分析结果};
 
-    \draw[line] (yaml2) -- (parser);
-    \draw[line] (parser) -- (schema);
-    \draw[line] (schema) -- (macros);
-    \draw[line] (parser.east) -- node[above, font=\footnotesize]{导出} (json2.west);
-    \draw[line] (json2) -- (macros);
-    \draw[line] (macros) -- (types);
-    \draw[line] (macros) -- (instruction);
-    \draw[line] (types) -- (instruction);
-    \draw[dashedline] (schema) -- (instruction);
+    \draw[line] (p0) -- (p1);
+    \draw[line] (p1) -- (p2);
+    \draw[line] (p2) -- (p3);
+    \draw[line] (p3) -- (p4);
+    \draw[line] (p4) -- (a1);
+    \draw[line] (p4) -- (a2);
 \end{tikzpicture}
-\caption{Workspace crate 依赖方向与 JSON 资产边界}
-\label{fig:crate-deps}
+\caption{语义规范化的核心流程}
+\label{fig:semantic-normalization}
 \end{figure}
 
-\subsection{统一 IR 的核心对象}
+\section{编译期生成与接口成形}
 
-\texttt{riscv-instruction-schema} 是这个仓库真正的“中枢神经”。它不是一个轻量 DTO 包，而是跨阶段共享的语义载体。最重要的对象是 \texttt{Instruction}：
+\subsection{从中间对象到类型化接口}
 
-\begin{lstlisting}[style=repo,caption={Instruction 的核心字段含义（概念化整理）}]
-Instruction {
-    name: String,
-    extension: ISAExtension,
-    isa_bases: Vec<ISABase>,
-    required_extensions: BTreeMap<ISABase, Vec<ISAExtension>>,
-    operands: Vec<Operand>,
-    assembly_syntax: AssemblySyntax,
-    memory_access: Option<MemoryAddressInfo>,
-    semantics: InstructionSemantics,
-}
-\end{lstlisting}
+编译期生成层的主要职责，是把统一语义对象翻译为用户可直接构造、匹配、序列化与显示的强类型接口。若缺少中间对象，这一过程将不得不直接面向异质原始规范，从而在生成模板中重复处理约束、基宽差异和显示逻辑。中间资产的存在，使生成层可以只关注“如何表达”，而不必再次回答“应当如何理解”。
 
-这个结构可以被理解为“解析后、生成前的标准化指令签名”。它比原始 YAML 更丰富，也比最终 Rust API 更抽象，恰好适合作为跨层接口。它的重要性体现在三个方面：
+从形式上看，这一过程可以表示为
 
-\begin{enumerate}
-    \item parser 负责填充它，把上游不规则数据归一化；
-    \item 宏生成器只依赖它，而不直接依赖 YAML；
-    \item 运行时行为提示，如 \texttt{memory\_access}、CSR 写入来源、控制流目标等，也通过它传递到后续阶段。
-\end{enumerate}
+\[
+\mathcal{G}(\mathcal{I}) =
+\mathcal{T}_{\text{shared}}
+\cup
+\mathcal{T}_{\text{specialized}}
+\cup
+\mathcal{T}_{\text{operand}},
+\]
 
-\subsection{语义字段的价值}
+其中 $\mathcal{T}_{\text{shared}}$ 表示跨基宽折叠后的共享视图，$\mathcal{T}_{\text{specialized}}$ 表示按基宽分离的专门化视图，而 $\mathcal{T}_{\text{operand}}$ 表示由操作数约束导出的受限类型族。这三部分共同决定了最终 API 的结构与严谨性。
 
-仓库没有把所有高层行为都留到最终 API 再去“猜”。相反，在 IR 层就引入了 \texttt{InstructionSemantics} 与 \texttt{MemoryAddressInfo}：
+\subsection{双视图组织策略}
 
-\begin{itemize}
-    \item \texttt{InstructionSemantics.csr} 用于标识 CSR 地址操作数、是否读 CSR、是否写 CSR、写入来源寄存器；
-    \item \texttt{InstructionSemantics.control\_flow} 用于标识跳转与分支、目标寄存器或固定寄存器；
-    \item \texttt{MemoryAddressInfo} 明确记录访存地址是 \texttt{offset(base)} 中的哪个操作数组成。
-\end{itemize}
+系统最终并不只输出一种固定的指令组织方式，而是保留了两种互补视图。第一种视图尝试在不同基宽之间寻找真正可共享的指令结构，以便服务于跨架构工具和统一分析任务；第二种视图则坚持按基宽完全分离，更适合严格区分平台差异的生成器、测试器与模拟环境。
 
-当前资产中，带 CSR 语义的指令有 6 条，带控制流语义的指令有 10 条，显式触碰浮点寄存器的指令有 214 条，触碰向量寄存器的指令有 669 条。这些数字说明语义字段虽然不覆盖全部指令，但恰好覆盖了那些对随机序列生成和测试最关键的高风险路径。
+双视图策略的价值在于，它不把“共享性”视为文本层的去重，而是视为语义一致性得到确认后的抽象折叠。这意味着系统在抽象层次上更克制，也更安全：只有当结构和约束确实一致时，才会被折叠为共享对象。
 
-\section{解析与规范化流水线}
+这一路径在实现上的一个重要细节是：即便某条指令在两个基宽下名称相同，也不会被机械合并。系统会检查它们的结构是否真正一致，并对那些表面同名、实则受字长影响的聚合操作数保持拆分。由此可见，双视图并非展示层选择，而是共享分析结果的两种不同投影。
 
-\subsection{从 unified-db 到 JSON 的主流程}
+\subsection{约束的类型化落地}
 
-\texttt{riscv-instruction-parser/src/main.rs} 的主函数可以概括为以下顺序：
+一旦操作数约束已经在中间对象中被提升并结构化表示，编译期生成层就可以进一步把这些约束固化到类型系统中。其结果是，非法值会在构造阶段被排除，随机采样会天然遵守相同规则，后续的数值变异与序列合成也无需重新理解限制条件。
 
-\begin{enumerate}
-    \item 解析输入路径，默认读取 \texttt{assets/riscv-unified-db}；
-    \item 调用 \texttt{parse\_insts\_from\_riscv\_unified\_db} 解析全部 YAML；
-    \item 运行 fixer 流水线并写出带时间戳的审计报告；
-    \item 为指令补充访存元数据；
-    \item 导出 \texttt{assets/riscv\_instructions.json}；
-    \item 生成 \texttt{riscv\_detailed\_extension\_report.md}。
-\end{enumerate}
+这种“约束类型化”是当前仓库与简单代码生成器之间最重要的分水岭之一。前者把规范中的规则编译为接口的一部分，后者则往往只生成表面结构，把正确性负担转嫁给最终用户。
+
+\subsection{语义投影与能力传播}
+
+若把统一中间对象记为 $\mathcal{I}_k$，则系统实际还会构造一个更适合生成与测试消费的投影
+
+\[
+\Pi(\mathcal{I}_k)=\langle \tau_k,\delta_k,\rho_k,\mu_k \rangle,
+\]
+
+其中 $\tau_k$ 表示类型映射结果，$\delta_k$ 表示显示与渲染规则，$\rho_k$ 表示解析与往返接口，$\mu_k$ 则表示面向序列生成和数值扰动的行为能力。换言之，同一份中间语义并不会只生成“一个结构体定义”，而会被同时投影为多种接口能力。
+
+表 \ref{tab:semantic-projection} 总结了当前实现中几类关键语义向接口能力的传播关系。该表所揭示的核心事实是：中间资产并不是编译期的一次性输入，而是多个能力面的共同来源。
+
+\begin{table}[htbp]
+\centering
+\caption{中间语义向接口能力的投影关系}
+\label{tab:semantic-projection}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.8cm}X X}
+\toprule
+中间语义成分 & 编译期投影结果 & 运行时作用 \\
+\midrule
+访存地址语义 & 访存基址寄存器映射、偏移读取接口、内存感知立即数类型 & 为随机序列注入基址准备，并允许运行时直接读取偏移值 \\
+控制状态语义 & 只读/可写控制状态类型区分与源寄存器提示 & 为写控制状态的指令自动准备合法输入值 \\
+控制流目标语义 & 目标寄存器或固定寄存器提示 & 为间接跳转类指令自动注入标签地址准备 \\
+浮点接触语义 & 浮点相关序列提示与显示实现 & 在需要时追加状态读取语句，提高可观察性 \\
+显式数值约束 & 受限寄存器与受限立即数类型、解析器与验证器 & 支撑随机采样、局部变异与文本解析中的一致约束检查 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{汇编呈现逻辑的生成策略}
+
+由于中间资产已经区分声明式与程序式两类表示，生成层可以针对不同情形采用不同的代码生成策略。对规则结构，生成器能够直接产生低成本、可预测的显示实现；对复杂结构，则生成更具表达能力的程序式逻辑。这样做既避免了“一刀切”的低效实现，也避免了把所有复杂显示都退化为运行时字符串猜测。
+
+从白皮书视角看，这一策略说明仓库并未把显示功能视为附属品，而是视为接口真实性的一部分。汇编文本既是用户直接观察的输出，也是工具链验证的输入，因此它必须与中间语义对象保持一致。
+
+\subsection{双向文本接口而非单向打印}
+
+更值得注意的是，当前生成层不仅为指令对象生成显示逻辑，也同时生成从规范化汇编文本回到强类型对象的解析能力。由此，最终接口不再是单向的“对象到字符串”映射，而成为可进行往返校验的双向表示层。对复杂指令而言，这种能力的实现仍然依赖中间资产中的渲染信息与占位符结构，而不是依赖外部手工解析器。
+
+这一点对论文式描述尤为重要，因为它说明系统的接口正确性并非只由“打印出来看起来像对的”来定义，而是要求其文本表示具备可逆性和可判歧性。多行序列在解析时必须能够唯一识别主指令所在行，若出现歧义则会被明确拒绝，而不是被静默接受为某种任意解释。
+
+\section{运行时类型系统与约束随机测试}
+
+\subsection{运行时层并非生成后的附属物}
+
+如果系统只生成一组能够被构造和打印的类型，那么它更接近一个“静态指令模型库”。当前仓库之所以更像一个研究平台，是因为运行时层继续接管了约束执行、随机采样、边界值控制和序列合成等任务。换言之，编译期生成只解决了“如何表达”，运行时层则继续解决“如何使用这些表达进行系统性测试”。
+
+\subsection{错误模型与配置层级}
+
+从实际实现看，运行时层并未把随机失败、解析失败或配置不一致混为一谈，而是分别维护了带类型上下文的错误对象。这使系统能够区分“配置区间非法”“在给定约束下多次采样仍未得到合法值”“汇编文本与规范化模式不匹配”等不同失败来源。这样的错误模型虽然不直接增加功能，却显著提升了实验与调试阶段的可解释性。
+
+与之配套的，是分层配置模型。寄存器取值域、访存地址区间、访存寄存器编号区间、控制状态域开关、边界值概率以及浮点状态捕获开关均被独立建模，并在随机生成时被统一消费。其结果是，系统能够把“样本来自何种试验条件”内化到配置对象中，而不是分散为调用端的隐式约定。
+
+\subsection{值域配置与边界敏感采样}
+
+运行时层不是简单地在合法值范围内做均匀采样，而是把随机配置、寄存器可用域、访存地址域、控制状态域以及边界值概率统一纳入采样策略中。这意味着系统不仅能生成“任意合法值”，还能有意识地提升极端值、对齐边界和敏感区间的出现概率，从而提高测试的辨识度。
+
+这种边界敏感采样与前文的约束类型化形成呼应：约束负责定义什么是合法集合，配置负责定义从该集合中如何取样，而最终样本则在两者共同作用下产生。对复杂 ISA 系统而言，这比单纯的均匀随机更有研究意义。
+
+\subsection{语义提示驱动的序列合成}
+
+单条随机指令往往不足以构成可测试样本，因为许多指令对上下文有显式依赖。例如，访存类指令通常需要预先准备一个可用基址，涉及控制状态的指令可能需要先构造输入值，而浮点相关指令则可能需要在指令后补充状态读取以形成可观察结果。因此，系统引入“主指令 + 前置准备 + 后置收集”的序列合成机制。
+
+关键在于，这一机制并非从最终字符串临时猜测而来，而是消费规范化阶段提炼出的语义提示。语义提示在此扮演了桥梁角色：它使编译期产生的接口与运行时产生的测试序列共享同一套行为认知。
+
+从代码实现的细部来看，这些语义提示会先被压缩为面向序列合成的较小投影，例如“需要哪些内存基址寄存器”“是否需要准备控制状态写入源寄存器”“是否需要为间接跳转准备目标地址”“是否应在执行后采集浮点状态”等。随后，运行时仅消费这一小型投影，而不必反复遍历整份中间对象。这样的降阶过程降低了接口耦合，也让编译期和运行时之间的职责划分更清晰。
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[node distance=0.95cm and 0.95cm]
-    \node[proc] (p0) {解析输入目录};
-    \node[proc, below=of p0] (p1) {定位 \texttt{arch/inst} 与 \texttt{arch/ext}};
-    \node[proc, below=of p1] (p2) {按扩展扫描 YAML 文件};
-    \node[proc, below=of p2] (p3) {反序列化为 \texttt{YamlInstruction}};
-    \node[proc, below=of p3] (p4) {推导 ISA base 与扩展依赖闭包};
-    \node[proc, below=of p4] (p5) {提取操作数、位宽与限制条件};
-    \node[proc, below=of p5] (p6) {推断 CSR / 控制流 / 浮点 / 向量语义};
-    \node[proc, below=of p6] (p7) {fixer 规范化流水线};
-    \node[proc, below=of p7] (p8) {补充 \texttt{memory\_access} 元数据};
-    \node[asset, below left=1.0cm and 0.7cm of p8] (out1) {\texttt{riscv\_instructions.json}};
-    \node[asset, below right=1.0cm and 0.7cm of p8] (out2) {扩展报告 +\\修复审计报告};
-
-    \foreach \a/\b in {p0/p1,p1/p2,p2/p3,p3/p4,p4/p5,p5/p6,p6/p7,p7/p8} {
-        \draw[line] (\a) -- (\b);
-    }
-    \draw[line] (p8) -- (out1);
-    \draw[line] (p7.east) to[out=0,in=90] (out2.north);
-\end{tikzpicture}
-\caption{parser 主流程：从 YAML 到 JSON 资产与报告}
-\label{fig:parser-main}
-\end{figure}
-
-\subsection{扩展依赖闭包的意义}
-
-\texttt{extension\_requirements.rs} 是 parser 中很容易被忽略、但非常重要的一层。它读取 unified-db 的扩展元数据，计算两个集合：
-
-\begin{itemize}
-    \item 某个扩展在 RV32 / RV64 上是否允许存在；
-    \item 某个扩展在特定 ISA base 上的传递依赖闭包。
-\end{itemize}
-
-这一步的作用是：当某条指令来自扩展 \texttt{B}、\texttt{Zabha} 或其他组合扩展时，最终 IR 不只知道“它属于哪个目录”，还知道“要让它在某个 base 上成立，需要哪些 companion extension”。这也是后面 \texttt{-march} 组装器能工作的前提之一。
-
-\subsection{操作数抽取与限制条件归一化}
-
-\texttt{parser.rs} 在处理 \texttt{encoding.variables} 时，不只是简单保存原始字段，而是把它们归约成更适合生成器消费的形式：
-
-\begin{itemize}
-    \item 解析 bit range，得到每个 operand 在 RV32/RV64 上的位宽；
-    \item 识别 \texttt{Encoding::Simple} 与 \texttt{Encoding::PerISA} 的差异；
-    \item 解析 \texttt{left\_shift}、\texttt{not} 等约束，折叠成 \texttt{OperandRestriction}；
-    \item 在必要时按操作数字面名称推断类别，如整数寄存器、浮点寄存器、向量寄存器、立即数、CSR 等。
-\end{itemize}
-
-当前资产中，共有 79 个操作数显式携带了约束信息。这些约束随后会在宏生成阶段被编译成“受限寄存器类型”或“受限立即数类型”，而不是停留在文档层面。
-
-\subsection{fixer 规范化为何不可或缺}
-
-从仓库实现来看，parser 故意把 ``YAML $\rightarrow$ IR'' 的第一步保持得接近上游原始数据，然后单独引入 \texttt{instruction\_fixer} 作为规范化层。这样做的优点是职责清晰：
-
-\begin{itemize}
-    \item parser 负责忠实读取；
-    \item fixer 负责项目级修复知识；
-    \item 审计报告能明确说明哪些变化来自“修复规则”，哪些来自“上游原样解析”。
-\end{itemize}
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[node distance=0.9cm and 0.85cm]
-    \node[proc] (f0) {提取原始语法占位符};
-    \node[proc, below=of f0] (f1) {对齐 operand 名称\\\texttt{reconcile\_operand\_names}};
-    \node[proc, below=of f1] (g1) {组 1：命名与占位符形状修复\\\texttt{fence} / \texttt{clui} / \texttt{uimm} / \texttt{rm} 等};
-    \node[proc, below=of g1] (g2) {组 2：寄存器类别与语法类修复\\浮点/向量/压缩访存/固定 aqrl 等};
-    \node[proc, below=of g2] (g3) {组 3：语义约束与 ISA 修复\\依赖正确 operand 名称后再处理};
-    \node[proc, below=of g3] (g4) {组 4：结构性重写\\\texttt{cm.*} 聚合复合操作数};
-    \node[proc, below=of g4] (g5) {组 5：最终清理\\硬编码 \texttt{v0} / \texttt{sp} 占位符移除};
-    \node[proc, below=of g5] (f2) {重建最终 \texttt{AssemblySyntax}};
-    \node[proc, below=of f2] (f3) {补齐 \texttt{OperandKind}};
-
-    \foreach \a/\b in {f0/f1,f1/g1,g1/g2,g2/g3,g3/g4,g4/g5,g5/f2,f2/f3} {
-        \draw[line] (\a) -- (\b);
-    }
-\end{tikzpicture}
-\caption{instruction fixer 的有序规则流水线}
-\label{fig:fixer-flow}
-\end{figure}
-
-\subsection{为什么 \texttt{AssemblySyntax} 有两种形式}
-
-IR 中的 \texttt{AssemblySyntax} 分成两类：
-
-\begin{itemize}
-    \item \texttt{Format(String)}：适合直接插值的普通格式；
-    \item \texttt{RustCode(String)}：必须在最终 \texttt{Display} 中执行动态拼装的复杂格式。
-\end{itemize}
-
-当前资产中，\texttt{Format} 有 755 条，\texttt{RustCode} 有 596 条。这一比例非常说明问题：复杂指令的数量并不小，仓库不能靠简单模板覆盖全部汇编输出，因此选择在 IR 层显式保留“最终渲染 Rust 代码”这一抽象，而不是把所有复杂性埋进最终用户层。
-
-\section{代码生成器的中层架构}
-
-\subsection{过程宏并不只是“读 JSON 然后拼字符串”}
-
-\texttt{riscv-instruction-macros} 的入口很短，但其内部的 \texttt{CodeGenerator} 实际负责四类工作：
-
-\begin{itemize}
-    \item 分析指令在 RV32/RV64 间是否共享；
-    \item 根据操作数限制生成受限寄存器与受限立即数类型；
-    \item 生成结构体、扩展枚举、顶层枚举以及辅助 trait 实现；
-    \item 在生成时携带 sequence hints，使随机序列生成能读取访存、CSR 和控制流语义。
-\end{itemize}
-
-\subsection{merged 与 separated 两套视图}
-
-最终 API 有两种组织方式：
-
-\begin{itemize}
-    \item \textbf{merged 模式}：先分析哪些指令能在 RV32/RV64 间共享，然后输出 \texttt{SharedInstruction} 与 \texttt{SpecificInstruction}；
-    \item \textbf{separated 模式}：不做共享折叠，直接为 RV32 与 RV64 分别生成完整的扩展树。
-\end{itemize}
-
-这个设计非常实用。前者更适合写跨架构工具，后者更适合写严格按 base 区分的汇编器、测试器或模拟器。
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[node distance=1.0cm and 1.1cm]
-    \node[asset] (json3) {\texttt{riscv\_instructions.json}};
-    \node[proc, below=of json3] (new) {\texttt{CodeGenerator::new}};
-    \node[decision, below left=1.3cm and 1.7cm of new] (merged) {merged\\模式?};
-    \node[decision, below right=1.3cm and 1.7cm of new] (separated) {separated\\模式?};
-
-    \node[proc, below=of merged] (ana) {分析共享性\\\texttt{analyze\_instruction\_sharing}};
-    \node[proc, below=of ana] (rtype1) {生成受限类型\\register / immediate};
-    \node[proc, below=of rtype1] (emit1) {生成共享结构体、\\共享枚举、特定枚举、顶层枚举};
-
-    \node[proc, below=of separated] (rtype2) {按 base 生成受限类型};
-    \node[proc, below=of rtype2] (emit2) {生成分离结构体、\\RV32/RV64 扩展枚举、顶层枚举};
-
-    \node[module, below=1.6cm of new] (api2) {\texttt{riscv-instruction}\\\texttt{merged\_instructions} / \texttt{separated\_instructions}};
-
-    \draw[line] (json3) -- (new);
-    \draw[line] (new) -- (merged);
-    \draw[line] (new) -- (separated);
-    \draw[line] (merged) -- (ana);
-    \draw[line] (ana) -- (rtype1);
-    \draw[line] (rtype1) -- (emit1);
-    \draw[line] (separated) -- (rtype2);
-    \draw[line] (rtype2) -- (emit2);
-    \draw[line] (emit1) -- (api2);
-    \draw[line] (emit2) -- (api2);
-\end{tikzpicture}
-\caption{代码生成器的双输出路径：merged 与 separated}
-\label{fig:codegen-dual}
-\end{figure}
-
-\subsection{共享性分析为何重要}
-
-在 merged 模式中，生成器不会简单地看到“同名指令”就合并。它至少会检查：
-
-\begin{itemize}
-    \item 同名指令在不同 base 上的 IR 是否真正相同；
-    \item 是否存在必须按 XLEN 拆分的操作数，如 \texttt{SavedRegListWithStackAdj}；
-    \item 合并后是否仍能保持受限类型和随机生成的正确性。
-\end{itemize}
-
-这意味着 merged 视图并不是文本层的“去重”，而是经过语义与结构一致性验证后的共享抽象。
-
-\subsection{受限类型生成}
-
-如果某个操作数带有显式约束，例如范围、倍数关系、禁用值集合或奇偶限制，生成器会为它制造一个专门的 Rust 类型。这样做的效果是：
-
-\begin{itemize}
-    \item 非法值在构造时被拒绝；
-    \item 随机生成自动遵守约束；
-    \item 数值变异也遵守同一组规则；
-    \item 调用者无需在每条指令外面再套一层手写校验。
-\end{itemize}
-
-从工程视角看，这一层把“指令手册中的自然语言限制”提前编译成了类型系统的一部分。
-
-\section{运行时类型系统与随机序列生成}
-
-\subsection{类型层的总体角色}
-
-\texttt{riscv-instruction-types} 是整个仓库最容易被低估的一层。它不仅提供基础类型，更提供了“这些基础类型如何随机生成、如何验证、如何参与序列生成”的统一机制。其结构可概括为图 \ref{fig:types-arch}。
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[node distance=1.0cm and 1.0cm]
-    \node[module] (cfg) {配置层\\\texttt{RandomConfig}\\\texttt{RegisterConfig}\\\texttt{MemConfig}\\\texttt{CsrConfig}};
-    \node[module, below left=1.7cm and 1.2cm of cfg] (reg) {寄存器层\\\texttt{Register<P>}\\profile 驱动别名类型};
-    \node[module, below=1.7cm of cfg] (imm) {立即数层\\\texttt{Immediate / UImmediate}\\compressed / branch / vector};
-    \node[module, below right=1.7cm and 1.2cm of cfg] (csr) {特殊值层\\CSR / RM / Fence\\FLI / reg-list pair};
-
-    \node[proc, below=2.0cm of imm] (traits) {公共能力层\\\texttt{Random}\\\texttt{ValidatedValue}\\\texttt{NumericOperandMutation}\\\texttt{MemoryAccessInstruction}};
-    \node[layer, below=1.5cm of traits] (seq) {组合层\\\texttt{PseudoInstruction}\\\texttt{InstructionSequence<T>}\\\texttt{InstructionSequenceHints}};
-
-    \draw[line] (cfg) -- (reg);
-    \draw[line] (cfg) -- (imm);
-    \draw[line] (cfg) -- (csr);
-    \draw[line] (reg) -- (traits);
-    \draw[line] (imm) -- (traits);
-    \draw[line] (csr) -- (traits);
-    \draw[line] (traits) -- (seq);
-\end{tikzpicture}
-\caption{riscv-instruction-types 的分层结构}
-\label{fig:types-arch}
-\end{figure}
-
-\subsection{寄存器不再是硬编码结构体，而是 profile 驱动}
-
-该仓库没有分别为每一种寄存器写一套重复逻辑，而是用 \texttt{Register<P>} + \texttt{RegisterProfile} 实现统一建模。不同公开类型如 \texttt{IntegerRegister}、\texttt{BaseAddressRegister}、\texttt{SavedIntegerRegister}、\texttt{CompressedFloatingPointRegister} 的差异，主要体现在：
-
-\begin{itemize}
-    \item 可用值范围；
-    \item 渲染风格（\texttt{x} / \texttt{f} / \texttt{v} / \texttt{s}）；
-    \item 是否有禁用值、倍数限制、奇数限制；
-    \item 随机生成时从哪一组配置取范围。
-\end{itemize}
-
-这种 profile 化设计的好处是，一旦 parser 或生成器识别出某个操作数应映射到“内存基址寄存器”或“压缩寄存器”，运行时层已经具备完整的验证和随机逻辑，不需要再为每种 alias 写独立实现。
-
-\subsection{随机值采样不是均匀随机那么简单}
-
-类型层实现了多种采样函数，例如：
-
-\begin{itemize}
-    \item 有符号立即数采样；
-    \item 无符号立即数采样；
-    \item 移位量采样；
-    \item 压缩立即数采样；
-    \item 向量立即数采样；
-    \item 浮点立即数字节模式采样。
-\end{itemize}
-
-这些采样函数的共同特征是：它们不仅受位宽控制，也会结合 \texttt{RandomConfig} 的边界值概率优先生成典型极值，如 0、$\pm1$、最大值、最小值和对齐边界。因此，它们同时服务于“随机性”和“边界测试覆盖率”。
-
-\subsection{随机序列生成的真正逻辑}
-
-最终用户调用 \texttt{RiscvInstruction::random\_sequence\_with\_rng} 时，并不是只得到一条随机指令。宏派生器会为每个生成的结构体或枚举自动实现 \texttt{InstructionSequenceHints}，随后使用这些 hints 生成安全的前置与后置伪指令。
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[node distance=0.9cm and 1.0cm]
-    \node[proc] (r0) {随机生成主指令\\\texttt{Random::random\_with\_rng}};
-    \node[proc, below=of r0] (r1) {读取 \texttt{InstructionSequenceHints}};
-    \node[decision, below=of r1] (d1) {有访存基址\\寄存器?};
-    \node[proc, below left=1.0cm and 1.8cm of d1] (m1) {注入 \texttt{li rd, addr}\\准备基址};
-    \node[decision, below=of d1] (d2) {有 CSR 写入\\准备需求?};
-    \node[proc, below left=1.0cm and 1.8cm of d2] (c1) {注入 \texttt{li rs1, csr\_value}};
-    \node[decision, below=of d2] (d3) {有 PC 相对\\目标寄存器?};
-    \node[proc, below left=1.0cm and 1.8cm of d3] (p1) {注入 \texttt{lla rd, label}};
-    \node[proc, below right=0.9cm and 1.9cm of d3] (dedup) {去重相同目标寄存器\\避免重复 setup};
-    \node[decision, below=of dedup] (d4) {触碰浮点且\\需要捕获 \texttt{fflags}?};
-    \node[proc, below left=1.0cm and 1.8cm of d4] (ff) {后置注入\\\texttt{csrrs rd, fflags, x0}};
-    \node[layer, below=1.2cm of d4] (out) {\texttt{InstructionSequence<T>}\\pre + main + post};
+\begin{tikzpicture}[node distance=0.95cm and 1.0cm]
+    \node[process] (r0) {随机生成主指令};
+    \node[process, below=of r0] (r1) {读取语义提示与配置};
+    \node[process, below=of r1] (r2) {判定是否需要前置准备};
+    \node[process, below=of r2] (r3) {合成访存、状态或目标相关前置指令};
+    \node[process, below=of r3] (r4) {判定是否需要后置观测};
+    \node[process, below=of r4] (r5) {补充状态采集与去重处理};
+    \node[asset, below=of r5] (r6) {完整测试序列};
 
     \draw[line] (r0) -- (r1);
-    \draw[line] (r1) -- (d1);
-    \draw[line] (d1) -- node[left, font=\footnotesize]{是} (m1);
-    \draw[dashedline] (m1.east) to[out=0,in=180] (d2.west);
-    \draw[line] (d1) -- node[right, font=\footnotesize]{否} (d2);
-    \draw[line] (d2) -- node[left, font=\footnotesize]{是} (c1);
-    \draw[dashedline] (c1.east) to[out=0,in=180] (d3.west);
-    \draw[line] (d2) -- node[right, font=\footnotesize]{否} (d3);
-    \draw[line] (d3) -- node[left, font=\footnotesize]{是} (p1);
-    \draw[dashedline] (p1.east) to[out=0,in=180] (dedup.west);
-    \draw[line] (d3) -- node[right, font=\footnotesize]{否} (dedup);
-    \draw[line] (dedup) -- (d4);
-    \draw[line] (d4) -- node[left, font=\footnotesize]{是} (ff);
-    \draw[dashedline] (ff.east) to[out=0,in=180] (out.west);
-    \draw[line] (d4) -- node[right, font=\footnotesize]{否} (out);
+    \draw[line] (r1) -- (r2);
+    \draw[line] (r2) -- (r3);
+    \draw[line] (r3) -- (r4);
+    \draw[line] (r4) -- (r5);
+    \draw[line] (r5) -- (r6);
 \end{tikzpicture}
-\caption{随机指令序列生成的运行时流程}
+\caption{语义提示驱动的随机测试序列合成}
 \label{fig:random-sequence}
 \end{figure}
 
-这张流程图揭示了该仓库一个非常有代表性的设计思想：\textbf{高层语义先在 parser 阶段被提炼，再在宏生成阶段转成 hints，最终在运行时用于构造安全的随机测试序列。} 这不是简单的数据导出，而是一条贯穿多层的语义传输链。
+\subsection{为何需要显式的运行时语义}
 
-\section{最终 API、\texttt{-march} 组装与验证闭环}
+当前资产中，涉及浮点寄存器语义的指令达到 214 条，涉及向量寄存器语义的指令达到 669 条。对于这样的规模，仅凭“能否构造一个对象”显然不足以支撑测试研究。系统必须知道一条指令接触了哪些资源、是否需要额外上下文、以及如何让测试结果具备可观察性。正因如此，运行时语义并不是对接口的装饰，而是自动化验证能力的直接来源。
 
-\subsection{最终用户看到的对象树}
+\subsection{数值变异与邻域探索}
 
-\texttt{riscv-instruction/src/lib.rs} 中只保留了两个公开模块：\texttt{merged\_instructions} 与 \texttt{separated\_instructions}。其代码非常短，说明最终用户库本质上是一个“装配层”，把宏生成代码与 \texttt{-march} 组装逻辑拼接在一起。
+除了从零开始生成新样本，当前系统还支持在保持寄存器拓扑基本稳定的前提下，对数值操作数进行局部扰动。这意味着它不仅适合纯随机测试，也适合进行邻域搜索、回归最小化和定向变异等更接近研究实验的方法。由于变异仍然复用与构造阶段相同的约束体系，它不会轻易产生脱离合法值域的无意义样本。
 
-\begin{lstlisting}[style=repo,caption={最终 API 层的核心装配逻辑（概念化整理）}]
-pub mod merged_instructions {
-    generate_merged_riscv_instructions!("../assets/riscv_instructions.json");
-    generate_assemble_march!();
-}
+\section{验证闭环与质量保证}
 
-pub mod separated_instructions {
-    generate_separated_riscv_instructions!("../assets/riscv_instructions.json");
-    generate_assemble_march!();
-}
-\end{lstlisting}
+\subsection{正确性的三重定义}
 
-\subsection{\texttt{-march} 组装逻辑的定位}
+在当前系统中，正确性至少有三个层面。第一层是中间资产层面的结构正确，即语义对象内部是否自洽、约束是否可解释、依赖是否闭合。第二层是接口生成层面的构造正确，即最终导出的类型与显示逻辑是否与中间资产一致。第三层则是工具链层面的装配正确，即生成的汇编文本及其配套序列是否能被真实汇编器接受。
 
-\texttt{march\_util.rs} 不是简单地把扩展名小写后拼成字符串。它实际上维护了三类知识：
+只有同时满足这三层条件，系统才能宣称自己的输出“在工程上可信”。少任何一层，结论都会显得片面。例如，仅靠内部单元测试可以证明某些字符串格式一致，却无法证明它们对真实工具链有效；反之，仅靠外部汇编器接受又不足以证明类型层没有丢失约束。
 
-\begin{itemize}
-    \item 扩展名在 \texttt{-march} 中应如何表示；
-    \item 该扩展是否会激活 supervisor / hypervisor / RNMI / debug 等 CSR 域；
-    \item 某些扩展为了兼容 GNU 汇编器，需要额外补上 companion extension 片段。
-\end{itemize}
+\subsection{文本往返与歧义拒绝}
 
-换句话说，\texttt{-march} 组装器既是字符串构造器，也是“面向工具链兼容性的语义折叠器”。
+当前实现实际上把“文本可逆性”作为接口正确性的一部分。系统不仅验证单条指令能否从规范化汇编文本恢复为强类型对象，还验证多行指令序列在包含前置准备和后置观测语句时是否仍能完成唯一往返。这里的关键不是支持任意自然语言式汇编，而是要求系统自生成、可观察、规范化的文本形式具备一致的可逆性。
 
-\subsection{示例程序说明了最终使用方式}
+这也解释了为何实现会显式拒绝歧义的多行输入。若一段序列文本中可能有多个主指令候选，系统宁可返回错误，也不接受任意选择其一的解析结果。从方法论上看，这是一种更严格、也更符合研究系统要求的接口策略。
 
-\texttt{examples/merged\_usage.rs} 与 \texttt{examples/separated\_usage.rs} 展示了最终 API 的三类主要能力：
+\subsection{持续集成中的验证链}
 
-\begin{itemize}
-    \item 手工构造强类型指令；
-    \item 生成随机指令序列并序列化为 JSON；
-    \item 对访存类指令读取运行时 offset 值。
-\end{itemize}
+仓库已经把数据更新、重新生成、构建与装配测试纳入持续集成流程。其逻辑可概括为：更新规范源后重新生成中间资产，再以该资产驱动完整构建，最后把随机产生的汇编样本送入外部汇编器进行接受性验证。这样一来，任何阶段的偏差都有机会在同一条流水线上暴露，而不是等到用户在下游项目中偶然发现问题。
 
-从使用者视角看，这个仓库最有价值的地方就在于：生成出来的结构体不只是 ``可打印''，而是 ``可构造、可随机生成、可序列化、可测试、可按访存语义读取'' 的统一对象。
-
-\subsection{测试与 CI 闭环}
-
-仓库当前的 CI 在 \texttt{.github/workflows/ci.yml} 中定义，其关键步骤是：
-
-\begin{enumerate}
-    \item 检出代码并准备 Rust 工具链；
-    \item 将预编译的 \texttt{riscv64-unknown-elf-as} 加入 \texttt{PATH}；
-    \item 克隆最新的 \texttt{riscv-unified-db}；
-    \item 构建整个 workspace；
-    \item 运行 parser 主程序以更新 JSON 资产；
-    \item 对 \texttt{riscv-instruction} 执行测试，验证随机生成指令的汇编兼容性。
-\end{enumerate}
+与此同时，系统并不会在每次测试前盲目进入大规模采样，而是先对目标 ISA 描述进行一次轻量探测，以判断外部汇编器是否支持该组合。探测结果会被缓存，从而避免在同一轮测试中重复支付代价。对于已知不受当前工具链支持的组合，系统会显式跳过而非误报失败；对于真正的探测异常，则会保留诊断信息。这种区分使得验证结论更接近“系统问题”与“工具链覆盖边界”的真实分界。
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[node distance=0.95cm and 0.95cm]
-    \node[proc] (c0) {GitHub Actions 触发};
-    \node[proc, below=of c0] (c1) {安装 Rust 工具链};
-    \node[proc, below=of c1] (c2) {准备 GNU RISC-V 汇编器};
-    \node[proc, below=of c2] (c3) {克隆 \texttt{riscv-unified-db}};
-    \node[proc, below=of c3] (c4) {\texttt{cargo build --release}};
-    \node[proc, below=of c4] (c5) {\texttt{cargo run --release}\\刷新 JSON 资产};
-    \node[proc, below=of c5] (c6) {\texttt{cargo test -p riscv-instruction --lib}};
-    \node[asset, below left=1.0cm and 0.8cm of c6] (asm) {随机生成汇编};
-    \node[asset, below right=1.0cm and 0.8cm of c6] (obj) {GNU \texttt{as} 汇编结果};
+\begin{tikzpicture}[node distance=0.95cm and 1.0cm]
+    \node[process] (c0) {更新或拉取规范源};
+    \node[process, below=of c0] (c1) {重建中间资产};
+    \node[process, below=of c1] (c2) {编译期重新生成接口};
+    \node[process, below=of c2] (c3) {构建并采样测试序列};
+    \node[process, below=of c3] (c4) {交由外部汇编器装配};
+    \node[asset, below left=1.0cm and 1.1cm of c4] (ok) {兼容性通过};
+    \node[asset, below right=1.0cm and 1.1cm of c4] (ng) {回归问题定位};
 
-    \foreach \a/\b in {c0/c1,c1/c2,c2/c3,c3/c4,c4/c5,c5/c6} {
-        \draw[line] (\a) -- (\b);
-    }
-    \draw[line] (c6) -- (asm);
-    \draw[line] (c6) -- (obj);
+    \draw[line] (c0) -- (c1);
+    \draw[line] (c1) -- (c2);
+    \draw[line] (c2) -- (c3);
+    \draw[line] (c3) -- (c4);
+    \draw[line] (c4) -- (ok);
+    \draw[dashedline] (c4) -- (ng);
+    \draw[dashedline] (ng.north) to[out=130,in=20] node[pos=0.52,right,font=\footnotesize]{反馈至规范化与生成阶段} (c1.east);
 \end{tikzpicture}
-\caption{CI 中的生成、构建与汇编验证闭环}
-\label{fig:ci-flow}
+\caption{持续集成中的验证闭环}
+\label{fig:verification-cycle}
 \end{figure}
 
-\section{从仓库设计中提炼出的关键结论}
+\subsection{验证闭环的实际价值}
 
-\subsection{这不是一个“指令表”，而是一个语义驱动的生成系统}
+外部汇编器的接入，使系统的正确性标准从“内部看起来合理”提升到“外部工具链接受”。这并不意味着验证已经穷尽所有语义正确性问题，但它显著提高了仓库的工程可信度。特别是在随机测试场景中，装配可接受性本身就是最基础、也是最容易被忽略的门槛。
 
-如果只看最终 \texttt{riscv-instruction} crate，很容易误判仓库只是自动生成了一批结构体和枚举。实际上，系统真正的核心在于跨层传递的语义信息：
+此外，当前测试实现还具备两个经常被忽视但非常实用的特征。其一，样本生成与装配检验按扩展维度并行化执行，使大规模覆盖在工程上可承受；其二，一旦装配失败，系统会连同生成样本、目标 ISA 描述与诊断输出一起保存，便于后续做最小化与回归分析。前者保证了闭环能够常态化运行，后者保证了闭环失败时具有研究价值。
 
-\begin{itemize}
-    \item parser 将 YAML 结构转换为统一 IR；
-    \item fixer 把项目级修复知识显式流水线化；
-    \item schema 把访存、CSR、控制流、操作数限制抽象成跨层共享对象；
-    \item macros 把这些元数据编译为 Rust 类型、显示逻辑与随机 hints；
-    \item types 则把这些 hints 兑现为真正可运行的随机生成与变异能力。
-\end{itemize}
+\section{工程权衡、边界与未来方向}
 
-\subsection{JSON 资产是仓库最重要的工程边界}
+\subsection{架构收益}
 
-\texttt{assets/riscv\_instructions.json} 的存在，使得仓库可以清晰地区分两个阶段：
+从工程收益看，当前架构至少带来了四项重要优势。其一，中间资产边界使回归分析和结果复现更直接；其二，显式修补层把例外知识限制在可审计边界内；其三，约束类型化让接口、随机测试与数值变异共享同一套规则；其四，验证闭环把最终质量标准锚定到真实工具链，而非停留在内部表示。
 
-\begin{itemize}
-    \item \textbf{数据获取与规范化阶段}：受上游数据库变化影响最大；
-    \item \textbf{编译期生成与运行时使用阶段}：应尽量稳定、纯净、可重复。
-\end{itemize}
+\subsection{架构成本}
 
-这条边界也是仓库最值得保留的架构决策之一。没有这个边界，parser 的不稳定性会直接渗透到最终 API 构建过程中，导致调试与回归分析都更加困难。
+与此同时，这一架构也引入了不可忽视的成本。首先，分层越清晰，中间对象的设计责任越重，一旦抽象失当，问题会在多个阶段被放大。其次，显式修补虽然提高了可追踪性，但也意味着项目必须长期维护一套与上游规范演化同步更新的知识库。再次，双视图接口与多类受限类型增强了表达能力，也提高了生成与调试的复杂度。
 
-\subsection{fixer 的存在是工程成熟度的体现}
+\subsection{当前局限}
 
-很多生成型项目会试图掩盖 ``上游数据并不干净'' 这一事实，把所有修复偷偷塞进 parser 或模板中。该仓库没有这么做，而是显式建立了带审计报告的 fixer 流水线。这意味着：
+需要明确的是，当前系统的验证目标主要是“可装配性与约束一致性”，尚不等价于完整的语义等价证明。外部汇编器能够告诉我们样本是否被接受，却不能单独证明所有指令在执行层面的行为完全符合规范。此外，随着 RISC-V 新扩展持续出现，向量、特权与压缩相关语义仍可能带来新的结构性复杂度，这意味着规范化层和中间对象都必须继续演化。
 
-\begin{itemize}
-    \item 变更来源可追溯；
-    \item 规则顺序可讨论；
-    \item 上游数据库修复后，局部规则可被删除；
-    \item 项目级知识不会污染统一 parser 逻辑。
-\end{itemize}
+\subsection{后续演化方向}
 
-\subsection{类型系统并不是附属品，而是测试能力的基础}
+面向未来，本文认为有三条方向最值得持续投入。第一，进一步扩大中间对象中的高层语义覆盖面，使其不仅服务于装配可接受性，也服务于更精细的测试 oracle 构建。第二，加强对修补规则的分类管理，把“上游缺陷补偿”和“项目策略性建模”进一步区分开来。第三，将现有验证闭环逐步延伸到更高层的执行语义检查，从而把当前的装配级可信度提升为更强的行为级可信度。
 
-如果没有 \texttt{riscv-instruction-types} 提供的受限寄存器、受限立即数、CSR 枚举、边界采样和序列提示接口，那么自动生成的结构体只具备“静态展示”能力，不具备“生成高质量测试输入”的能力。因此，从系统视角看：
+\section{结论}
 
-\[
-\text{parser + schema + macros} \neq \text{完整系统}
-\]
+本文将当前仓库重新界定为一个面向 RISC-V 指令语义建模、类型化接口生成与约束随机测试的系统工程，而不是零散的模块集合。通过这一重述可以看出，其真正核心不在于自动生成了多少结构体，也不在于某一段过程宏代码的技巧，而在于建立了一条从上游规范到中间语义、再到编译期接口、运行时测试和外部工具链验证的连续闭环。
 
-必须再加上：
-
-\[
-\text{types + instruction + assembler validation}
-\]
-
-整个仓库才真正形成闭环。
-
-\section{结语}
-
-本文把 \texttt{riscv-instruction-crates} 重新组织成一个完整的体系：上游 YAML 数据经过 parser 与 fixer 进入统一 IR，以 JSON 资产作为稳定边界，再由过程宏在编译期生成最终 Rust API，最后通过类型系统、随机序列生成、\texttt{-march} 组装和 GNU 汇编器验证形成工程闭环。这个架构最有价值的地方不在于“生成了多少条指令”，而在于它把 RISC-V 指令定义、类型安全、随机测试与工具链兼容性验证连接成了一条可以长期维护的流水线。
-
-如果后续要继续扩展该仓库，最值得坚持的三条原则是：
-
-\begin{itemize}
-    \item 保持 \texttt{schema} 与 JSON 资产作为中间边界的稳定性；
-    \item 继续将上游不一致收束到 fixer，而不是分散到模板与最终 API 中；
-    \item 让新增加的语义信息优先在 IR 中显式建模，再由宏和类型层消费。
-\end{itemize}
-
-这三条原则决定了该仓库不仅能继续“加更多指令”，还能继续承载更复杂的自动化研究任务。
+这一闭环解释了仓库为什么需要显式的规范化与修补层、为什么要以稳定中间资产作为边界、为什么约束必须进入类型系统、也为什么最终验证不能脱离真实工具链。若后续仍沿着这一思路演化，该系统不仅能够继续吸收更多指令与扩展，还能够逐步承载更复杂的研究任务，如更强的行为语义验证、更细粒度的测试生成和更高层的 ISA 分析工具。就这一意义而言，它已经具备一份技术白皮书应当呈现的方法深度与体系完整性。
 
 \end{document}
