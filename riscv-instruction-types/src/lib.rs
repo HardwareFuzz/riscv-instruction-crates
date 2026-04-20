@@ -15,328 +15,300 @@ use serde::{Deserialize, Serialize};
 mod csr;
 pub use csr::{ReadableCsr, WritableCsr};
 
-/// Configuration for register constraints in random value generation
+/// Constrains which architectural register numbers may appear in operand
+/// positions of the main instruction.
+///
+/// Read this in terms of a full instruction, not an abstract operand name.
+/// For example:
+/// - in `add x10, x11, x12`, these settings constrain `x10`, `x11`, and `x12`
+/// - in `fadd.s f0, f1, f2`, they constrain `f0`, `f1`, and `f2`
+/// - in `vadd.vv v8, v9, v10`, they constrain `v8`, `v9`, and `v10`
+///
+/// They also affect helper-selected integer registers that are chosen through
+/// the normal `IntegerRegister` random path, for example the `rd` in an
+/// auto-appended `csrrs x5, fflags, x0` post-instruction.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RegisterConfig {
-    /// Range for integer registers (x0-x31)
-    pub integer_register_range: (u8, u8),
-    /// Range for floating-point registers (f0-f31)
-    pub floating_point_register_range: (u8, u8),
-    /// Range for vector registers (v0-v31)
-    pub vector_register_range: (u8, u8),
+pub struct RegisterOperandConfig {
+    /// Inclusive range of integer register numbers allowed in integer register
+    /// operand slots.
+    ///
+    /// Example: in `add x10, x11, x12`, this range controls the numbers that
+    /// may appear in place of `x10`, `x11`, and `x12`. In `lw x10, 16(x8)`, it
+    /// controls the destination register `x10` but not the memory-base register
+    /// `x8` when that base uses a memory-specific register wrapper.
+    pub integer_register_number_range: (u8, u8),
+    /// Inclusive range of floating-point register numbers allowed in
+    /// floating-point register operand slots.
+    ///
+    /// Example: in `fadd.s f0, f1, f2`, this range controls the numbers that
+    /// may appear in the `f0`, `f1`, and `f2` positions.
+    pub floating_point_register_number_range: (u8, u8),
+    /// Inclusive range of vector register numbers allowed in vector register
+    /// operand slots.
+    ///
+    /// Example: in `vadd.vv v8, v9, v10`, this range controls the numbers that
+    /// may appear in the `v8`, `v9`, and `v10` positions.
+    pub vector_register_number_range: (u8, u8),
 }
 
-impl RegisterConfig {
-    /// Create a new RegisterConfig with default values (full ranges)
+impl RegisterOperandConfig {
+    /// Create a new RegisterOperandConfig with default values (full ranges)
     pub fn new() -> Self {
         Self {
-            integer_register_range: (0, 31),
-            floating_point_register_range: (0, 31),
-            vector_register_range: (0, 31),
+            integer_register_number_range: (0, 31),
+            floating_point_register_number_range: (0, 31),
+            vector_register_number_range: (0, 31),
         }
     }
-
-    /// Set integer register range
-    pub fn with_integer_register_range(mut self, start: u8, end: u8) -> Self {
-        self.integer_register_range = (start, end);
-        self
-    }
-
-    /// Set floating-point register range
-    pub fn with_floating_point_register_range(mut self, start: u8, end: u8) -> Self {
-        self.floating_point_register_range = (start, end);
-        self
-    }
-
-    /// Set vector register range
-    pub fn with_vector_register_range(mut self, start: u8, end: u8) -> Self {
-        self.vector_register_range = (start, end);
-        self
-    }
 }
 
-/// Configuration for memory-related constraints in random value generation
+/// Controls the memory-specific parts of random generation.
+///
+/// Read this against a full memory instruction such as `lw x10, 16(x8)`:
+/// - `x8` is the memory base register
+/// - `16` is the memory offset immediate
+/// - before the `lw`, sequence generation may inject `li x8, <addr>` to make
+///   the base register usable
+///
+/// The three fields below map directly to those three concerns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MemConfig {
-    /// Ranges for integer register values (e.g., "xs1" -> (0x1000, 0x2000))
-    pub register_ranges: (u64, u64),
-    /// Ranges for immediate/offset values (e.g., "imm" -> (-100, 100))
-    pub immediate_ranges: (i64, i64),
-    /// Ranges for register numbers used in memory instructions (e.g., x1-x31)
-    pub register_number_range: (u8, u8),
+pub struct MemoryAccessConfig {
+    /// Inclusive range of base address values that may be loaded into the
+    /// memory base register during sequence setup.
+    ///
+    /// Example: if the main instruction is `lw x10, 16(x8)`, sequence
+    /// generation may inject `li x8, 0x8000_0040` first. This field controls
+    /// the allowed range for that injected address value.
+    pub memory_base_address_range: (u64, u64),
+    /// Inclusive range of memory offset immediates used by memory-aware
+    /// immediate operand types.
+    ///
+    /// Example: in `lw x10, 16(x8)`, this field controls the `16`. In
+    /// `sw x9, -32(x18)`, it controls the `-32`. It does not automatically
+    /// constrain unrelated ALU immediates such as the `123` in
+    /// `addi x10, x11, 123`.
+    pub memory_offset_immediate_range: (i64, i64),
+    /// Inclusive range of integer register numbers allowed in the memory base
+    /// register position.
+    ///
+    /// Example: in `lw x10, 16(x8)`, this field controls which `xN` may appear
+    /// in the `x8` position when the operand type is a memory-base register
+    /// wrapper such as `BaseAddressRegister`.
+    pub memory_base_register_number_range: (u8, u8),
 }
 
-impl MemConfig {
-    /// Create a new MemConfig with default values
+impl MemoryAccessConfig {
+    /// Create a new MemoryAccessConfig with default values.
     pub fn new() -> Self {
         Self {
-            register_ranges: (0x10000000, 0x20000000), // 默认内存地址范围
-            immediate_ranges: (-1000, 1000),           // 默认立即数范围
-            register_number_range: (5, 7),             // 默认使用所有整数寄存器
+            memory_base_address_range: (0x10000000, 0x20000000), // 默认内存地址范围
+            memory_offset_immediate_range: (-1000, 1000),        // 默认访存偏移范围
+            memory_base_register_number_range: (5, 7), // 默认聚焦 t0-t2 作为访存基址寄存器
         }
-    }
-
-    /// Set register ranges
-    pub fn with_register_ranges(mut self, start: u64, end: u64) -> Self {
-        self.register_ranges = (start, end);
-        self
-    }
-
-    /// Set immediate ranges
-    pub fn with_immediate_ranges(mut self, start: i64, end: i64) -> Self {
-        self.immediate_ranges = (start, end);
-        self
-    }
-
-    /// Set register number range for memory instructions
-    pub fn with_register_number_range(mut self, start: u8, end: u8) -> Self {
-        self.register_number_range = (start, end);
-        self
     }
 }
 
-/// CSR enable switches tied to privilege/extension domains.
+/// Filters which CSR operands may be chosen during random generation.
+///
+/// Read this against a full CSR instruction such as `csrrw x10, mstatus, x11`.
+/// These toggles decide which CSR names may appear in the `mstatus` position.
+/// They do not control the separate floating-point status readback path; that
+/// path is handled by `RandomConfig::append_fflags_readback`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct CsrConfig {
-    /// Machine-level CSRs (mstatus/misa/mcounteren/cycle/time/...)
-    #[serde(default = "CsrConfig::default_machine_csrs")]
-    pub enable_machine_csrs: bool,
-    /// Supervisor/H-extension CSRs (satp/sstatus/sie/...)
-    #[serde(default = "CsrConfig::default_supervisor_csrs")]
-    pub enable_supervisor_csrs: bool,
-    /// Hypervisor HS-level CSRs (hstatus/hedeleg/hgatp/...)
-    #[serde(default = "CsrConfig::default_hypervisor_csrs")]
-    pub enable_hypervisor_csrs: bool,
-    /// Virtual Supervisor VS-level CSRs (vsstatus/vsatp/...)
-    #[serde(default = "CsrConfig::default_virtual_supervisor_csrs")]
-    pub enable_virtual_supervisor_csrs: bool,
-    /// RNMI / Smrnmi CSRs (mnstatus/mnscratch/...)
-    #[serde(default = "CsrConfig::default_rnmi_csrs")]
-    pub enable_rnmi_csrs: bool,
-    /// Floating-point CSRs (fflags/frm/fcsr)
-    #[serde(default = "CsrConfig::default_floating_csrs")]
-    pub enable_floating_csrs: bool,
-    /// Vector CSRs (vtype/vl/vlenb)
-    #[serde(default = "CsrConfig::default_vector_csrs")]
-    pub enable_vector_csrs: bool,
-    /// Debug-related CSRs (dcsr)
-    #[serde(default = "CsrConfig::default_debug_csrs")]
-    pub enable_debug_csrs: bool,
+pub struct CsrSelectionConfig {
+    /// Allow machine-level CSR operands in the CSR slot of instructions such
+    /// as `csrrw x10, mstatus, x11`.
+    ///
+    /// When this is enabled, names such as `mstatus`, `misa`, `mtvec`,
+    /// `mepc`, `mcause`, `cycle`, and `time` may be chosen in place of
+    /// `mstatus`.
+    #[serde(default = "CsrSelectionConfig::default_machine_csr_operands_enabled")]
+    pub machine_csr_operands_enabled: bool,
+    /// Allow supervisor-level CSR operands in the CSR slot of instructions
+    /// such as `csrrw x10, satp, x11`.
+    ///
+    /// Typical examples include `satp`, `sstatus`, `sie`, `sip`, `stvec`, and
+    /// `sepc`.
+    #[serde(default = "CsrSelectionConfig::default_supervisor_csr_operands_enabled")]
+    pub supervisor_csr_operands_enabled: bool,
+    /// Allow hypervisor HS-level CSR operands in the CSR slot of instructions
+    /// such as `csrrw x10, hstatus, x11`.
+    ///
+    /// Typical examples include `hstatus`, `hedeleg`, `hideleg`, `hgatp`, and
+    /// `henvcfg`.
+    #[serde(default = "CsrSelectionConfig::default_hypervisor_csr_operands_enabled")]
+    pub hypervisor_csr_operands_enabled: bool,
+    /// Allow virtual supervisor CSR operands in the CSR slot of instructions
+    /// such as `csrrw x10, vsstatus, x11`.
+    ///
+    /// Typical examples include `vsstatus`, `vsie`, `vsepc`, and `vsatp`.
+    #[serde(default = "CsrSelectionConfig::default_virtual_supervisor_csr_operands_enabled")]
+    pub virtual_supervisor_csr_operands_enabled: bool,
+    /// Allow RNMI / Smrnmi CSR operands in the CSR slot of instructions such
+    /// as `csrrw x10, mnstatus, x11`.
+    ///
+    /// Typical examples include `mnstatus`, `mnscratch`, `mnepc`, and
+    /// `mncause`.
+    #[serde(default = "CsrSelectionConfig::default_rnmi_csr_operands_enabled")]
+    pub rnmi_csr_operands_enabled: bool,
+    /// Allow floating-point CSR operands in the CSR slot of instructions such
+    /// as `csrrw x10, fflags, x11`.
+    ///
+    /// Typical examples include `fflags`, `frm`, and `fcsr`.
+    #[serde(default = "CsrSelectionConfig::default_floating_csr_operands_enabled")]
+    pub floating_csr_operands_enabled: bool,
+    /// Allow vector CSR operands in the CSR slot of instructions such as
+    /// `csrrw x10, vtype, x11`.
+    ///
+    /// Typical examples include `vtype`, `vl`, `vstart`, `vxrm`, `vxsat`, and
+    /// `vlenb`.
+    #[serde(default = "CsrSelectionConfig::default_vector_csr_operands_enabled")]
+    pub vector_csr_operands_enabled: bool,
+    /// Allow debug CSR operands in the CSR slot of instructions such as
+    /// `csrrw x10, dcsr, x11`.
+    ///
+    /// Typical examples include `dcsr`, `dpc`, `dscratch0`, and `dscratch1`.
+    #[serde(default = "CsrSelectionConfig::default_debug_csr_operands_enabled")]
+    pub debug_csr_operands_enabled: bool,
 }
 
-impl CsrConfig {
+impl CsrSelectionConfig {
     pub fn new() -> Self {
         Self::default()
     }
 
-    const fn default_machine_csrs() -> bool {
-        true
+    const fn default_machine_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_supervisor_csrs() -> bool {
-        true
+    const fn default_supervisor_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_hypervisor_csrs() -> bool {
-        true
+    const fn default_hypervisor_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_virtual_supervisor_csrs() -> bool {
-        true
+    const fn default_virtual_supervisor_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_rnmi_csrs() -> bool {
-        true
+    const fn default_rnmi_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_floating_csrs() -> bool {
-        true
+    const fn default_floating_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_vector_csrs() -> bool {
-        true
+    const fn default_vector_csr_operands_enabled() -> bool {
+        false
     }
 
-    const fn default_debug_csrs() -> bool {
-        true
-    }
-
-    pub fn with_machine_csrs(mut self, enable: bool) -> Self {
-        self.enable_machine_csrs = enable;
-        self
-    }
-
-    pub fn with_supervisor_csrs(mut self, enable: bool) -> Self {
-        self.enable_supervisor_csrs = enable;
-        self
-    }
-
-    pub fn with_hypervisor_csrs(mut self, enable: bool) -> Self {
-        self.enable_hypervisor_csrs = enable;
-        self
-    }
-
-    pub fn with_virtual_supervisor_csrs(mut self, enable: bool) -> Self {
-        self.enable_virtual_supervisor_csrs = enable;
-        self
-    }
-
-    pub fn with_rnmi_csrs(mut self, enable: bool) -> Self {
-        self.enable_rnmi_csrs = enable;
-        self
-    }
-
-    pub fn with_floating_csrs(mut self, enable: bool) -> Self {
-        self.enable_floating_csrs = enable;
-        self
-    }
-
-    pub fn with_vector_csrs(mut self, enable: bool) -> Self {
-        self.enable_vector_csrs = enable;
-        self
-    }
-
-    pub fn with_debug_csrs(mut self, enable: bool) -> Self {
-        self.enable_debug_csrs = enable;
-        self
+    const fn default_debug_csr_operands_enabled() -> bool {
+        false
     }
 }
 
-impl Default for CsrConfig {
+impl Default for CsrSelectionConfig {
     fn default() -> Self {
         Self {
-            enable_machine_csrs: Self::default_machine_csrs(),
-            enable_supervisor_csrs: Self::default_supervisor_csrs(),
-            enable_hypervisor_csrs: Self::default_hypervisor_csrs(),
-            enable_virtual_supervisor_csrs: Self::default_virtual_supervisor_csrs(),
-            enable_rnmi_csrs: Self::default_rnmi_csrs(),
-            enable_floating_csrs: Self::default_floating_csrs(),
-            enable_vector_csrs: Self::default_vector_csrs(),
-            enable_debug_csrs: Self::default_debug_csrs(),
+            machine_csr_operands_enabled: Self::default_machine_csr_operands_enabled(),
+            supervisor_csr_operands_enabled: Self::default_supervisor_csr_operands_enabled(),
+            hypervisor_csr_operands_enabled: Self::default_hypervisor_csr_operands_enabled(),
+            virtual_supervisor_csr_operands_enabled:
+                Self::default_virtual_supervisor_csr_operands_enabled(),
+            rnmi_csr_operands_enabled: Self::default_rnmi_csr_operands_enabled(),
+            floating_csr_operands_enabled: Self::default_floating_csr_operands_enabled(),
+            vector_csr_operands_enabled: Self::default_vector_csr_operands_enabled(),
+            debug_csr_operands_enabled: Self::default_debug_csr_operands_enabled(),
         }
     }
 }
 
-/// Configuration for constraining random value generation
+/// Top-level configuration threaded through random operand generation and
+/// random instruction-sequence generation.
+///
+/// Read this against a complete generated sequence. For example, if the final
+/// sequence is:
+/// - `li x8, 0x8000_0040`
+/// - `lw x10, 16(x8)`
+///
+/// then different `RandomConfig` fields separately influence:
+/// - which register number appears as `x10`
+/// - which register number appears as `x8`
+/// - which address is loaded by `li x8, ...`
+/// - which offset appears as `16`
+///
+/// Likewise, if the main instruction is `fadd.s f0, f1, f2`, the config may
+/// also control whether a post-instruction like `csrrs x5, fflags, x0` is
+/// appended.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
-    /// Memory configuration for memory-related constraints
+    /// Configuration for memory instructions and memory-aware operands.
+    ///
+    /// Example using `lw x10, 16(x8)`:
+    /// - `memory_base_address_range` controls the `<addr>` in an injected
+    ///   setup like `li x8, <addr>`
+    /// - `memory_offset_immediate_range` controls the `16`
+    /// - `memory_base_register_number_range` controls which `xN` may appear in
+    ///   the base-register position instead of `x8`
     #[serde(default)]
-    pub mem_config: MemConfig,
-    /// Register configuration for register range constraints
+    pub memory_access_config: MemoryAccessConfig,
+    /// Configuration for register-number selection in regular operand slots of
+    /// the main instruction.
+    ///
+    /// Example:
+    /// - in `add x10, x11, x12`, this controls `x10/x11/x12`
+    /// - in `fadd.s f0, f1, f2`, this controls `f0/f1/f2`
+    /// - in `vadd.vv v8, v9, v10`, this controls `v8/v9/v10`
     #[serde(default)]
-    pub register_config: RegisterConfig,
-    /// Whether to append fflags-capturing post instructions after floating ops
-    #[serde(default = "RandomConfig::default_capture_fflags")]
-    pub capture_fflags: bool,
-    /// CSR enable switches per privilege domain
+    pub register_operand_config: RegisterOperandConfig,
+    /// Whether random sequence generation should append a post-instruction that
+    /// reads back `fflags` after a floating-point instruction.
+    ///
+    /// Example: when enabled, a generated sequence containing
+    /// `fadd.s f0, f1, f2` may become:
+    /// - `fadd.s f0, f1, f2`
+    /// - `csrrs x5, fflags, x0`
+    #[serde(default = "RandomConfig::default_append_fflags_readback")]
+    pub append_fflags_readback: bool,
+    /// Configuration for which CSR names may appear in CSR operand positions.
+    ///
+    /// Example: in `csrrw x10, mstatus, x11`, this controls whether `mstatus`
+    /// may be chosen in the CSR slot at all.
     #[serde(default)]
-    pub csr_config: CsrConfig,
-    /// Probability of generating boundary/edge values (0.0 = never, 1.0 = always)
-    /// When non-zero, the generator will prefer MIN, MAX, 0, ±1, and alignment boundaries
-    #[serde(default = "RandomConfig::default_boundary_value_probability")]
-    pub boundary_value_probability: f64,
+    pub csr_selection_config: CsrSelectionConfig,
+    /// Probability that eligible operand samplers prefer edge-case values
+    /// instead of ordinary in-range values.
+    ///
+    /// Example effects:
+    /// - `lw x10, 0(x8)` is favored over a random large offset
+    /// - `addi x10, x11, -2048` or `addi x10, x11, 2047` is favored over a
+    ///   middle-of-range immediate
+    /// - floating-point generators may prefer `+0`, `-0`, `inf`, or `nan`
+    #[serde(default = "RandomConfig::default_edge_case_probability")]
+    pub edge_case_probability: f64,
 }
 
 impl RandomConfig {
     /// Create a new RandomConfig with default values
     pub fn new() -> Self {
         Self {
-            mem_config: MemConfig::new(),
-            register_config: RegisterConfig::new(),
-            capture_fflags: true,
-            csr_config: CsrConfig::default(),
-            boundary_value_probability: 0.2, // 默认20%概率生成边界值
+            memory_access_config: MemoryAccessConfig::new(),
+            register_operand_config: RegisterOperandConfig::new(),
+            append_fflags_readback: Self::default_append_fflags_readback(),
+            csr_selection_config: CsrSelectionConfig::default(),
+            edge_case_probability: 0.2, // 默认20%概率偏向边界/特殊值
         }
     }
 
-    const fn default_boundary_value_probability() -> f64 {
+    const fn default_edge_case_probability() -> f64 {
         0.2
     }
 
-    /// Set memory configuration
-    pub fn with_mem_config(mut self, mem_config: MemConfig) -> Self {
-        self.mem_config = mem_config;
-        self
-    }
-
-    /// Set register configuration
-    pub fn with_register_config(mut self, register_config: RegisterConfig) -> Self {
-        self.register_config = register_config;
-        self
-    }
-
-    /// Enable or disable automatic fflags capture for floating instructions
-    pub fn with_capture_fflags(mut self, enabled: bool) -> Self {
-        self.capture_fflags = enabled;
-        self
-    }
-
-    /// Override the CSR enable toggles used during CSR randomization.
-    pub fn with_csr_config(mut self, csr_config: CsrConfig) -> Self {
-        self.csr_config = csr_config;
-        self
-    }
-
-    /// Enable or disable machine-mode CSR selection when generating CSR instructions.
-    pub fn with_machine_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_machine_csrs = enable;
-        self
-    }
-
-    /// Enable or disable supervisor-mode CSR selection when generating CSR instructions.
-    pub fn with_supervisor_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_supervisor_csrs = enable;
-        self
-    }
-
-    /// Enable or disable hypervisor-mode CSR selection when generating CSR instructions.
-    pub fn with_hypervisor_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_hypervisor_csrs = enable;
-        self
-    }
-
-    /// Enable or disable virtual supervisor CSR selection (VS shadow registers).
-    pub fn with_virtual_supervisor_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_virtual_supervisor_csrs = enable;
-        self
-    }
-
-    /// Enable or disable RNMI CSR selection for Smrnmi scenarios.
-    pub fn with_rnmi_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_rnmi_csrs = enable;
-        self
-    }
-
-    /// Enable or disable floating-point CSR selection (fflags/frm/fcsr).
-    pub fn with_floating_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_floating_csrs = enable;
-        self
-    }
-
-    /// Enable or disable vector CSR selection (vtype/vstart/... ).
-    pub fn with_vector_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_vector_csrs = enable;
-        self
-    }
-
-    /// Enable or disable debug CSR selection (dcsr/dpc/dscratch*).
-    pub fn with_debug_csrs(mut self, enable: bool) -> Self {
-        self.csr_config.enable_debug_csrs = enable;
-        self
-    }
-
-    /// Set the probability of generating boundary/edge values
-    /// - 0.0: Never generate boundary values (pure random)
-    /// - 0.2: 20% boundary values, 80% random (recommended default)
-    /// - 1.0: Always generate boundary values
-    pub fn with_boundary_value_probability(mut self, probability: f64) -> Self {
-        self.boundary_value_probability = probability.clamp(0.0, 1.0);
-        self
-    }
-
-    const fn default_capture_fflags() -> bool {
-        true
+    const fn default_append_fflags_readback() -> bool {
+        false
     }
 }
 
@@ -860,7 +832,7 @@ impl Random for String {
         rng: &mut R,
         _config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
-        // 生成随机标签名，例如 "label_123"
+        // Generate a random label name such as `label_123`.
         Ok(format!("label_{}", rng.random_range(0u32..1000u32)))
     }
 }
@@ -1431,13 +1403,13 @@ pub fn sample_vector_signed_immediate<R: rand::Rng>(
 
     candidates.retain(|v| *v >= min && *v <= max);
 
-    // 使用配置的边界值概率，而不是硬编码的 3/5
-    let use_boundary = if config.boundary_value_probability <= 0.0 {
+    // Use the configured edge-case probability instead of a hard-coded `3/5`.
+    let use_boundary = if config.edge_case_probability <= 0.0 {
         false
-    } else if config.boundary_value_probability >= 1.0 {
+    } else if config.edge_case_probability >= 1.0 {
         !candidates.is_empty()
     } else {
-        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.boundary_value_probability
+        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.edge_case_probability
     };
 
     if use_boundary {
@@ -1471,13 +1443,13 @@ pub fn sample_vector_unsigned_immediate<R: rand::Rng>(
 
     candidates.retain(|v| *v >= min && *v <= max);
 
-    // 使用配置的边界值概率，而不是硬编码的 3/5
-    let use_boundary = if config.boundary_value_probability <= 0.0 {
+    // Use the configured edge-case probability instead of a hard-coded `3/5`.
+    let use_boundary = if config.edge_case_probability <= 0.0 {
         false
-    } else if config.boundary_value_probability >= 1.0 {
+    } else if config.edge_case_probability >= 1.0 {
         !candidates.is_empty()
     } else {
-        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.boundary_value_probability
+        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.edge_case_probability
     };
 
     if use_boundary {
@@ -1510,13 +1482,13 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
             0x0000_0001, // smallest subnormal
         ];
 
-        // 使用配置的边界值概率
-        let use_boundary = if config.boundary_value_probability <= 0.0 {
+        // Use the configured edge-case probability.
+        let use_boundary = if config.edge_case_probability <= 0.0 {
             false
-        } else if config.boundary_value_probability >= 1.0 {
+        } else if config.edge_case_probability >= 1.0 {
             true
         } else {
-            rng.random_range(0.0..1.0) < config.boundary_value_probability
+            rng.random_range(0.0..1.0) < config.edge_case_probability
         };
 
         if use_boundary {
@@ -1541,17 +1513,17 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
             0x7fe0_0000_0000_0000, // near max normal
         ];
 
-        // 使用配置的边界值概率
-        let use_boundary = if config.boundary_value_probability <= 0.0 {
+        // Use the configured edge-case probability.
+        let use_boundary = if config.edge_case_probability <= 0.0 {
             false
-        } else if config.boundary_value_probability >= 1.0 {
+        } else if config.edge_case_probability >= 1.0 {
             true
         } else {
-            rng.random_range(0.0..1.0) < config.boundary_value_probability
+            rng.random_range(0.0..1.0) < config.edge_case_probability
         };
 
         if use_boundary {
-            // 20% 机会生成随机 NaN payload
+            // Generate a random NaN payload with 20% probability.
             if rng.random_ratio(1, 5) {
                 let mantissa = rng.random::<u64>();
                 return format_nan_payload(mantissa);
@@ -1849,7 +1821,7 @@ where
 {
     let (mut min_val, mut max_val) = (V::MIN, V::MAX);
     if is_memory_aware {
-        let (config_min, config_max) = config.mem_config.immediate_ranges;
+        let (config_min, config_max) = config.memory_access_config.memory_offset_immediate_range;
         if config_min > min_val as i64 {
             min_val = config_min as i32;
         }
@@ -1873,7 +1845,7 @@ where
 {
     let (mut min_val, mut max_val) = (V::MIN, V::MAX);
     if is_memory_aware {
-        let (config_min, config_max) = config.mem_config.immediate_ranges;
+        let (config_min, config_max) = config.memory_access_config.memory_offset_immediate_range;
         if config_min > min_val as i64 {
             min_val = config_min.max(0) as u32;
         }
@@ -2154,9 +2126,9 @@ pub enum RegisterRandomSource {
 
 /// Shared register profile metadata.
 ///
-/// 统一的寄存器 profile 元数据。
-/// 它把“存储空间 / 显示风格 / 物理寄存器映射 / 随机配置来源”放在一处，
-/// 这样具体公开类型就不必继续各自复制一整套实现。
+/// This keeps storage layout, display style, physical-register mapping, and
+/// random-source configuration in one place so public register types do not
+/// have to duplicate the same implementation.
 pub trait RegisterProfile: 'static {
     const TYPE_NAME: &'static str;
     const NAME: &'static str;
@@ -2176,8 +2148,8 @@ pub trait RegisterProfile: 'static {
 
 /// Architectural register value with pluggable profile metadata.
 ///
-/// 统一寄存器值容器。不同公开寄存器类型只是在 profile 上不同，
-/// 具体存储仍然是单个 `u8`。
+/// Public register types differ only by profile; the stored representation is
+/// still a single `u8`.
 pub struct Register<P: RegisterProfile>(u8, PhantomData<fn() -> P>);
 
 impl<P: RegisterProfile> Clone for Register<P> {
@@ -2249,19 +2221,23 @@ impl<P: RegisterProfile> Register<P> {
         if let Some(source) = P::RANDOM_SOURCE {
             let (config_min, config_max, invalid_message) = match source {
                 RegisterRandomSource::IntegerRegisterRange => {
-                    let (min, max) = config.register_config.integer_register_range;
+                    let (min, max) = config.register_operand_config.integer_register_number_range;
                     (min, max, format!("invalid configured range {min}..={max}"))
                 }
                 RegisterRandomSource::FloatingPointRegisterRange => {
-                    let (min, max) = config.register_config.floating_point_register_range;
+                    let (min, max) = config
+                        .register_operand_config
+                        .floating_point_register_number_range;
                     (min, max, format!("invalid configured range {min}..={max}"))
                 }
                 RegisterRandomSource::VectorRegisterRange => {
-                    let (min, max) = config.register_config.vector_register_range;
+                    let (min, max) = config.register_operand_config.vector_register_number_range;
                     (min, max, format!("invalid configured range {min}..={max}"))
                 }
                 RegisterRandomSource::MemoryRegisterNumberRange => {
-                    let (min, max) = config.mem_config.register_number_range;
+                    let (min, max) = config
+                        .memory_access_config
+                        .memory_base_register_number_range;
                     (min, max, format!("invalid configured range {min}..={max}"))
                 }
             };
@@ -2415,12 +2391,12 @@ impl<P: RegisterProfile> Random for Register<P> {
     ) -> Result<Self::Output, RandomGenerationError> {
         let available = Self::available_values(config)?;
 
-        let use_boundary_value = if config.boundary_value_probability <= 0.0 {
+        let use_boundary_value = if config.edge_case_probability <= 0.0 {
             false
-        } else if config.boundary_value_probability >= 1.0 {
+        } else if config.edge_case_probability >= 1.0 {
             true
         } else {
-            rng.random_range(0.0..1.0) < config.boundary_value_probability
+            rng.random_range(0.0..1.0) < config.edge_case_probability
         };
 
         let choice = if use_boundary_value {
@@ -2463,8 +2439,9 @@ impl<P: RegisterProfile> NumericOperandMutation for Register<P> {
 
 /// Common register trait for future schema-driven codegen.
 ///
-/// 给后续 schema 驱动的代码生成留一个统一接口，
-/// 这样上层可以只关心 bank 和物理寄存器号，而不是具体公开别名类型。
+/// This leaves one uniform interface for future schema-driven code generation
+/// so upper layers only need to care about the bank and physical register
+/// number rather than a specific public alias type.
 pub trait ArchitecturalRegister {
     const BANK: RegisterBank;
 
@@ -2831,8 +2808,6 @@ pub fn set_bool_operand_from_i64(
     Ok(changed)
 }
 
-// 将几类行为完全一致的 immediate/newtype impl 收敛到局部模板里，
-// 这样随机采样与数值变异的策略只需要维护一份。
 // Collapse identical immediate/newtype glue into local templates so
 // sampling and numeric mutation behavior stays defined in one place.
 macro_rules! impl_mem_aware_immediate {
@@ -2997,8 +2972,8 @@ macro_rules! impl_fli_immediate_wrapper {
     };
 }
 
-// 小型 validated newtype（如 CSR 地址、舍入模式、fence 模式）都共享同一套
-// “非内存感知 + 基于 MIN/MAX 的数值变异”行为。
+// Small validated scalar wrappers share the same non-memory-aware,
+// MIN/MAX-based numeric-mutation behavior.
 // Small validated scalar wrappers share the same non-memory-aware mutation glue.
 macro_rules! impl_non_memory_aware_validated_mutation {
     ($type_name:ident, $mutate_fn:ident) => {
@@ -3312,72 +3287,72 @@ impl ParseAsmOperand for FenceMode {
     }
 }
 
-/// 代表 RISC-V "Zfa" 扩展中 `fli` 指令可以加载的32个硬件常量。
+/// The 32 hardware constants that `fli` can load in the RISC-V `Zfa` extension.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FliConstant {
-    /// 索引 0: -1.0
+    /// Index 0: -1.0
     NegativeOne,
-    /// 索引 1: 最小正规数
+    /// Index 1: minimum normal
     MinNormal,
-    /// 索引 2: 1.0 * 2^-16
+    /// Index 2: 1.0 * 2^-16
     PowerOfTwoN16,
-    /// 索引 3: 1.0 * 2^-15
+    /// Index 3: 1.0 * 2^-15
     PowerOfTwoN15,
-    /// 索引 4: 1.0 * 2^-8
+    /// Index 4: 1.0 * 2^-8
     PowerOfTwoN8,
-    /// 索引 5: 1.0 * 2^-7
+    /// Index 5: 1.0 * 2^-7
     PowerOfTwoN7,
-    /// 索引 6: 1.0 * 2^-4
+    /// Index 6: 1.0 * 2^-4
     PowerOfTwoN4,
-    /// 索引 7: 1.0 * 2^-3
+    /// Index 7: 1.0 * 2^-3
     PowerOfTwoN3,
-    /// 索引 8: 0.25
+    /// Index 8: 0.25
     Point25,
-    /// 索引 9: 0.3125
+    /// Index 9: 0.3125
     Point3125,
-    /// 索引 10: 0.375
+    /// Index 10: 0.375
     Point375,
-    /// 索引 11: 0.4375
+    /// Index 11: 0.4375
     Point4375,
-    /// 索引 12: 0.5
+    /// Index 12: 0.5
     Point5,
-    /// 索引 13: 0.625
+    /// Index 13: 0.625
     Point625,
-    /// 索引 14: 0.75
+    /// Index 14: 0.75
     Point75,
-    /// 索引 15: 0.875
+    /// Index 15: 0.875
     Point875,
-    /// 索引 16: 1.0
+    /// Index 16: 1.0
     One,
-    /// 索引 17: 1.25
+    /// Index 17: 1.25
     OnePoint25,
-    /// 索引 18: 1.5
+    /// Index 18: 1.5
     OnePoint5,
-    /// 索引 19: 1.75
+    /// Index 19: 1.75
     OnePoint75,
-    /// 索引 20: 2.0
+    /// Index 20: 2.0
     Two,
-    /// 索引 21: 2.5
+    /// Index 21: 2.5
     TwoPoint5,
-    /// 索引 22: 3.0
+    /// Index 22: 3.0
     Three,
-    /// 索引 23: 4.0
+    /// Index 23: 4.0
     Four,
-    /// 索引 24: 8.0
+    /// Index 24: 8.0
     Eight,
-    /// 索引 25: 16.0
+    /// Index 25: 16.0
     Sixteen,
-    /// 索引 26: 2^7
+    /// Index 26: 2^7
     PowerOfTwo7,
-    /// 索引 27: 2^8
+    /// Index 27: 2^8
     PowerOfTwo8,
-    /// 索引 28: 2^15
+    /// Index 28: 2^15
     PowerOfTwo15,
-    /// 索引 29: 2^16
+    /// Index 29: 2^16
     PowerOfTwo16,
-    /// 索引 30: +inf
+    /// Index 30: +inf
     PositiveInfinity,
-    /// 索引 31: NaN
+    /// Index 31: NaN
     NaN,
 }
 
@@ -3446,15 +3421,15 @@ impl Random for FliConstant {
     }
 }
 
-// 更新后的 Display 实现
+// Updated `Display` implementation.
 impl fmt::Display for FliConstant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // 直接返回与汇编文件中一致的字面量字符串
+        // Return the literal strings exactly as they appear in assembly.
         let literal = match self {
             Self::NegativeOne => "-1.0",
-            // 改动：直接使用 "min" 字符串
+            // Use the literal string `min` directly.
             Self::MinNormal => "min",
-            // 改动：直接使用十六进制浮点字面量字符串
+            // Use hexadecimal floating-point literal strings directly.
             Self::PowerOfTwoN16 => "0x1.0p-16",
             Self::PowerOfTwoN15 => "0x1.0p-15",
             Self::PowerOfTwoN8 => "0x1.0p-8",
@@ -3608,21 +3583,24 @@ impl std::error::Error for SavedRegListError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedRegListWithStackAdj<const XLEN: u8> {
-    /// 保存的整数寄存器列表的结束 (None 表示只有 ra，Some(n) 表示 s0 到 s[n])
+    /// End of the saved integer-register list.
+    /// `None` means only `ra`; `Some(n)` means `s0` through `s[n]`.
     pub saved_register_end: Option<SavedIntegerRegister>,
-    /// 栈调整量 (必须为正数，16字节对齐)
+    /// Stack adjustment amount.
+    /// This must be positive and 16-byte aligned.
     pub stack_adj: u32,
 }
 
-/// RV32I 架构的寄存器列表
+/// Saved-register list representation for RV32I.
 pub type SavedRegListWithStackAdjRv32 = SavedRegListWithStackAdj<32>;
-/// RV64I 架构的寄存器列表  
+/// Saved-register list representation for RV64I.
 pub type SavedRegListWithStackAdjRv64 = SavedRegListWithStackAdj<64>;
 
 impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
-    /// 创建新的寄存器列表，自动包含 ra 和 s0 到 s[saved_end]
+    /// Create a new saved-register list.
+    /// The list always includes `ra` and then `s0` through `s[saved_end]`.
     pub fn new(saved_end: u8, stack_adj: u32) -> Result<Self, SavedRegListError> {
-        // 限制 saved_register_end 不能为 10
+        // `saved_register_end` may not be 10.
         if saved_end == 10 {
             return Err(SavedRegListError::InvalidRegisterRange);
         }
@@ -3632,7 +3610,7 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
                 .map_err(|_| SavedRegListError::InvalidRegisterRange)?,
         );
 
-        // 验证栈调整量
+        // Validate the stack adjustment.
         if stack_adj == 0 || stack_adj % 16 != 0 {
             return Err(SavedRegListError::InvalidStackAdjustment);
         }
@@ -3642,7 +3620,7 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
             stack_adj,
         };
 
-        // 验证栈大小是否合理
+        // Validate that the stack size is legal for this register list.
         if !instance.is_valid_combination() {
             return Err(SavedRegListError::MismatchedStackSize);
         }
@@ -3650,7 +3628,7 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
         Ok(instance)
     }
 
-    /// 只有 ra 的情况
+    /// Construct the `ra`-only form.
     pub fn ra_only(stack_adj: u32) -> Result<Self, SavedRegListError> {
         if stack_adj == 0 || stack_adj % 16 != 0 {
             return Err(SavedRegListError::InvalidStackAdjustment);
@@ -3661,7 +3639,7 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
             stack_adj,
         };
 
-        // 验证栈大小是否合理
+        // Validate that the stack size is legal for this register list.
         if !instance.is_valid_combination() {
             return Err(SavedRegListError::MismatchedStackSize);
         }
@@ -3669,34 +3647,35 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
         Ok(instance)
     }
 
-    /// 获取寄存器数量 (包括 ra)
+    /// Return the number of registers in the list, including `ra`.
     pub fn register_count(&self) -> u8 {
         match self.saved_register_end {
-            None => 1,                        // 只有 ra
-            Some(end) => 1 + (end.get() + 1), // ra + s0 到 s[end]
+            None => 1,                        // Only `ra`
+            Some(end) => 1 + (end.get() + 1), // `ra` plus `s0` through `s[end]`
         }
     }
 
-    /// 是否只有 ra
+    /// Return whether the list contains only `ra`.
     pub fn is_ra_only(&self) -> bool {
         self.saved_register_end.is_none()
     }
 
-    /// 根据寄存器数量获取 rlist 编码值 (用于确定 stack_adj_base)
+    /// Derive the `rlist` encoding from the register count.
+    /// This is used to determine `stack_adj_base`.
     fn get_rlist_encoding(&self) -> u8 {
         match self.saved_register_end {
             None => 4,                  // {ra}
-            Some(end) => 5 + end.get(), // 5 + s[end] 索引
+            Some(end) => 5 + end.get(), // 5 + the `s[end]` index
         }
     }
 
-    /// 获取基础栈大小和允许的 stack_adj 值
+    /// Return the base stack size and the allowed `stack_adj` values.
     fn get_stack_adj_info(&self) -> (u32, Vec<u32>) {
         let rlist = self.get_rlist_encoding();
 
         match XLEN {
             32 => {
-                // RV32I 架构
+                // RV32I layout
                 match rlist {
                     4..=7 => (16, vec![16, 32, 48, 64]),   // {ra} 至 {ra, s0-s2}
                     8..=11 => (32, vec![32, 48, 64, 80]),  // {ra, s0-s3} 至 {ra, s0-s6}
@@ -3706,7 +3685,7 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
                 }
             }
             64 => {
-                // RV64I 架构
+                // RV64I layout
                 match rlist {
                     4..=5 => (16, vec![16, 32, 48, 64]),      // {ra} 至 {ra, s0}
                     6..=7 => (32, vec![32, 48, 64, 80]),      // {ra, s0-s1} 至 {ra, s0-s2}
@@ -3722,20 +3701,20 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
         }
     }
 
-    /// 验证寄存器数量和栈调整量的组合是否有效
+    /// Check whether the register-count and stack-adjustment combination is valid.
     pub fn is_valid_combination(&self) -> bool {
         let (_, valid_adjustments) = self.get_stack_adj_info();
         valid_adjustments.contains(&self.stack_adj)
     }
 
-    /// 获取所有有效的栈调整量
+    /// Return all valid stack-adjustment values.
     pub fn valid_stack_adjustments(&self) -> Vec<u32> {
         let (_, valid_adjustments) = self.get_stack_adj_info();
         valid_adjustments
     }
 
     pub fn get_saved_reg_list_string(&self) -> String {
-        // 像Display实现一样，生成寄存器列表字符串
+        // Build the register-list string the same way `Display` does.
         let mut reg_list = String::new();
         reg_list.push_str("{ra");
         if let Some(end) = self.saved_register_end {
@@ -3819,10 +3798,10 @@ impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{{")?;
 
-        // 总是包含 ra
+        // Always include `ra`.
         write!(f, "ra")?;
 
-        // 如果不是只有 ra，添加 s 寄存器
+        // Add the `s` registers when the list is not `ra`-only.
         if let Some(end) = self.saved_register_end {
             let end_val = end.get();
             if end_val == 0 {
@@ -3858,7 +3837,7 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     ) -> Result<Self::Output, RandomGenerationError> {
         const TYPE_NAME: &str = stringify!(SavedRegListWithStackAdj);
 
-        // 随机选择寄存器数量
+        // Randomly choose the register count.
         let end_reg_options: [Option<u8>; 12] = [
             None,
             Some(0),
@@ -3885,7 +3864,7 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
             })?),
         };
 
-        // 创建临时实例以获取有效的 stack_adj 值
+        // Build a temporary instance so the valid `stack_adj` values can be queried.
         let temp_instance = Self {
             saved_register_end,
             stack_adj: 16, // 临时值
@@ -4386,10 +4365,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn random_config_defaults_disable_fflags_readback_and_csr_selection() {
+        let config = RandomConfig::default();
+
+        assert!(!config.append_fflags_readback);
+        assert!(!config.csr_selection_config.machine_csr_operands_enabled);
+        assert!(!config.csr_selection_config.supervisor_csr_operands_enabled);
+        assert!(!config.csr_selection_config.hypervisor_csr_operands_enabled);
+        assert!(
+            !config
+                .csr_selection_config
+                .virtual_supervisor_csr_operands_enabled
+        );
+        assert!(!config.csr_selection_config.rnmi_csr_operands_enabled);
+        assert!(!config.csr_selection_config.floating_csr_operands_enabled);
+        assert!(!config.csr_selection_config.vector_csr_operands_enabled);
+        assert!(!config.csr_selection_config.debug_csr_operands_enabled);
+    }
+
+    #[test]
     fn integer_register_reports_configured_range_errors() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(10, 5));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (10, 5),
+                ..RegisterOperandConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let err = IntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected configuration error");
@@ -4400,8 +4403,13 @@ mod tests {
     #[test]
     fn saved_integer_register_detects_disjoint_ranges() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(0, 7));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (0, 7),
+                ..RegisterOperandConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let err = SavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected disjoint range error");
@@ -4415,8 +4423,13 @@ mod tests {
     #[test]
     fn saved_integer_register_respects_physical_mapping() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(18, 18));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (18, 18),
+                ..RegisterOperandConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let reg = SavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect("expected valid saved register");
@@ -4427,8 +4440,13 @@ mod tests {
     #[test]
     fn compressed_saved_integer_register_detects_disjoint_ranges() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(24, 31));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (24, 31),
+                ..RegisterOperandConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let err = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect_err("expected disjoint range error");
@@ -4442,8 +4460,13 @@ mod tests {
     #[test]
     fn compressed_saved_integer_register_respects_physical_mapping() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(21, 21));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (21, 21),
+                ..RegisterOperandConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let reg = CompressedSavedIntegerRegister::random_with_rng(&mut rng, &config)
             .expect("expected valid compressed saved register");
@@ -4454,9 +4477,17 @@ mod tests {
     #[test]
     fn base_address_register_uses_mem_config_range() {
         let mut rng = rand::rng();
-        let config = RandomConfig::new()
-            .with_register_config(RegisterConfig::new().with_integer_register_range(20, 22))
-            .with_mem_config(MemConfig::new().with_register_number_range(6, 6));
+        let config = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (20, 22),
+                ..RegisterOperandConfig::new()
+            },
+            memory_access_config: MemoryAccessConfig {
+                memory_base_register_number_range: (6, 6),
+                ..MemoryAccessConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let reg = BaseAddressRegister::random_with_rng(&mut rng, &config)
             .expect("expected valid base address register");
@@ -4465,8 +4496,13 @@ mod tests {
 
     #[test]
     fn validated_value_random_range_uses_memory_immediate_constraints() {
-        let config =
-            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-5, 7));
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (-5, 7),
+                ..MemoryAccessConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let (min, max) =
             <Immediate<12, true> as ValidatedValueRandomRange<i32>>::configured_random_range(
@@ -4479,8 +4515,13 @@ mod tests {
 
     #[test]
     fn validated_value_random_range_clamps_unsigned_memory_minimum() {
-        let config =
-            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-11, 5));
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (-11, 5),
+                ..MemoryAccessConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let (min, max) =
             <UImmediate<5, true> as ValidatedValueRandomRange<u32>>::configured_random_range(
@@ -4493,8 +4534,13 @@ mod tests {
 
     #[test]
     fn validated_value_random_range_rejects_negative_unsigned_maximum() {
-        let config =
-            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(-11, -1));
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (-11, -1),
+                ..MemoryAccessConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let err = <UImmediate<5, true> as ValidatedValueRandomRange<u32>>::configured_random_range(
             &config,
@@ -4507,8 +4553,13 @@ mod tests {
 
     #[test]
     fn validated_value_random_range_keeps_non_memory_values_unrestricted() {
-        let config =
-            RandomConfig::new().with_mem_config(MemConfig::new().with_immediate_ranges(100, 100));
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (100, 100),
+                ..MemoryAccessConfig::new()
+            },
+            ..RandomConfig::new()
+        };
 
         let (min, max) =
             <RoundingMode as ValidatedValueRandomRange<u8>>::configured_random_range(&config)

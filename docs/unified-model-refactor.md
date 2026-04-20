@@ -65,7 +65,7 @@
 - 物理寄存器银行：整数 / 浮点 / 向量。
 - 编码域约束：`x0..x31`、压缩 `x8..x15`、`s0..s11` 这种集合。
 - 操作数角色：目的寄存器、普通源寄存器、内存基址寄存器、CSR 写入源等。
-- 生成策略：该操作数应该走 `RegisterConfig` 还是 `MemConfig`。
+- 生成策略：该操作数应该走 `RegisterOperandConfig` 还是 `MemoryAccessConfig`。
 - 展示策略：应该显示成 `x8`、`s0`，还是特殊聚合格式。
 - 跨操作数关系：不相等、成对、带栈调整的寄存器列表。
 
@@ -331,7 +331,7 @@ pub enum OperandUsage {
 有了它：
 
 - `BaseAddressRegister` 这类角色就不需要做成值类型。
-- 随机生成时就知道该走 `MemConfig` 还是 `RegisterConfig`。
+- 随机生成时就知道该走 `MemoryAccessConfig` 还是 `RegisterOperandConfig`。
 - 前置伪指令生成时也可以直接用语义，不需要再正则扫字符串。
 
 ### 7. 展示策略

@@ -277,7 +277,7 @@ impl CodeGenerator {
     ) -> TokenStream {
         let mut all_enums = TokenStream::new();
 
-        // 首先生成所有指令结构体
+        // Generate all instruction structs first.
         let instruction_structs = self.generate_instruction_structs(analysis);
         all_enums.extend(instruction_structs);
 
@@ -293,7 +293,7 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成共享指令枚举
+    /// Generate enums for shared instructions.
     pub fn generate_shared_instructions_enum(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -356,7 +356,7 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成 ISA 特定指令枚举
+    /// Generate ISA-specific instruction enums.
     pub fn generate_isa_specific_instructions_enum(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -431,14 +431,14 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成扩展主枚举
+    /// Generate top-level extension enums.
     pub fn generate_extension_main_enum(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
     ) -> TokenStream {
         let mut main_enums = TokenStream::new();
 
-        // 生成共享指令枚举
+        // Generate shared-instruction enums.
         let mut shared_variants = Vec::new();
         let mut shared_variant_idents = Vec::new();
         let mut shared_inner_enums = Vec::new();
@@ -492,7 +492,7 @@ impl CodeGenerator {
             main_enums.extend(runtime_impl);
         }
 
-        // 生成 ISA 特定枚举
+        // Generate ISA-specific enums.
         for isa_base in &[ISABase::RV32, ISABase::RV64] {
             let isa_base_str = isa_base.to_string();
             let specific_enum_name = Ident::new(
@@ -563,7 +563,7 @@ impl CodeGenerator {
             }
         }
 
-        // 生成特定指令枚举
+        // Generate specific-instruction enums.
         let mut specific_variants = Vec::new();
         let mut specific_variant_idents = Vec::new();
         let mut specific_inner_enums = Vec::new();
@@ -621,7 +621,7 @@ impl CodeGenerator {
         main_enums
     }
 
-    /// 生成主指令枚举
+    /// Generate the main instruction enum.
     pub fn generate_main_enum(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -629,7 +629,7 @@ impl CodeGenerator {
         let mut variant_tokens = Vec::new();
         let mut variant_idents = Vec::new();
 
-        // 检查是否有共享指令
+        // Check whether any shared instructions exist.
         if analysis
             .values()
             .any(|vars| vars.iter().any(|v| v.is_shared))
@@ -641,7 +641,7 @@ impl CodeGenerator {
             variant_idents.push(Ident::new("Shared", Span::call_site()));
         }
 
-        // 检查是否有特定指令
+        // Check whether any ISA-specific instructions exist.
         if analysis
             .values()
             .any(|vars| vars.iter().any(|v| !v.is_shared))
@@ -700,13 +700,14 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成完全分离的指令枚举（按扩展和ISA基础完全分开）
+    /// Generate fully separated instruction enums.
+    /// Instructions remain split by extension and ISA base with no merging.
     pub fn generate_separated_enums(&self) -> TokenStream {
         let mut all_enums = TokenStream::new();
         let mut by_extension_and_isa: HashMap<(ISAExtension, ISABase), Vec<&Instruction>> =
             HashMap::new();
 
-        // 按扩展和ISA基础分组
+        // Group by extension and ISA base.
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
@@ -716,7 +717,7 @@ impl CodeGenerator {
             }
         }
 
-        // 为每个组合生成枚举
+        // Generate an enum for each combination.
         for ((extension, isa_base), instructions) in by_extension_and_isa {
             let enum_name = Ident::new(
                 &format!(
@@ -794,12 +795,12 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成分离版本的主枚举
+    /// Generate the main enum for separated mode.
     pub fn generate_separated_main_enum(&self) -> TokenStream {
         let mut by_extension_and_isa: HashMap<(ISAExtension, ISABase), Vec<&Instruction>> =
             HashMap::new();
 
-        // 按扩展和ISA基础分组
+        // Group by extension and ISA base.
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
@@ -809,7 +810,7 @@ impl CodeGenerator {
             }
         }
 
-        // 按ISA基础分组生成枚举
+        // Generate enums grouped by ISA base.
         let mut isa_enums = Vec::new();
         for isa_base in &[ISABase::RV32, ISABase::RV64] {
             let mut extensions_for_isa: Vec<_> = by_extension_and_isa
@@ -876,7 +877,7 @@ impl CodeGenerator {
             }
         }
 
-        // 生成最终的主枚举
+        // Generate the final top-level enum.
         let mut main_variants = Vec::new();
         let mut main_variant_idents = Vec::new();
         let mut main_inner_enums = Vec::new();
@@ -936,7 +937,7 @@ impl CodeGenerator {
         result
     }
 
-    /// 生成扩展枚举和对应的随机生成方法
+    /// Generate extension enums together with their random-generation methods.
     pub fn generate_extension_enums_with_random(&self) -> TokenStream {
         let analysis = self.analyze_instruction_sharing(&self.instructions);
 
@@ -949,14 +950,14 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成扩展枚举定义
+    /// Generate extension enum definitions.
     fn generate_extension_enums(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
     ) -> TokenStream {
         let mut all_enums = TokenStream::new();
 
-        // 收集所有扩展并按ISA基础分组
+        // Collect all extensions and group them by ISA base.
         let mut rv32_extensions = HashSet::new();
         let mut rv64_extensions = HashSet::new();
 
@@ -975,7 +976,7 @@ impl CodeGenerator {
             }
         }
 
-        // 生成 RV32Extensions 枚举
+        // Generate the `RV32Extensions` enum.
         if !rv32_extensions.is_empty() {
             let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
             rv32_variants.sort();
@@ -1029,7 +1030,7 @@ impl CodeGenerator {
             });
         }
 
-        // 生成 RV64Extensions 枚举
+        // Generate the `RV64Extensions` enum.
         if !rv64_extensions.is_empty() {
             let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
             rv64_variants.sort();
@@ -1086,14 +1087,14 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成扩展枚举的随机生成实现
+    /// Generate random-generation implementations for the extension enums.
     fn generate_extension_random_impls(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
     ) -> TokenStream {
         let mut all_impls = TokenStream::new();
 
-        // 收集所有扩展并按ISA基础分组
+        // Collect all extensions and group them by ISA base.
         let mut rv32_extensions = HashSet::new();
         let mut rv64_extensions = HashSet::new();
 
@@ -1112,7 +1113,7 @@ impl CodeGenerator {
             }
         }
 
-        // 为 RV32Extensions 生成实现
+        // Generate the implementation for `RV32Extensions`.
         if !rv32_extensions.is_empty() {
             let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
             rv32_variants.sort();
@@ -1120,7 +1121,7 @@ impl CodeGenerator {
             let rv32_match_arms = rv32_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
 
-                // 检查该扩展是否有共享指令和特定指令
+                // Check whether the extension has shared instructions and ISA-specific instructions.
                 let variants = analysis.get(ext).unwrap();
                 let has_shared = variants.iter().any(|v| v.is_shared);
                 let has_rv32_specific = variants
@@ -1128,7 +1129,7 @@ impl CodeGenerator {
                     .any(|v| !v.is_shared && v.isa_bases.contains(&ISABase::RV32));
 
                 if has_shared && has_rv32_specific {
-                    // 既有共享又有特定的指令
+                    // The extension has both shared and specific instructions.
                     let specific_enum_name = Ident::new(
                         &format!(
                             "RV32{}SpecificInstructions",
@@ -1159,7 +1160,7 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_shared {
-                    // 只有共享指令
+                    // The extension has only shared instructions.
                     let shared_enum_name = Ident::new(
                         &format!(
                             "{}SharedInstructions",
@@ -1175,7 +1176,7 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_rv32_specific {
-                    // 只有特定指令
+                    // The extension has only specific instructions.
                     let specific_enum_name = Ident::new(
                         &format!(
                             "RV32{}SpecificInstructions",
@@ -1193,7 +1194,7 @@ impl CodeGenerator {
                         }
                     }
                 } else {
-                    // 不应该发生
+                    // This should be unreachable.
                     quote! {
                         RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
                             stringify!(RV32Extensions),
@@ -1347,7 +1348,7 @@ impl CodeGenerator {
             });
         }
 
-        // 为 RV64Extensions 生成实现
+        // Generate the implementation for `RV64Extensions`.
         if !rv64_extensions.is_empty() {
             let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
             rv64_variants.sort();
@@ -1355,7 +1356,7 @@ impl CodeGenerator {
             let rv64_match_arms = rv64_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
 
-                // 检查该扩展是否有共享指令和特定指令
+                // Check whether the extension has shared instructions and ISA-specific instructions.
                 let variants = analysis.get(ext).unwrap();
                 let has_shared = variants.iter().any(|v| v.is_shared);
                 let has_rv64_specific = variants
@@ -1363,7 +1364,7 @@ impl CodeGenerator {
                     .any(|v| !v.is_shared && v.isa_bases.contains(&ISABase::RV64));
 
                 if has_shared && has_rv64_specific {
-                    // 既有共享又有特定的指令
+                    // The extension has both shared and specific instructions.
                     let specific_enum_name = Ident::new(
                         &format!(
                             "RV64{}SpecificInstructions",
@@ -1394,7 +1395,7 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_shared {
-                    // 只有共享指令
+                    // The extension has only shared instructions.
                     let shared_enum_name = Ident::new(
                         &format!(
                             "{}SharedInstructions",
@@ -1410,7 +1411,7 @@ impl CodeGenerator {
                         }
                     }
                 } else if has_rv64_specific {
-                    // 只有特定指令
+                    // The extension has only specific instructions.
                     let specific_enum_name = Ident::new(
                         &format!(
                             "RV64{}SpecificInstructions",
@@ -1428,7 +1429,7 @@ impl CodeGenerator {
                         }
                     }
                 } else {
-                    // 不应该发生
+                    // This should be unreachable.
                     quote! {
                         RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
                             stringify!(RV64Extensions),
@@ -1585,12 +1586,12 @@ impl CodeGenerator {
         all_impls
     }
 
-    /// 生成分离模式的扩展枚举和对应的随机生成方法
+    /// Generate separated-mode extension enums together with their random-generation methods.
     pub fn generate_separated_extension_enums_with_random(&self) -> TokenStream {
         let mut by_extension_and_isa: HashMap<(ISAExtension, ISABase), Vec<&Instruction>> =
             HashMap::new();
 
-        // 按扩展和ISA基础分组
+        // Group by extension and ISA base.
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa
@@ -1609,14 +1610,14 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成分离模式的扩展枚举定义
+    /// Generate separated-mode extension enum definitions.
     fn generate_separated_extension_enums(
         &self,
         by_extension_and_isa: &HashMap<(ISAExtension, ISABase), Vec<&Instruction>>,
     ) -> TokenStream {
         let mut all_enums = TokenStream::new();
 
-        // 收集扩展并按ISA基础分组
+        // Collect extensions and group them by ISA base.
         let mut rv32_extensions = HashSet::new();
         let mut rv64_extensions = HashSet::new();
 
@@ -1631,7 +1632,7 @@ impl CodeGenerator {
             }
         }
 
-        // 生成 RV32Extensions 枚举
+        // Generate the `RV32Extensions` enum.
         if !rv32_extensions.is_empty() {
             let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
             rv32_variants.sort();
@@ -1687,7 +1688,7 @@ impl CodeGenerator {
             });
         }
 
-        // 生成 RV64Extensions 枚举
+        // Generate the `RV64Extensions` enum.
         if !rv64_extensions.is_empty() {
             let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
             rv64_variants.sort();
@@ -1746,14 +1747,14 @@ impl CodeGenerator {
         all_enums
     }
 
-    /// 生成分离模式扩展枚举的随机生成实现
+    /// Generate random-generation implementations for separated-mode extension enums.
     fn generate_separated_extension_random_impls(
         &self,
         by_extension_and_isa: &HashMap<(ISAExtension, ISABase), Vec<&Instruction>>,
     ) -> TokenStream {
         let mut all_impls = TokenStream::new();
 
-        // 收集扩展并按ISA基础分组
+        // Collect extensions and group them by ISA base.
         let mut rv32_extensions = HashSet::new();
         let mut rv64_extensions = HashSet::new();
 
@@ -1768,7 +1769,7 @@ impl CodeGenerator {
             }
         }
 
-        // 为 RV32Extensions 生成实现
+        // Generate the implementation for `RV32Extensions`.
         if !rv32_extensions.is_empty() {
             let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
             rv32_variants.sort();
@@ -1862,7 +1863,7 @@ impl CodeGenerator {
             });
         }
 
-        // 为 RV64Extensions 生成实现
+        // Generate the implementation for `RV64Extensions`.
         if !rv64_extensions.is_empty() {
             let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
             rv64_variants.sort();

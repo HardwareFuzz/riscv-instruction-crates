@@ -7,10 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// 扩展依赖闭包，按扩展名与 ISA base 组织。
 /// Transitive extension dependency closure keyed by extension name and ISA base.
 pub(crate) type ExtensionRequirementClosure = HashMap<String, BTreeMap<ISABase, BTreeSet<String>>>;
-/// 扩展自身支持的 ISA base 集合。
 /// ISA bases on which an extension itself can exist, inferred from extension metadata.
 pub(crate) type ExtensionSupportedBases = HashMap<String, BTreeSet<ISABase>>;
 

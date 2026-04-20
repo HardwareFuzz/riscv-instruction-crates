@@ -1,26 +1,19 @@
 //! Final assembly syntax reconstruction.
-//! 最终汇编语法重建逻辑。
 //!
 //! All fixer rules mutate an intermediate "operands part + placeholder set"
 //! representation first. Only after that state is stable do we rebuild the
 //! exported `AssemblySyntax`.
-//! 所有 fixer 规则都会先操作“operands_part + placeholder set”这层中间表示；
-//! 只有等这层状态稳定之后，才在这里统一重建导出的 `AssemblySyntax`。
 
 use riscv_instruction_schema::*;
 use std::collections::HashSet;
 
 /// Rebuild the final exported `AssemblySyntax` after all repair rules have
 /// normalized operands, placeholders, and special-case instruction behavior.
-/// 在所有修复规则完成后，重建最终导出的 `AssemblySyntax`。
 ///
 /// Most instructions can go back to a plain `Format` string. A smaller set
 /// needs `RustCode` because the rendered mnemonic or operands depend on runtime
 /// operand values, such as aq/rl suffixes, vector mask suppression, or merged
 /// compressed operands.
-/// 大多数指令最终都可以退回简单的 `Format` 字符串。只有少数特例仍需
-/// `RustCode`，因为它们的最终汇编文本依赖运行时 operand 值，例如 aq/rl
-/// 后缀、vector mask 的省略输出，或者压缩指令里的合并 operand。
 pub(crate) fn generate_assembly_syntax(
     name: &str,
     assembly_syntax: &str,
@@ -31,7 +24,8 @@ pub(crate) fn generate_assembly_syntax(
 
     // `c.lui` prints an immediate that is transformed at render time, so a
     // static format string is not expressive enough.
-    // `c.lui` 的立即数在渲染时需要额外变换，静态格式串不足以表达。
+    // `c.lui` needs an extra immediate transformation during rendering, so a
+    // static format string is not expressive enough.
     if name == "c.lui" {
         AssemblySyntax::RustCode(
             "format!(\"c.lui {}, 0x{:x}\", xd, imm.get() as u32 & 0xfffff)".to_string(),
@@ -40,14 +34,14 @@ pub(crate) fn generate_assembly_syntax(
         AssemblySyntax::Format(format!("fcvtmod.w.d {}, rtz", operands_segment))
     // The `cm.*` pop/push family consumes a merged synthetic operand and must
     // materialize the human-readable register list and stack adjustment.
-    // `cm.*` 的 pop/push 家族使用了合成后的组合 operand，需要在最终输出时
-    // 动态还原成人类可读的寄存器列表和栈调整量。
+    // The `cm.*` pop/push family uses a merged synthetic operand and must
+    // reconstruct the printable register list and stack adjustment at runtime.
     } else if matches!(name, "cm.pop" | "cm.push" | "cm.popretz" | "cm.popret") {
         AssemblySyntax::RustCode(generate_cm_instruction_assembly_code(name))
     // Some compressed load/store encodings model the offset as a boolean-like
     // choice in IR, so the printed displacement must be reconstructed.
-    // 某些压缩访存指令在 IR 中把 offset 建模成类似布尔选择，因此最终打印时
-    // 需要重建真实位移文本。
+    // Some compressed load/store instructions model the offset like a boolean
+    // choice in IR, so the real displacement text must be reconstructed.
     } else if matches!(name, "c.sh" | "c.lh" | "c.lhu") {
         AssemblySyntax::RustCode(generate_compressed_offset_assembly_code(
             name,
@@ -81,7 +75,6 @@ pub(crate) fn generate_assembly_syntax(
 }
 
 /// Wrap placeholder names with braces so they can be reused as format slots.
-/// 给占位符补上花括号，便于后续直接作为格式化槽位使用。
 fn wrap_operands_with_braces(asm_without_name: &str, syntax_operands: &HashSet<String>) -> String {
     if asm_without_name.trim().is_empty() || syntax_operands.is_empty() {
         return asm_without_name.to_string();
@@ -112,7 +105,6 @@ fn needs_address_wrapping(name: &str) -> bool {
 
 /// Build runtime formatting code for instructions whose aq/rl suffix depends on
 /// boolean operands rather than a fixed mnemonic spelling.
-/// 为 aq/rl 后缀由布尔 operand 决定的指令生成运行时格式化代码。
 fn generate_aqrl_assembly_code(
     name: &str,
     operands_segment: &str,
@@ -253,7 +245,6 @@ fn is_mop_instruction(instruction: &Instruction) -> bool {
 }
 
 /// `mop.*` and `c.mop.*` encode the printed mnemonic suffix from operand `n`.
-/// `mop.*` 与 `c.mop.*` 的最终助记符后缀来自 operand `n` 的值。
 fn generate_mop_assembly_code(name: &str, operands_segment: &str) -> String {
     let operands_part = if operands_segment.trim().is_empty() {
         String::new()
@@ -280,7 +271,6 @@ fn is_vector_instruction_with_vm(instruction: &Instruction) -> bool {
 }
 
 /// Vector instructions with `vm` print `, v0.t` only when masking is enabled.
-/// 带 `vm` 的向量指令只会在启用 mask 时打印 `, v0.t`。
 fn generate_vector_vm_assembly_code(name: &str, operands_segment: &str) -> String {
     let operands_without_vm = operands_segment
         .replace(", {vm}", "")
@@ -310,8 +300,6 @@ fn generate_vector_vm_assembly_code(name: &str, operands_segment: &str) -> Strin
 
 /// Reconstruct compressed offsets whose textual form is not directly stored in
 /// the repaired syntax placeholder string.
-/// 重建压缩访存指令的 offset 文本，这部分信息并不会直接完整保留在
-/// 修复后的语法占位符字符串里。
 fn generate_compressed_offset_assembly_code(name: &str, operands_segment: &str) -> String {
     let operands_without_braces = operands_segment.replace('{', "").replace('}', "");
 
@@ -363,7 +351,6 @@ fn generate_compressed_offset_assembly_code(name: &str, operands_segment: &str) 
 }
 
 /// Materialize the printable `cm.*` syntax from the merged synthetic operand.
-/// 根据合并后的组合 operand，还原可打印的 `cm.*` 汇编语法。
 fn generate_cm_instruction_assembly_code(name: &str) -> String {
     match name {
         "cm.pop" => r#"{

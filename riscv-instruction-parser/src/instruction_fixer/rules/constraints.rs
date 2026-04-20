@@ -1,10 +1,7 @@
 //! Constraint and metadata repair rules.
-//! 约束与元数据修复规则。
 //!
 //! These rules do not mainly change syntax spelling. Instead they repair
 //! operand restrictions, ISA bases, missing operands, and final operand types.
-//! 这些规则主要不是为了改语法文本，而是修复 operand 约束、ISA base、
-//! 缺失 operand，以及最终的 operand 类型。
 
 use crate::operand_inference::infer_operand_kind;
 use riscv_instruction_schema::*;
@@ -12,8 +9,6 @@ use std::collections::HashMap;
 
 /// `c.mop.n` requires odd-only `n`, which is easier to express as a restriction
 /// than by baking the rule into every downstream consumer.
-/// `c.mop.n` 的 `n` 必须为奇数，这里直接写成 restriction，
-/// 比让每个下游消费者都重复内嵌这条规则更可靠。
 pub(super) fn fix_c_mop_n_instruction(instruction: &mut Instruction) {
     if instruction.name == "c.mop.n" {
         instruction
@@ -32,7 +27,6 @@ pub(super) fn fix_c_mop_n_instruction(instruction: &mut Instruction) {
 }
 
 /// Some upstream entries for `add.uw` arrive without any operand list at all.
-/// 某些 `add.uw` 的上游条目会直接缺失整个 operand 列表。
 pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
     if instruction.name == "add.uw" && instruction.operands.is_empty() {
         instruction.operands.push(Operand {
@@ -65,7 +59,6 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
 }
 
 /// Fill in missing operand kinds after all name repairs have stabilized.
-/// 在所有命名修复稳定后，为缺失种类的 operand 补齐 kind。
 pub(crate) fn assign_operand_kinds(instruction: &mut Instruction) {
     for operand in instruction.operands.iter_mut() {
         if matches!(operand.kind, OperandKind::Unknown) {
@@ -76,7 +69,6 @@ pub(crate) fn assign_operand_kinds(instruction: &mut Instruction) {
 
 /// Repair known ISA-base mistakes that would otherwise leak into bit widths and
 /// downstream codegen.
-/// 修复已知的 ISA base 错误，避免把错误继续传播到位宽和下游代码生成。
 pub(super) fn fix_isabase_error_instructions(instruction: &mut Instruction) {
     if instruction.name == "ssamoswap.d" {
         instruction.isa_bases = vec![ISABase::RV64];
@@ -94,7 +86,6 @@ pub(super) fn fix_isabase_error_instructions(instruction: &mut Instruction) {
 }
 
 /// Prefetch instructions require 32-byte alignment on their immediate offset.
-/// Prefetch 指令的 offset 需要满足 32 字节对齐。
 pub(super) fn fix_prefetch_offset_alignment(instruction: &mut Instruction) {
     if !matches!(
         instruction.name.as_str(),
@@ -113,7 +104,6 @@ pub(super) fn fix_prefetch_offset_alignment(instruction: &mut Instruction) {
 
 /// `amocas.*` pair registers must be even-aligned and stay within the legal
 /// architectural range.
-/// `amocas.*` 的寄存器对必须从偶数寄存器开始，并落在合法架构范围内。
 pub(super) fn fix_amocas_pair_register_constraints(instruction: &mut Instruction) {
     if !(instruction.name.starts_with("amocas.d") || instruction.name.starts_with("amocas.q")) {
         return;
@@ -136,7 +126,6 @@ pub(super) fn fix_amocas_pair_register_constraints(instruction: &mut Instruction
 }
 
 /// Zclsd pair-register forms reuse the same even-register constraint.
-/// Zclsd 的寄存器对形式也需要复用同样的偶数寄存器约束。
 pub(super) fn fix_zclsd_pair_register_constraints(instruction: &mut Instruction) {
     let operand_name = match instruction.name.as_str() {
         "c.ldsp" => "xd",
@@ -157,7 +146,6 @@ pub(super) fn fix_zclsd_pair_register_constraints(instruction: &mut Instruction)
 }
 
 /// `aes64ks1i` accepts only round numbers 0..=10.
-/// `aes64ks1i` 的 `rnum` 只允许 0..=10。
 pub(super) fn fix_aes64ks1i_rnum_range(instruction: &mut Instruction) {
     if instruction.name != "aes64ks1i" {
         return;

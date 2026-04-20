@@ -1,6 +1,6 @@
 use crate::{
-    AsmParseError, CsrConfig, NumericOperandMutation, ParseAsmOperand, Random, RandomConfig,
-    RandomGenerationError,
+    AsmParseError, CsrSelectionConfig, NumericOperandMutation, ParseAsmOperand, Random,
+    RandomConfig, RandomGenerationError,
 };
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
@@ -20,16 +20,16 @@ enum CsrDomain {
 }
 
 impl CsrDomain {
-    fn enabled(self, cfg: &CsrConfig) -> bool {
+    fn enabled(self, cfg: &CsrSelectionConfig) -> bool {
         match self {
-            Self::Machine => cfg.enable_machine_csrs,
-            Self::Supervisor => cfg.enable_supervisor_csrs,
-            Self::Hypervisor => cfg.enable_hypervisor_csrs,
-            Self::VirtualSupervisor => cfg.enable_virtual_supervisor_csrs,
-            Self::Rnmi => cfg.enable_rnmi_csrs,
-            Self::Floating => cfg.enable_floating_csrs,
-            Self::Vector => cfg.enable_vector_csrs,
-            Self::Debug => cfg.enable_debug_csrs,
+            Self::Machine => cfg.machine_csr_operands_enabled,
+            Self::Supervisor => cfg.supervisor_csr_operands_enabled,
+            Self::Hypervisor => cfg.hypervisor_csr_operands_enabled,
+            Self::VirtualSupervisor => cfg.virtual_supervisor_csr_operands_enabled,
+            Self::Rnmi => cfg.rnmi_csr_operands_enabled,
+            Self::Floating => cfg.floating_csr_operands_enabled,
+            Self::Vector => cfg.vector_csr_operands_enabled,
+            Self::Debug => cfg.debug_csr_operands_enabled,
         }
     }
 }
@@ -45,7 +45,7 @@ macro_rules! impl_filtered_csr_selector {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
-                Self::random_enabled(rng, &config.csr_config).ok_or_else(|| {
+                Self::random_enabled(rng, &config.csr_selection_config).ok_or_else(|| {
                     RandomGenerationError::new(stringify!($type_name), $empty_message)
                 })
             }
@@ -57,7 +57,7 @@ macro_rules! impl_filtered_csr_selector {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> bool {
-                if let Some(next) = Self::random_enabled(rng, &config.csr_config) {
+                if let Some(next) = Self::random_enabled(rng, &config.csr_selection_config) {
                     let changed = next != *self;
                     *self = next;
                     return changed;
@@ -350,16 +350,19 @@ impl WritableCsr {
             .find(|csr| csr.to_string() == needle)
     }
 
-    fn is_enabled(&self, cfg: &CsrConfig) -> bool {
+    fn is_enabled(&self, cfg: &CsrSelectionConfig) -> bool {
         self.domain().enabled(cfg)
     }
 
     /// Randomly pick one writable CSR variant allowed by the provided extensions.
-    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, csr_config: &CsrConfig) -> Option<Self> {
+    pub fn random_enabled<R: Rng + ?Sized>(
+        rng: &mut R,
+        csr_selection_config: &CsrSelectionConfig,
+    ) -> Option<Self> {
         let choices: Vec<_> = WRITABLE_CSRS
             .iter()
             .copied()
-            .filter(|csr| csr.is_enabled(csr_config))
+            .filter(|csr| csr.is_enabled(csr_selection_config))
             .collect();
         choices.choose(rng).copied()
     }
@@ -756,16 +759,19 @@ impl ReadableCsr {
         }
     }
 
-    fn is_enabled(&self, cfg: &CsrConfig) -> bool {
+    fn is_enabled(&self, cfg: &CsrSelectionConfig) -> bool {
         self.domain().enabled(cfg)
     }
 
     /// Randomly pick one readable CSR variant allowed by the provided configuration.
-    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, csr_config: &CsrConfig) -> Option<Self> {
+    pub fn random_enabled<R: Rng + ?Sized>(
+        rng: &mut R,
+        csr_selection_config: &CsrSelectionConfig,
+    ) -> Option<Self> {
         let choices: Vec<_> = READABLE_CSRS
             .iter()
             .copied()
-            .filter(|csr| csr.is_enabled(csr_config))
+            .filter(|csr| csr.is_enabled(csr_selection_config))
             .collect();
         choices.choose(rng).copied()
     }

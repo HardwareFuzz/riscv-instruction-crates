@@ -42,7 +42,7 @@ impl CodeGenerator {
         format!("ForbiddenSet{:016x}", hasher.finish())
     }
 
-    /// 生成受限寄存器类型名称
+    /// Generate a restricted register type name.
     pub fn generate_restricted_register_type_name(
         &self,
         base_type: &str,
@@ -52,7 +52,7 @@ impl CodeGenerator {
     ) -> String {
         let mut name_parts = vec![format!("Restricted{}", base_type)];
 
-        // 添加操作数名称以区分不同用途的寄存器
+        // Include the operand name to distinguish different register roles.
         let operand_name_capitalized = operand_name
             .chars()
             .next()
@@ -62,12 +62,12 @@ impl CodeGenerator {
             + &operand_name[1..];
         name_parts.push(operand_name_capitalized);
 
-        // 添加限制条件到类型名
+        // Encode restriction information into the type name.
         if let Some(multiple) = restriction.multiple_of {
             name_parts.push(format!("Mul{}", multiple));
         }
         if let Some((min, max)) = restriction.min_max {
-            // 处理负数，将负号替换为Neg
+            // Rewrite negative values by replacing the sign with `Neg`.
             let min_str = if min < 0 {
                 format!("Neg{}", min.abs())
             } else {
@@ -160,7 +160,7 @@ impl CodeGenerator {
                 ) -> bool {
                     let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
                     if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
                         if cfg_min > min_val {
                             min_val = cfg_min;
                         }
@@ -201,7 +201,7 @@ impl CodeGenerator {
                 ) -> bool {
                     let (mut min_val, mut max_val) = (#base_min, #base_max);
                     if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
                         if cfg_min > min_val {
                             min_val = cfg_min;
                         }
@@ -253,7 +253,7 @@ impl CodeGenerator {
                 ) -> Result<Self::Output, RandomGenerationError> {
                     let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
                     if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
                         if cfg_min > min_val {
                             min_val = cfg_min;
                         }
@@ -326,7 +326,7 @@ impl CodeGenerator {
                 ) -> Result<Self::Output, RandomGenerationError> {
                     let (mut min_val, mut max_val) = (#base_min, #base_max);
                     if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.mem_config.immediate_ranges;
+                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
                         if cfg_min > min_val {
                             min_val = cfg_min;
                         }
@@ -392,7 +392,7 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成受限立即数类型名称
+    /// Generate a restricted immediate type name.
     pub fn generate_restricted_immediate_type_name(
         &self,
         immediate_kind: ImmediateKind,
@@ -409,12 +409,12 @@ impl CodeGenerator {
         );
         name_parts.push(format!("{}", bit_length));
 
-        // 添加限制条件到类型名
+        // Encode restriction information into the type name.
         if let Some(multiple) = restriction.multiple_of {
             name_parts.push(format!("Mul{}", multiple));
         }
         if let Some((min, max)) = restriction.min_max {
-            // 处理负数，将负号替换为Neg
+            // Rewrite negative values by replacing the sign with `Neg`.
             let min_str = if min < 0 {
                 format!("Neg{}", min.abs())
             } else {
@@ -434,11 +434,11 @@ impl CodeGenerator {
             name_parts.push("OddOnly".to_string());
         }
 
-        // 不再在名称中添加 MemAware 后缀，而是通过泛型参数来区分
+        // Do not add a `MemAware` suffix; distinguish it through the generic parameter instead.
         name_parts.join("")
     }
 
-    /// 生成受限寄存器类型定义
+    /// Generate a restricted register type definition.
     pub fn generate_restricted_register_type_def(
         &self,
         semantics: RegisterSemantics,
@@ -460,7 +460,7 @@ impl CodeGenerator {
         let display_format = semantics.runtime_display_format();
         let register_name = semantics.runtime_type_label();
 
-        // 设置默认的 min 和 max 值
+        // Set default min/max bounds.
         let (min_str, max_str) = if let Some((min, max)) = restriction.min_max {
             (min.to_string(), max.to_string())
         } else {
@@ -542,7 +542,7 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成受限立即数类型定义
+    /// Generate a restricted immediate type definition.
     pub fn generate_restricted_immediate_type_def(
         &self,
         immediate_kind: ImmediateKind,
@@ -634,7 +634,7 @@ impl CodeGenerator {
             unreachable!("restricted immediate kinds must provide a sampler or fixed value")
         };
 
-        // 为受限类型添加泛型参数，并使用 impl 来指定 MemoryAware
+        // Add the generic parameter for restricted types and bind `MemoryAware` through an impl.
         quote! {
             #[doc = #doc_comment]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]

@@ -1,26 +1,33 @@
 use riscv_instruction::merged_instructions::*;
 use riscv_instruction_types::{
-    InstructionSequence, MemConfig, MemoryAccessInstruction, RandomConfig,
-    RandomInstructionSequence, RegisterConfig,
+    InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
+    RandomInstructionSequence, RegisterOperandConfig,
 };
 use serde_json::{from_str as json_from_str, to_string_pretty as json_to_string_pretty};
 
 fn sample_random_config() -> RandomConfig {
-    let mem_config = MemConfig::new()
-        .with_register_number_range(8, 12)
-        .with_immediate_ranges(0, 16);
-    let register_config = RegisterConfig::new().with_integer_register_range(13, 20);
+    let memory_access_config = MemoryAccessConfig {
+        memory_base_register_number_range: (8, 12),
+        memory_offset_immediate_range: (0, 16),
+        ..MemoryAccessConfig::new()
+    };
+    let register_operand_config = RegisterOperandConfig {
+        integer_register_number_range: (13, 20),
+        ..RegisterOperandConfig::new()
+    };
 
-    RandomConfig::new()
-        .with_mem_config(mem_config)
-        .with_register_config(register_config)
+    RandomConfig {
+        memory_access_config,
+        register_operand_config,
+        ..RandomConfig::new()
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
     let config = sample_random_config();
 
-    // 生成随机指令序列
+    // Generate a random instruction sequence.
     let random_inst_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
     println!(
         "Random Merged Instruction Sequence: {}",
@@ -38,25 +45,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         RV64Extensions::I.instruction_count()
     );
 
-    // 创建寄存器
+    // Create registers.
     let xd = IntegerRegister::new(1)?;
     let xs1 = IntegerRegister::new(2)?;
     let xs2 = IntegerRegister::new(3)?;
 
-    // 创建一个共享指令 (例如：ADD)
+    // Create a shared instruction, for example `ADD`.
     let add_inst = RiscvInstruction::Shared(SharedInstruction::I(ISharedInstructions::ADD(
         I_Shared_ADD { xs2, xs1, xd },
     )));
-    println!("Merged ADD: {}", add_inst); // 输出: add x1, x2, x3
+    println!("Merged ADD: {}", add_inst); // Prints: add x1, x2, x3
 
-    // 创建一个 RV64 特有的指令 (例如：ADDW)
+    // Create an RV64-specific instruction, for example `ADDW`.
     let addw_inst =
         RiscvInstruction::Specific(SpecificInstruction::RV64(RV64SpecificInstruction::I(
             RV64ISpecificInstructions::ADDW(RV64_I_ADDW { xs2, xs1, xd }),
         )));
-    println!("Merged ADDW (RV64): {}", addw_inst); // 输出: addw x1, x2, x3
+    println!("Merged ADDW (RV64): {}", addw_inst); // Prints: addw x1, x2, x3
 
-    // 构造共享的 LW 指令并读取运行时 offset。
+    // Build a shared `LW` instruction and read the runtime offset.
     let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
     let lw_offset = riscv_instruction_types::Immediate::<12, true>::new(32)?;
     let lw = I_Shared_LW {

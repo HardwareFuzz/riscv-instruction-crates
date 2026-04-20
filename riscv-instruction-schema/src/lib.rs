@@ -444,7 +444,6 @@ impl Operand {
         }
     }
 
-    /// 某些 1-bit 无符号立即数在最终模型里会直接映射成 `bool`。
     /// Some 1-bit unsigned immediates are emitted as plain `bool` in the final model.
     pub fn uses_inline_boolean_value(&self, instruction: &Instruction) -> bool {
         self.runtime_immediate_kind(instruction)

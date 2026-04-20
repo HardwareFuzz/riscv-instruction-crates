@@ -112,7 +112,7 @@ fn is_unsigned_inner_type(inner_type: &syn::Type) -> bool {
     }
 }
 
-/// 为 ValidatedValue trait 生成实现代码
+/// Generate the implementation for the `ValidatedValue` trait.
 pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
     let name = &ast.ident;
     let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
@@ -193,7 +193,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
     let (forbidden_values, forbidden_check) = if let Some(forbidden_str) = &args.forbidden {
         let forbidden_str_value = forbidden_str.value();
 
-        // 根据内部类型解析禁用值
+        // Parse forbidden values according to the inner type.
         let forbidden_values: Vec<TokenStream> = if forbidden_str_value.is_empty() {
             Vec::new()
         } else {
@@ -204,7 +204,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
                     if trimmed.is_empty() {
                         None
                     } else {
-                        // 直接使用字面量，让编译器进行类型推断
+                        // Use the literal directly and let the compiler infer the type.
                         let value_token: TokenStream = trimmed.parse().unwrap();
                         Some(value_token)
                     }
@@ -321,25 +321,25 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
 
     let configured_range_body = match args.random_domain.as_ref().map(|d| d.value()) {
         Some(domain) if domain == "integer_register" => quote! {
-            let (config_min, config_max) = config.register_config.integer_register_range;
+            let (config_min, config_max) = config.register_operand_config.integer_register_number_range;
             let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
             let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
             Ok((actual_min, actual_max))
         },
         Some(domain) if domain == "floating_point_register" => quote! {
-            let (config_min, config_max) = config.register_config.floating_point_register_range;
+            let (config_min, config_max) = config.register_operand_config.floating_point_register_number_range;
             let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
             let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
             Ok((actual_min, actual_max))
         },
         Some(domain) if domain == "vector_register" => quote! {
-            let (config_min, config_max) = config.register_config.vector_register_range;
+            let (config_min, config_max) = config.register_operand_config.vector_register_number_range;
             let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
             let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
             Ok((actual_min, actual_max))
         },
         Some(domain) if domain == "memory_register" => quote! {
-            let (config_min, config_max) = config.mem_config.register_number_range;
+            let (config_min, config_max) = config.memory_access_config.memory_base_register_number_range;
             let actual_min = <Self as #validated_value_ident>::MIN.max(config_min as #inner_type);
             let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
             Ok((actual_min, actual_max))
@@ -348,7 +348,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             if inner_is_unsigned {
                 quote! {
                     if <Self as #memory_aware_ident>::is_memory_aware() {
-                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
                         if max_imm < 0 {
                             return Err(#random_error_ident::new(
                                 stringify!(#name),
@@ -366,7 +366,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             } else {
                 quote! {
                     if <Self as #memory_aware_ident>::is_memory_aware() {
-                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
                         let actual_min = <Self as #validated_value_ident>::MIN.max(min_imm as #inner_type);
                         let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
                         Ok((actual_min, actual_max))
@@ -390,7 +390,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             if inner_is_unsigned {
                 quote! {
                     if <Self as #memory_aware_ident>::is_memory_aware() {
-                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
                         if max_imm < 0 {
                             return Err(#random_error_ident::new(
                                 stringify!(#name),
@@ -408,7 +408,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             } else {
                 quote! {
                     if <Self as #memory_aware_ident>::is_memory_aware() {
-                        let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                        let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
                         let actual_min = <Self as #validated_value_ident>::MIN.max(min_imm as #inner_type);
                         let actual_max = <Self as #validated_value_ident>::MAX.min(max_imm as #inner_type);
                         Ok((actual_min, actual_max))

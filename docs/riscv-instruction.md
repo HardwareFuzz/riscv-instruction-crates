@@ -352,17 +352,29 @@ fn reproducible_random_generation() {
 
 ### 寄存器配置
 
+最好直接按完整指令理解 `RegisterOperandConfig`：
+
+- 在 `add x10, x11, x12` 中，它控制 `x10/x11/x12`
+- 在 `lw x10, 16(x8)` 中，它控制目标寄存器 `x10`
+- 在 `fadd.s f0, f1, f2` 中，它控制 `f0/f1/f2`
+
+它不控制访存专用的基址寄存器包装类型，因此不负责 `lw x10, 16(x8)` 里的 `x8`。
+
 ```rust
 use riscv_instruction_types::*;
 
 fn register_constraints_example() {
     // 创建寄存器约束配置
-    let register_config = RegisterConfig::new()
-        .with_integer_register_range(8, 15)        // 限制整数寄存器 x8-x15
-        .with_floating_point_register_range(0, 7)  // 限制浮点寄存器 f0-f7
-        .with_vector_register_range(16, 31);       // 限制向量寄存器 v16-v31
+    let register_operand_config = RegisterOperandConfig {
+        integer_register_number_range: (8, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+        floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
+        vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
+    };
 
-    let config = RandomConfig::new().with_register_config(register_config);
+    let config = RandomConfig {
+        register_operand_config,
+        ..RandomConfig::new()
+    };
 
     let mut rng = rand::rng();
 
@@ -378,16 +390,29 @@ fn register_constraints_example() {
 
 ### 内存配置
 
+围绕完整访存指令 `lw x10, 16(x8)` 来看：
+
+- `memory_base_address_range` 控制前置 `li x8, <addr>` 里的 `<addr>`
+- `memory_offset_immediate_range` 控制 `16`
+- `memory_base_register_number_range` 控制 `x8`
+
+目标寄存器 `x10` 仍然由 `register_operand_config` 控制。
+
 ```rust
 use riscv_instruction_types::*;
 
 fn memory_constraints_example() {
-    // 配置内存访问参数
-    let mem_config = MemConfig::new()
-        .with_register_ranges(0x10000, 0x20000)   // 基址寄存器值范围
-        .with_immediate_ranges(-512, 511);        // 偏移量范围
+    // 按 `lw x10, 16(x8)` 这条完整指令来理解各个字段
+    let memory_access_config = MemoryAccessConfig {
+        memory_base_address_range: (0x10000, 0x20000),     // 控制前置 `li x8, <addr>` 里的 `<addr>`
+        memory_offset_immediate_range: (-512, 511),        // 控制 `lw x10, 16(x8)` 里的 `16`
+        memory_base_register_number_range: (8, 15),        // 控制 `lw x10, 16(x8)` 里的 `x8`
+    };
 
-    let config = RandomConfig::new().with_mem_config(mem_config);
+    let config = RandomConfig {
+        memory_access_config,
+        ..RandomConfig::new()
+    };
 
     let mut rng = rand::rng();
 
@@ -399,7 +424,8 @@ fn memory_constraints_example() {
 
 ### CSR 配置
 
-CSR 配置系统允许按特权域控制 CSR 的选择范围，确保生成的 CSR 指令符合目标系统的特权级别要求。
+CSR 配置最好直接按完整指令 `csrrw x10, mstatus, x11` 来理解。
+它控制的是 `mstatus` 这一位允许出现哪些 CSR 名称，而不是 `x10` 或 `x11`。
 
 ```rust
 use riscv_instruction::march_util::*;
@@ -411,20 +437,27 @@ fn csr_configuration_example() -> Result<(), Box<dyn std::error::Error>> {
 
     // 方法1: 从扩展列表自动推导 CSR 配置
     let extensions = vec![RV32Extensions::I, RV32Extensions::M, RV32Extensions::F];
-    let csr_config = csr_config_from_rv32_extensions(&extensions);
+    let csr_selection_config = csr_config_from_rv32_extensions(&extensions);
 
     // 方法2: 手动配置特权域
-    let custom_csr_config = CsrConfig::new()
-        .with_enable_machine_csrs(true)         // 启用机器模式 CSR
-        .with_enable_supervisor_csrs(false)     // 禁用监管者模式 CSR
-        .with_enable_hypervisor_csrs(false)     // 禁用虚拟化扩展 CSR
-        .with_enable_floating_csrs(true)        // 启用浮点 CSR
-        .with_enable_vector_csrs(false)         // 禁用向量 CSR
-        .with_enable_debug_csrs(false);         // 禁用调试 CSR
+    let custom_csr_config = CsrSelectionConfig {
+        machine_csr_operands_enabled: true,              // 允许 `mstatus/mtvec/mepc/...`
+        supervisor_csr_operands_enabled: false,          // 禁止 `satp/sstatus/stvec/...`
+        hypervisor_csr_operands_enabled: false,          // 禁止 `hstatus/hgatp/...`
+        virtual_supervisor_csr_operands_enabled: false,
+        rnmi_csr_operands_enabled: false,
+        floating_csr_operands_enabled: true,             // 允许 `fflags/frm/fcsr`
+        vector_csr_operands_enabled: false,              // 禁止 `vtype/vl/...`
+        debug_csr_operands_enabled: false,               // 禁止 `dcsr/dpc/...`
+    };
 
-    let config = RandomConfig::new().with_csr_config(custom_csr_config);
+    let config = RandomConfig {
+        csr_selection_config: custom_csr_config,
+        ..RandomConfig::new()
+    };
 
-    // 生成的 CSR 相关指令将只使用配置允许的特权域
+    // 若最终主指令是 `csrrw x10, mstatus, x11`，
+    // 这里控制的就是 `mstatus` 那个位置能否取到相应 CSR
     let inst_seq = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
     println!("CSR 受限指令序列: {}", inst_seq);
 
@@ -434,9 +467,9 @@ fn csr_configuration_example() -> Result<(), Box<dyn std::error::Error>> {
 
 **支持的特权域**：
 - **Machine CSRs**: 机器模式 CSR (mstatus, mtvec, mepc 等)
-- **Supervisor CSRs**: 监管者模式 CSR (sstatus, stvec, sepc 等)
+- **Supervisor CSRs**: Supervisor 级 CSR (sstatus, stvec, sepc 等)
 - **Hypervisor CSRs**: 虚拟化扩展 CSR (hstatus, hgatp 等)
-- **Virtual Supervisor CSRs**: 虚拟监管者 CSR (vsstatus, vsatp 等)
+- **Virtual Supervisor CSRs**: VS 影子 CSR (vsstatus, vsatp 等)
 - **RNMI CSRs**: 可恢复的不可屏蔽中断 CSR
 - **Floating CSRs**: 浮点相关 CSR (fflags, frm, fcsr)
 - **Vector CSRs**: 向量扩展 CSR (vstart, vxsat, vcsr 等)
@@ -444,7 +477,7 @@ fn csr_configuration_example() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 边界值测试配置
 
-边界值测试配置允许控制生成边界值（MIN、MAX、0、±1）的概率，用于自动化边缘情况测试。
+边界值测试配置允许控制生成边界值（MIN、MAX、0、±1）的概率，用于让完整指令更容易落在极端输入上。
 
 ```rust
 use riscv_instruction_types::*;
@@ -452,8 +485,12 @@ use riscv_instruction_types::*;
 fn boundary_value_testing() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
-    // 配置边界值生成概率为 50% (默认为 20%)
-    let config = RandomConfig::new().with_boundary_value_probability(0.5);
+    // 配置边界值生成概率为 50%，更容易抽到
+    // `lw x10, 0(x8)`、`addi x10, x11, -2048`、`addi x10, x11, 2047`
+    let config = RandomConfig {
+        edge_case_probability: 0.5,
+        ..RandomConfig::new()
+    };
 
     // 生成的立即数将有 50% 概率为边界值
     println!("生成 20 个立即数，约一半应为边界值:");
@@ -467,10 +504,16 @@ fn boundary_value_testing() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 完全禁用边界值生成
-    let no_boundary_config = RandomConfig::new().with_boundary_value_probability(0.0);
+    let no_boundary_config = RandomConfig {
+        edge_case_probability: 0.0,
+        ..RandomConfig::new()
+    };
 
     // 强制边界值生成
-    let all_boundary_config = RandomConfig::new().with_boundary_value_probability(1.0);
+    let all_boundary_config = RandomConfig {
+        edge_case_probability: 1.0,
+        ..RandomConfig::new()
+    };
 
     Ok(())
 }
@@ -543,17 +586,20 @@ pub struct InstructionSequence<T> {
 
 ```rust
 use riscv_instruction::separated_instructions::*;
-use riscv_instruction_types::{RandomConfig, RandomInstructionSequence, MemConfig};
+use riscv_instruction_types::{RandomConfig, RandomInstructionSequence, MemoryAccessConfig};
 
 fn instruction_sequence_example() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
     // 配置内存范围
-    let config = RandomConfig::new().with_mem_config(
-        MemConfig::new()
-            .with_register_ranges(0x10000, 0x20000)
-            .with_immediate_ranges(-512, 511)
-    );
+    let config = RandomConfig {
+        memory_access_config: MemoryAccessConfig {
+            memory_base_address_range: (0x10000, 0x20000),
+            memory_offset_immediate_range: (-512, 511),
+            ..MemoryAccessConfig::new()
+        },
+        ..RandomConfig::new()
+    };
 
     // 生成 RV32 指令序列
     let rv32_sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
@@ -573,7 +619,11 @@ fn instruction_sequence_example() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 浮点标志捕获
 
-启用 `capture_fflags` 配置后，浮点指令序列会自动包含捕获浮点异常标志的后置指令。
+启用 `append_fflags_readback` 配置后，浮点指令序列会自动包含读取 `fflags` 的后置指令。
+也就是如果主指令是 `fadd.s f0, f1, f2`，最终序列可能变成：
+
+- `fadd.s f0, f1, f2`
+- `csrrs x5, fflags, x0`
 
 ```rust
 use riscv_instruction::merged_instructions::*;
@@ -583,11 +633,14 @@ fn floating_point_flags_capture() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
     // 启用浮点标志捕获
-    let config = RandomConfig::new().with_capture_fflags(true);
+    let config = RandomConfig {
+        append_fflags_readback: true,
+        ..RandomConfig::new()
+    };
 
     let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
 
-    // 对于浮点指令，post_instructions 将包含读取 fflags 的指令
+    // 对于浮点指令，post_instructions 将包含类似 `csrrs x5, fflags, x0` 的后置读回
     if !inst_seq.post_instructions.is_empty() {
         println!("浮点指令序列:");
         println!("  前置指令: {:?}", inst_seq.pre_instructions);
@@ -665,18 +718,20 @@ use serde_json;
 
 fn serialize_config() -> Result<(), Box<dyn std::error::Error>> {
     // 创建复杂配置
-    let config = RandomConfig::new()
-        .with_boundary_value_probability(0.3)
-        .with_capture_fflags(true)
-        .with_register_config(
-            RegisterConfig::new()
-                .with_integer_register_range(0, 15)
-        )
-        .with_csr_config(
-            CsrConfig::new()
-                .with_enable_machine_csrs(true)
-                .with_enable_floating_csrs(true)
-        );
+    let config = RandomConfig {
+        edge_case_probability: 0.3,
+        append_fflags_readback: true,
+        register_operand_config: RegisterOperandConfig {
+            integer_register_number_range: (0, 15),
+            ..RegisterOperandConfig::new()
+        },
+        csr_selection_config: CsrSelectionConfig {
+            machine_csr_operands_enabled: true,
+            floating_csr_operands_enabled: true,
+            ..CsrSelectionConfig::new()
+        },
+        ..RandomConfig::new()
+    };
 
     // 保存配置
     let config_json = serde_json::to_string_pretty(&config)?;
@@ -777,7 +832,10 @@ use riscv_instruction_types::*;
 
 fn batch_mutation() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
-    let config = RandomConfig::new().with_boundary_value_probability(0.5);
+    let config = RandomConfig {
+        edge_case_probability: 0.5,
+        ..RandomConfig::new()
+    };
 
     // 生成基础指令
     let mut inst = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
@@ -821,7 +879,10 @@ fn boundary_exploration(inst: &mut RV32_I_ADDI) -> Result<(), Box<dyn std::error
     let mut rng = rand::rng();
 
     // 强制生成边界值
-    let boundary_config = RandomConfig::new().with_boundary_value_probability(1.0);
+    let boundary_config = RandomConfig {
+        edge_case_probability: 1.0,
+        ..RandomConfig::new()
+    };
 
     for _ in 0..20 {
         inst.mutate_numeric_operands(&mut rng, &boundary_config);

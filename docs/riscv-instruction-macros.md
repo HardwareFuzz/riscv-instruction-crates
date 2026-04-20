@@ -188,10 +188,10 @@ pub enum RV32IInstructions {
 **特性**：
 - 支持枚举和结构体
 - 返回 `Result<T, RandomGenerationError>` 以支持错误处理
-- 自动处理 `RegisterConfig` 约束（智能检测寄存器类型）
-- 自动处理 `CsrConfig` 约束（按特权域过滤CSR）
+- 自动处理 `RegisterOperandConfig` 约束（智能检测寄存器类型）
+- 自动处理 `CsrSelectionConfig` 约束（按特权域过滤CSR）
 - 自动处理内存感知立即数的约束
-- 支持边界值生成概率控制 (`boundary_value_probability`)
+- 支持边界值生成概率控制 (`edge_case_probability`)
 - 生成均匀分布的随机选择
 - 递归生成嵌套类型
 - 同时实现 `RandomInstructionSequence` trait 用于生成内存安全的指令序列
@@ -200,7 +200,7 @@ pub enum RV32IInstructions {
 
 **寄存器配置支持**：
 
-`DeriveRandom` 宏能够智能检测寄存器类型并自动应用 `RegisterConfig` 约束：
+`DeriveRandom` 宏能够智能检测寄存器类型并自动应用 `RegisterOperandConfig` 约束：
 
 ```rust
 // 对于寄存器类型，宏会检测类型名称并应用相应配置
@@ -208,16 +208,16 @@ pub enum RV32IInstructions {
 pub struct CustomIntegerRegister(u8);
 
 // 生成的代码会自动检测并应用约束：
-// - 类型名包含 "IntegerRegister" → 应用 integer_register_range
-// - 类型名包含 "FloatingPointRegister" → 应用 floating_point_register_range  
-// - 类型名包含 "VectorRegister" → 应用 vector_register_range
-// - 实现了 MemoryAware::is_memory_aware() 返回 true → 应用 immediate_ranges
+// - 类型名包含 "IntegerRegister" → 应用 integer_register_number_range
+// - 类型名包含 "FloatingPointRegister" → 应用 floating_point_register_number_range  
+// - 类型名包含 "VectorRegister" → 应用 vector_register_number_range
+// - 实现了 MemoryAware::is_memory_aware() 返回 true → 应用 memory_offset_immediate_range
 ```
 
 **内存感知立即数支持**：
 
 ```rust
-// 对于内存感知的立即数类型，宏会使用 MemConfig 中的 immediate_ranges
+// 对于内存感知的立即数类型，宏会使用 MemoryAccessConfig 中的 memory_offset_immediate_range
 impl MemoryAware for MyImmediateType {
     fn is_memory_aware() -> bool { true }
 }
@@ -247,7 +247,7 @@ impl RandomInstructionSequence for RV32Instruction {
         // 3. 如果包含内存访问模式（如 "lw x1, 0(x2)"），则生成伪指令
         if memory_access_pattern.is_match(&instruction_str) {
             // 自动生成 LoadImmediate 伪指令来设置基址寄存器
-            // 使用 MemConfig 中的 register_ranges 配置
+            // 使用 MemoryAccessConfig 中的 memory_base_address_range 配置
         }
         
         // 4. 返回完整的指令序列
@@ -259,10 +259,10 @@ impl RandomInstructionSequence for RV32Instruction {
 **序列生成特性**：
 - **自动内存访问检测**: 通过正则表达式分析指令字符串中的内存访问模式
 - **智能伪指令生成**: 为内存访问指令自动生成必要的基址寄存器设置
-- **配置感知**: 使用 `MemConfig` 中的 `register_ranges` 生成有效的内存地址
+- **配置感知**: 使用 `MemoryAccessConfig` 中的 `memory_base_address_range` 生成有效的内存地址
 - **类型安全**: 返回 `InstructionSequence<T>` 包装类型，确保类型安全
 - **前置和后置指令**: 支持 `pre_instructions` 和 `post_instructions`
-- **浮点标志捕获**: 根据 `capture_fflags` 配置自动生成后置指令
+- **浮点标志捕获**: 根据 `append_fflags_readback` 配置自动生成后置指令
 - **用途标记**: 为 `LoadImmediate` 伪指令添加 `LoadImmediatePurpose` 标记
 
 **NumericOperandMutation 自动实现**：
@@ -307,12 +307,12 @@ impl NumericOperandMutation for RV32IInstructions {
 **边界值生成支持**：
 
 ```rust
-// 生成的随机实现会检查 boundary_value_probability
+// 生成的随机实现会检查 edge_case_probability
 fn random_with_rng<R: rand::Rng>(
     rng: &mut R,
     config: &RandomConfig
 ) -> Result<Self::Output, RandomGenerationError> {
-    let probability = config.boundary_value_probability;
+    let probability = config.edge_case_probability;
 
     // 根据概率决定是否生成边界值
     if rng.gen::<f64>() < probability {
@@ -336,7 +336,7 @@ fn random_with_rng<R: rand::Rng>(
 
 **CSR 配置支持**：
 
-对于 CSR 类型（`WritableCsr` 和 `ReadableCsr`），宏会自动应用 `CsrConfig` 过滤：
+对于 CSR 类型（`WritableCsr` 和 `ReadableCsr`），宏会自动应用 `CsrSelectionConfig` 过滤：
 
 ```rust
 // 自动生成的 CSR 随机选择实现
@@ -347,18 +347,18 @@ impl Random for WritableCsr {
         rng: &mut R,
         config: &RandomConfig
     ) -> Result<Self::Output, RandomGenerationError> {
-        let csr_config = &config.csr_config;
+        let csr_selection_config = &config.csr_selection_config;
 
         // 根据特权域过滤可用的 CSR
         let mut available_csrs = Vec::new();
 
-        if csr_config.enable_machine_csrs {
+        if csr_selection_config.machine_csr_operands_enabled {
             available_csrs.extend(&MACHINE_CSRS);  // mstatus, mtvec, etc.
         }
-        if csr_config.enable_supervisor_csrs {
+        if csr_selection_config.supervisor_csr_operands_enabled {
             available_csrs.extend(&SUPERVISOR_CSRS);  // sstatus, stvec, etc.
         }
-        if csr_config.enable_floating_csrs {
+        if csr_selection_config.floating_csr_operands_enabled {
             available_csrs.extend(&FLOATING_CSRS);  // fflags, frm, fcsr
         }
         // ... 其他特权域
@@ -366,7 +366,7 @@ impl Random for WritableCsr {
         if available_csrs.is_empty() {
             return Err(RandomGenerationError {
                 message: "No CSRs available with current configuration".to_string(),
-                context: Some(format!("{:?}", csr_config)),
+                context: Some(format!("{:?}", csr_selection_config)),
             });
         }
 
@@ -570,7 +570,7 @@ pub struct InstructionVariant {
 - `impl_random_derive()` - 主入口，同时生成 Random 和 RandomInstructionSequence 实现
 - `generate_random_impl()` - 生成智能配置感知的 Random trait 实现  
 - `generate_random_sequence_impl()` - 生成 RandomInstructionSequence trait 实现
-- **配置检测**: 通过类型名称字符串检测自动应用 RegisterConfig
+- **配置检测**: 通过类型名称字符串检测自动应用 RegisterOperandConfig
 - **内存访问分析**: 通过正则表达式分析指令格式自动生成伪指令
 
 #### 8. 验证值处理 (`validated_value.rs`)
@@ -588,33 +588,33 @@ pub struct InstructionVariant {
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RandomConfig {
-    pub mem_config: MemConfig,
-    pub register_config: RegisterConfig,
-    pub capture_fflags: bool,                    // 是否捕获浮点标志
-    pub csr_config: CsrConfig,                   // CSR 特权域配置
-    pub boundary_value_probability: f64,         // 边界值生成概率 (0.0-1.0)
+    pub memory_access_config: MemoryAccessConfig,
+    pub register_operand_config: RegisterOperandConfig,
+    pub append_fflags_readback: bool,        // 是否在 `fadd.s ...` 后追加 `csrrs xN, fflags, x0`
+    pub csr_selection_config: CsrSelectionConfig, // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
+    pub edge_case_probability: f64,          // 让完整指令更偏向边界操作数的概率
 }
 ```
 
-### RegisterConfig 自动检测
+### RegisterOperandConfig 自动检测
 
-`DeriveRandom` 宏支持智能的 `RegisterConfig` 检测和应用：
+`DeriveRandom` 宏支持智能的 `RegisterOperandConfig` 检测和应用：
 
 ```rust
 // 宏会分析类型名称并自动应用相应配置
 let type_name = stringify!(TypeName);
 
 if type_name.contains("IntegerRegister") {
-    // 自动应用 integer_register_range 配置
-    let (config_min, config_max) = config.register_config.integer_register_range;
+    // 自动应用 integer_register_number_range 配置
+    let (config_min, config_max) = config.register_operand_config.integer_register_number_range;
     let actual_range = (Self::MIN.max(config_min), Self::MAX.min(config_max));
 } else if type_name.contains("FloatingPointRegister") {
-    // 自动应用 floating_point_register_range 配置  
-    let (config_min, config_max) = config.register_config.floating_point_register_range;
+    // 自动应用 floating_point_register_number_range 配置  
+    let (config_min, config_max) = config.register_operand_config.floating_point_register_number_range;
     let actual_range = (Self::MIN.max(config_min), Self::MAX.min(config_max));
 } else if type_name.contains("VectorRegister") {
-    // 自动应用 vector_register_range 配置
-    let (config_min, config_max) = config.register_config.vector_register_range;
+    // 自动应用 vector_register_number_range 配置
+    let (config_min, config_max) = config.register_operand_config.vector_register_number_range;
     let actual_range = (Self::MIN.max(config_min), Self::MAX.min(config_max));
 }
 ```
@@ -624,48 +624,49 @@ if type_name.contains("IntegerRegister") {
 - `*FloatingPointRegister*` - 任何包含 "FloatingPointRegister" 的类型名  
 - `*VectorRegister*` - 任何包含 "VectorRegister" 的类型名
 
-### MemConfig 内存感知支持
+### MemoryAccessConfig 内存感知支持
 
 对于实现了 `MemoryAware` trait 的类型，宏会自动应用内存配置：
 
 ```rust
 // 检查类型是否为内存感知
 if Self::is_memory_aware() {
-    let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+    let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
     let actual_range = (Self::MIN.max(min_imm), Self::MAX.min(max_imm));
 }
 
-// MemConfig 完整结构
+// MemoryAccessConfig 完整结构
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MemConfig {
-    pub register_ranges: (i64, i64),          // 基址寄存器的值范围
-    pub immediate_ranges: (i64, i64),         // 偏移立即数的值范围
-    pub register_number_range: (u8, u8),      // 基址寄存器的编号范围
+pub struct MemoryAccessConfig {
+    pub memory_base_address_range: (u64, u64),          // 前置 `li x8, <addr>` 里 `<addr>` 的范围
+    pub memory_offset_immediate_range: (i64, i64),      // `lw x10, 16(x8)` 里 `16` 的范围
+    pub memory_base_register_number_range: (u8, u8),    // `lw x10, 16(x8)` 里 `x8` 的编号范围
 }
 ```
 
-### CsrConfig 特权域过滤
+### CsrSelectionConfig 特权域过滤
 
-`CsrConfig` 用于控制 CSR 随机选择时的特权域范围：
+`CsrSelectionConfig` 最好按完整 CSR 指令来理解。
+例如在 `csrrw x10, mstatus, x11` 里，它控制的就是 `mstatus` 这个 CSR 槽位。
 
 ```rust
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CsrConfig {
-    pub enable_machine_csrs: bool,               // Machine mode (M)
-    pub enable_supervisor_csrs: bool,            // Supervisor mode (S)
-    pub enable_hypervisor_csrs: bool,            // Hypervisor extension (H)
-    pub enable_virtual_supervisor_csrs: bool,    // Virtual Supervisor (VS)
-    pub enable_rnmi_csrs: bool,                  // Resumable NMI (RNMI)
-    pub enable_floating_csrs: bool,              // Floating-point (F/D)
-    pub enable_vector_csrs: bool,                // Vector (V)
-    pub enable_debug_csrs: bool,                 // Debug (Sdext)
+pub struct CsrSelectionConfig {
+    pub machine_csr_operands_enabled: bool,               // 允许 `mstatus/mtvec/mepc/...`
+    pub supervisor_csr_operands_enabled: bool,            // 允许 `satp/sstatus/stvec/...`
+    pub hypervisor_csr_operands_enabled: bool,            // 允许 `hstatus/hgatp/...`
+    pub virtual_supervisor_csr_operands_enabled: bool,    // 允许 `vsstatus/vsatp/...`
+    pub rnmi_csr_operands_enabled: bool,                  // 允许 `mnstatus/mncause/...`
+    pub floating_csr_operands_enabled: bool,              // 允许 `fflags/frm/fcsr`
+    pub vector_csr_operands_enabled: bool,                // 允许 `vtype/vl/vstart/...`
+    pub debug_csr_operands_enabled: bool,                 // 允许 `dcsr/dpc/dscratch*`
 }
 
 // 宏生成的实现会根据配置过滤 CSR
-if config.csr_config.enable_machine_csrs {
+if config.csr_selection_config.machine_csr_operands_enabled {
     available_csrs.extend(MACHINE_CSRS);
 }
-if config.csr_config.enable_floating_csrs {
+if config.csr_selection_config.floating_csr_operands_enabled {
     available_csrs.extend(FLOATING_CSRS);
 }
 // ... 其他域
@@ -681,15 +682,15 @@ if config.csr_config.enable_floating_csrs {
 
 ### 边界值生成配置
 
-`boundary_value_probability` 控制生成边界值的概率：
+`edge_case_probability` 控制生成边界值的概率：
 
 ```rust
 // 默认值: 0.2 (20%)
 let config = RandomConfig::new();
-assert_eq!(config.boundary_value_probability, 0.2);
+assert_eq!(config.edge_case_probability, 0.2);
 
 // 生成逻辑
-if rng.gen::<f64>() < config.boundary_value_probability {
+if rng.gen::<f64>() < config.edge_case_probability {
     // 从边界值集合中选择: [MIN, MAX, 0, MIN+1, MAX-1]
     generate_boundary_value()
 } else {
@@ -706,14 +707,17 @@ if rng.gen::<f64>() < config.boundary_value_probability {
 
 ### 浮点标志捕获配置
 
-`capture_fflags` 控制是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
+`append_fflags_readback` 控制是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
 
 ```rust
 // 启用浮点标志捕获
-let config = RandomConfig::new().with_capture_fflags(true);
+let config = RandomConfig {
+    append_fflags_readback: true,
+    ..RandomConfig::new()
+};
 
 // 生成的指令序列结构
-if config.capture_fflags && is_floating_point_instruction(&inst) {
+if config.append_fflags_readback && is_floating_point_instruction(&inst) {
     InstructionSequence {
         pre_instructions: vec![/* 设置基址等 */],
         instruction: inst,
@@ -734,7 +738,7 @@ if config.capture_fflags && is_floating_point_instruction(&inst) {
 配置约束的应用遵循以下优先级（从高到低）：
 
 1. **类型固有约束** (`ValidatedValue` 的 `min`/`max`)
-2. **配置约束** (`RegisterConfig` 或 `MemConfig`)  
+2. **配置约束** (`RegisterOperandConfig` 或 `MemoryAccessConfig`)  
 3. **特殊约束** (`multiple_of`, `odd_only`, `forbidden`)
 
 最终有效范围 = `max(type_min, config_min)` 到 `min(type_max, config_max)`
@@ -842,14 +846,14 @@ fn generate_random_impl(&self, data: &DataEnum, name: &Ident) -> TokenStream {
                 
                 // 寄存器类型检测和配置应用
                 if type_name.contains("IntegerRegister") {
-                    let (config_min, config_max) = config.register_config.integer_register_range;
+                    let (config_min, config_max) = config.register_operand_config.integer_register_number_range;
                     let actual_min = Self::MIN.max(config_min as _);
                     let actual_max = Self::MAX.min(config_max as _);
                     (actual_min, actual_max)
                 }
                 // 内存感知立即数检测
                 else if Self::is_memory_aware() {
-                    let (min_imm, max_imm) = config.mem_config.immediate_ranges;
+                    let (min_imm, max_imm) = config.memory_access_config.memory_offset_immediate_range;
                     let actual_min = Self::MIN.max(min_imm as _);
                     let actual_max = Self::MAX.min(max_imm as _);
                     (actual_min, actual_max)
@@ -906,7 +910,7 @@ fn generate_random_sequence_impl(&self, name: &Ident) -> TokenStream {
                     for cap in memory_access_pattern.captures_iter(&instruction_str) {
                         if let Some(reg_match) = cap.get(1) {
                             let reg_name = reg_match.as_str();
-                            let (min_val, max_val) = config.mem_config.register_ranges;
+                            let (min_val, max_val) = config.memory_access_config.memory_base_address_range;
                             let random_value = rng.gen_range(min_val as i64..=max_val as i64);
                             
                             // 解析寄存器并生成 LoadImmediate 伪指令
@@ -954,8 +958,8 @@ if memory_access_pattern.is_match(&instruction_str) {
     for cap in memory_access_pattern.captures_iter(&instruction_str) {
         let reg_name = cap.get(1).unwrap().as_str();
         
-        // 从 MemConfig 获取有效地址范围
-        let (min_val, max_val) = config.mem_config.register_ranges;
+        // 从 MemoryAccessConfig 获取有效地址范围
+        let (min_val, max_val) = config.memory_access_config.memory_base_address_range;
         let random_value = rng.gen_range(min_val as i64..=max_val as i64);
         
         // 生成 LoadImmediate 伪指令

@@ -1,33 +1,33 @@
 use std::collections::HashSet;
 
-/// 从汇编语法中提取操作数名称
+/// Extract operand names from assembly syntax.
 pub fn extract_operands_from_asm_without_name(format: &str) -> HashSet<String> {
     if format.is_empty() {
-        return HashSet::new(); // 如果格式或指令名称为空，返回空集合
+        return HashSet::new(); // Return an empty set when the format is empty.
     }
 
     let mut operands = HashSet::new();
 
-    // 移除指令名称前缀的改进逻辑
+    // Improved logic for stripping the instruction-name prefix.
     let operands_part_str = format;
 
-    // 如果移除指令名称后没有剩余内容，说明是无操作数指令
+    // No remaining text means the instruction has no operands.
     if operands_part_str.is_empty() {
         return operands;
     }
 
-    // 方法1: 匹配大括号内的操作数，如 {rd}, {rs1}, {imm} 等
-    // 这一步对于如 "{xd}, {xs1}, {xs2}" 这样的操作数部分非常有效
+    // Method 1: match braced operands such as {rd}, {rs1}, or {imm}.
+    // This works especially well for operand segments like "{xd}, {xs1}, {xs2}".
     operands.extend(extract_braced_operands(&operands_part_str));
 
-    // 方法2: 使用正则表达式模式匹配操作数 (如果方法1未完全提取或格式不同)
-    // 仅当大括号提取未能充分提取时，或操作数部分不使用大括号时，此方法才更有可能添加新操作数
+    // Method 2: use pattern matching when method 1 is incomplete or the format differs.
+    // This is most useful when braced extraction misses operands or braces are absent.
     if operands.is_empty() || !operands_part_str.contains('{') {
-        // 优化：如果已有大括号操作数，可能不需要正则
+        // Optimization: if braced operands were already found, extra matching may be unnecessary.
         operands.extend(extract_operands_regex(&operands_part_str));
     }
 
-    // 方法3: 如果前面方法都没找到，尝试简单的单词匹配
+    // Method 3: fall back to simple token matching if nothing has been found yet.
     if operands.is_empty() {
         operands.extend(extract_operands_simple(&operands_part_str));
     }
@@ -45,7 +45,7 @@ fn extract_braced_operands(format_part: &str) -> HashSet<String> {
             let mut operand = String::new();
             while let Some(&next_ch) = chars.peek() {
                 if next_ch == '}' {
-                    chars.next(); // 消费 '}'
+                    chars.next(); // Consume `}`.
                     break;
                 } else {
                     operand.push(chars.next().unwrap());
@@ -64,36 +64,36 @@ fn extract_operands_regex(format_part: &str) -> HashSet<String> {
     // Renamed parameter
     let mut operands = HashSet::new();
 
-    // 分析汇编语法字符串，提取可能的操作数
-    // 处理多种格式：
-    // 1. 空格分隔的操作数: "rd, rs1, imm"
-    // 2. 大括号格式: "{rd}, {rs1}, {imm}" (主要由 extract_braced_operands 处理)
-    // 3. 混合格式: "rd, {rs1}, imm"
-    // 4. 内存访问格式: "imm(rs1)", "offset(base)"
+    // Analyze the assembly-syntax string and extract likely operands.
+    // Supported forms include:
+    // 1. Space-separated operands: "rd, rs1, imm"
+    // 2. Braced operands: "{rd}, {rs1}, {imm}" (mainly handled by `extract_braced_operands`)
+    // 3. Mixed syntax: "rd, {rs1}, imm"
+    // 4. Memory-access syntax: "imm(rs1)", "offset(base)"
 
-    // 特殊处理：内存访问格式 imm(rs1)
+    // Special handling for memory-access syntax such as `imm(rs1)`.
     extract_memory_access_operands(format_part, &mut operands); // Use format_part
 
-    // 首先处理逗号分隔的操作数
+    // First handle comma-separated operands.
     for part in format_part.split(',') {
         // Use format_part
         let cleaned = part.trim();
 
-        // 跳过包含括号的部分，这些已经在内存访问处理中处理过了
+        // Skip segments with parentheses; those were already handled as memory accesses.
         if cleaned.contains('(') && cleaned.contains(')') {
             continue;
         }
 
         let final_cleaned = cleaned
-            .trim_matches(|c: char| "{}[]<>".contains(c)) // 移除大括号等，但保留括号用于内存访问检测
+            .trim_matches(|c: char| "{}[]<>".contains(c)) // Remove braces and similar wrappers, but keep parentheses for memory-access detection.
             .trim()
-            .trim_matches('-'); // 移除前导的负号（如 -stack_adj）
+            .trim_matches('-'); // Remove leading minus signs such as `-stack_adj`.
 
         if is_likely_operand(final_cleaned) {
             operands.insert(final_cleaned.to_string());
         }
 
-        // 特殊处理：强制处理带负号的操作数，如 -stack_adj, -spimm
+        // Special handling for negated operand names such as `-stack_adj` or `-spimm`.
         if cleaned.starts_with('-') {
             let without_minus = cleaned.trim_start_matches('-');
             if is_likely_operand(without_minus) {
@@ -102,23 +102,23 @@ fn extract_operands_regex(format_part: &str) -> HashSet<String> {
         }
     }
 
-    // 然后处理空格分隔的操作数
+    // Then handle whitespace-separated operands.
     for word in format_part.split_whitespace() {
         // Use format_part
-        // 跳过包含括号的部分
+        // Skip segments with parentheses.
         if word.contains('(') && word.contains(')') {
             continue;
         }
 
         let cleaned = word
             .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '+')
-            .trim_matches('-'); // 移除前导的负号
+            .trim_matches('-'); // Remove leading minus signs.
 
         if is_likely_operand(cleaned) {
             operands.insert(cleaned.to_string());
         }
 
-        // 特殊处理：带负号的操作数，如 -spimm, -stack_adj
+        // Special handling for negated operand names such as `-spimm` and `-stack_adj`.
         if word.starts_with('-') {
             let without_minus = word
                 .trim_start_matches('-')
@@ -129,7 +129,7 @@ fn extract_operands_regex(format_part: &str) -> HashSet<String> {
         }
     }
 
-    // 特殊处理：对于cm.push和cm.pop指令，强制查找stack_adj
+    // Special handling: force discovery of `stack_adj` for `cm.push` and `cm.pop`.
     if (format_part.contains("cm.push") || format_part.contains("cm.pop"))
         && format_part.contains("stack_adj")
     {
@@ -137,7 +137,7 @@ fn extract_operands_regex(format_part: &str) -> HashSet<String> {
         operands.insert("stack_adj".to_string());
     }
 
-    // 特殊处理：查找带索引的操作数 (如 rs1+1, vs2+1)
+    // Special handling for indexed operands such as `rs1+1` or `vs2+1`.
     extract_indexed_operands_from_format(format_part, &mut operands); // Use format_part
 
     operands
@@ -145,21 +145,21 @@ fn extract_operands_regex(format_part: &str) -> HashSet<String> {
 
 fn extract_memory_access_operands(format_part: &str, operands: &mut HashSet<String>) {
     // Renamed parameter
-    // 查找内存访问模式: imm(rs1), offset(base), 等
-    // 模式：操作数(寄存器)
+    // Look for memory-access patterns such as `imm(rs1)` or `offset(base)`.
+    // Pattern: operand(register)
 
     let mut i = 0;
     let chars: Vec<char> = format_part.chars().collect(); // Use format_part
 
     while i < chars.len() {
         if chars[i] == '(' {
-            // 找到开括号，向前查找立即数
+            // Found an opening parenthesis, now scan backward for the immediate.
             let mut start = i;
             while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
                 start -= 1;
             }
 
-            // 提取立即数操作数
+            // Extract the immediate operand.
             if start < i {
                 let imm_operand: String = chars[start..i].iter().collect();
                 let imm_cleaned = imm_operand.trim();
@@ -168,7 +168,7 @@ fn extract_memory_access_operands(format_part: &str, operands: &mut HashSet<Stri
                 }
             }
 
-            // 提取括号内的寄存器
+            // Extract the register inside the parentheses.
             let reg_start = i + 1;
             let mut reg_end = reg_start;
             while reg_end < chars.len() && chars[reg_end] != ')' {
@@ -181,7 +181,7 @@ fn extract_memory_access_operands(format_part: &str, operands: &mut HashSet<Stri
                 if is_likely_operand(reg_cleaned) {
                     operands.insert(reg_cleaned.to_string());
                 }
-                i = reg_end; // 跳过已处理的部分
+                i = reg_end; // Skip the already processed segment.
             }
         }
         i += 1;
@@ -190,7 +190,7 @@ fn extract_memory_access_operands(format_part: &str, operands: &mut HashSet<Stri
 
 fn extract_indexed_operands_from_format(format_part: &str, operands: &mut HashSet<String>) {
     // Renamed parameter
-    // 查找类似 "rs1+1", "vs2+1", "fs1+1" 等模式
+    // Look for patterns such as `rs1+1`, `vs2+1`, or `fs1+1`.
     let indexed_patterns = [
         "rs1+1", "rs2+1", "rs3+1", "vs1+1", "vs2+1", "vs3+1", "fs1+1", "fs2+1", "fs3+1", "xs1+1",
         "xs2+1", "xs3+1",
@@ -199,18 +199,18 @@ fn extract_indexed_operands_from_format(format_part: &str, operands: &mut HashSe
     for pattern in &indexed_patterns {
         if format_part.contains(pattern) {
             // Use format_part
-            // 提取基础寄存器名
+            // Extract the base register name.
             if let Some(base_reg) = pattern.split('+').next() {
                 operands.insert(base_reg.to_string());
             }
         }
     }
 
-    // 查找其他可能的索引模式，如 "rd+rs1"
+    // Look for other indexed patterns such as `rd+rs1`.
     for word in format_part.split_whitespace() {
         // Use format_part
         if word.contains('+') && !word.starts_with(|c: char| c.is_ascii_digit()) {
-            // 分解包含'+'的词，提取可能的寄存器名
+            // Split `+`-joined tokens and extract possible register names.
             for part in word.split('+') {
                 let cleaned = part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
                 if is_likely_operand(cleaned) {
@@ -225,19 +225,19 @@ fn extract_operands_simple(format_part: &str) -> HashSet<String> {
     // Renamed parameter
     let mut operands = HashSet::new();
 
-    // 扩展的操作数模式，包括更多变体
+    // Expanded operand patterns that cover more variants.
     let common_operands = [
-        // 通用寄存器
-        "rd", "rs1", "rs2", "rs3", // 向量寄存器
-        "vd", "vs1", "vs2", "vs3", "vm", // 浮点寄存器
-        "fd", "fs1", "fs2", "fs3", // 四精度浮点寄存器
-        "qd", "qs1", "qs2", "qs3", // 密码学扩展操作数
-        "xd", "xs1", "xs2", "xs3", // 立即数变体
+        // General-purpose registers
+        "rd", "rs1", "rs2", "rs3", // Vector registers
+        "vd", "vs1", "vs2", "vs3", "vm", // Floating-point registers
+        "fd", "fs1", "fs2", "fs3", // Quad-precision floating-point registers
+        "qd", "qs1", "qs2", "qs3", // Cryptography-extension operands
+        "xd", "xs1", "xs2", "xs3", // Immediate variants
         "imm", "uimm", "simm", "shamt", "zimm", "zimm5", "zimm10", "zimm11",
-        // 其他操作数
+        // Other operands
         "aq", "rl", "rm", "pred", "succ", "offset", "csr", "nf",
-        // 压缩指令特有操作数
-        "c_rd", "c_rs1", "c_rs2", "c_imm", // 原子指令操作数
+        // Compressed-instruction-specific operands
+        "c_rd", "c_rs1", "c_rs2", "c_imm", // Atomic-instruction operands
         "ordering",
     ];
 
@@ -248,7 +248,7 @@ fn extract_operands_simple(format_part: &str) -> HashSet<String> {
         }
     }
 
-    // 特殊处理：查找模式化的操作数（如 rs1+1, vs2+1 等）
+    // Special handling for patterned operands such as `rs1+1` or `vs2+1`.
     extract_indexed_operands(format_part, &mut operands); // Use format_part
 
     operands
@@ -256,13 +256,13 @@ fn extract_operands_simple(format_part: &str) -> HashSet<String> {
 
 fn extract_indexed_operands(format_part: &str, operands: &mut HashSet<String>) {
     // Renamed parameter
-    // 查找类似 "rs1+1", "vs2+1" 等模式
+    // Look for patterns such as `rs1+1` or `vs2+1`.
     let patterns = ["rs1+1", "vs2+1", "fs1+1"];
 
     for pattern in &patterns {
         if format_part.contains(pattern) {
             // Use format_part
-            // 提取基础寄存器名
+            // Extract the base register name.
             let base_reg = pattern.split('+').next().unwrap();
             operands.insert(base_reg.to_string());
         }
@@ -273,10 +273,10 @@ fn is_word_boundary(text: &str, word: &str) -> bool {
     if let Some(start) = text.find(word) {
         let end = start + word.len();
 
-        // 检查前面的字符
+        // Check the character before the match.
         let before_ok = start == 0 || !text.chars().nth(start - 1).unwrap_or(' ').is_alphanumeric();
 
-        // 检查后面的字符
+        // Check the character after the match.
         let after_ok = end >= text.len() || !text.chars().nth(end).unwrap_or(' ').is_alphanumeric();
 
         before_ok && after_ok
@@ -287,13 +287,13 @@ fn is_word_boundary(text: &str, word: &str) -> bool {
 
 fn is_likely_operand(word: &str) -> bool {
     if word.is_empty() || word.len() > 15 {
-        // 增加长度限制，因为有些操作数较长
+        // Apply a tighter length limit because very long tokens are unlikely to be operands.
         return false;
     }
 
-    // 检查是否匹配常见的操作数模式
+    // Check whether the token matches common operand patterns.
     let common_patterns = [
-        // 寄存器模式
+        // Register-like patterns
         |s: &str| s.starts_with("rd") || s.starts_with("rs") || s.starts_with("rt"),
         |s: &str| s.starts_with("fd") || s.starts_with("fs") || s.starts_with("ft"),
         |s: &str| s.starts_with("vd") || s.starts_with("vs") || s.starts_with("vt"),
@@ -301,33 +301,33 @@ fn is_likely_operand(word: &str) -> bool {
         |s: &str| s.starts_with("hd") || s.starts_with("hs"),
         |s: &str| s.starts_with("qd") || s.starts_with("qs"),
         |s: &str| s.starts_with("dd"),
-        // 立即数模式
+        // Immediate-like patterns
         |s: &str| s.contains("imm"),
         |s: &str| s.starts_with("shamt"),
         |s: &str| s.starts_with("zimm") || s.starts_with("uimm") || s.starts_with("simm"),
         |s: &str| s == "offset" || s.starts_with("csr"),
-        // 特殊操作数
+        // Special operands
         |s: &str| s == "aq" || s == "rl" || s == "rm" || s == "vm",
         |s: &str| s == "pred" || s == "succ" || s == "nf",
-        // 压缩指令特有操作数
-        |s: &str| s == "reg_list" || s == "stack_adj", // cm.push/cm.pop 操作数
-        |s: &str| s == "rlist" || s == "spimm",        // cm.push/cm.pop 内部操作数名称
-        // 其他常见操作数
+        // Compressed-instruction-specific operands
+        |s: &str| s == "reg_list" || s == "stack_adj", // `cm.push`/`cm.pop` operands
+        |s: &str| s == "rlist" || s == "spimm",        // Internal `cm.push`/`cm.pop` operand names
+        // Other common operands
         |s: &str| s == "ordering" || s == "fence" || s == "fm",
         |s: &str| {
             s.starts_with("c_") && (s.contains("rd") || s.contains("rs") || s.contains("imm"))
         },
-        // 向量操作数
+        // Vector operands
         |s: &str| {
             s.starts_with("v") && (s.len() >= 2) && s[1..].chars().all(|c| c.is_alphanumeric())
         },
-        // 浮点相关
+        // Floating-point-related operands
         |s: &str| {
             s.starts_with("f") && s.len() >= 2 && s.chars().skip(1).all(|c| c.is_alphanumeric())
         },
-        // 通用模式：包含下划线的标识符（很可能是操作数）
+        // Generic pattern: identifiers with underscores are often operands.
         |s: &str| s.contains('_') && s.chars().all(|c| c.is_alphanumeric() || c == '_'),
-        // 简单的字母数字组合（至少2个字符，避免误匹配单个字母）
+        // Simple alphanumeric combinations with at least two characters avoid matching single letters.
         |s: &str| {
             s.len() >= 2
                 && s.chars().all(|c| c.is_alphanumeric())

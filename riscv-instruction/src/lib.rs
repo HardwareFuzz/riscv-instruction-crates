@@ -28,10 +28,10 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmParseError, InstructionSequence, MemConfig, MemoryAccessInstruction, PseudoInstruction,
-        RandomGenerationError, RegisterBank, RegisterConfig, RuntimeMemoryOperandPatch,
-        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ValidatedValue,
+        AsmParseError, InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction,
+        PseudoInstruction, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue,
     };
     use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
@@ -40,14 +40,21 @@ mod test {
     use std::sync::{Arc, Mutex, OnceLock};
 
     fn test_random_config() -> RandomConfig {
-        let mem_config = MemConfig::new()
-            .with_register_number_range(8, 12)
-            .with_immediate_ranges(0, 16);
-        let register_config = RegisterConfig::new().with_integer_register_range(13, 20);
+        let memory_access_config = MemoryAccessConfig {
+            memory_base_register_number_range: (8, 12),
+            memory_offset_immediate_range: (0, 16),
+            ..MemoryAccessConfig::new()
+        };
+        let register_operand_config = RegisterOperandConfig {
+            integer_register_number_range: (13, 20),
+            ..RegisterOperandConfig::new()
+        };
 
-        RandomConfig::new()
-            .with_mem_config(mem_config)
-            .with_register_config(register_config)
+        RandomConfig {
+            memory_access_config,
+            register_operand_config,
+            ..RandomConfig::new()
+        }
     }
 
     fn generate_rv32_instructions(
@@ -83,12 +90,12 @@ mod test {
     }
 
     fn create_assembly_file(instructions: &[String], filename: &str) -> std::io::Result<()> {
-        // 确保先删除可能存在的同名文件
+        // Delete any existing file with the same name first.
         if std::path::Path::new(filename).exists() {
             std::fs::remove_file(filename)?;
         }
 
-        // 在内存中构造完整的汇编文件内容
+        // Build the full assembly-file contents in memory.
         let mut content = String::new();
 
         content.push_str(".section .text\n");
@@ -104,14 +111,14 @@ mod test {
         content.push_str("    li a7, 93\n");
         content.push_str("    ecall\n");
 
-        // 多次尝试写入文件
+        // Retry file creation several times.
         for attempt in 1..=5 {
             match std::fs::write(filename, &content) {
                 Ok(_) => {
-                    // 写入成功后，等待一小段时间确保文件系统同步
+                    // After a successful write, wait briefly so the filesystem can catch up.
                     std::thread::sleep(std::time::Duration::from_millis(10));
 
-                    // 验证文件确实存在且可读
+                    // Verify that the file really exists and is readable.
                     if std::path::Path::new(filename).exists() {
                         match std::fs::read_to_string(filename) {
                             Ok(read_content) => {
@@ -232,7 +239,7 @@ mod test {
     }
 
     fn test_assembly(filename: &str, march: &str, output_path: &str) -> (bool, String) {
-        // 在测试前再次验证输入文件存在
+        // Re-check that the input file exists before running the test.
         for check_attempt in 1..=3 {
             if std::path::Path::new(filename).exists() {
                 break;
@@ -246,10 +253,10 @@ mod test {
             }
         }
 
-        // 尝试读取文件以确保权限正确和内容完整
+        // Try reading the file to confirm permissions and content integrity.
         match std::fs::File::open(filename) {
             Ok(_) => {
-                // 文件可以打开，继续验证内容
+                // The file can be opened, so keep validating its contents.
                 match std::fs::read_to_string(filename) {
                     Ok(content) => {
                         if content.is_empty() {
@@ -269,13 +276,13 @@ mod test {
             }
         }
 
-        // 获取文件的绝对路径
+        // Resolve the absolute file path.
         let abs_path = match std::fs::canonicalize(filename) {
             Ok(path) => path.to_string_lossy().to_string(),
             Err(_) => filename.to_string(),
         };
 
-        // 清理可能存在的输出文件
+        // Remove any stale output file.
         let _ = std::fs::remove_file(output_path);
 
         let assembler = resolve_riscv_assembler();
@@ -344,7 +351,6 @@ mod test {
         CACHE.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
-    /// 先用一条最小汇编做一次探测。
     /// Probe the assembler with a tiny assembly file before running the heavy random test.
     fn probe_march_support(march: &str) -> MarchProbe {
         if let Some(cached) = march_probe_cache().lock().unwrap().get(march).cloned() {
@@ -694,7 +700,7 @@ mod test {
         march: &str,
         error_info: &str,
     ) -> std::io::Result<(String, String)> {
-        // 创建错误日志目录
+        // Create the error-log directory.
         std::fs::create_dir_all("error_logs")?;
 
         let timestamp = std::time::SystemTime::now()
@@ -704,7 +710,7 @@ mod test {
 
         let log_filename = format!("error_logs/{}_{}_errors.log", extension_name, timestamp);
 
-        // 在内存中构造完整的日志内容
+        // Build the full log contents in memory.
         let mut log_content = String::new();
 
         log_content.push_str("=== 错误日志 ===\n");
@@ -723,10 +729,10 @@ mod test {
             log_content.push_str(&format!("{:4}: {}\n", i + 1, inst));
         }
 
-        // 一次性写入完整日志内容
+        // Write the full log contents in one shot.
         std::fs::write(&log_filename, log_content)?;
 
-        // 同时保存汇编文件到错误日志目录
+        // Also save the assembly file under the error-log directory.
         let asm_filename = format!("error_logs/{}_{}.S", extension_name, timestamp);
         create_assembly_file(instructions, &asm_filename)?;
 

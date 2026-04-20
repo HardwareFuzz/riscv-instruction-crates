@@ -12,13 +12,13 @@ pub fn generate_detailed_extension_report(
     let mut report = String::new();
     report.push_str("# RISC-V 指令按扩展分类详细报告\n\n");
 
-    // 获取当前时间（简化版本）
+    // Capture the current time in a simplified form.
     report.push_str(&format!(
         "**报告生成时间**: {}\n\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     ));
 
-    // 收集所有指令并按扩展分组
+    // Collect all instructions and group them by extension.
     let mut extension_groups: BTreeMap<ISAExtension, Vec<&Instruction>> = BTreeMap::new();
 
     for inst in instructions.iter() {
@@ -28,7 +28,7 @@ pub fn generate_detailed_extension_report(
             .push(inst);
     }
 
-    // 生成概览统计表
+    // Generate the overview table.
     report.push_str("## 📊 概览统计\n\n");
     report.push_str("| 扩展 | 标准指令数量 | 压缩指令数量 | 总计 | 描述 |\n");
     report.push_str("|------|-------------|-------------|------|------|\n");
@@ -53,7 +53,7 @@ pub fn generate_detailed_extension_report(
 
     report.push_str("\n");
 
-    // 为每个扩展生成详细表格
+    // Generate detailed tables for each extension.
     for (extension, instructions_in_ext) in &extension_groups {
         report.push_str(&format!("## 🔧 {} 扩展指令\n\n", extension));
         report.push_str(&format!(
@@ -65,7 +65,7 @@ pub fn generate_detailed_extension_report(
             instructions_in_ext.len()
         ));
 
-        // 按指令类型分组
+        // Group by instruction kind.
         let mut standard_instructions: Vec<&Instruction> = Vec::new();
         let mut compressed_instructions: Vec<&Instruction> = Vec::new();
 
@@ -77,14 +77,14 @@ pub fn generate_detailed_extension_report(
             }
         }
 
-        // 标准指令表格
+        // Standard-instruction table.
         if !standard_instructions.is_empty() {
             report.push_str("### 📝 标准指令\n\n");
             generate_instruction_table(&mut report, &standard_instructions);
             report.push_str("\n");
         }
 
-        // 压缩指令表格
+        // Compressed-instruction table.
         if !compressed_instructions.is_empty() {
             report.push_str("### 📦 压缩指令\n\n");
             generate_instruction_table(&mut report, &compressed_instructions);
@@ -94,15 +94,15 @@ pub fn generate_detailed_extension_report(
         report.push_str("---\n\n");
     }
 
-    // 生成ISA基础架构兼容性报告
+    // Generate the ISA-base compatibility report.
     report.push_str("## 🏗️ ISA基础架构兼容性\n\n");
     generate_isa_compatibility_report(&mut report, instructions);
 
-    // 生成操作数分析报告
+    // Generate the operand-usage report.
     report.push_str("## 📋 操作数使用统计\n\n");
     generate_operand_usage_report(&mut report, instructions);
 
-    // 生成按指令长度分组的统计
+    // Generate statistics grouped by operand count.
     report.push_str("## 📏 按操作数数量分组统计\n\n");
     generate_operand_count_statistics(&mut report, instructions);
 
@@ -204,13 +204,13 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
                 .or_insert_with(BTreeSet::new)
                 .insert(inst.extension.clone());
 
-            // 收集操作数语义信息
+            // Collect operand semantic information.
             operand_semantics
                 .entry(operand.name.clone())
                 .or_insert_with(BTreeSet::new)
                 .insert(format_operand_semantics(operand, inst));
 
-            // 收集操作数长度信息
+            // Collect operand bit-length information.
             let lengths = operand_lengths
                 .entry(operand.name.clone())
                 .or_insert_with(HashMap::new);
@@ -221,7 +221,7 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
                     .insert(*length);
             }
 
-            // 收集操作数限制信息
+            // Collect operand restriction information.
             if let Some(restrictions) = &operand.restrictions {
                 let restriction_desc = format_single_operand_restrictions(restrictions);
                 if !restriction_desc.is_empty() {
@@ -291,10 +291,10 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
 
     report.push_str("\n");
 
-    // 添加操作数长度统计报告
+    // Append operand-length statistics.
     generate_operand_length_statistics(report, instructions);
 
-    // 添加操作数限制统计报告
+    // Append operand-restriction statistics.
     generate_operand_restriction_statistics(report, instructions);
 }
 
@@ -447,7 +447,7 @@ fn format_operand_names(operands: &[Operand]) -> String {
 }
 
 fn format_operand_lengths(operands: &[Operand]) -> String {
-    // 打印每个指令在 RV32 和 RV64 下的位长度
+    // Print per-instruction bit lengths for RV32 and RV64.
     if operands.is_empty() {
         "无".to_string()
     } else {

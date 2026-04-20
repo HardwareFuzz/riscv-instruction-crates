@@ -4,7 +4,7 @@ use riscv_instruction_schema::{ISABase, ISAExtension, Instruction, Operand, Regi
 use std::collections::{HashMap, HashSet};
 
 impl CodeGenerator {
-    /// 为分析模式生成所有受限类型定义
+    /// Generate all restricted type definitions for analysis mode.
     pub fn generate_all_restricted_type_definitions_for_analysis(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -19,7 +19,7 @@ impl CodeGenerator {
                 if variant.instruction.operands.is_empty() || variant.isa_bases.is_empty() {
                     continue;
                 }
-                // 使用第一个ISA基础作为共享/分析指令的代表
+                // Use the first ISA base as the representative for shared/analysis instructions.
                 let isa_base = &variant.isa_bases[0];
 
                 for operand in &variant.instruction.operands {
@@ -38,7 +38,7 @@ impl CodeGenerator {
         (restricted_register_defs, restricted_immediate_defs)
     }
 
-    /// 为分离模式生成所有受限类型定义
+    /// Generate all restricted type definitions for separated mode.
     pub fn generate_all_restricted_type_definitions_for_separated(
         &self,
         instructions: &[Instruction],
@@ -50,7 +50,7 @@ impl CodeGenerator {
 
         for instruction in instructions {
             for operand in &instruction.operands {
-                // 对于分离的枚举，我们必须考虑指令支持的每个ISA基础
+                // In separated mode, every ISA base supported by the instruction must be considered.
                 for isa_base in &instruction.isa_bases {
                     self.process_operand_for_restricted_type_defs(
                         operand,
@@ -67,7 +67,7 @@ impl CodeGenerator {
         (restricted_register_defs, restricted_immediate_defs)
     }
 
-    /// 处理单个操作数以生成受限类型定义（如果需要）
+    /// Process one operand and emit restricted type definitions when needed.
     pub fn process_operand_for_restricted_type_defs(
         &self,
         operand: &Operand,
@@ -131,7 +131,7 @@ impl CodeGenerator {
         }
     }
 
-    /// 分析指令在 ISA 基础之间的共享性
+    /// Analyze how instructions are shared across ISA bases.
     pub fn analyze_instruction_sharing(
         &self,
         instructions: &[Instruction],
@@ -213,7 +213,8 @@ impl CodeGenerator {
         analysis
     }
 
-    /// 辅助函数，用于添加指令变体，并在必要时（例如，对于跨RV32/RV64共享且包含特定操作数的指令）进行拆分
+    /// Add an instruction variant and split it when necessary.
+    /// This is used for cases such as RV32/RV64-shared instructions that still need xlen-specific variants.
     pub fn add_or_split_variant(
         &self,
         instruction_template: &Instruction,
@@ -227,7 +228,7 @@ impl CodeGenerator {
             && target_isa_bases.contains(&ISABase::RV64);
 
         if needs_split {
-            // 如果目标ISA基础包含RV32，则创建RV32特定的变体
+            // Create an RV32-specific variant when the target ISA bases include RV32.
             if target_isa_bases.iter().any(|b| *b == ISABase::RV32) {
                 let mut rv32_inst_details = instruction_template.clone();
                 rv32_inst_details.isa_bases = vec![ISABase::RV32];
@@ -238,7 +239,7 @@ impl CodeGenerator {
                 });
             }
 
-            // 如果目标ISA基础包含RV64，则创建RV64特定的变体
+            // Create an RV64-specific variant when the target ISA bases include RV64.
             if target_isa_bases.iter().any(|b| *b == ISABase::RV64) {
                 let mut rv64_inst_details = instruction_template.clone();
                 rv64_inst_details.isa_bases = vec![ISABase::RV64];

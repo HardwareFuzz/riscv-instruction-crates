@@ -1017,7 +1017,7 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成所有指令结构体
+    /// Generate all instruction structs.
     pub fn generate_instruction_structs(
         &self,
         analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
@@ -1029,7 +1029,7 @@ impl CodeGenerator {
             for variant in variants {
                 let inst_name = &variant.instruction.name;
 
-                // 创建结构体名称，包含前缀避免冲突
+                // Prefix struct names to avoid collisions.
                 let struct_name_base = self.instruction_name_to_variant(inst_name);
                 let struct_name = if variant.is_shared {
                     format!(
@@ -1086,13 +1086,13 @@ impl CodeGenerator {
         all_structs
     }
 
-    /// 生成分离版本的指令结构体
+    /// Generate instruction structs for separated mode.
     pub fn generate_separated_instruction_structs(&self) -> TokenStream {
         let mut all_structs = TokenStream::new();
         let mut by_extension_and_isa: HashMap<(ISAExtension, ISABase), Vec<&Instruction>> =
             HashMap::new();
 
-        // 按扩展和ISA基础分组
+        // Group by extension and ISA base.
         for inst in &self.instructions {
             for &isa_base in &inst.isa_bases {
                 by_extension_and_isa

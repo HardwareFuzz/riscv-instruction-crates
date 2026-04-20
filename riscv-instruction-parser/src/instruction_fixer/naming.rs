@@ -1,22 +1,19 @@
 //! Operand naming reconciliation helpers.
-//! operand 命名对齐辅助逻辑。
 //!
-//! unified-db 经常会让 canonical operand list 和 assembly placeholder
-//! 在名字层面出现轻微漂移，例如 `rd` 对上 `xd`，或者 `rm` 对上 `frm`。
-//! 这里先做一轮保守对齐，避免后续规则在两套名字之间反复猜测。
+//! unified-db often lets the canonical operand list and the assembly
+//! placeholders drift slightly in naming, for example `rd` vs `xd` or `rm`
+//! vs `frm`. This module performs a conservative first-pass alignment so later
+//! rules do not have to keep guessing between two naming schemes.
 
 use riscv_instruction_schema::*;
 use std::collections::{HashMap, HashSet};
 
 /// Reconcile the YAML-derived operand list with the operand placeholders that
 /// actually appear in the assembly syntax.
-/// 将 YAML 导出的 operand 列表，与汇编语法里真实出现的占位符先对齐。
 ///
 /// This stage is intentionally conservative: it only renames an operand when a
 /// placeholder match is available, so later rules start from a synchronized
 /// baseline instead of inventing new structure too early.
-/// 这一步会刻意保持保守：只有在语法占位符里找到可匹配对象时才会改名，
-/// 让后续规则建立在“names 已同步”的基线上，而不是过早发明新结构。
 pub(crate) fn reconcile_operand_names(
     instruction: &mut Instruction,
     syntax_operands: &HashSet<String>,
@@ -73,11 +70,9 @@ fn create_operand_name_mapping() -> HashMap<&'static str, Vec<&'static str>> {
 }
 
 /// Find the best syntax placeholder for one operand and consume it once used.
-/// 为单个 operand 找到最合适的语法占位符，并在匹配后把它消费掉。
 ///
 /// The destructive removal is important: it prevents multiple operands from
 /// accidentally claiming the same placeholder alias.
-/// 这里的“消费式删除”很重要，可以避免多个 operand 错误地匹配到同一个占位符。
 fn find_matching_operand_name(
     current_name: &str,
     available_syntax_ops: &mut Vec<String>,
@@ -99,7 +94,6 @@ fn find_matching_operand_name(
 }
 
 /// Rename an operand in the canonical operand list.
-/// 在 canonical operand 列表里重命名 operand。
 pub(crate) fn fix_operand_name(instruction: &mut Instruction, old_name: &str, new_name: &str) {
     for operand in instruction.operands.iter_mut() {
         if operand.name == old_name {
@@ -111,7 +105,6 @@ pub(crate) fn fix_operand_name(instruction: &mut Instruction, old_name: &str, ne
 }
 
 /// Rename the same operand in the assembly placeholder set/string.
-/// 同步重命名汇编语法里的占位符集合和字符串。
 pub(crate) fn update_syntax_operands(
     operands_part: &mut String,
     final_syntax_operands: &mut HashSet<String>,

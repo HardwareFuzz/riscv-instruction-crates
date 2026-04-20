@@ -1,11 +1,8 @@
 //! Register-placeholder repair rules.
-//! 寄存器占位符修复规则。
 //!
 //! unified-db occasionally uses the wrong register family in operand names,
 //! e.g. integer placeholders where the ISA semantics clearly require floating
 //! point or vector registers. These fixes keep the IR semantically aligned.
-//! unified-db 有时会把寄存器家族写错，例如明明应是浮点或向量寄存器，
-//! 却给了整数寄存器占位符。这里负责把 IR 重新拉回到语义正确的状态。
 
 use riscv_instruction_schema::*;
 use std::collections::HashSet;
@@ -13,7 +10,6 @@ use std::collections::HashSet;
 use super::super::naming::{fix_operand_name, update_syntax_operands};
 
 /// `vsetvli` sometimes mislabels the 11-bit immediate-like operand as `xs1`.
-/// `vsetvli` 有时会把 11 位的立即数字段错标成 `xs1`。
 pub(super) fn fix_vsetvli_operand_names(instruction: &mut Instruction) {
     if instruction.name == "vsetvli" {
         instruction
@@ -25,7 +21,6 @@ pub(super) fn fix_vsetvli_operand_names(instruction: &mut Instruction) {
 }
 
 /// Small vector-specific register fixes that do not justify a larger table.
-/// 少量向量寄存器特例修复，规模不大，不值得单独拆更大的规则表。
 pub(super) fn fix_vector_register_errors_wrapper(
     instruction: &mut Instruction,
     operands_part: &mut String,
@@ -42,12 +37,9 @@ pub(super) fn fix_vector_register_errors_wrapper(
 
 /// Repair instructions whose operand names use integer register placeholders
 /// even though the ISA semantics clearly require floating-point placeholders.
-/// 修复那些明明语义上需要浮点寄存器，却被写成整数寄存器占位符的指令。
 ///
 /// This is intentionally explicit and table-driven. These are upstream data
 /// issues, not inference-heavy heuristics.
-/// 这里刻意采用显式表驱动，而不是做过度推断，因为本质上这是上游数据错误，
-/// 不是一个需要启发式猜测的问题。
 pub(super) fn fix_floating_point_register_errors(
     instruction: &mut Instruction,
     operands_part: &mut String,
@@ -209,11 +201,6 @@ pub(super) fn fix_floating_point_register_errors(
 ///
 /// `ssamoswap.*` is still modeled as a single instruction definition, so its
 /// `aq`/`rl` operands must stay.
-///
-/// 最新 unified-db 已经把大多数 Zalrsc 的 aq/rl 变体拆成独立别名。
-/// 如果继续把 `aq`/`rl` 当作随机 operand 保留，最终汇编生成时会重复追加后缀。
-///
-/// 只有 `ssamoswap.*` 目前仍旧是单一定义，因此它的 `aq`/`rl` 还必须保留。
 pub(super) fn fix_fixed_aqrl_operands(instruction: &mut Instruction) {
     if matches!(instruction.name.as_str(), "ssamoswap.d" | "ssamoswap.w") {
         return;

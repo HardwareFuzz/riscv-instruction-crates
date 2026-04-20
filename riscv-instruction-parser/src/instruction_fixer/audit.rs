@@ -1,18 +1,14 @@
 //! Structured audit output for the fixer pipeline.
-//! fixer 流水线的结构化审计输出。
 //!
 //! The fixer is allowed to be aggressive internally, but external debugging
 //! becomes tractable only if we can answer "which rule changed what".
 //! This module stores exactly that information in a serializable form.
-//! fixer 内部可以做得很激进，但外部调试要想成立，就必须能回答
-//! “到底是哪条规则改了什么”。这个模块负责把这些信息整理成可序列化结构。
 
 use riscv_instruction_schema::*;
 use serde::Serialize;
 use std::collections::HashMap;
 
 /// Top-level audit report returned by `fix_instructions_with_audit`.
-/// `fix_instructions_with_audit` 返回的顶层审计报告。
 #[derive(Debug, Clone, Serialize)]
 pub struct FixerAuditReport {
     pub total_instructions: usize,
@@ -23,7 +19,6 @@ pub struct FixerAuditReport {
 }
 
 /// Aggregate statistics for one fixer step across all instructions.
-/// 单条 fixer 规则在全量指令上的聚合统计。
 #[derive(Debug, Clone, Serialize)]
 pub struct FixerRuleStat {
     pub step: String,
@@ -32,7 +27,6 @@ pub struct FixerRuleStat {
 }
 
 /// Full before/after audit for one instruction.
-/// 单条指令的完整前后状态审计。
 #[derive(Debug, Clone, Serialize)]
 pub struct InstructionFixAudit {
     pub instruction_name: String,
@@ -45,7 +39,6 @@ pub struct InstructionFixAudit {
 }
 
 /// One recorded step inside a single instruction audit.
-/// 单条指令审计中的一个已记录步骤。
 #[derive(Debug, Clone, Serialize)]
 pub struct FixerStepAudit {
     pub step: String,
@@ -61,11 +54,9 @@ pub struct FixerStepAudit {
 }
 
 /// Record one fixer step if it actually changed any observable state.
-/// 仅当某个 fixer 步骤真的修改了可观察状态时，才把它写入审计。
 ///
 /// This keeps the report readable: steps that ran but produced no semantic
 /// delta are intentionally omitted.
-/// 这样做是为了保持报告可读性：执行过但没有语义变化的步骤会被有意忽略。
 pub(crate) fn record_step(
     audit: &mut Option<InstructionFixAudit>,
     step: &str,
@@ -149,7 +140,6 @@ pub(crate) fn record_step(
 }
 
 /// Convert the unordered placeholder set into a stable sorted vector.
-/// 把无序的占位符集合转换成稳定排序后的向量，方便审计比较和序列化。
 pub(crate) fn sorted_syntax_operands(
     syntax_operands: &std::collections::HashSet<String>,
 ) -> Vec<String> {

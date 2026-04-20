@@ -251,8 +251,8 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
 这层信息会被后续两部分直接消费：
 
 1. 类型映射
-   - 访存基址寄存器会被映射到 `BaseAddressRegister` 或 `CompressedBaseAddressRegister`，从而改用 `MemConfig` 的寄存器号约束。
-   - 访存偏移立即数会被标记为 `memory-aware immediate`，从而改用 `MemConfig.immediate_ranges`。
+   - 访存基址寄存器会被映射到 `BaseAddressRegister` 或 `CompressedBaseAddressRegister`，从而改用 `MemoryAccessConfig` 的寄存器号约束。
+   - 访存偏移立即数会被标记为 `memory-aware immediate`，从而改用 `MemoryAccessConfig.memory_offset_immediate_range`。
 2. 随机序列生成
    - 当自动生成一条访存指令时，系统能知道应该为哪个寄存器先插入一条 `li` 伪指令，准备一个可用基址。
 
@@ -453,9 +453,9 @@ RiscvInstruction
   - `FliConstant`
   - `SavedRegListWithStackAdjRv32/Rv64`
 - 配置类型
-  - `RegisterConfig`
-  - `MemConfig`
-  - `CsrConfig`
+  - `RegisterOperandConfig`
+  - `MemoryAccessConfig`
+  - `CsrSelectionConfig`
   - `RandomConfig`
 - 序列和伪指令
   - `PseudoInstruction`
@@ -499,24 +499,29 @@ RiscvInstruction
 
 ### 9.1 寄存器范围约束
 
-`RegisterConfig` 可以限定：
+`RegisterOperandConfig` 可以限定：
 
 - 整数寄存器范围
 - 浮点寄存器范围
 - 向量寄存器范围
 
-例如，如果把整数寄存器限定在 `x13..x20`，普通整数寄存器字段就只会从这个范围内挑值。
+最好直接按完整指令理解这件事：
+
+- 如果主指令是 `add x10, x11, x12`，把整数寄存器范围限定为 `x13..x20` 后，`x10/x11/x12` 都只会从这个范围里选
+- 如果主指令是 `lw x10, 16(x8)`，它只影响目标寄存器 `x10`，不影响访存基址寄存器 `x8`
 
 ### 9.2 访存相关约束
 
-`MemConfig` 负责访存场景：
+`MemoryAccessConfig` 负责访存场景：
 
-- `register_number_range`
-  - 用于基址寄存器编号选择。
-- `register_ranges`
-  - 用于给基址寄存器预置一个实际地址值。
-- `immediate_ranges`
-  - 用于访存偏移立即数生成。
+把它直接映射到 `lw x10, 16(x8)` 这条指令更容易理解：
+
+- `memory_base_register_number_range`
+  - 用于控制 `x8` 这个基址寄存器槽位
+- `memory_base_address_range`
+  - 用于控制前置 `li x8, <addr>` 里的 `<addr>`
+- `memory_offset_immediate_range`
+  - 用于控制 `16` 这个访存偏移立即数
 
 这里依赖的前提正是前面 `memory_access` 元数据的存在。
 
@@ -525,7 +530,7 @@ RiscvInstruction
 - 基址寄存器
 - 访存偏移立即数
 
-所以它能自动把这些字段接到 `MemConfig` 上，而不是走普通寄存器/普通立即数的默认逻辑。
+所以它能自动把这些字段接到 `MemoryAccessConfig` 上，而不是走普通寄存器/普通立即数的默认逻辑。
 
 ### 9.3 operand restriction 约束
 
@@ -578,19 +583,29 @@ RiscvInstruction
 
 ### 10.2 CSR 指令前置值准备
 
-对于 CSR 写类指令，例如 `csrrw/csrrs/csrrc`，随机序列生成还会：
+对于 CSR 写类指令，例如 `csrrw x10, mstatus, x11`、`csrrs x5, fflags, x6`，随机序列生成还会：
 
-- 识别源寄存器 `rs1`
+- 识别源寄存器 `rs1`，例如上面的 `x11` 或 `x6`
 - 为其插入一条 `li`
 - 随机装入一个满足该 CSR 合法域的值
+
+也就是说，对于 `csrrw x10, mstatus, x11` 这类主指令，最终序列通常会先准备：
+
+- `li x11, <legal_value_for_mstatus>`
+- `csrrw x10, mstatus, x11`
 
 这一步依赖 `WritableCsr::from_name` 和对应的合法值生成逻辑。
 
 ### 10.3 浮点后置 `fflags` 读取
 
-如果生成的是浮点相关指令，并且 `RandomConfig.capture_fflags == true`，系统还会在主指令后追加：
+如果生成的是浮点相关指令，并且 `RandomConfig.append_fflags_readback == true`，系统还会在主指令后追加：
 
 - `PseudoInstruction::ReadFflags`
+
+把它翻译回最终 asm，大致就是：
+
+- 主指令: `fadd.s f0, f1, f2`
+- 后置读回: `csrrs x5, fflags, x0`
 
 这样最终得到的不是“只包含主指令”的序列，而是：
 

@@ -9,7 +9,7 @@ use crate::{
 };
 use riscv_instruction_schema::*;
 use std::{
-    collections::{HashMap, HashSet}, // 确保 HashSet 已导入
+    collections::{HashMap, HashSet}, // Keep `HashSet` imported here.
     fs,
     path::{Path, PathBuf},
 };
@@ -30,7 +30,7 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
         .collect::<Vec<_>>();
     extension_dirs.sort();
 
-    // 读取所有扩展文件夹
+    // Read all extension directories.
     for path in extension_dirs {
         let extension_name = path
             .file_name()
@@ -45,7 +45,7 @@ pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
             .collect::<Vec<_>>();
         instruction_files.sort();
 
-        // 读取扩展文件夹中的所有YAML文件
+        // Read all YAML files in each extension directory.
         for inst_path in instruction_files {
             let instruction = parse_instruction_file(
                 &inst_path,
@@ -123,7 +123,7 @@ fn parse_instruction_file(
     let yaml_inst: YamlInstruction = serde_yaml::from_str(&content)?;
     let extension = resolve_instruction_extension(&yaml_inst, fallback_extension);
 
-    // 确定支持的ISA基础架构
+    // Determine the supported ISA bases.
     let isa_bases = determine_isa_bases(&yaml_inst, &extension, extension_supported_bases);
     let required_extensions = resolve_instruction_required_extensions(
         &yaml_inst,
@@ -132,11 +132,12 @@ fn parse_instruction_file(
         extension_requirement_closure,
     );
 
-    // 解析操作数
+    // Parse operands.
     let operands = parse_operands(&yaml_inst, &isa_bases, file_path)?;
     let semantics = infer_instruction_semantics(&yaml_inst, &operands);
 
-    // 如果汇编语法与指令名称相同，或者与指令名称中点号替换为下划线后相同，则设置为空
+    // Clear the assembly syntax when it is identical to the instruction name,
+    // or to the instruction name with dots replaced by underscores.
     let name_with_underscores = yaml_inst.name.replace('.', "_");
     let assembly_syntax =
         if yaml_inst.assembly == yaml_inst.name || yaml_inst.assembly == name_with_underscores {
@@ -176,7 +177,7 @@ fn resolve_instruction_extension(
 
 fn parse_operands(
     yaml_inst: &YamlInstruction,
-    isa_bases: &[ISABase], // 新增参数
+    isa_bases: &[ISABase], // New parameter.
     file_path: &Path,
 ) -> Result<Vec<Operand>, Box<dyn std::error::Error>> {
     let mut operands = Vec::new();
@@ -186,8 +187,8 @@ fn parse_operands(
             Encoding::Simple { variables, .. } => {
                 if let Some(variables) = variables {
                     for var in variables {
-                        // 对于简单编码，所有ISA使用相同的位长度
-                        // 但现在我们根据指令实际支持的ISA来填充
+                        // Simple encodings use the same bit width for every ISA base,
+                        // but we still populate only the bases the instruction actually supports.
                         let bit_lengths_map = parse_bit_range_simple(&var.location, isa_bases)?;
                         let operand_bit_length =
                             bit_lengths_map.values().next().copied().unwrap_or(0);
@@ -216,7 +217,7 @@ fn parse_operands(
                 }
             }
             Encoding::PerISA { rv32, rv64 } => {
-                // 收集所有变量名
+                // Collect all variable names.
                 let mut all_variables: HashMap<String, HashMap<ISABase, String>> = HashMap::new();
 
                 if let Some(rv32_enc) = rv32 {
@@ -241,12 +242,12 @@ fn parse_operands(
                     }
                 }
 
-                // 为每个变量创建操作数
+                // Create an operand for each variable.
                 for (var_name, locations) in all_variables {
                     let mut bit_lengths_map = HashMap::new();
                     let mut max_bit_length = 0u8;
 
-                    // 为每个ISA计算位长度
+                    // Compute bit lengths for each ISA base.
                     for (isa_base, location) in locations {
                         let bit_length = calculate_bit_length(&location)?;
                         bit_lengths_map.insert(isa_base, bit_length);
@@ -263,7 +264,7 @@ fn parse_operands(
                         0
                     };
 
-                    // 获取约束信息（从任一ISA的变量中获取）
+                    // Obtain restrictions from either ISA-specific variable definition.
                     let restrictions = if let Some(rv32_enc) = rv32 {
                         if let Some(vars) = &rv32_enc.variables {
                             if let Some(var) = vars.iter().find(|v| v.name == var_name) {
@@ -518,7 +519,7 @@ fn parse_restrictions_from_mapping(
 }
 fn parse_bit_range_simple(
     location: &str,
-    isa_bases: &[ISABase], // 新增参数
+    isa_bases: &[ISABase], // New parameter.
 ) -> Result<HashMap<ISABase, u8>, Box<dyn std::error::Error>> {
     let bit_length = calculate_bit_length(location)?;
 
@@ -533,12 +534,12 @@ fn parse_bit_range_simple(
 fn calculate_bit_length(location: &str) -> Result<u8, Box<dyn std::error::Error>> {
     let mut total_length = 0u8;
 
-    // 处理用"|"分隔的多个位范围，例如 "31-25|11-7" 或 "12|6-2"
+    // Handle multiple bit ranges separated by `|`, for example `31-25|11-7` or `12|6-2`.
     for part in location.split('|') {
         let part = part.trim();
 
         if let Some((high_str, low_str)) = part.split_once('-') {
-            // 位范围格式：high-low
+            // Bit-range format: high-low.
             let high: u8 = high_str
                 .trim()
                 .parse()
@@ -566,7 +567,7 @@ fn parse_restrictions(var: &Variable, max_value_for_operand: u64) -> Option<Oper
     let mut restriction = OperandRestriction::default();
     let mut has_any_restriction_field_set = false;
 
-    // 解析 "left_shift" 约束
+    // Parse the `left_shift` restriction.
     if let Some(left_shift_yaml) = &var.left_shift {
         has_any_restriction_field_set = true;
         let multiple_of_value = 1u16 << left_shift_yaml; // 2^shift_amount
@@ -575,7 +576,7 @@ fn parse_restrictions(var: &Variable, max_value_for_operand: u64) -> Option<Oper
         }
     }
 
-    // 解析 "not" 约束
+    // Parse the `not` restriction.
     if let Some(not_values_yaml) = &var.not_values {
         has_any_restriction_field_set = true;
         let mut temp_forbidden_values = HashSet::new();
@@ -599,22 +600,22 @@ fn parse_restrictions(var: &Variable, max_value_for_operand: u64) -> Option<Oper
                     }
                 }
             }
-            _ => {} // 其他类型的值不处理
+            _ => {} // Ignore other value kinds.
         }
 
-        // 如果已经有multiple_of约束，检查forbidden_values是否与其冲突
+        // If `multiple_of` is already present, filter `forbidden_values` against it.
         if let Some(multiple_of) = restriction.multiple_of {
-            // 过滤掉那些不符合multiple_of约束但被forbidden的值（它们本来就是无效的）
+            // Remove forbidden values that already violate `multiple_of`; they are invalid anyway.
             temp_forbidden_values.retain(|&val| val % (multiple_of as i64) == 0);
 
-            // 直接设置过滤后的forbidden_values
+            // Store the filtered forbidden values directly.
             if !temp_forbidden_values.is_empty() {
                 let mut forbidden_values: Vec<i64> = temp_forbidden_values.into_iter().collect();
                 forbidden_values.sort_unstable();
                 restriction.forbidden_values = forbidden_values;
             }
         } else {
-            // 检查是否所有奇数都被禁止（暗示 multiple_of: 2）
+            // Check whether all odd values are forbidden, which implies `multiple_of: 2`.
             let all_odd_numbers_in_range: HashSet<i64> =
                 (1..=max_value_for_operand as i64).step_by(2).collect();
 
@@ -623,39 +624,39 @@ fn parse_restrictions(var: &Variable, max_value_for_operand: u64) -> Option<Oper
             {
                 restriction.multiple_of = Some(2);
 
-                // 计算被此模式解释的值
+                // Compute the values explained by that pattern.
                 let mut explained_by_pattern = all_odd_numbers_in_range;
-                // 如果0本身也被禁止 (通过检查temp_forbidden_values)
+                // Include 0 if it is also forbidden.
                 if temp_forbidden_values.contains(&0) {
                     explained_by_pattern.insert(0);
                 }
 
-                // 剩余的禁止值（不被 multiple_of:2 和 (可能的) forbidden 0 覆盖的）
+                // Remaining forbidden values not covered by `multiple_of: 2` and possibly forbidden 0.
                 let remaining_forbidden: Vec<i64> = temp_forbidden_values
                     .difference(&explained_by_pattern)
                     .cloned()
                     .collect();
 
                 let mut sorted_remaining: Vec<i64> = remaining_forbidden;
-                sorted_remaining.sort_unstable(); // 保持一致性
+                sorted_remaining.sort_unstable(); // Keep the output stable.
                 restriction.forbidden_values = sorted_remaining;
             } else {
-                // 如果不符合 "multiple_of: 2" 模式，则直接使用收集到的禁止值
+                // If the `multiple_of: 2` pattern does not apply, keep the collected forbidden values.
                 let mut all_forbidden_from_yaml: Vec<_> =
                     temp_forbidden_values.into_iter().collect();
-                all_forbidden_from_yaml.sort_unstable(); // 保持一致性
+                all_forbidden_from_yaml.sort_unstable(); // Keep the output stable.
                 restriction.forbidden_values = all_forbidden_from_yaml;
             }
         }
     }
 
-    // 如果 restriction 结构中的任何字段被设置（即不等于默认值），则返回 Some
+    // Return `Some` whenever any restriction field was explicitly set.
     if restriction != OperandRestriction::default() || has_any_restriction_field_set {
         if restriction != OperandRestriction::default() {
             Some(restriction)
         } else if has_any_restriction_field_set {
-            // 例如 not: [] 的情况
-            Some(OperandRestriction::default()) // 返回一个空的（默认的）约束
+            // For cases such as `not: []`.
+            Some(OperandRestriction::default()) // Return an explicit but empty restriction.
         } else {
             None
         }
@@ -669,7 +670,7 @@ fn determine_isa_bases(
     extension: &ISAExtension,
     extension_supported_bases: &ExtensionSupportedBases,
 ) -> Vec<ISABase> {
-    // 首先检查是否有明确的 base 字段
+    // First check whether the instruction declares an explicit `base` field.
     if let Some(base_value) = &yaml_inst.base {
         match base_value {
             32 => return vec![ISABase::RV32],

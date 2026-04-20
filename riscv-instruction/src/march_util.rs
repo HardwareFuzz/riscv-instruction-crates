@@ -1,7 +1,5 @@
-/// 扩展枚举暴露给 `march` 构建器的数据接口。
 /// Metadata interface that lets generated extension enums expose dependency hints to the `march` builder.
 pub trait MarchExtension {
-    /// 返回 unified-db 派生出的 companion / required extension 名称。
     /// Returns unified-db-derived companion / required extension names.
     fn required_extension_names(&self) -> &'static [&'static str] {
         &[]
@@ -11,7 +9,7 @@ pub trait MarchExtension {
 #[macro_export]
 macro_rules! generate_assemble_march {
     () => {
-        use riscv_instruction_types::CsrConfig as TypesCsrConfig;
+        use riscv_instruction_types::CsrSelectionConfig as TypesCsrSelectionConfig;
         use std::collections::BTreeSet;
 
         #[derive(Default)]
@@ -26,20 +24,20 @@ macro_rules! generate_assemble_march {
         }
 
         impl CsrDomainFlags {
-            fn finalize(mut self) -> TypesCsrConfig {
+            fn finalize(mut self) -> TypesCsrSelectionConfig {
                 if self.hypervisor {
                     self.supervisor = true;
                     self.virtual_supervisor = true;
                 }
-                TypesCsrConfig {
-                    enable_machine_csrs: true,
-                    enable_supervisor_csrs: self.supervisor,
-                    enable_hypervisor_csrs: self.hypervisor,
-                    enable_virtual_supervisor_csrs: self.virtual_supervisor,
-                    enable_rnmi_csrs: self.rnmi,
-                    enable_floating_csrs: self.floating,
-                    enable_vector_csrs: self.vector,
-                    enable_debug_csrs: self.debug,
+                TypesCsrSelectionConfig {
+                    machine_csr_operands_enabled: true,
+                    supervisor_csr_operands_enabled: self.supervisor,
+                    hypervisor_csr_operands_enabled: self.hypervisor,
+                    virtual_supervisor_csr_operands_enabled: self.virtual_supervisor,
+                    rnmi_csr_operands_enabled: self.rnmi,
+                    floating_csr_operands_enabled: self.floating,
+                    vector_csr_operands_enabled: self.vector,
+                    debug_csr_operands_enabled: self.debug,
                 }
             }
         }
@@ -50,7 +48,6 @@ macro_rules! generate_assemble_march {
             InsertOther(&'static str),
         }
 
-        /// 主表示层的动作只负责“这个扩展自己在 `-march` 里长什么样”。
         /// Primary representation only models how the extension itself should appear in `-march`.
         #[derive(Clone, Copy)]
         enum PrimaryMarchAction {
@@ -67,7 +64,6 @@ macro_rules! generate_assemble_march {
             CompressedFamilyLowercase,
         }
 
-        /// CSR 域提示是独立于 textual `-march` 片段的副作用。
         /// CSR hints describe side effects that do not necessarily appear in the textual `-march`.
         #[derive(Clone, Copy)]
         struct CsrDomainHint {
@@ -114,10 +110,6 @@ macro_rules! generate_assemble_march {
             };
         }
 
-        /// 同一条命名规则同时描述：
-        /// 1. 主表示层
-        /// 2. CSR 域提示
-        /// 3. GNU `as` 兼容补丁
         /// A named rule keeps textual representation, CSR hints, and GNU compatibility shims together.
         struct NamedExtensionRule {
             extension: &'static str,
@@ -398,7 +390,6 @@ macro_rules! generate_assemble_march {
                 .find(|rule| rule.extension == ext_name)
         }
 
-        /// 统一的扩展收集状态。
         /// Shared accumulator that derives both `-march` pieces and CSR domains in one pass.
         struct ExtensionBuildState {
             xlen: u32,
@@ -435,7 +426,6 @@ macro_rules! generate_assemble_march {
                 }
             }
 
-            /// 仅 `I` 基础扩展需要补 `zilsd`。
             /// Only the base `I` extension should inject `zilsd`.
             fn enable_integer_base(&mut self) {
                 self.insert_std('i');
@@ -444,13 +434,11 @@ macro_rules! generate_assemble_march {
                 }
             }
 
-            /// 仅显式 `C` 基础扩展需要补 `zclsd`。
             /// Base `C` itself only contributes the compressed ISA marker; companion subsets come from data-driven metadata.
             fn enable_base_compressed(&mut self) {
                 self.insert_std('c');
             }
 
-            /// 需要压缩编码能力但不应该顺带补 base-`C` 的附属扩展。
             /// Requires compressed encoding support without inheriting base-`C` extras.
             fn enable_compressed_family(&mut self) {
                 self.insert_std('c');
@@ -476,19 +464,19 @@ macro_rules! generate_assemble_march {
                 self.csr_flags.vector = true;
             }
 
-            fn enable_supervisor_csrs(&mut self) {
+            fn supervisor_csr_operands_enabled(&mut self) {
                 self.csr_flags.supervisor = true;
             }
 
-            fn enable_hypervisor_csrs(&mut self) {
+            fn hypervisor_csr_operands_enabled(&mut self) {
                 self.csr_flags.hypervisor = true;
             }
 
-            fn enable_rnmi_csrs(&mut self) {
+            fn rnmi_csr_operands_enabled(&mut self) {
                 self.csr_flags.rnmi = true;
             }
 
-            fn enable_debug_csrs(&mut self) {
+            fn debug_csr_operands_enabled(&mut self) {
                 self.csr_flags.debug = true;
             }
 
@@ -511,7 +499,6 @@ macro_rules! generate_assemble_march {
                 }
             }
 
-            /// 处理扩展自身在 march 字符串中的直接表示。
             /// Applies the extension's direct `-march` representation before any GNU compatibility overlays.
             fn apply_primary_extension_representation(&mut self, ext_name: &str) {
                 if let Some(rule) = lookup_named_extension_rule(ext_name) {
@@ -528,7 +515,6 @@ macro_rules! generate_assemble_march {
                 self.insert_other_lowercase(ext_name);
             }
 
-            /// 根据扩展名字推导 CSR 域副作用。
             /// Applies CSR-domain side effects that are orthogonal to the textual `-march` pieces.
             fn apply_csr_domain_hints(&mut self, ext_name: &str) {
                 let Some(rule) = lookup_named_extension_rule(ext_name) else {
@@ -536,16 +522,16 @@ macro_rules! generate_assemble_march {
                 };
 
                 if rule.csr_hint.supervisor {
-                    self.enable_supervisor_csrs();
+                    self.supervisor_csr_operands_enabled();
                 }
                 if rule.csr_hint.hypervisor {
-                    self.enable_hypervisor_csrs();
+                    self.hypervisor_csr_operands_enabled();
                 }
                 if rule.csr_hint.rnmi {
-                    self.enable_rnmi_csrs();
+                    self.rnmi_csr_operands_enabled();
                 }
                 if rule.csr_hint.debug {
-                    self.enable_debug_csrs();
+                    self.debug_csr_operands_enabled();
                 }
             }
 
@@ -555,7 +541,6 @@ macro_rules! generate_assemble_march {
                 }
             }
 
-            /// GNU `as` 的若干扩展组合规则并不直接等价于 unified-db 里的 dependency 语义。
             /// These overlays are the remaining GNU assembler compatibility shims that still need explicit handling.
             fn apply_gnu_compatibility_overlay(&mut self, ext_name: &str) {
                 let Some(rule) = lookup_named_extension_rule(ext_name) else {
@@ -587,7 +572,8 @@ macro_rules! generate_assemble_march {
             }
         }
 
-        /// 只应用一次的 march 归约步骤，避免 extension 与其 dependencies 重复注入同一片段。
+        /// Apply each extension reduction step at most once so an extension and its
+        /// dependencies cannot inject the same `-march` fragment repeatedly.
         fn apply_extension_once(
             state: &mut ExtensionBuildState,
             applied_extensions: &mut BTreeSet<String>,
@@ -603,26 +589,26 @@ macro_rules! generate_assemble_march {
                 assemble_march(base, self.std_exts, self.other_exts)
             }
 
-            fn into_csr_config(self) -> TypesCsrConfig {
+            fn into_csr_config(self) -> TypesCsrSelectionConfig {
                 self.csr_flags.finalize()
             }
         }
 
-        /// 将收集到的扩展组件组装成最终的 march 字符串。
+        /// Assemble the collected extension components into the final `-march` string.
         fn assemble_march(
             base: &str,
             mut std_exts: BTreeSet<char>,
             other_exts: BTreeSet<String>,
         ) -> String {
-            // 如果没有指定任何扩展，则返回仅包含基础整数指令集 'i' 的字符串。
+            // If no extensions were requested, return only the base integer ISA marker `i`.
             if std_exts.is_empty() && other_exts.is_empty() {
                 return format!("{}i", base);
             }
 
-            // 如果指定了任何其他扩展，则基础的 'i' 扩展是必须的。
+            // Any non-empty extension set still requires the base `i` extension.
             std_exts.insert('i');
 
-            // 按照规范顺序（IMAFDQCV）构建标准扩展部分。
+            // Build the standard-extension segment in canonical order (IMAFDQCV).
             let mut std_str = String::new();
             let canonical_order = "imafdqcv";
 
@@ -631,14 +617,14 @@ macro_rules! generate_assemble_march {
                     std_str.push(ext_char);
                 }
             }
-            // 附加任何在规范顺序之外但在集合中的标准扩展（按字母顺序）。
+            // Append any remaining standard extensions outside canonical order in sorted order.
             for ext_char in std_exts {
                 std_str.push(ext_char);
             }
 
             let mut result = format!("{}{}", base, std_str);
 
-            // 附加所有其他扩展，用下划线分隔。BTreeSet 保证了它们是按字母顺序排列的。
+            // Append all other extensions separated by underscores. `BTreeSet` keeps them sorted.
             if !other_exts.is_empty() {
                 let other_str = other_exts.into_iter().collect::<Vec<String>>().join("_");
                 result.push('_');
@@ -678,27 +664,31 @@ macro_rules! generate_assemble_march {
         fn csr_config_from_extensions<T: std::fmt::Display + crate::march_util::MarchExtension>(
             xlen: u32,
             extensions: &[T],
-        ) -> TypesCsrConfig {
+        ) -> TypesCsrSelectionConfig {
             collect_extension_state(xlen, extensions).into_csr_config()
         }
 
-        /// 根据给定的 RV32Extensions 向量构建一个 RISC-V march 字符串。
+        /// Build a RISC-V `-march` string from the given `RV32Extensions` slice.
         pub fn build_rv32_march(extensions: &[RV32Extensions]) -> String {
             build_march_from_extensions("rv32", 32, extensions)
         }
 
-        /// 根据 RV32 扩展集合推导需要启用的 CSR 域配置。
-        pub fn csr_config_from_rv32_extensions(extensions: &[RV32Extensions]) -> TypesCsrConfig {
+        /// Derive the CSR-domain configuration implied by an `RV32Extensions` set.
+        pub fn csr_config_from_rv32_extensions(
+            extensions: &[RV32Extensions],
+        ) -> TypesCsrSelectionConfig {
             csr_config_from_extensions(32, extensions)
         }
 
-        /// 根据给定的 RV64Extensions 向量构建一个 RISC-V march 字符串。
+        /// Build a RISC-V `-march` string from the given `RV64Extensions` slice.
         pub fn build_rv64_march(extensions: &[RV64Extensions]) -> String {
             build_march_from_extensions("rv64", 64, extensions)
         }
 
-        /// 根据 RV64 扩展集合推导需要启用的 CSR 域配置。
-        pub fn csr_config_from_rv64_extensions(extensions: &[RV64Extensions]) -> TypesCsrConfig {
+        /// Derive the CSR-domain configuration implied by an `RV64Extensions` set.
+        pub fn csr_config_from_rv64_extensions(
+            extensions: &[RV64Extensions],
+        ) -> TypesCsrSelectionConfig {
             csr_config_from_extensions(64, extensions)
         }
     };
@@ -796,7 +786,7 @@ mod tests {
 
     fn build_fake_csr_config(
         extensions: &[FakeCsrExtension],
-    ) -> riscv_instruction_types::CsrConfig {
+    ) -> riscv_instruction_types::CsrSelectionConfig {
         csr_config_from_extensions(64, extensions)
     }
 
@@ -894,7 +884,7 @@ mod tests {
 
     fn build_fake_rv64_csr_config(
         extensions: &[FakeExtension],
-    ) -> riscv_instruction_types::CsrConfig {
+    ) -> riscv_instruction_types::CsrSelectionConfig {
         csr_config_from_extensions(64, extensions)
     }
 
@@ -914,9 +904,9 @@ mod tests {
     fn csr_config_from_extensions_uses_display_names() {
         let config = build_fake_csr_config(&[FakeCsrExtension::DebugSupervisor]);
 
-        assert!(config.enable_machine_csrs);
-        assert!(config.enable_supervisor_csrs);
-        assert!(config.enable_debug_csrs);
+        assert!(config.machine_csr_operands_enabled);
+        assert!(config.supervisor_csr_operands_enabled);
+        assert!(config.debug_csr_operands_enabled);
         assert_eq!(
             build_fake_csr_march(&[FakeCsrExtension::DebugSupervisor]),
             "rv64i"
@@ -931,10 +921,10 @@ mod tests {
         let rv32_csr = csr_config_from_rv32_extensions(&[RV32Extensions::Dummy]);
         let rv64_csr = csr_config_from_rv64_extensions(&[RV64Extensions::Dummy]);
 
-        assert!(rv32_csr.enable_machine_csrs);
-        assert!(rv64_csr.enable_machine_csrs);
-        assert!(!rv32_csr.enable_supervisor_csrs);
-        assert!(!rv64_csr.enable_supervisor_csrs);
+        assert!(rv32_csr.machine_csr_operands_enabled);
+        assert!(rv64_csr.machine_csr_operands_enabled);
+        assert!(!rv32_csr.supervisor_csr_operands_enabled);
+        assert!(!rv64_csr.supervisor_csr_operands_enabled);
     }
 
     #[test]
@@ -996,15 +986,15 @@ mod tests {
     #[test]
     fn hypervisor_and_vector_floating_extensions_drive_csr_domains() {
         let hypervisor = build_fake_rv64_csr_config(&[FakeExtension::H]);
-        assert!(hypervisor.enable_machine_csrs);
-        assert!(hypervisor.enable_supervisor_csrs);
-        assert!(hypervisor.enable_hypervisor_csrs);
-        assert!(hypervisor.enable_virtual_supervisor_csrs);
+        assert!(hypervisor.machine_csr_operands_enabled);
+        assert!(hypervisor.supervisor_csr_operands_enabled);
+        assert!(hypervisor.hypervisor_csr_operands_enabled);
+        assert!(hypervisor.virtual_supervisor_csr_operands_enabled);
 
         let vector_floating = build_fake_rv64_csr_config(&[FakeExtension::Zvfbfmin]);
-        assert!(vector_floating.enable_machine_csrs);
-        assert!(vector_floating.enable_vector_csrs);
-        assert!(vector_floating.enable_floating_csrs);
+        assert!(vector_floating.machine_csr_operands_enabled);
+        assert!(vector_floating.vector_csr_operands_enabled);
+        assert!(vector_floating.floating_csr_operands_enabled);
     }
 
     #[test]

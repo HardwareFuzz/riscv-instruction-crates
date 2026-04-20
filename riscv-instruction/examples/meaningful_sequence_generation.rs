@@ -3,18 +3,22 @@ use riscv_instruction::sequence_generator::{
     GenerationOrder, SequenceGeneratorConfig, flatten_assembly_lines,
     generate_instruction_sequences,
 };
-use riscv_instruction_types::{MemConfig, RandomConfig, RegisterConfig};
+use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RegisterOperandConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let random_config = RandomConfig::new()
-        .with_register_config(RegisterConfig::new().with_integer_register_range(8, 20))
-        .with_mem_config(
-            MemConfig::new()
-                .with_register_ranges(0x8000_0000, 0x8000_0FFF)
-                .with_immediate_ranges(-64, 64)
-                .with_register_number_range(8, 12),
-        )
-        .with_boundary_value_probability(0.35);
+    let random_config = RandomConfig {
+        register_operand_config: RegisterOperandConfig {
+            integer_register_number_range: (8, 20),
+            ..RegisterOperandConfig::new()
+        },
+        memory_access_config: MemoryAccessConfig {
+            memory_base_address_range: (0x8000_0000, 0x8000_0FFF),
+            memory_offset_immediate_range: (-64, 64),
+            memory_base_register_number_range: (8, 12),
+        },
+        edge_case_probability: 0.35,
+        ..RandomConfig::new()
+    };
 
     let config = SequenceGeneratorConfig::rv64_uniform([RV64Extensions::I, RV64Extensions::M], 12)
         .with_random_config(random_config)

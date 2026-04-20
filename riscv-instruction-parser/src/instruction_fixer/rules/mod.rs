@@ -1,12 +1,8 @@
 //! Ordered fixer rules.
-//! 按顺序执行的 fixer 规则集合。
 //!
 //! The sequence here matters. Earlier rules repair raw naming and syntax shape;
 //! later rules depend on that normalized shape. The final two cleanup rules must
 //! run last because they remove hard-coded placeholders from the syntax set.
-//! 这里的执行顺序非常重要。前面的规则负责把原始命名和语法形状修平，
-//! 后面的规则会依赖这些已经被规范化的中间状态。最后两条清理规则必须放在最末尾，
-//! 因为它们会把硬编码占位符从语法集合里删除。
 
 mod constraints;
 mod register_fixes;
@@ -44,7 +40,7 @@ pub(crate) fn apply_special_rules(
     audit: &mut Option<InstructionFixAudit>,
 ) {
     // Group 1: fix obvious naming and placeholder-shape issues first.
-    // 第一组先处理明显的命名和占位符形状问题。
+    // Group 1 handles obvious naming and placeholder-shape problems first.
     audited_step!(
         audit,
         instruction,
@@ -107,7 +103,7 @@ pub(crate) fn apply_special_rules(
     );
     // Group 2: once the basic syntax shape is stable, repair register-class
     // mismatches where unified-db used the wrong placeholder family.
-    // 第二组在基础语法形状稳定后，修正 unified-db 把寄存器类别写错的情况。
+    // Group 2 repairs register-class mistakes after the basic syntax shape is stable.
     audited_step!(
         audit,
         instruction,
@@ -188,7 +184,7 @@ pub(crate) fn apply_special_rules(
     );
     // Group 3: repair semantic constraints and missing metadata that depend on
     // the already-correct operand names.
-    // 第三组修正依赖“正确 operand 名称”的语义约束和缺失元数据。
+    // Group 3 repairs semantic constraints and missing metadata that depend on correct operand names.
     audited_step!(
         audit,
         instruction,
@@ -271,7 +267,7 @@ pub(crate) fn apply_special_rules(
     );
     // Group 4: perform structural rewrites that merge multiple raw operands
     // into one higher-level synthetic operand for downstream codegen.
-    // 第四组做结构性重写，把多个底层 raw operand 合成为下游更好消费的高层 operand。
+    // Group 4 performs structural rewrites that merge several raw operands into higher-level downstream operands.
     audited_step!(
         audit,
         instruction,
@@ -299,8 +295,8 @@ pub(crate) fn apply_special_rules(
 
     // Group 5: cleanup must run last because these placeholders are intentionally
     // hard-coded in rendered syntax and should not survive as random operands.
-    // 第五组清理必须放在最后，因为这些占位符会被硬编码进最终汇编文本，
-    // 不应该继续以“可随机生成的 syntax operand”身份存活。
+    // Group 5 cleanup must run last because these placeholders are hard-coded
+    // in the final assembly text and should not survive as random syntax operands.
     audited_step!(
         audit,
         instruction,

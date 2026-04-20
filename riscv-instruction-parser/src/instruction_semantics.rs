@@ -1,12 +1,8 @@
 //! Instruction semantic inference from unified-db fields.
-//! 基于 unified-db 字段推断指令行为语义。
 //!
 //! The parser keeps raw YAML conversion close to upstream data, but a few
 //! higher-level behaviors are still worth extracting here so later stages do
 //! not fall back to instruction-name matching.
-//! parser 会尽量保持 YAML -> IR 这一步贴近 unified-db 原始数据；
-//! 但有些高层语义仍然应该在这里显式抽出来，避免后续阶段再次退回到
-//! “按指令名猜行为”的老路。
 
 use crate::operand_inference::infer_operand_kind;
 use regex::Regex;

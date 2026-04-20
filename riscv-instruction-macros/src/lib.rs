@@ -15,8 +15,8 @@ use validated_value::impl_validated_value;
 
 use syn::parse_macro_input;
 
-/// 为枚举变体实现 Display trait
-/// 需要 `#[asm("...")]` 或 `#[asm_code(...)]` 属性
+/// Derive `Display` for enum variants.
+/// Requires either `#[asm("...")]` or `#[asm_code(...)]`.
 #[proc_macro_derive(DeriveInstructionDisplay, attributes(asm, asm_code))]
 pub fn instruction_display_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let ast = parse_macro_input!(input as syn::DeriveInput);
@@ -24,7 +24,7 @@ pub fn instruction_display_derive(input: proc_macro::TokenStream) -> proc_macro:
     proc_macro::TokenStream::from(output)
 }
 
-/// 为枚举和结构体实现 Random trait
+/// Derive `Random` for enums and structs.
 #[proc_macro_derive(DeriveRandom, attributes(sequence))]
 pub fn random_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input_ast = parse_macro_input!(input as syn::DeriveInput);
@@ -32,8 +32,8 @@ pub fn random_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
     proc_macro::TokenStream::from(output_tokens)
 }
 
-/// 为 newtype 结构体实现 ValidatedValue trait
-/// 需要 `#[validated(...)]` 属性
+/// Derive `ValidatedValue` for newtype structs.
+/// Requires a `#[validated(...)]` attribute.
 #[proc_macro_derive(DeriveValidatedValue, attributes(validated))]
 pub fn derive_validated_value(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let ast = parse_macro_input!(input as syn::DeriveInput);
@@ -41,7 +41,8 @@ pub fn derive_validated_value(input: proc_macro::TokenStream) -> proc_macro::Tok
     proc_macro::TokenStream::from(output_stream)
 }
 
-/// 从 JSON 文件生成合并的 RISC-V 指令枚举（共享指令会合并，按 RV32/RV64 分类）
+/// Generate merged RISC-V instruction enums from a JSON file.
+/// Shared instructions are merged and grouped by RV32/RV64 support.
 #[proc_macro]
 pub fn generate_merged_riscv_instructions(
     input: proc_macro::TokenStream,
@@ -64,7 +65,8 @@ pub fn generate_merged_riscv_instructions(
     proc_macro::TokenStream::from(generated_code)
 }
 
-/// 从 JSON 文件生成分离的 RISC-V 指令枚举（完全按扩展和 ISA 基础分开，不合并）
+/// Generate fully separated RISC-V instruction enums from a JSON file.
+/// Instructions stay split by extension and ISA base with no sharing merge.
 #[proc_macro]
 pub fn generate_separated_riscv_instructions(
     input: proc_macro::TokenStream,
@@ -86,7 +88,7 @@ pub fn generate_separated_riscv_instructions(
     let generated_code = code_generator.generate_separated_instruction_enum();
 
     // let code_string = generated_code.to_string();
-    // // 将生成的代码写入到指定的文件中
+    // // Write the generated code to a specific file.
     // let output_file = PathBuf::from("./").join("riscv_instructions.rs");
     // fs::write(&output_file, code_string)
     //     .unwrap_or_else(|e| panic!("Failed to write to {}: {}", output_file.display(), e));

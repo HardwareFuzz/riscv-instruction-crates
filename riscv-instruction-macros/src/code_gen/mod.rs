@@ -8,7 +8,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use riscv_instruction_schema::{ISABase, Instruction};
 
-/// 指令变体，用于分析指令在不同 ISA 基础之间的共享性
+/// Instruction variant used to analyze sharing across ISA bases.
 #[derive(Debug, Clone)]
 pub struct InstructionVariant {
     pub instruction: Instruction,
@@ -16,7 +16,7 @@ pub struct InstructionVariant {
     pub is_shared: bool,
 }
 
-/// RISC-V 指令代码生成器
+/// RISC-V instruction code generator.
 pub struct CodeGenerator {
     instructions: Vec<Instruction>,
 }
@@ -26,7 +26,7 @@ impl CodeGenerator {
         Self { instructions }
     }
 
-    /// 生成完整的指令枚举代码
+    /// Generate the full instruction-enum code.
     pub fn generate_instruction_enum(&self) -> TokenStream {
         let analysis = self.analyze_instruction_sharing(&self.instructions);
 
@@ -56,7 +56,8 @@ impl CodeGenerator {
         }
     }
 
-    /// 生成完全分离的指令枚举代码（不合并共享指令，完全按扩展和ISA基础分开）
+    /// Generate fully separated instruction-enum code.
+    /// Shared instructions are not merged and remain split by extension and ISA base.
     pub fn generate_separated_instruction_enum(&self) -> TokenStream {
         let (restricted_register_defs, restricted_immediate_defs) =
             self.generate_all_restricted_type_definitions_for_separated(&self.instructions);

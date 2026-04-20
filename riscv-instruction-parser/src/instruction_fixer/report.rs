@@ -1,11 +1,8 @@
 //! Fixer audit report writer.
-//! fixer 修复审计报告写出逻辑。
 //!
 //! The fixer itself should stay focused on repairing instruction IR.
 //! This module turns the structured audit data into timestamped artifacts under
 //! one stable output directory so every normal parse run leaves a trace.
-//! fixer 本身应该专注于修复指令 IR；这个模块则负责把结构化审计结果写成
-//! 带时间戳的落盘文件，并统一放到一个稳定目录下，让每次正常解析都能留下痕迹。
 
 use super::audit::{FixerAuditReport, FixerStepAudit, InstructionFixAudit};
 use chrono::{DateTime, Local};
@@ -18,7 +15,6 @@ use std::{
 const FIXER_REPORT_DIR_NAME: &str = "fixer_audit";
 
 /// Paths of the timestamped fixer audit artifacts generated for one parse run.
-/// 一次解析运行生成的 fixer 审计产物路径。
 #[derive(Debug, Clone)]
 pub struct GeneratedFixerReportPaths {
     pub output_dir: PathBuf,
@@ -53,11 +49,9 @@ struct RepairExample {
 }
 
 /// Write timestamped fixer audit artifacts under `<output_root>/fixer_audit/`.
-/// 将带时间戳的 fixer 审计产物写到 `<output_root>/fixer_audit/` 目录下。
 ///
 /// The directory name stays stable so CI and humans know where to look, while
 /// the file names carry a timestamp suffix to preserve run history.
-/// 目录名固定，便于 CI 和人工定位；文件名带时间戳后缀，便于保留多次运行历史。
 pub fn write_timestamped_audit_reports(
     report: &FixerAuditReport,
     input_path: &Path,

@@ -64,10 +64,10 @@
 ### 🎲 强大的随机生成与测试
 - **约束感知随机生成**: 内建对所有指令和操作数类型的随机生成功能，严格遵守其类型、范围和约束。
 - **错误处理机制**: `Random` trait 返回 `Result<T, RandomGenerationError>`，提供详细的错误信息和调试支持。
-- **寄存器配置约束**: 通过 `RegisterConfig` 可以限制随机生成时使用的寄存器范围（整数、浮点、向量寄存器）。
-- **内存地址配置**: 通过 `MemConfig` 可以控制内存访问指令的基址寄存器编号范围、基址值范围和偏移量范围。
-- **CSR 配置系统**: 通过 `CsrConfig` 可以按特权域（Machine/Supervisor/Hypervisor等）启用或禁用 CSR 选择。
-- **边界值测试**: 支持配置边界值生成概率（`boundary_value_probability`），自动生成 MIN、MAX、0、±1 等边界值进行边缘情况测试。
+- **寄存器配置约束**: 通过 `RegisterOperandConfig` 可以限制主指令操作数字段里的寄存器编号，比如限制 `add x10, x11, x12` 里的 `x10/x11/x12`。
+- **内存地址配置**: 通过 `MemoryAccessConfig` 可以直接控制 `lw x10, 16(x8)` 这一类访存指令里的 `x8`、`16`，以及前置 `li x8, <addr>` 里的 `<addr>`。
+- **CSR 配置系统**: 通过 `CsrSelectionConfig` 可以按特权域（Machine/Supervisor/Hypervisor 等）启用或禁用 CSR 选择，也就是控制 `csrrw x10, mstatus, x11` 里 `mstatus` 这个位置可能出现哪些 CSR 名称。
+- **边界值测试**: 支持配置边界值生成概率（`edge_case_probability`），让 `lw x10, 0(x8)`、`addi x10, x11, -2048`、`addi x10, x11, 2047` 这类边缘操作数更容易被抽到。
 - **指令序列生成**: 支持生成包含前置和后置伪指令的完整指令序列，自动设置基址寄存器、CSR 值，并可选捕获浮点标志。
 - **数值操作数变换**: 通过 `NumericOperandMutation` trait 支持在保持寄存器不变的情况下变换立即数等数值操作数。
 - **可重现性**: 支持使用种子控制随机数生成过程，便于调试和复现问题。
@@ -80,7 +80,7 @@
 
 ### 💾 数据序列化与持久化
 - **Serde 支持**: 所有指令类型、配置类型和序列类型均实现 `Serialize` 和 `Deserialize` trait。
-- **配置序列化**: `RandomConfig`、`RegisterConfig`、`MemConfig`、`CsrConfig` 均支持 JSON/YAML 序列化。
+- **配置序列化**: `RandomConfig`、`RegisterOperandConfig`、`MemoryAccessConfig`、`CsrSelectionConfig` 均支持 JSON/YAML 序列化。
 - **指令序列化**: 完整的 `InstructionSequence<T>` 可序列化为 JSON，便于存储、传输和复现测试场景。
 - **跨语言互操作**: 通过标准 JSON 格式可与其他语言工具链互操作。
 
@@ -278,13 +278,16 @@ use riscv_instruction_types::*;
 
 fn main() {
     // 创建自定义寄存器配置
-    let custom_register_config = RegisterConfig::new()
-        .with_integer_register_range(0, 15)  // 限制整数寄存器到 x0-x15
-        .with_floating_point_register_range(0, 7)  // 限制浮点寄存器到 f0-f7
-        .with_vector_register_range(16, 31); // 限制向量寄存器到 v16-v31
+    let custom_register_config = RegisterOperandConfig {
+        integer_register_number_range: (0, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+        floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
+        vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
+    };
 
-    let custom_config = RandomConfig::new()
-        .with_register_config(custom_register_config);
+    let custom_config = RandomConfig {
+        register_operand_config: custom_register_config,
+        ..RandomConfig::new()
+    };
 
     let mut rng = rand::rng();
     
@@ -300,15 +303,20 @@ fn main() {
 **4. 内存地址配置:**
 
 ```rust
-use riscv_instruction_types::{MemConfig, RandomConfig};
+use riscv_instruction_types::{MemoryAccessConfig, RandomConfig};
 
 fn main() {
-    // 配置内存访问范围
-    let mem_config = MemConfig::new()
-        .with_register_ranges(0x10000, 0x20000)  // 基址寄存器值范围
-        .with_immediate_ranges(-512, 511);       // 偏移量范围
+    // 按 `lw x10, 16(x8)` 这条完整指令来理解各个字段
+    let memory_access_config = MemoryAccessConfig {
+        memory_base_address_range: (0x10000, 0x20000),        // 控制前置 `li x8, <addr>` 里的 `<addr>`
+        memory_offset_immediate_range: (-512, 511),           // 控制 `lw x10, 16(x8)` 里的 `16`
+        memory_base_register_number_range: (8, 15),           // 控制 `lw x10, 16(x8)` 里的 `x8`
+    };
 
-    let config = RandomConfig::new().with_mem_config(mem_config);
+    let config = RandomConfig {
+        memory_access_config,
+        ..RandomConfig::new()
+    };
     
     // 生成包含内存访问的指令序列将使用配置的地址范围
     let mut rng = rand::rng();
@@ -322,30 +330,30 @@ fn main() {
 ```rust
 // filepath: riscv-instruction/examples/random_sequence_example.rs  
 use riscv_instruction::separated_instructions::*;
-use riscv_instruction_types::{MemConfig, RandomConfig, RandomInstructionSequence};
+use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RandomInstructionSequence};
 
 fn main() {
     let mut rng = rand::rng();
-    let config = RandomConfig::new().with_mem_config(
-        MemConfig::new()
-            .with_register_ranges(0x10000, 0x20000)
-            .with_immediate_ranges(-512, 511)
-    );
+    let config = RandomConfig {
+        memory_access_config: MemoryAccessConfig {
+            memory_base_address_range: (0x10000, 0x20000),
+            memory_offset_immediate_range: (-512, 511),
+            memory_base_register_number_range: (8, 15),
+        },
+        ..RandomConfig::new()
+    };
 
     // 生成包含前置设置指令的完整序列
-        let config = RandomConfig::new();
-
-        // 生成随机指令序列
     let random_rv32_sequence = RV32Instruction::random_sequence_with_rng(&mut rng, &config);
     println!("RV32指令序列:\n{}", random_rv32_sequence);
     
     let random_rv64_sequence = RV64Instruction::random_sequence_with_rng(&mut rng, &config);
     println!("RV64指令序列:\n{}", random_rv64_sequence);
     
-    // 序列可能包含:
-    // 1. 设置基址寄存器的指令
-    // 2. 设置立即数的指令  
-    // 3. 目标指令本身
+    // 如果主指令最终形如 `lw x10, 16(x8)`，序列通常会接近：
+    // 1. `li x8, <addr>`
+    // 2. `lw x10, 16(x8)`
+    // 如果主指令是浮点指令，还可能再追加 `csrrs xN, fflags, x0`
 }
 ```
 
@@ -418,17 +426,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 方法1: 从扩展列表自动推导 CSR 配置
     let extensions = vec![RV32Extensions::I, RV32Extensions::M, RV32Extensions::F];
-    let csr_config = csr_config_from_rv32_extensions(&extensions);
+    let csr_selection_config = csr_config_from_rv32_extensions(&extensions);
 
     // 方法2: 手动配置特权域
-    let custom_csr_config = CsrConfig::new()
-        .with_enable_machine_csrs(true)
-        .with_enable_supervisor_csrs(false)
-        .with_enable_floating_csrs(true);
+    let custom_csr_config = CsrSelectionConfig {
+        machine_csr_operands_enabled: true,
+        supervisor_csr_operands_enabled: false,
+        hypervisor_csr_operands_enabled: false,
+        virtual_supervisor_csr_operands_enabled: false,
+        rnmi_csr_operands_enabled: false,
+        floating_csr_operands_enabled: true,
+        vector_csr_operands_enabled: false,
+        debug_csr_operands_enabled: false,
+    };
 
-    let config = RandomConfig::new().with_csr_config(custom_csr_config);
+    let config = RandomConfig {
+        csr_selection_config: custom_csr_config,
+        ..RandomConfig::new()
+    };
 
-    // 生成的 CSR 相关指令将只使用配置允许的特权域
+    // 例如若最终主指令是 `csrrw x10, mstatus, x11`，
+    // 这里控制的就是 `mstatus` 这个位置能否选到 Machine / Floating 等 CSR
     let inst_seq = RV32Instruction::random_sequence_with_rng(&mut rng, &config)?;
     println!("CSR 受限指令序列: {}", inst_seq);
 
@@ -444,8 +462,12 @@ use riscv_instruction_types::*;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
-    // 配置边界值生成概率为 50% (默认为 20%)
-    let config = RandomConfig::new().with_boundary_value_probability(0.5);
+    // 把边界值偏好提升到 50%，更容易抽到
+    // `lw x10, 0(x8)`、`addi x10, x11, -2048`、`addi x10, x11, 2047` 这类情况
+    let config = RandomConfig {
+        edge_case_probability: 0.5,
+        ..RandomConfig::new()
+    };
 
     // 生成的立即数将有 50% 概率为边界值 (MIN, MAX, 0, ±1)
     for _ in 0..10 {
@@ -545,7 +567,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
     // 启用浮点标志捕获
-    let config = RandomConfig::new().with_capture_fflags(true);
+    let config = RandomConfig {
+        append_fflags_readback: true,
+        ..RandomConfig::new()
+    };
 
     let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
 
@@ -588,7 +613,7 @@ riscv-instruction-crates/
     -   参数化的立即数类型 (`Immediate<N>`, `SignedImmediate<N>`, `UImmediate<N>`)。
     -   用于强类型检查的约束类型和特质 (`ValidatedValue`, `Random` 等)。
     -   CSR 地址、舍入模式、Fence 模式等特殊类型。
-    -   **配置类型**: `RegisterConfig`（寄存器范围约束）、`MemConfig`（内存地址配置）、`RandomConfig`（随机生成配置）。
+    -   **配置类型**: `RegisterOperandConfig`（寄存器范围约束）、`MemoryAccessConfig`（内存地址配置）、`RandomConfig`（随机生成配置）。
     -   **随机序列生成**: `RandomInstructionSequence` trait，支持生成包含前置设置指令的完整指令序列。
 
 #### `riscv-instruction-macros`
@@ -707,8 +732,8 @@ cargo test --release -- --show-output
 
 - **[riscv-instruction](docs/riscv-instruction.md)** - 核心指令库
   - 指令枚举和组织架构
-  - 寄存器配置系统 (RegisterConfig)
-  - 内存配置系统 (MemConfig)
+  - 寄存器配置系统 (RegisterOperandConfig)
+  - 内存配置系统 (MemoryAccessConfig)
   - 随机指令序列生成 (RandomInstructionSequence)
   - 高级使用模式和最佳实践
 

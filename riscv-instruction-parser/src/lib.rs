@@ -20,7 +20,7 @@ mod tests {
     #[test]
     fn memory_access_annotation_covers_expected_instructions()
     -> Result<(), Box<dyn std::error::Error>> {
-        // --- 文件加载部分，与之前相同 ---
+        // --- File-loading section, same as before ---
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let candidates = [
             "assets/riscv_instructions.json",
@@ -77,7 +77,7 @@ mod tests {
             mem_instruction_count
         );
 
-        // 断言检查
+        // Assertion checks.
         assert!(
             mem_instruction_count >= 428,
             "过滤出的内存访问指令数量过少: {}",

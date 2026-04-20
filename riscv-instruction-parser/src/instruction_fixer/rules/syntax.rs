@@ -1,23 +1,16 @@
 //! Syntax-shape repair rules.
-//! 语法形状修复规则。
 //!
 //! This module directly edits the intermediate assembly representation:
 //! `operands_part` and `final_syntax_operands`. These rules are about how the
 //! instruction should be printed, not about operand typing.
-//! 这个模块直接修改中间态汇编表示，也就是 `operands_part` 和
-//! `final_syntax_operands`。这里关注的是“最终汇编该怎么打印”，而不是
-//! operand 类型本身。
 
 use riscv_instruction_schema::*;
 use std::collections::{HashMap, HashSet};
 
 /// Remove the hard-coded stack pointer placeholder from the final syntax set.
-/// 从最终语法占位符集合里移除硬编码的栈指针占位符。
 ///
 /// Instructions such as `c.lwsp` print `sp` literally. Keeping it in the
 /// placeholder set would incorrectly turn it into a random operand.
-/// 类似 `c.lwsp` 这类指令会把 `sp` 直接写死在汇编文本里。如果仍把它保留在
-/// 占位符集合中，下游就会错误地把它当成可随机生成的 operand。
 pub(super) fn fix_sp_should_not_in_final_syntax_operands(
     final_syntax_operands: &mut HashSet<String>,
 ) {
@@ -26,8 +19,6 @@ pub(super) fn fix_sp_should_not_in_final_syntax_operands(
 
 /// `fence` is rendered with named `pred`/`succ` modes instead of the raw YAML
 /// placeholder state that sometimes arrives incomplete.
-/// `fence` 最终应使用 `pred`/`succ` 模式打印，而不是沿用有时并不完整的
-/// 原始 YAML 占位符状态。
 pub(super) fn fix_fence_instruction(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -44,8 +35,6 @@ pub(super) fn fix_fence_instruction(
 
 /// `c.lui` has a special immediate restriction and prints its immediate through
 /// custom runtime formatting, so the normal operands segment is cleared here.
-/// `c.lui` 的立即数限制是特例，而且最终通过自定义运行时格式化打印，
-/// 因此这里会先把普通的 operands 段清空。
 pub(super) fn fix_clui_instruction(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -74,7 +63,6 @@ pub(super) fn fix_clui_instruction(
 
 /// Some conversion instructions hard-code their rounding mode spelling and
 /// therefore should not expose `rm`/`frm` as explicit operands.
-/// 某些转换指令的舍入模式是写死的，因此不应再把 `rm`/`frm` 暴露为显式 operand。
 pub(super) fn fix_round_mode_removal(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -108,8 +96,6 @@ pub(super) fn fix_round_mode_removal(
 
 /// `fli.*` uses a constrained literal-constant operand, not a floating-point
 /// source register even if unified-db names it like one.
-/// `fli.*` 实际上使用的是受限常量 operand，而不是浮点源寄存器，
-/// 即使 unified-db 有时会把它命名成寄存器。
 pub(super) fn fix_fli_instruction_operands(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -139,7 +125,6 @@ pub(super) fn fix_fli_instruction_operands(
 
 /// Rename signed `imm` placeholders to `uimm` for instructions whose encoding
 /// and downstream random generation both treat the field as unsigned.
-/// 对那些编码和随机生成都应按无符号处理的指令，把 `imm` 占位符改成 `uimm`。
 pub(super) fn fix_uimm_instead_of_imm(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -217,7 +202,6 @@ pub(super) fn fix_uimm_instead_of_imm(
 
 /// Normalize floating-point load/store addressing into the canonical
 /// `reg, imm(base)` textual form.
-/// 将浮点 load/store 的地址语法统一为规范的 `reg, imm(base)` 形式。
 pub(super) fn fix_floating_point_load_store_addressing(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -256,7 +240,6 @@ pub(super) fn fix_floating_point_load_store_addressing(
 
 /// Re-insert `rm` into syntax when the operand list still contains it but the
 /// raw assembly text forgot to print it.
-/// 当 operand 列表里仍有 `rm`，但原始汇编字符串漏掉它时，把它补回语法。
 pub(super) fn fix_missing_round_mode(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -280,7 +263,6 @@ pub(super) fn fix_missing_round_mode(
 }
 
 /// Compressed stack-pointer instructions print `sp` as a literal base register.
-/// 压缩栈指针访存指令会把 `sp` 作为字面量基址寄存器打印出来。
 pub(super) fn fix_compressed_stack_pointer_instructions(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -320,8 +302,6 @@ pub(super) fn fix_compressed_stack_pointer_instructions(
 
 /// Normalize compressed stack-adjustment mnemonics whose textual forms are
 /// partially implicit in unified-db.
-/// 规范化 compressed stack adjustment 指令的文本形式，补足 unified-db
-/// 中隐含但未明确表达的部分。
 pub(super) fn fix_compressed_stack_adjustment_instructions(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -334,13 +314,11 @@ pub(super) fn fix_compressed_stack_adjustment_instructions(
 }
 
 /// `v0` is a hard-coded mask register in printed syntax, not a random operand.
-/// `v0` 在最终汇编里是硬编码的 mask 寄存器，不是一个可随机生成的 operand。
 pub(super) fn fix_vector_v0_hardcoded_operands(final_syntax_operands: &mut HashSet<String>) {
     final_syntax_operands.remove("v0");
 }
 
 /// Hypervisor load/store instructions print a fixed zero displacement.
-/// Hypervisor 访存指令会打印固定的零位移。
 pub(super) fn fix_hypervisor_load_store_instructions(
     operands_part: &mut String,
     instruction: &mut Instruction,
@@ -359,8 +337,6 @@ pub(super) fn fix_hypervisor_load_store_instructions(
 
 /// Merge `reg_list` and `stack_adj` into the synthetic operand that downstream
 /// codegen and random generation can reason about coherently.
-/// 将 `reg_list` 和 `stack_adj` 合并成一个组合 operand，便于下游代码生成
-/// 和随机生成在一个统一对象上进行推理。
 pub(super) fn fix_cm_instructions_reg_list_stack_adj(
     instruction: &mut Instruction,
     operands_part: &mut String,
@@ -379,7 +355,6 @@ pub(super) fn fix_cm_instructions_reg_list_stack_adj(
     if has_reg_list && has_stack_adj {
         // Both fields are encoded together semantically even though unified-db
         // models them as separate raw operands.
-        // 两个字段在语义上是绑定编码的，只是 unified-db 把它们拆成了两个 raw operand。
         let reg_list_operand = instruction
             .operands
             .iter()
@@ -418,8 +393,6 @@ pub(super) fn fix_cm_instructions_reg_list_stack_adj(
 
 /// `cm.mvsa01` requires the saved-register pair to be modeled as a single
 /// "not equal" operand so random generation can enforce the cross-field rule.
-/// `cm.mvsa01` 需要把保存寄存器对建模成一个“二者不相等”的组合 operand，
-/// 这样随机生成时才能自然表达跨字段约束。
 pub(super) fn fix_cm_mvsa01_instruction(
     instruction: &mut Instruction,
     operands_part: &mut String,

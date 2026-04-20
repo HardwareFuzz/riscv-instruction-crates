@@ -8,7 +8,7 @@ use riscv_instruction_schema::{
 use syn::Ident;
 
 impl CodeGenerator {
-    /// 生成导入语句
+    /// Generate the import block.
     pub fn generate_imports(&self) -> TokenStream {
         quote! {
             use std::fmt::{self, Display};
@@ -215,12 +215,12 @@ impl CodeGenerator {
         }
     }
 
-    /// 获取变体所属的扩展
+    /// Return the extension to which a variant belongs.
     pub fn get_extension_for_variant(&self, variant: &InstructionVariant) -> String {
         self.extension_identifier_fragment(&variant.instruction.extension)
     }
 
-    /// 构建枚举变体
+    /// Build enum variants.
     pub fn build_variants(
         &self,
         variants: &[&InstructionVariant],
@@ -234,7 +234,7 @@ impl CodeGenerator {
                     Span::call_site(),
                 );
 
-                // 创建结构体名称，包含前缀避免冲突
+                // Prefix struct names to avoid collisions.
                 let struct_name = if variant.is_shared {
                     format!(
                         "{}_Shared_{}",

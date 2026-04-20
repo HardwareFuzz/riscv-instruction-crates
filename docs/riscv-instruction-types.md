@@ -32,9 +32,9 @@
     - [立即数的内存感知性](#立即数的内存感知性)
   - [配置系统](#配置系统)
     - [RandomConfig](#randomconfig)
-    - [RegisterConfig](#registerconfig)
-    - [MemConfig](#memconfig)
-    - [CsrConfig](#csrconfig)
+    - [RegisterOperandConfig](#registerconfig)
+    - [MemoryAccessConfig](#memconfig)
+    - [CsrSelectionConfig](#csrconfig)
     - [边界值概率配置](#边界值概率配置)
     - [浮点标志捕获配置](#浮点标志捕获配置)
   - [特殊类型](#特殊类型)
@@ -99,8 +99,8 @@
 │   └── UImmediate<BITS, MEM_AWARE> (无符号)
 ├── 配置类型
 │   ├── RandomConfig (全局配置)
-│   ├── RegisterConfig (寄存器约束)
-│   └── MemConfig (内存配置)
+│   ├── RegisterOperandConfig (寄存器约束)
+│   └── MemoryAccessConfig (内存配置)
 ├── 特殊类型
 │   ├── CSRAddress (CSR 地址)
 │   ├── RoundingMode (舍入模式)
@@ -305,18 +305,22 @@ println!("{}", uimm5);                      // 输出: 31
 内存感知的立即数在随机生成时会考虑内存配置的约束：
 
 ```rust
-use riscv_instruction_types::{Immediate, MemConfig, RandomConfig, MemoryAware};
+use riscv_instruction_types::{Immediate, MemoryAccessConfig, RandomConfig, MemoryAware};
 
 // 检查是否内存感知
 assert_eq!(Immediate::<12>::is_memory_aware(), false);
 assert_eq!(Immediate::<12, true>::is_memory_aware(), true);
 
 // 配置内存感知的随机生成
-let mem_config = MemConfig::new()
-    .with_immediate_ranges(-512, 511);
+let memory_access_config = MemoryAccessConfig {
+    memory_offset_immediate_range: (-512, 511),
+    ..MemoryAccessConfig::new()
+};
 
-let config = RandomConfig::new()
-    .with_mem_config(mem_config);
+let config = RandomConfig {
+    memory_access_config,
+    ..RandomConfig::new()
+};
 
 let mut rng = rand::rng();
 let mem_aware_imm = Immediate::<12, true>::random_with_rng(&mut rng, &config);
@@ -330,102 +334,131 @@ let mem_aware_imm = Immediate::<12, true>::random_with_rng(&mut rng, &config);
 
 全局随机生成配置：
 
+建议直接按完整 asm 指令理解 `RandomConfig` 的各个子配置：
+
+- `add x10, x11, x12`: `register_operand_config` 控制 `x10/x11/x12`
+- `lw x10, 16(x8)`: `register_operand_config` 控制目标寄存器 `x10`；`memory_access_config` 控制基址寄存器 `x8`、偏移 `16`，以及前置 `li x8, <addr>` 里的 `<addr>`
+- `csrrw x10, mstatus, x11`: `csr_selection_config` 控制 `mstatus` 这个 CSR 操作数字段可能出现哪些 CSR 名称
+- `fadd.s f0, f1, f2`: `append_fflags_readback` 控制是否在后面追加 `csrrs x5, fflags, x0`
+
 ```rust
-use riscv_instruction_types::{RandomConfig, RegisterConfig, MemConfig};
+use riscv_instruction_types::{RandomConfig, RegisterOperandConfig, MemoryAccessConfig};
 
 // 创建默认配置
 let default_config = RandomConfig::new();
 
 // 创建自定义配置
-let custom_config = RandomConfig::new()
-    .with_register_config(
-        RegisterConfig::new()
-            .with_integer_register_range(8, 15)
-    )
-    .with_mem_config(
-        MemConfig::new()
-            .with_register_ranges(0x10000, 0x20000)
-    );
+let custom_config = RandomConfig {
+    register_operand_config: RegisterOperandConfig {
+        integer_register_number_range: (8, 15),
+        ..RegisterOperandConfig::new()
+    },
+    memory_access_config: MemoryAccessConfig {
+        memory_base_address_range: (0x10000, 0x20000),
+        ..MemoryAccessConfig::new()
+    },
+    ..RandomConfig::new()
+};
 ```
 
-### RegisterConfig
+### RegisterOperandConfig
 
-寄存器约束配置：
+把它理解成“主指令寄存器操作数字段”的编号过滤器。
+例如：
+
+- 在 `add x10, x11, x12` 中，它控制 `x10/x11/x12`
+- 在 `lw x10, 16(x8)` 中，它控制目标寄存器 `x10`
+- 在 `fadd.s f0, f1, f2` 中，它控制 `f0/f1/f2`
+
+它不控制专门的访存基址寄存器包装类型，因此不负责 `lw x10, 16(x8)` 里的 `x8`。
 
 ```rust
-use riscv_instruction_types::RegisterConfig;
+use riscv_instruction_types::RegisterOperandConfig;
 
-let register_config = RegisterConfig::new()
-    .with_integer_register_range(0, 15)        // 限制整数寄存器到 x0-x15
-    .with_floating_point_register_range(0, 7)  // 限制浮点寄存器到 f0-f7
-    .with_vector_register_range(16, 31);       // 限制向量寄存器到 v16-v31
+let register_operand_config = RegisterOperandConfig {
+    integer_register_number_range: (0, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+    floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
+    vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
+};
 
 // 获取配置值
-let (start, end) = register_config.integer_register_range;
+let (start, end) = register_operand_config.integer_register_number_range;
 assert_eq!(start, 0);
 assert_eq!(end, 15);
 ```
 
-### MemConfig
+### MemoryAccessConfig
 
-内存访问配置：
+围绕完整访存指令 `lw x10, 16(x8)` 来看：
+
+- `memory_base_address_range` 控制前置 `li x8, <addr>` 里的 `<addr>`
+- `memory_offset_immediate_range` 控制 `16`
+- `memory_base_register_number_range` 控制 `x8`
+
+这三个字段只处理访存专用语义，不负责目标寄存器 `x10`。
 
 ```rust
-use riscv_instruction_types::MemConfig;
+use riscv_instruction_types::MemoryAccessConfig;
 
-let mem_config = MemConfig::new()
-    .with_register_ranges(0x10000, 0x20000)   // 基址寄存器值范围
-    .with_immediate_ranges(-512, 511)         // 偏移量范围
-    .with_register_number_range(8, 15);       // 基址寄存器编号范围
+let memory_access_config = MemoryAccessConfig {
+    memory_base_address_range: (0x10000, 0x20000),     // 控制前置 `li x8, <addr>` 里的 `<addr>`
+    memory_offset_immediate_range: (-512, 511),        // 控制 `lw x10, 16(x8)` 里的 `16`
+    memory_base_register_number_range: (8, 15),        // 控制 `lw x10, 16(x8)` 里的 `x8`
+};
 
-// 完整的 MemConfig 结构
+// 完整的 MemoryAccessConfig 结构
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MemConfig {
-    pub register_ranges: (i64, i64),          // 基址寄存器的值范围
-    pub immediate_ranges: (i64, i64),         // 偏移立即数的值范围
-    pub register_number_range: (u8, u8),      // 基址寄存器的编号范围
+pub struct MemoryAccessConfig {
+    pub memory_base_address_range: (u64, u64),          // 前置 `li x8, <addr>` 里 `<addr>` 的范围
+    pub memory_offset_immediate_range: (i64, i64),      // `lw x10, 16(x8)` 里 `16` 的范围
+    pub memory_base_register_number_range: (u8, u8),    // `lw x10, 16(x8)` 里 `x8` 的编号范围
 }
 
-// 注意: register_number_range 用于 BaseAddressRegister
-// 不影响 RegisterConfig 的寄存器编号范围
+// 注意：`memory_base_register_number_range` 用于访存基址寄存器包装类型，
+// 不影响 `RegisterOperandConfig` 对 `lw x10, 16(x8)` 里目标寄存器 `x10` 的控制
 ```
 
-### CsrConfig
+### CsrSelectionConfig
 
-CSR (控制状态寄存器) 配置系统，按特权域控制 CSR 的选择范围：
+把它理解成 CSR 指令里 “CSR 名称那个槽位” 的过滤器。
+例如在 `csrrw x10, mstatus, x11` 里，它控制的就是 `mstatus` 这个位置允许出现哪些 CSR。
 
 ```rust
-use riscv_instruction_types::CsrConfig;
+use riscv_instruction_types::CsrSelectionConfig;
 
-// 创建默认配置（所有域启用）
-let default_csr_config = CsrConfig::new();
+// 创建默认配置（所有域默认关闭）
+let default_csr_config = CsrSelectionConfig::new();
 
 // 创建自定义配置
-let custom_csr_config = CsrConfig::new()
-    .with_enable_machine_csrs(true)              // 启用机器模式 CSR
-    .with_enable_supervisor_csrs(false)          // 禁用监管者模式 CSR
-    .with_enable_hypervisor_csrs(false)          // 禁用虚拟化扩展 CSR
-    .with_enable_virtual_supervisor_csrs(false)  // 禁用虚拟监管者 CSR
-    .with_enable_rnmi_csrs(false)                // 禁用 RNMI CSR
-    .with_enable_floating_csrs(true)             // 启用浮点 CSR
-    .with_enable_vector_csrs(false)              // 禁用向量 CSR
-    .with_enable_debug_csrs(false);              // 禁用调试 CSR
+let custom_csr_config = CsrSelectionConfig {
+    machine_csr_operands_enabled: true,               // 允许 `csrrw x10, mstatus, x11` 里的 `mstatus`
+    supervisor_csr_operands_enabled: false,           // 禁止 `satp/sstatus/...` 出现在 CSR 槽位
+    hypervisor_csr_operands_enabled: false,           // 禁止 `hstatus/hgatp/...`
+    virtual_supervisor_csr_operands_enabled: false,   // 禁止 `vsstatus/vsatp/...`
+    rnmi_csr_operands_enabled: false,                 // 禁止 `mnstatus/mnepc/...`
+    floating_csr_operands_enabled: true,              // 允许 `fflags/frm/fcsr`
+    vector_csr_operands_enabled: false,               // 禁止 `vtype/vl/...`
+    debug_csr_operands_enabled: false,                // 禁止 `dcsr/dpc/...`
+};
 
-// 完整的 CsrConfig 结构
+// 完整的 CsrSelectionConfig 结构
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CsrConfig {
-    pub enable_machine_csrs: bool,               // Machine mode (M)
-    pub enable_supervisor_csrs: bool,            // Supervisor mode (S)
-    pub enable_hypervisor_csrs: bool,            // Hypervisor extension (H)
-    pub enable_virtual_supervisor_csrs: bool,    // Virtual Supervisor (VS)
-    pub enable_rnmi_csrs: bool,                  // Resumable NMI (RNMI)
-    pub enable_floating_csrs: bool,              // Floating-point (F/D)
-    pub enable_vector_csrs: bool,                // Vector (V)
-    pub enable_debug_csrs: bool,                 // Debug (Sdext)
+pub struct CsrSelectionConfig {
+    pub machine_csr_operands_enabled: bool,               // 允许 `mstatus/mtvec/mepc/...` 出现在 CSR 槽位
+    pub supervisor_csr_operands_enabled: bool,            // 允许 `satp/sstatus/stvec/...`
+    pub hypervisor_csr_operands_enabled: bool,            // 允许 `hstatus/hgatp/...`
+    pub virtual_supervisor_csr_operands_enabled: bool,    // 允许 `vsstatus/vsatp/...`
+    pub rnmi_csr_operands_enabled: bool,                  // 允许 `mnstatus/mncause/...`
+    pub floating_csr_operands_enabled: bool,              // 允许 `fflags/frm/fcsr`
+    pub vector_csr_operands_enabled: bool,                // 允许 `vtype/vl/vstart/...`
+    pub debug_csr_operands_enabled: bool,                 // 允许 `dcsr/dpc/dscratch*`
 }
 
-// 应用场景
-let config = RandomConfig::new().with_csr_config(custom_csr_config);
+// 应用场景：控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
+let config = RandomConfig {
+    csr_selection_config: custom_csr_config,
+    ..RandomConfig::new()
+};
 ```
 
 **支持的特权域**：
@@ -440,26 +473,37 @@ let config = RandomConfig::new().with_csr_config(custom_csr_config);
 
 ### 边界值概率配置
 
-`RandomConfig` 支持配置边界值生成概率，用于自动化边缘情况测试：
+`RandomConfig` 支持配置边界值生成概率，用于让完整指令更容易落在边缘输入上。
+例如：
+
+- `lw x10, 0(x8)` 比一个随机大偏移更容易出现
+- `addi x10, x11, -2048` 和 `addi x10, x11, 2047` 更容易出现
+- 浮点相关生成更容易抽到 `+0`、`-0`、`inf`、`nan`
 
 ```rust
 use riscv_instruction_types::RandomConfig;
 
 // 默认配置：边界值概率为 0.2 (20%)
 let default_config = RandomConfig::new();
-assert_eq!(default_config.boundary_value_probability, 0.2);
+assert_eq!(default_config.edge_case_probability, 0.2);
 
 // 自定义边界值概率
-let high_boundary_config = RandomConfig::new()
-    .with_boundary_value_probability(0.5);  // 50% 概率生成边界值
+let high_boundary_config = RandomConfig {
+    edge_case_probability: 0.5,
+    ..RandomConfig::new()
+};  // 50% 概率生成边界值
 
 // 完全禁用边界值
-let no_boundary_config = RandomConfig::new()
-    .with_boundary_value_probability(0.0);  // 0% 概率
+let no_boundary_config = RandomConfig {
+    edge_case_probability: 0.0,
+    ..RandomConfig::new()
+};  // 0% 概率
 
 // 强制边界值
-let all_boundary_config = RandomConfig::new()
-    .with_boundary_value_probability(1.0);  // 100% 概率
+let all_boundary_config = RandomConfig {
+    edge_case_probability: 1.0,
+    ..RandomConfig::new()
+};  // 100% 概率
 
 // 应用于立即数生成
 let mut rng = rand::rng();
@@ -478,23 +522,29 @@ for _ in 0..20 {
 
 ### 浮点标志捕获配置
 
-配置是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
+配置是否在浮点主指令后自动生成读取 `fflags` 的后置指令。
+例如当主指令是 `fadd.s f0, f1, f2` 时，启用后可能得到：
+
+- `fadd.s f0, f1, f2`
+- `csrrs x5, fflags, x0`
 
 ```rust
 use riscv_instruction_types::RandomConfig;
 
 // 启用浮点标志捕获
-let config_with_fflags = RandomConfig::new()
-    .with_capture_fflags(true);
+let config_with_fflags = RandomConfig {
+    append_fflags_readback: true,
+    ..RandomConfig::new()
+};
 
 // 完整的 RandomConfig 结构
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RandomConfig {
-    pub mem_config: MemConfig,
-    pub register_config: RegisterConfig,
-    pub capture_fflags: bool,                    // 是否捕获浮点标志
-    pub csr_config: CsrConfig,
-    pub boundary_value_probability: f64,         // 边界值生成概率 (0.0-1.0)
+    pub memory_access_config: MemoryAccessConfig,
+    pub register_operand_config: RegisterOperandConfig,
+    pub append_fflags_readback: bool,                    // 是否追加 `csrrs xN, fflags, x0`
+    pub csr_selection_config: CsrSelectionConfig,        // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
+    pub edge_case_probability: f64,                      // 让完整指令更偏向边界操作数的概率
 }
 ```
 
@@ -924,20 +974,24 @@ let restored: Immediate::<12, true> = serde_json::from_str(&json)?;
 assert_eq!(imm, restored);
 
 // 所有配置类型都可序列化
-let config = RandomConfig::new()
-    .with_boundary_value_probability(0.3)
-    .with_capture_fflags(true);
+let config = RandomConfig {
+    edge_case_probability: 0.3,
+    append_fflags_readback: true,
+    ..RandomConfig::new()
+};
 let json = serde_json::to_string_pretty(&config)?;
 let restored: RandomConfig = serde_json::from_str(&json)?;
 assert_eq!(config, restored);
 
 // CSR 配置也可序列化
-let csr_config = CsrConfig::new()
-    .with_enable_machine_csrs(true)
-    .with_enable_floating_csrs(true);
-let json = serde_json::to_string(&csr_config)?;
-let restored: CsrConfig = serde_json::from_str(&json)?;
-assert_eq!(csr_config, restored);
+let csr_selection_config = CsrSelectionConfig {
+    machine_csr_operands_enabled: true,
+    floating_csr_operands_enabled: true,
+    ..CsrSelectionConfig::new()
+};
+let json = serde_json::to_string(&csr_selection_config)?;
+let restored: CsrSelectionConfig = serde_json::from_str(&json)?;
+assert_eq!(csr_selection_config, restored);
 ```
 
 ### 序列化格式
@@ -945,28 +999,28 @@ assert_eq!(csr_config, restored);
 ```rust
 // RandomConfig 的 JSON 表示
 {
-  "mem_config": {
-    "register_ranges": [65536, 131072],
-    "immediate_ranges": [-512, 511],
-    "register_number_range": [0, 31]
+  "memory_access_config": {
+    "memory_base_address_range": [65536, 131072],
+    "memory_offset_immediate_range": [-512, 511],
+    "memory_base_register_number_range": [0, 31]
   },
-  "register_config": {
-    "integer_register_range": [0, 31],
-    "floating_point_register_range": [0, 31],
-    "vector_register_range": [0, 31]
+  "register_operand_config": {
+    "integer_register_number_range": [0, 31],
+    "floating_point_register_number_range": [0, 31],
+    "vector_register_number_range": [0, 31]
   },
-  "capture_fflags": true,
-  "csr_config": {
-    "enable_machine_csrs": true,
-    "enable_supervisor_csrs": true,
-    "enable_hypervisor_csrs": false,
-    "enable_virtual_supervisor_csrs": false,
-    "enable_rnmi_csrs": false,
-    "enable_floating_csrs": true,
-    "enable_vector_csrs": false,
-    "enable_debug_csrs": false
+  "append_fflags_readback": true,
+  "csr_selection_config": {
+    "machine_csr_operands_enabled": true,
+    "supervisor_csr_operands_enabled": true,
+    "hypervisor_csr_operands_enabled": false,
+    "virtual_supervisor_csr_operands_enabled": false,
+    "rnmi_csr_operands_enabled": false,
+    "floating_csr_operands_enabled": true,
+    "vector_csr_operands_enabled": false,
+    "debug_csr_operands_enabled": false
   },
-  "boundary_value_probability": 0.2
+  "edge_case_probability": 0.2
 }
 ```
 
@@ -994,9 +1048,21 @@ fn reproduce_failing_case() -> Result<(), Box<dyn std::error::Error>> {
 ```rust
 // 保存常用配置
 let configs = vec![
-    ("boundary_testing", RandomConfig::new().with_boundary_value_probability(1.0)),
+    (
+        "boundary_testing",
+        RandomConfig {
+            edge_case_probability: 1.0,
+            ..RandomConfig::new()
+        },
+    ),
     ("normal_testing", RandomConfig::new()),
-    ("no_boundary", RandomConfig::new().with_boundary_value_probability(0.0)),
+    (
+        "no_boundary",
+        RandomConfig {
+            edge_case_probability: 0.0,
+            ..RandomConfig::new()
+        },
+    ),
 ];
 
 for (name, config) in &configs {

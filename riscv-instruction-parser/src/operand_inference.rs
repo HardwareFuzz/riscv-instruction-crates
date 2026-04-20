@@ -1,11 +1,8 @@
 //! Shared fallback inference for operand metadata.
-//! 共享的 operand 元数据兜底推断逻辑。
 //!
 //! Parser-side assembly inference and fixer-side `Unknown -> kind` repair used
 //! to maintain two mostly-overlapping name heuristics. Keep the fallback logic
 //! in one place so later refactors only need to change one module.
-//! parser 侧的 assembly 兜底推断，以及 fixer 侧的 `Unknown -> kind` 补全，
-//! 之前各自维护了一套高度重叠的命名规则。现在集中到这里，后续重构只需要改一处。
 
 use riscv_instruction_schema::{
     CsrSpec, ImmediateKind, ImmediateSpec, OperandKind, RegisterBank, RegisterPairSpec,

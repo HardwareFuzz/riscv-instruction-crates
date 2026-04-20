@@ -192,7 +192,7 @@ fn find_named_field<'a>(fields_named: &'a FieldsNamed, field_name: &str) -> syn:
         })
 }
 
-/// 为 Random trait 生成实现代码
+/// Generate the implementation for the `Random` trait.
 pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
     let name: &Ident = &input_ast.ident;
     let generics = &input_ast.generics;
@@ -212,7 +212,7 @@ pub fn impl_random_derive(input_ast: &DeriveInput) -> TokenStream {
     }
 }
 
-/// 生成 Random trait 的实现
+/// Generate the `Random` trait implementation.
 fn generate_random_impl(
     input_ast: &DeriveInput,
     name: &Ident,
@@ -303,7 +303,7 @@ fn generate_random_impl(
         Data::Struct(data_struct) => {
             match &data_struct.fields {
                 Fields::Named(fields_named) => {
-                    // 对于带字段的结构体，为每个字段生成随机值
+                    // For structs with fields, generate a random value for each field.
                     let field_initializers = fields_named.named.iter().map(|field| {
                         let field_name = field.ident.as_ref().unwrap();
                         let field_ty = &field.ty;
@@ -328,11 +328,11 @@ fn generate_random_impl(
                     }
                 }
                 Fields::Unnamed(fields_unnamed) => {
-                    // 对于元组结构体，检查是否是 ValidatedValue 类型的 newtype
+                    // For tuple structs, check whether this is a `ValidatedValue` newtype.
                     if fields_unnamed.unnamed.len() == 1 {
                         let inner_type = &fields_unnamed.unnamed.first().unwrap().ty;
 
-                        // 这可能是一个 ValidatedValue newtype，生成特殊的随机实现
+                        // This may be a `ValidatedValue` newtype, so emit a specialized random implementation.
                         quote! {
                             impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                                 type Output = Self;
@@ -359,24 +359,24 @@ fn generate_random_impl(
                                     const MAX_ATTEMPTS: usize = 10000;
                                     let mut last_error: Option<String> = None;
                                     for _ in 0..MAX_ATTEMPTS {
-                                        // 决定是否生成边界值
-                                        let use_boundary_value = if config.boundary_value_probability <= 0.0 {
+                                        // Decide whether to generate an edge-case value.
+                                        let use_boundary_value = if config.edge_case_probability <= 0.0 {
                                             false
-                                        } else if config.boundary_value_probability >= 1.0 {
+                                        } else if config.edge_case_probability >= 1.0 {
                                             true
                                         } else {
-                                            rng.gen_range(0.0..1.0) < config.boundary_value_probability
+                                            rng.gen_range(0.0..1.0) < config.edge_case_probability
                                         };
 
                                         let random_value = if use_boundary_value {
-                                            // 生成边界值候选集合
+                                            // Build the edge-case candidate set.
                                             let mut boundary_candidates = Vec::new();
 
-                                            // 基础边界值
+                                            // Basic edge-case values.
                                             boundary_candidates.push(Self::MIN);
                                             boundary_candidates.push(Self::MAX);
 
-                                            // 添加可能存在的边界值（使用 saturating 操作避免溢出）
+                                            // Add additional likely edge cases, using saturating ops to avoid overflow.
                                             if let Ok(zero) = Self::new(0) {
                                                 boundary_candidates.push(0);
                                             }
@@ -386,7 +386,7 @@ fn generate_random_impl(
                                             if let Ok(two) = Self::new(2) {
                                                 boundary_candidates.push(2);
                                             }
-                                            // 尝试添加 MAX-1 和 MIN+1
+                                            // Try adding `MAX - 1` and `MIN + 1`.
                                             if Self::MAX > Self::MIN {
                                                 if let Ok(max_minus_one) = Self::new(Self::MAX.saturating_sub(1)) {
                                                     boundary_candidates.push(Self::MAX.saturating_sub(1));
@@ -396,32 +396,32 @@ fn generate_random_impl(
                                                 }
                                             }
 
-                                            // 范围边界值
+                                            // Range boundary values.
                                             boundary_candidates.push(range_start);
                                             boundary_candidates.push(range_end);
 
-                                            // 范围中点
+                                            // Range midpoint.
                                             if range_end > range_start {
                                                 let mid = range_start + (range_end - range_start) / 2;
                                                 boundary_candidates.push(mid);
                                             }
 
-                                            // 过滤：去重 + 不在禁止列表 + 符合约束
+                                            // Filter candidates: deduplicate, exclude forbidden values, and enforce constraints.
                                             let mut valid_boundaries: Vec<_> = boundary_candidates
                                                 .into_iter()
                                                 .filter(|&v| v >= range_start && v <= range_end)
                                                 .filter(|&v| !Self::FORBIDDEN.contains(&v))
                                                 .collect();
 
-                                            // 去重
+                                            // Deduplicate.
                                             valid_boundaries.sort_unstable();
                                             valid_boundaries.dedup();
 
-                                            // 从有效边界值中随机选择
+                                            // Randomly choose from the valid edge-case values.
                                             if !valid_boundaries.is_empty() {
                                                 *valid_boundaries.get(rng.gen_range(0..valid_boundaries.len())).unwrap()
                                             } else {
-                                                // 如果没有有效边界值，回退到常规生成
+                                                // Fall back to normal generation when no valid edge-case values remain.
                                                 if range_start == range_end {
                                                     range_start
                                                 } else {
@@ -451,15 +451,15 @@ fn generate_random_impl(
                                                 }
                                             }
                                         } else if Self::ODD_ONLY {
-                                            // 生成奇数值
-                                            // 确保起始值是奇数
+                                            // Generate an odd value.
+                                            // Ensure the starting value is odd.
                                             let odd_start = if range_start % 2 == 0 {
                                                 range_start + 1
                                             } else {
                                                 range_start
                                             };
 
-                                            // 确保结束值是奇数
+                                            // Ensure the ending value is odd.
                                             let odd_end = if range_end % 2 == 0 {
                                                 range_end - 1
                                             } else {
@@ -467,12 +467,12 @@ fn generate_random_impl(
                                             };
 
                                             if odd_start <= odd_end {
-                                                // 计算奇数个数
+                                                // Count the number of odd values.
                                                 let odd_count = (odd_end - odd_start) / 2 + 1;
                                                 let random_index = rng.gen_range(0..odd_count);
                                                 odd_start + random_index * 2
                                             } else {
-                                                // 没有有效的奇数值，回退到范围生成
+                                                // Fall back to ranged generation when no valid odd values exist.
                                                 if range_start == range_end {
                                                     range_start
                                                 } else {
@@ -507,7 +507,7 @@ fn generate_random_impl(
                             }
                         }
                     } else {
-                        // 对于多字段元组结构体，为每个字段生成随机值
+                        // For tuple structs with multiple fields, generate a random value for each field.
                         let field_initializers = fields_unnamed.unnamed.iter().map(|field| {
                             let field_ty = &field.ty;
                             quote! {
@@ -530,7 +530,7 @@ fn generate_random_impl(
                     }
                 }
                 Fields::Unit => {
-                    // 对于单元结构体，直接返回结构体
+                    // For unit structs, return the struct directly.
                     quote! {
                         impl #impl_generics #random_trait_ident for #name #ty_generics #where_clause {
                             type Output = Self;
@@ -772,7 +772,7 @@ fn generate_sequence_hints_impl(
     }
 }
 
-/// 生成 RandomInstructionSequence trait 的实现
+/// Generate the implementation for the `RandomInstructionSequence` trait.
 fn generate_random_sequence_impl(
     name: &Ident,
     impl_generics: &syn::ImplGenerics,
@@ -805,7 +805,7 @@ fn generate_random_sequence_impl(
                 let mut pre_instructions = Vec::new();
 
                 for target_reg in #sequence_hints_trait_ident::sequence_memory_base_registers(&main_instruction) {
-                    let (min_val, max_val) = config.mem_config.register_ranges;
+                    let (min_val, max_val) = config.memory_access_config.memory_base_address_range;
                     let random_value = if min_val == max_val {
                         min_val as i64
                     } else {
@@ -875,7 +875,7 @@ fn generate_random_sequence_impl(
                     });
                 }
 
-                if config.capture_fflags
+                if config.append_fflags_readback
                     && #sequence_hints_trait_ident::sequence_touches_floating_point(&main_instruction)
                 {
                     let target_reg =

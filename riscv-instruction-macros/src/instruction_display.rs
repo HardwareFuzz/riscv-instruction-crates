@@ -2,8 +2,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields};
 
-/// 为枚举实现 Display trait
-/// 支持 `#[asm("...")]` 和 `#[asm_code(...)]` 属性进行自定义格式化
+/// Implement `Display` for enums.
+/// Supports custom formatting through `#[asm("...")]` and `#[asm_code(...)]`.
 pub fn impl_instruction_display(ast: &DeriveInput) -> TokenStream {
     let name = &ast.ident;
 
@@ -16,7 +16,7 @@ pub fn impl_instruction_display(ast: &DeriveInput) -> TokenStream {
     }
 }
 
-/// 为枚举实现 Display trait
+/// Implement `Display` for an enum.
 fn impl_enum_display(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
     let variants = &data.variants;
 
@@ -48,7 +48,7 @@ fn impl_enum_display(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
             }
         };
 
-        // 对于包含结构体的枚举变体，调用结构体的 Display
+        // For enum variants that wrap a struct, delegate to the struct's `Display`.
         let arm_body = match fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
                 let field_name = &field_names[0];
@@ -82,7 +82,7 @@ fn impl_enum_display(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
     }
 }
 
-/// 为结构体实现 Display trait
+/// Implement `Display` for a struct.
 fn impl_struct_display(
     name: &syn::Ident,
     data: &syn::DataStruct,
@@ -94,7 +94,7 @@ fn impl_struct_display(
 
     let fields = &data.fields;
 
-    // 获取所有字段名，用于解构
+    // Collect all field names so the struct can be destructured.
     let field_names: Vec<_> = match fields {
         Fields::Named(fields) => fields
             .named
@@ -197,7 +197,7 @@ fn impl_struct_display(
             }
         }
     } else {
-        // 默认显示
+        // Fallback display output.
         let default_str = name.to_string().to_lowercase().replace('_', ".");
         quote! {
             write!(f, #default_str)
