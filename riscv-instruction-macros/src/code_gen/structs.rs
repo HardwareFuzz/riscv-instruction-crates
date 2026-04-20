@@ -2,7 +2,8 @@ use super::{CodeGenerator, InstructionVariant};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
-    AssemblySyntax, ISABase, ISAExtension, Instruction, Operand, OperandKind, RegisterBank,
+    AssemblySyntax, ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandKind,
+    OperandUsage, RegisterBank, RegisterRole,
 };
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
@@ -111,6 +112,439 @@ impl CodeGenerator {
                     #(changed |= NumericOperandMutation::mutate_numeric_operands(&mut self.#numeric_fields, rng, config);)*
                     changed
                 }
+            }
+        }
+    }
+
+    fn runtime_operand_usage_tokens(&self, usage: OperandUsage) -> TokenStream {
+        match usage {
+            OperandUsage::Destination => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::Destination)
+            }
+            OperandUsage::Source => quote!(::riscv_instruction_types::RuntimeOperandUsage::Source),
+            OperandUsage::MemoryBase => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::MemoryBase)
+            }
+            OperandUsage::MemoryOffset => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::MemoryOffset)
+            }
+            OperandUsage::CsrAddress => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::CsrAddress)
+            }
+            OperandUsage::Aggregate => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::Aggregate)
+            }
+            OperandUsage::SyntaxOnly => {
+                quote!(::riscv_instruction_types::RuntimeOperandUsage::SyntaxOnly)
+            }
+        }
+    }
+
+    fn runtime_register_role_tokens(&self, role: RegisterRole) -> TokenStream {
+        match role {
+            RegisterRole::Plain => {
+                quote!(::riscv_instruction_types::RuntimeRegisterRole::Plain)
+            }
+            RegisterRole::MemoryBase => {
+                quote!(::riscv_instruction_types::RuntimeRegisterRole::MemoryBase)
+            }
+            RegisterRole::SavedAlias => {
+                quote!(::riscv_instruction_types::RuntimeRegisterRole::SavedAlias)
+            }
+        }
+    }
+
+    fn fixed_integer_register_number(&self, value: &str) -> Option<u8> {
+        let normalized = value.trim().to_ascii_lowercase();
+        let number = match normalized.as_str() {
+            "zero" | "x0" => 0,
+            "ra" | "x1" => 1,
+            "sp" | "x2" => 2,
+            "gp" | "x3" => 3,
+            "tp" | "x4" => 4,
+            "t0" | "x5" => 5,
+            "t1" | "x6" => 6,
+            "t2" | "x7" => 7,
+            "s0" | "fp" | "x8" => 8,
+            "s1" | "x9" => 9,
+            "a0" | "x10" => 10,
+            "a1" | "x11" => 11,
+            "a2" | "x12" => 12,
+            "a3" | "x13" => 13,
+            "a4" | "x14" => 14,
+            "a5" | "x15" => 15,
+            "a6" | "x16" => 16,
+            "a7" | "x17" => 17,
+            "s2" | "x18" => 18,
+            "s3" | "x19" => 19,
+            "s4" | "x20" => 20,
+            "s5" | "x21" => 21,
+            "s6" | "x22" => 22,
+            "s7" | "x23" => 23,
+            "s8" | "x24" => 24,
+            "s9" | "x25" => 25,
+            "s10" | "x26" => 26,
+            "s11" | "x27" => 27,
+            "t3" | "x28" => 28,
+            "t4" | "x29" => 29,
+            "t5" | "x30" => 30,
+            "t6" | "x31" => 31,
+            _ => return None,
+        };
+        Some(number)
+    }
+
+    fn generate_runtime_operand_access_impl(
+        &self,
+        struct_ident: &Ident,
+        instruction: &Instruction,
+        isa_base: &ISABase,
+    ) -> TokenStream {
+        let register_pushes = instruction
+            .operands
+            .iter()
+            .filter_map(|operand| {
+                let semantics = operand.register_semantics(*isa_base, instruction)?;
+                let field_ident = Ident::new(&operand.name, Span::call_site());
+                let usage = self.runtime_operand_usage_tokens(operand.usage(instruction));
+                let role = self.runtime_register_role_tokens(semantics.role);
+                let operand_name = operand.name.clone();
+                Some(quote! {
+                    registers.push(::riscv_instruction_types::RuntimeRegisterOperand::new(
+                        #operand_name,
+                        #usage,
+                        #role,
+                        ::riscv_instruction_types::runtime_register(self.#field_ident),
+                    ));
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let register_set_arms = instruction
+            .operands
+            .iter()
+            .filter_map(|operand| {
+                operand.register_semantics(*isa_base, instruction)?;
+                let field_ident = Ident::new(&operand.name, Span::call_site());
+                let operand_name = operand.name.clone();
+                Some(quote! {
+                    #operand_name => ::riscv_instruction_types::set_register_from_runtime_assignment(
+                        &mut self.#field_ident,
+                        #operand_name,
+                        register,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let memory_operands_impl = if let Some(memory_access) = instruction.memory_access.as_ref() {
+            let base_name_literal = match memory_access.base_register_operand.as_deref() {
+                Some(name) => quote! { Some(#name) },
+                None => quote! { None },
+            };
+            let offset_name_literal = match memory_access.offset_operand.as_deref() {
+                Some(name) => quote! { Some(#name) },
+                None => quote! { None },
+            };
+            let base_register_init = if let Some(base_name) = &memory_access.base_register_operand {
+                let field_ident = Ident::new(base_name, Span::call_site());
+                let operand = instruction
+                    .operands
+                    .iter()
+                    .find(|operand| operand.name == *base_name)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory base operand `{}` missing from instruction `{}`",
+                            base_name, instruction.name
+                        )
+                    });
+                let semantics = operand
+                    .register_semantics(*isa_base, instruction)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory base operand `{}` in instruction `{}` is not a register",
+                            base_name, instruction.name
+                        )
+                    });
+                let usage = self.runtime_operand_usage_tokens(operand.usage(instruction));
+                let role = self.runtime_register_role_tokens(semantics.role);
+                let base_name_text = base_name.clone();
+                quote! {
+                    let base_register = Some(::riscv_instruction_types::RuntimeRegisterOperand::new(
+                        #base_name_text,
+                        #usage,
+                        #role,
+                        ::riscv_instruction_types::runtime_register(self.#field_ident),
+                    ));
+                }
+            } else {
+                quote! {
+                    let base_register = None;
+                }
+            };
+
+            let fixed_base_register_init = if let Some(fixed_base) =
+                &memory_access.base_register_fixed
+            {
+                if fixed_base.eq_ignore_ascii_case("pc") {
+                    quote! {
+                        let fixed_base = Some(
+                            ::riscv_instruction_types::RuntimeMemoryBase::ProgramCounter
+                        );
+                    }
+                } else {
+                    let number = self
+                        .fixed_integer_register_number(fixed_base)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "unsupported fixed memory base register `{}` in instruction `{}`",
+                                fixed_base, instruction.name
+                            )
+                        });
+                    quote! {
+                        let fixed_base = Some(
+                            ::riscv_instruction_types::RuntimeMemoryBase::Register(
+                                ::riscv_instruction_types::runtime_fixed_integer_register(#number)
+                            )
+                        );
+                    }
+                }
+            } else {
+                quote! {
+                    let fixed_base = None;
+                }
+            };
+
+            let offset_value_init = if let Some(offset_name) = &memory_access.offset_operand {
+                let offset_ident = Ident::new(offset_name, Span::call_site());
+                let operand = instruction
+                    .operands
+                    .iter()
+                    .find(|operand| operand.name == *offset_name)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory offset operand `{}` missing from instruction `{}`",
+                            offset_name, instruction.name
+                        )
+                    });
+                let value_expr = if operand.uses_inline_boolean_value(instruction) {
+                    quote! { if self.#offset_ident { 1 } else { 0 } }
+                } else {
+                    quote! { self.#offset_ident.get() as i64 }
+                };
+                quote! {
+                    let offset_value = Some(#value_expr);
+                }
+            } else {
+                quote! {
+                    let offset_value = None;
+                }
+            };
+
+            let set_base_stmt = if let Some(base_name) = &memory_access.base_register_operand {
+                let field_ident = Ident::new(base_name, Span::call_site());
+                let base_name_text = base_name.clone();
+                quote! {
+                    if let Some(base_register) = patch.base_register {
+                        changed |= ::riscv_instruction_types::set_register_from_runtime_assignment(
+                            &mut self.#field_ident,
+                            #base_name_text,
+                            base_register,
+                        )?;
+                    }
+                }
+            } else if memory_access.base_register_fixed.is_some() {
+                quote! {
+                    if patch.base_register.is_some() {
+                        return Err(::riscv_instruction_types::OperandAccessError::new(
+                            "memory operand #0",
+                            "base register is fixed by the ISA form and cannot be rewritten",
+                        ));
+                    }
+                }
+            } else {
+                quote! {
+                    if patch.base_register.is_some() {
+                        return Err(::riscv_instruction_types::OperandAccessError::new(
+                            "memory operand #0",
+                            "instruction does not expose a mutable memory base register",
+                        ));
+                    }
+                }
+            };
+
+            let set_offset_stmt = if let Some(offset_name) = &memory_access.offset_operand {
+                let offset_ident = Ident::new(offset_name, Span::call_site());
+                let operand = instruction
+                    .operands
+                    .iter()
+                    .find(|operand| operand.name == *offset_name)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory offset operand `{}` missing from instruction `{}`",
+                            offset_name, instruction.name
+                        )
+                    });
+                let offset_name_text = offset_name.clone();
+                let setter = if operand.uses_inline_boolean_value(instruction) {
+                    quote! {
+                        changed |= ::riscv_instruction_types::set_bool_operand_from_i64(
+                            &mut self.#offset_ident,
+                            #offset_name_text,
+                            value,
+                        )?;
+                    }
+                } else {
+                    match operand.runtime_immediate_kind(instruction) {
+                        Some(
+                            ImmediateKind::Signed
+                            | ImmediateKind::CompressedSigned
+                            | ImmediateKind::LinearBranch
+                            | ImmediateKind::LinearCompressedBranch
+                            | ImmediateKind::LinearJalr
+                            | ImmediateKind::VectorSigned,
+                        ) => quote! {
+                            changed |= ::riscv_instruction_types::set_validated_i32_operand_from_i64(
+                                &mut self.#offset_ident,
+                                #offset_name_text,
+                                value,
+                            )?;
+                        },
+                        Some(
+                            ImmediateKind::Unsigned
+                            | ImmediateKind::ShiftAmount
+                            | ImmediateKind::CompressedUnsigned
+                            | ImmediateKind::VectorUnsigned,
+                        ) => quote! {
+                            changed |= ::riscv_instruction_types::set_validated_u32_operand_from_i64(
+                                &mut self.#offset_ident,
+                                #offset_name_text,
+                                value,
+                            )?;
+                        },
+                        Some(
+                            ImmediateKind::Float16
+                            | ImmediateKind::Float32
+                            | ImmediateKind::Float64
+                            | ImmediateKind::Float128,
+                        ) => panic!(
+                            "memory offset operand `{}` unexpectedly resolved to floating immediate kind",
+                            offset_name
+                        ),
+                        None => panic!(
+                            "memory offset operand `{}` does not resolve to a runtime immediate kind",
+                            offset_name
+                        ),
+                    }
+                };
+                quote! {
+                    if let Some(value) = patch.offset_value {
+                        #setter
+                    }
+                }
+            } else {
+                quote! {
+                    if patch.offset_value.is_some() {
+                        return Err(::riscv_instruction_types::OperandAccessError::new(
+                            "memory operand #0",
+                            "instruction does not expose a mutable memory offset operand",
+                        ));
+                    }
+                }
+            };
+
+            quote! {
+                fn memory_operands(&self) -> Vec<::riscv_instruction_types::RuntimeMemoryOperand> {
+                    #base_register_init
+                    #fixed_base_register_init
+                    #offset_value_init
+                    vec![::riscv_instruction_types::RuntimeMemoryOperand {
+                        index: 0,
+                        base_register_operand_name: #base_name_literal,
+                        base_register,
+                        fixed_base,
+                        offset_operand_name: #offset_name_literal,
+                        offset_value,
+                    }]
+                }
+
+                fn set_memory_operand(
+                    &mut self,
+                    index: usize,
+                    patch: ::riscv_instruction_types::RuntimeMemoryOperandPatch,
+                ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                    if index != 0 {
+                        return Err(::riscv_instruction_types::OperandAccessError::missing_memory_operand(index));
+                    }
+
+                    let mut changed = false;
+                    #set_base_stmt
+                    #set_offset_stmt
+                    Ok(changed)
+                }
+            }
+        } else {
+            quote! {
+                fn memory_operands(&self) -> Vec<::riscv_instruction_types::RuntimeMemoryOperand> {
+                    Vec::new()
+                }
+
+                fn set_memory_operand(
+                    &mut self,
+                    index: usize,
+                    _patch: ::riscv_instruction_types::RuntimeMemoryOperandPatch,
+                ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                    Err(::riscv_instruction_types::OperandAccessError::missing_memory_operand(index))
+                }
+            }
+        };
+
+        let register_operands_impl = if register_pushes.is_empty() {
+            quote! {
+                fn register_operands(&self) -> Vec<::riscv_instruction_types::RuntimeRegisterOperand> {
+                    Vec::new()
+                }
+            }
+        } else {
+            quote! {
+                fn register_operands(&self) -> Vec<::riscv_instruction_types::RuntimeRegisterOperand> {
+                    let mut registers = Vec::new();
+                    #(#register_pushes)*
+                    registers
+                }
+            }
+        };
+
+        let set_register_impl = if register_set_arms.is_empty() {
+            quote! {
+                fn set_register_operand(
+                    &mut self,
+                    operand_name: &str,
+                    _register: ::riscv_instruction_types::RuntimeRegisterAssignment,
+                ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                    Err(::riscv_instruction_types::OperandAccessError::missing_register_operand(operand_name))
+                }
+            }
+        } else {
+            quote! {
+                fn set_register_operand(
+                    &mut self,
+                    operand_name: &str,
+                    register: ::riscv_instruction_types::RuntimeRegisterAssignment,
+                ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                    match operand_name {
+                        #(#register_set_arms),*,
+                        _ => Err(::riscv_instruction_types::OperandAccessError::missing_register_operand(operand_name)),
+                    }
+                }
+            }
+        };
+
+        quote! {
+            impl ::riscv_instruction_types::RuntimeOperandAccess for #struct_ident {
+                #register_operands_impl
+                #memory_operands_impl
+                #set_register_impl
             }
         }
     }
@@ -633,6 +1067,11 @@ impl CodeGenerator {
                     &variant.instruction,
                     isa_base,
                 ));
+                all_structs.extend(self.generate_runtime_operand_access_impl(
+                    &struct_ident,
+                    &variant.instruction,
+                    isa_base,
+                ));
                 all_structs.extend(
                     self.generate_numeric_mutation_impl(&struct_ident, &variant.instruction),
                 );
@@ -688,6 +1127,11 @@ impl CodeGenerator {
                     &isa_base,
                 ));
                 all_structs.extend(self.generate_struct_from_str_impl(
+                    &struct_ident,
+                    inst,
+                    &isa_base,
+                ));
+                all_structs.extend(self.generate_runtime_operand_access_impl(
                     &struct_ident,
                     inst,
                     &isa_base,

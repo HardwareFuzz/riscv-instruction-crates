@@ -914,6 +914,287 @@ pub trait MemoryAccessInstruction {
     fn offset_operand_value(&self) -> Option<i64>;
 }
 
+/// Numbering space used when setting a register operand at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegisterNumbering {
+    /// Use the register type's encoded/newtype-local number directly.
+    Encoded,
+    /// Use the architectural physical register number (for example `x18` / `f9` / `v3`).
+    Physical,
+}
+
+/// Runtime role metadata for a register operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuntimeRegisterRole {
+    Plain,
+    MemoryBase,
+    SavedAlias,
+}
+
+/// Runtime usage metadata for an operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuntimeOperandUsage {
+    Destination,
+    Source,
+    MemoryBase,
+    MemoryOffset,
+    CsrAddress,
+    Aggregate,
+    SyntaxOnly,
+}
+
+/// Runtime description of a concrete architectural register value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRegister {
+    pub bank: RegisterBank,
+    pub render_style: RegisterRenderStyle,
+    pub encoded_number: u8,
+    pub physical_number: u8,
+}
+
+impl RuntimeRegister {
+    pub const fn architectural_name(self) -> RegisterDisplayName {
+        RegisterDisplayName {
+            bank: self.bank,
+            render_style: self.render_style,
+            number: self.encoded_number,
+        }
+    }
+
+    pub const fn physical_name(self) -> RegisterDisplayName {
+        RegisterDisplayName {
+            bank: self.bank,
+            render_style: match self.bank {
+                RegisterBank::Integer => RegisterRenderStyle::Integer,
+                RegisterBank::FloatingPoint => RegisterRenderStyle::FloatingPoint,
+                RegisterBank::Vector => RegisterRenderStyle::Vector,
+            },
+            number: self.physical_number,
+        }
+    }
+
+    pub const fn as_encoded_assignment(self) -> RuntimeRegisterAssignment {
+        RuntimeRegisterAssignment {
+            bank: self.bank,
+            number: self.encoded_number,
+            numbering: RegisterNumbering::Encoded,
+        }
+    }
+
+    pub const fn as_physical_assignment(self) -> RuntimeRegisterAssignment {
+        RuntimeRegisterAssignment {
+            bank: self.bank,
+            number: self.physical_number,
+            numbering: RegisterNumbering::Physical,
+        }
+    }
+}
+
+impl Display for RuntimeRegister {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.architectural_name(), f)
+    }
+}
+
+/// Small display wrapper used by runtime register metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterDisplayName {
+    bank: RegisterBank,
+    render_style: RegisterRenderStyle,
+    number: u8,
+}
+
+impl Display for RegisterDisplayName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.render_style {
+            RegisterRenderStyle::Integer => write!(f, "x{}", self.number),
+            RegisterRenderStyle::FloatingPoint => write!(f, "f{}", self.number),
+            RegisterRenderStyle::Vector => write!(f, "v{}", self.number),
+            RegisterRenderStyle::SavedInteger => write!(f, "s{}", self.number),
+        }
+    }
+}
+
+/// Assignment request used when rewriting a register operand uniformly at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRegisterAssignment {
+    pub bank: RegisterBank,
+    pub number: u8,
+    pub numbering: RegisterNumbering,
+}
+
+impl RuntimeRegisterAssignment {
+    pub const fn encoded(bank: RegisterBank, number: u8) -> Self {
+        Self {
+            bank,
+            number,
+            numbering: RegisterNumbering::Encoded,
+        }
+    }
+
+    pub const fn physical(bank: RegisterBank, number: u8) -> Self {
+        Self {
+            bank,
+            number,
+            numbering: RegisterNumbering::Physical,
+        }
+    }
+}
+
+/// Runtime description of a register operand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRegisterOperand {
+    pub name: &'static str,
+    pub usage: RuntimeOperandUsage,
+    pub role: RuntimeRegisterRole,
+    pub register: RuntimeRegister,
+}
+
+impl RuntimeRegisterOperand {
+    pub const fn new(
+        name: &'static str,
+        usage: RuntimeOperandUsage,
+        role: RuntimeRegisterRole,
+        register: RuntimeRegister,
+    ) -> Self {
+        Self {
+            name,
+            usage,
+            role,
+            register,
+        }
+    }
+}
+
+/// Runtime description of a memory operand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeMemoryOperand {
+    pub index: usize,
+    pub base_register_operand_name: Option<&'static str>,
+    pub base_register: Option<RuntimeRegisterOperand>,
+    pub fixed_base: Option<RuntimeMemoryBase>,
+    pub offset_operand_name: Option<&'static str>,
+    pub offset_value: Option<i64>,
+}
+
+impl RuntimeMemoryOperand {
+    pub fn effective_address_from_base_value(&self, base_value: u64) -> Option<u64> {
+        let offset = self.offset_value.unwrap_or(0);
+        if offset >= 0 {
+            base_value.checked_add(offset as u64)
+        } else {
+            base_value.checked_sub(offset.unsigned_abs())
+        }
+    }
+}
+
+/// Fixed memory base anchors that are encoded by the ISA form instead of an operand field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuntimeMemoryBase {
+    Register(RuntimeRegister),
+    ProgramCounter,
+}
+
+/// Partial update for a memory operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RuntimeMemoryOperandPatch {
+    pub base_register: Option<RuntimeRegisterAssignment>,
+    pub offset_value: Option<i64>,
+}
+
+/// Errors produced while rewriting instruction operands through the uniform runtime API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperandAccessError {
+    pub target: String,
+    pub message: String,
+}
+
+impl OperandAccessError {
+    pub fn new(target: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn missing_register_operand(name: &str) -> Self {
+        Self::new(
+            format!("register operand `{name}`"),
+            "instruction does not expose a register operand with this name",
+        )
+    }
+
+    pub fn missing_memory_operand(index: usize) -> Self {
+        Self::new(
+            format!("memory operand #{index}"),
+            "instruction does not expose a memory operand with this index",
+        )
+    }
+}
+
+impl Display for OperandAccessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.target, self.message)
+    }
+}
+
+impl std::error::Error for OperandAccessError {}
+
+/// Uniform runtime access to register and memory operands without hand-written enum matching.
+pub trait RuntimeOperandAccess {
+    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+        Vec::new()
+    }
+
+    fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+        Vec::new()
+    }
+
+    fn set_register_operand(
+        &mut self,
+        operand_name: &str,
+        _register: RuntimeRegisterAssignment,
+    ) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::missing_register_operand(operand_name))
+    }
+
+    fn set_memory_operand(
+        &mut self,
+        index: usize,
+        _patch: RuntimeMemoryOperandPatch,
+    ) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::missing_memory_operand(index))
+    }
+
+    fn set_memory_base_register(
+        &mut self,
+        index: usize,
+        register: RuntimeRegisterAssignment,
+    ) -> Result<bool, OperandAccessError> {
+        self.set_memory_operand(
+            index,
+            RuntimeMemoryOperandPatch {
+                base_register: Some(register),
+                offset_value: None,
+            },
+        )
+    }
+
+    fn set_memory_offset_value(
+        &mut self,
+        index: usize,
+        offset_value: i64,
+    ) -> Result<bool, OperandAccessError> {
+        self.set_memory_operand(
+            index,
+            RuntimeMemoryOperandPatch {
+                base_register: None,
+                offset_value: Some(offset_value),
+            },
+        )
+    }
+}
+
 /// Trait for mutating numeric operands while keeping register numbers stable.
 pub trait NumericOperandMutation {
     /// Attempt to mutate one or more numeric operands in-place.
@@ -1848,14 +2129,14 @@ pub trait ValidatedValueRandomRange<T: 'static>: ValidatedValue<T> {
 
 // --- Basic register and immediate types ---
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegisterBank {
     Integer,
     FloatingPoint,
     Vector,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegisterRenderStyle {
     Integer,
     FloatingPoint,
@@ -1863,7 +2144,7 @@ pub enum RegisterRenderStyle {
     SavedInteger,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegisterRandomSource {
     IntegerRegisterRange,
     FloatingPointRegisterRange,
@@ -2363,6 +2644,191 @@ impl<P: RegisterProfile> SequenceIntegerRegisterOperand for Register<P> {
 
         IntegerRegister::new(self.physical_index()).ok()
     }
+}
+
+pub trait RuntimeRegisterOperandValue: ValidatedValue<u8> + Copy {
+    const TYPE_NAME: &'static str;
+    const BANK: RegisterBank;
+    const RENDER_STYLE: RegisterRenderStyle;
+
+    fn physical_number(encoded_number: u8) -> u8 {
+        encoded_number
+    }
+}
+
+impl<P: RegisterProfile> RuntimeRegisterOperandValue for Register<P> {
+    const TYPE_NAME: &'static str = P::TYPE_NAME;
+    const BANK: RegisterBank = P::BANK;
+    const RENDER_STYLE: RegisterRenderStyle = P::RENDER_STYLE;
+
+    fn physical_number(encoded_number: u8) -> u8 {
+        P::physical_index(encoded_number)
+    }
+}
+
+pub fn runtime_register<V: RuntimeRegisterOperandValue>(value: V) -> RuntimeRegister {
+    let encoded_number = value.get();
+    RuntimeRegister {
+        bank: V::BANK,
+        render_style: V::RENDER_STYLE,
+        encoded_number,
+        physical_number: V::physical_number(encoded_number),
+    }
+}
+
+pub fn runtime_fixed_integer_register(number: u8) -> RuntimeRegister {
+    RuntimeRegister {
+        bank: RegisterBank::Integer,
+        render_style: RegisterRenderStyle::Integer,
+        encoded_number: number,
+        physical_number: number,
+    }
+}
+
+fn register_from_physical_number<V: RuntimeRegisterOperandValue>(
+    physical_number: u8,
+) -> Result<V, OperandAccessError>
+where
+    V::Error: Display,
+{
+    for encoded in V::MIN..=V::MAX {
+        if V::FORBIDDEN.contains(&encoded) {
+            continue;
+        }
+        if let Some(multiple) = V::MULTIPLE_OF
+            && encoded % multiple != 0
+        {
+            continue;
+        }
+        if V::ODD_ONLY && encoded % 2 == 0 {
+            continue;
+        }
+        if V::physical_number(encoded) == physical_number {
+            return V::new(encoded).map_err(|err| {
+                OperandAccessError::new(
+                    V::TYPE_NAME,
+                    format!("failed to construct runtime register from physical number {physical_number}: {err}"),
+                )
+            });
+        }
+    }
+
+    Err(OperandAccessError::new(
+        V::TYPE_NAME,
+        format!(
+            "physical register {} is not valid for {}",
+            physical_number,
+            V::TYPE_NAME
+        ),
+    ))
+}
+
+pub fn set_register_from_runtime_assignment<V: RuntimeRegisterOperandValue>(
+    target: &mut V,
+    operand_name: &str,
+    assignment: RuntimeRegisterAssignment,
+) -> Result<bool, OperandAccessError>
+where
+    V::Error: Display,
+{
+    if assignment.bank != V::BANK {
+        return Err(OperandAccessError::new(
+            format!("register operand `{operand_name}`"),
+            format!(
+                "bank mismatch: operand expects {:?} register, got {:?}",
+                V::BANK,
+                assignment.bank
+            ),
+        ));
+    }
+
+    let new_value = match assignment.numbering {
+        RegisterNumbering::Encoded => V::new(assignment.number).map_err(|err| {
+            OperandAccessError::new(
+                format!("register operand `{operand_name}`"),
+                format!("invalid encoded register {}: {err}", assignment.number),
+            )
+        })?,
+        RegisterNumbering::Physical => register_from_physical_number::<V>(assignment.number)
+            .map_err(|err| {
+                OperandAccessError::new(format!("register operand `{operand_name}`"), err.message)
+            })?,
+    };
+
+    let changed = target.get() != new_value.get();
+    *target = new_value;
+    Ok(changed)
+}
+
+pub fn set_validated_i32_operand_from_i64<T>(
+    target: &mut T,
+    operand_name: &str,
+    value: i64,
+) -> Result<bool, OperandAccessError>
+where
+    T: ValidatedValue<i32>,
+    T::Error: Display,
+{
+    let value = i32::try_from(value).map_err(|_| {
+        OperandAccessError::new(
+            format!("operand `{operand_name}`"),
+            format!("value {value} does not fit in i32"),
+        )
+    })?;
+    let changed = target.get() != value;
+    target.set(value).map_err(|err| {
+        OperandAccessError::new(
+            format!("operand `{operand_name}`"),
+            format!("failed to set signed immediate to {value}: {err}"),
+        )
+    })?;
+    Ok(changed)
+}
+
+pub fn set_validated_u32_operand_from_i64<T>(
+    target: &mut T,
+    operand_name: &str,
+    value: i64,
+) -> Result<bool, OperandAccessError>
+where
+    T: ValidatedValue<u32>,
+    T::Error: Display,
+{
+    let value = u32::try_from(value).map_err(|_| {
+        OperandAccessError::new(
+            format!("operand `{operand_name}`"),
+            format!("value {value} does not fit in u32"),
+        )
+    })?;
+    let changed = target.get() != value;
+    target.set(value).map_err(|err| {
+        OperandAccessError::new(
+            format!("operand `{operand_name}`"),
+            format!("failed to set unsigned immediate to {value}: {err}"),
+        )
+    })?;
+    Ok(changed)
+}
+
+pub fn set_bool_operand_from_i64(
+    target: &mut bool,
+    operand_name: &str,
+    value: i64,
+) -> Result<bool, OperandAccessError> {
+    let new_value = match value {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(OperandAccessError::new(
+                format!("operand `{operand_name}`"),
+                format!("boolean operand only accepts 0 or 1, got {other}"),
+            ));
+        }
+    };
+
+    let changed = *target != new_value;
+    *target = new_value;
+    Ok(changed)
 }
 
 // 将几类行为完全一致的 immediate/newtype impl 收敛到局部模板里，
@@ -3608,6 +4074,43 @@ impl Display for PseudoInstruction {
             }
             PseudoInstruction::ReadFflags { rd } => write!(f, "csrrs {}, fflags, x0", rd),
             PseudoInstruction::Raw { asm } => write!(f, "{}", asm),
+        }
+    }
+}
+
+impl RuntimeOperandAccess for PseudoInstruction {
+    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+        match self {
+            Self::LoadAddress { rd, .. }
+            | Self::LoadImmediate { rd, .. }
+            | Self::LoadLabelAddress { rd, .. }
+            | Self::ReadFflags { rd } => vec![RuntimeRegisterOperand::new(
+                "rd",
+                RuntimeOperandUsage::Destination,
+                RuntimeRegisterRole::Plain,
+                runtime_register(*rd),
+            )],
+            Self::Raw { .. } => Vec::new(),
+        }
+    }
+
+    fn set_register_operand(
+        &mut self,
+        operand_name: &str,
+        register: RuntimeRegisterAssignment,
+    ) -> Result<bool, OperandAccessError> {
+        match (self, operand_name) {
+            (Self::LoadAddress { rd, .. }, "rd")
+            | (Self::LoadImmediate { rd, .. }, "rd")
+            | (Self::LoadLabelAddress { rd, .. }, "rd")
+            | (Self::ReadFflags { rd }, "rd") => {
+                set_register_from_runtime_assignment(rd, operand_name, register)
+            }
+            (Self::Raw { .. }, _) => Err(OperandAccessError::new(
+                "pseudo raw asm",
+                "raw pseudo instructions do not expose structured register operands",
+            )),
+            _ => Err(OperandAccessError::missing_register_operand(operand_name)),
         }
     }
 }

@@ -510,6 +510,19 @@ impl CodeGenerator {
             "{} for {} with constraints: {:?}",
             register_name, operand_name, restriction
         );
+        let bank_tokens = match semantics.bank {
+            RegisterBank::Integer => quote!(RegisterBank::Integer),
+            RegisterBank::FloatingPoint => quote!(RegisterBank::FloatingPoint),
+            RegisterBank::Vector => quote!(RegisterBank::Vector),
+        };
+        let render_style_tokens = match (semantics.bank, semantics.role) {
+            (RegisterBank::Integer, riscv_instruction_schema::RegisterRole::SavedAlias) => {
+                quote!(RegisterRenderStyle::SavedInteger)
+            }
+            (RegisterBank::Integer, _) => quote!(RegisterRenderStyle::Integer),
+            (RegisterBank::FloatingPoint, _) => quote!(RegisterRenderStyle::FloatingPoint),
+            (RegisterBank::Vector, _) => quote!(RegisterRenderStyle::Vector),
+        };
 
         quote! {
             #[doc = #doc_comment]
@@ -519,6 +532,12 @@ impl CodeGenerator {
 
             impl MemoryAware for #type_name {
                 fn is_memory_aware() -> bool { false }
+            }
+
+            impl RuntimeRegisterOperandValue for #type_name {
+                const TYPE_NAME: &'static str = stringify!(#type_name);
+                const BANK: RegisterBank = #bank_tokens;
+                const RENDER_STYLE: RegisterRenderStyle = #render_style_tokens;
             }
         }
     }

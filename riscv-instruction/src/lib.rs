@@ -29,7 +29,9 @@ mod test {
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
         AsmParseError, InstructionSequence, MemConfig, MemoryAccessInstruction, PseudoInstruction,
-        RandomGenerationError, RegisterConfig,
+        RandomGenerationError, RegisterBank, RegisterConfig, RuntimeMemoryOperandPatch,
+        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ValidatedValue,
     };
     use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
@@ -762,6 +764,109 @@ mod test {
         let lw_instruction =
             RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::LW(lw_struct.clone())));
         assert_eq!(lw_instruction.offset_operand_value(), Some(16));
+
+        Ok(())
+    }
+
+    #[test]
+    fn separated_struct_runtime_operand_access_reads_and_writes_memory_operands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut lw = RV32_I_LW {
+            imm: riscv_instruction_types::Immediate::<12, true>::new(16)?,
+            xs1: riscv_instruction_types::BaseAddressRegister::new(9)?,
+            xd: IntegerRegister::new(5)?,
+        };
+
+        let registers = lw.register_operands();
+        assert_eq!(registers.len(), 2);
+        assert_eq!(registers[0].name, "xs1", "unexpected operand ordering");
+        assert_eq!(registers[1].name, "xd", "unexpected operand ordering");
+
+        let memory = lw.memory_operands();
+        assert_eq!(memory.len(), 1);
+        assert_eq!(memory[0].base_register_operand_name, Some("xs1"));
+        assert_eq!(memory[0].offset_operand_name, Some("imm"));
+        assert_eq!(memory[0].offset_value, Some(16));
+        let base = memory[0]
+            .base_register
+            .as_ref()
+            .expect("lw should expose a memory base register");
+        assert_eq!(base.usage, RuntimeOperandUsage::MemoryBase);
+        assert_eq!(base.role, RuntimeRegisterRole::MemoryBase);
+        assert_eq!(base.register.physical_number, 9);
+
+        assert!(lw.set_register_operand(
+            "xd",
+            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 7),
+        )?);
+        assert!(lw.set_memory_operand(
+            0,
+            RuntimeMemoryOperandPatch {
+                base_register: Some(RuntimeRegisterAssignment::physical(
+                    RegisterBank::Integer,
+                    11,
+                )),
+                offset_value: Some(24),
+            },
+        )?);
+
+        assert_eq!(lw.xd.get(), 7);
+        assert_eq!(lw.xs1.get(), 11);
+        assert_eq!(lw.imm.get(), 24);
+
+        Ok(())
+    }
+
+    #[test]
+    fn separated_enum_runtime_operand_access_avoids_manual_variant_matching()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let lw = RV32_I_LW {
+            imm: riscv_instruction_types::Immediate::<12, true>::new(8)?,
+            xs1: riscv_instruction_types::BaseAddressRegister::new(10)?,
+            xd: IntegerRegister::new(6)?,
+        };
+        let mut instruction = RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::LW(lw)));
+
+        let registers = instruction.register_operands();
+        assert_eq!(registers.len(), 2);
+        assert!(registers.iter().any(|operand| operand.name == "xs1"));
+        assert!(registers.iter().any(|operand| operand.name == "xd"));
+
+        assert!(instruction.set_memory_base_register(
+            0,
+            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 12),
+        )?);
+        assert!(instruction.set_memory_offset_value(0, 20)?);
+        assert!(instruction.set_register_operand(
+            "xd",
+            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 13),
+        )?);
+
+        let rewritten = instruction.to_string();
+        assert_eq!(rewritten, "lw x13, 20(x12)");
+
+        Ok(())
+    }
+
+    #[test]
+    fn pseudo_instruction_runtime_operand_access_supports_uniform_register_rewrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut pseudo = PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(8)?,
+            immediate: 32,
+            purpose: riscv_instruction_types::LoadImmediatePurpose::Generic,
+        };
+
+        let registers = pseudo.register_operands();
+        assert_eq!(registers.len(), 1);
+        assert_eq!(registers[0].name, "rd");
+        assert_eq!(registers[0].register.physical_number, 8);
+
+        assert!(pseudo.set_register_operand(
+            "rd",
+            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 9),
+        )?);
+        assert_eq!(pseudo.to_string(), "li x9, 32");
 
         Ok(())
     }

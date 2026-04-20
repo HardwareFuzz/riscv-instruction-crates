@@ -367,6 +367,134 @@ impl CodeGenerator {
         }
     }
 
+    pub fn generate_instruction_enum_runtime_operand_access_impl(
+        &self,
+        enum_name: &Ident,
+        variants: &[&InstructionVariant],
+    ) -> TokenStream {
+        if variants.is_empty() {
+            return quote! {
+                impl RuntimeOperandAccess for #enum_name {
+                    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                        Vec::new()
+                    }
+
+                    fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                        Vec::new()
+                    }
+
+                    fn set_register_operand(
+                        &mut self,
+                        operand_name: &str,
+                        _register: RuntimeRegisterAssignment,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_register_operand(operand_name))
+                    }
+
+                    fn set_memory_operand(
+                        &mut self,
+                        index: usize,
+                        _patch: RuntimeMemoryOperandPatch,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_memory_operand(index))
+                    }
+                }
+            };
+        }
+
+        let register_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::register_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let memory_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::memory_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_register_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_register_operand(inner, operand_name, register)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_memory_arms = variants
+            .iter()
+            .map(|variant| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&variant.instruction.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_memory_operand(inner, index, patch)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl RuntimeOperandAccess for #enum_name {
+                fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                    match self {
+                        #(#register_arms),*
+                    }
+                }
+
+                fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                    match self {
+                        #(#memory_arms),*
+                    }
+                }
+
+                fn set_register_operand(
+                    &mut self,
+                    operand_name: &str,
+                    register: RuntimeRegisterAssignment,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_register_arms),*
+                    }
+                }
+
+                fn set_memory_operand(
+                    &mut self,
+                    index: usize,
+                    patch: RuntimeMemoryOperandPatch,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_memory_arms),*
+                    }
+                }
+            }
+        }
+    }
+
     pub fn generate_wrapper_enum_offset_impl(
         &self,
         enum_name: &Ident,
@@ -441,6 +569,118 @@ impl CodeGenerator {
                 ) -> bool {
                     match self {
                         #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_wrapper_enum_runtime_operand_access_impl(
+        &self,
+        enum_name: &Ident,
+        variant_idents: &[Ident],
+    ) -> TokenStream {
+        if variant_idents.is_empty() {
+            return quote! {
+                impl RuntimeOperandAccess for #enum_name {
+                    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                        Vec::new()
+                    }
+
+                    fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                        Vec::new()
+                    }
+
+                    fn set_register_operand(
+                        &mut self,
+                        operand_name: &str,
+                        _register: RuntimeRegisterAssignment,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_register_operand(operand_name))
+                    }
+
+                    fn set_memory_operand(
+                        &mut self,
+                        index: usize,
+                        _patch: RuntimeMemoryOperandPatch,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_memory_operand(index))
+                    }
+                }
+            };
+        }
+
+        let register_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::register_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let memory_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::memory_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_register_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_register_operand(inner, operand_name, register)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_memory_arms = variant_idents
+            .iter()
+            .map(|variant_ident| {
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_memory_operand(inner, index, patch)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl RuntimeOperandAccess for #enum_name {
+                fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                    match self {
+                        #(#register_arms),*
+                    }
+                }
+
+                fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                    match self {
+                        #(#memory_arms),*
+                    }
+                }
+
+                fn set_register_operand(
+                    &mut self,
+                    operand_name: &str,
+                    register: RuntimeRegisterAssignment,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_register_arms),*
+                    }
+                }
+
+                fn set_memory_operand(
+                    &mut self,
+                    index: usize,
+                    patch: RuntimeMemoryOperandPatch,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_memory_arms),*
                     }
                 }
             }
@@ -536,6 +776,134 @@ impl CodeGenerator {
                 ) -> bool {
                     match self {
                         #(#match_arms),*
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn generate_separated_instruction_enum_runtime_operand_access_impl(
+        &self,
+        enum_name: &Ident,
+        instructions: &[&Instruction],
+    ) -> TokenStream {
+        if instructions.is_empty() {
+            return quote! {
+                impl RuntimeOperandAccess for #enum_name {
+                    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                        Vec::new()
+                    }
+
+                    fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                        Vec::new()
+                    }
+
+                    fn set_register_operand(
+                        &mut self,
+                        operand_name: &str,
+                        _register: RuntimeRegisterAssignment,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_register_operand(operand_name))
+                    }
+
+                    fn set_memory_operand(
+                        &mut self,
+                        index: usize,
+                        _patch: RuntimeMemoryOperandPatch,
+                    ) -> Result<bool, OperandAccessError> {
+                        Err(OperandAccessError::missing_memory_operand(index))
+                    }
+                }
+            };
+        }
+
+        let register_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::register_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let memory_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => RuntimeOperandAccess::memory_operands(inner)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_register_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_register_operand(inner, operand_name, register)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let set_memory_arms = instructions
+            .iter()
+            .map(|inst| {
+                let variant_ident = Ident::new(
+                    &self.instruction_name_to_variant(&inst.name),
+                    Span::call_site(),
+                );
+                quote! {
+                    Self::#variant_ident(inner) => {
+                        RuntimeOperandAccess::set_memory_operand(inner, index, patch)
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+
+        quote! {
+            impl RuntimeOperandAccess for #enum_name {
+                fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
+                    match self {
+                        #(#register_arms),*
+                    }
+                }
+
+                fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
+                    match self {
+                        #(#memory_arms),*
+                    }
+                }
+
+                fn set_register_operand(
+                    &mut self,
+                    operand_name: &str,
+                    register: RuntimeRegisterAssignment,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_register_arms),*
+                    }
+                }
+
+                fn set_memory_operand(
+                    &mut self,
+                    index: usize,
+                    patch: RuntimeMemoryOperandPatch,
+                ) -> Result<bool, OperandAccessError> {
+                    match self {
+                        #(#set_memory_arms),*
                     }
                 }
             }

@@ -345,8 +345,13 @@ impl CodeGenerator {
                 self.generate_instruction_enum_offset_impl(&enum_name, &shared_variants);
             let numeric_impl =
                 self.generate_instruction_enum_numeric_mutation_impl(&enum_name, &shared_variants);
+            let runtime_impl = self.generate_instruction_enum_runtime_operand_access_impl(
+                &enum_name,
+                &shared_variants,
+            );
             all_enums.extend(offset_impl);
             all_enums.extend(numeric_impl);
+            all_enums.extend(runtime_impl);
         }
         all_enums
     }
@@ -414,8 +419,13 @@ impl CodeGenerator {
                     &enum_name,
                     &isa_specific_variants,
                 );
+                let runtime_impl = self.generate_instruction_enum_runtime_operand_access_impl(
+                    &enum_name,
+                    &isa_specific_variants,
+                );
                 all_enums.extend(offset_impl);
                 all_enums.extend(numeric_impl);
+                all_enums.extend(runtime_impl);
             }
         }
         all_enums
@@ -466,6 +476,10 @@ impl CodeGenerator {
                 &shared_enum_name,
                 &shared_variant_idents,
             );
+            let runtime_impl = self.generate_wrapper_enum_runtime_operand_access_impl(
+                &shared_enum_name,
+                &shared_variant_idents,
+            );
             let parse_wrappers: Vec<_> = shared_variant_idents
                 .iter()
                 .cloned()
@@ -475,6 +489,7 @@ impl CodeGenerator {
                 .extend(self.generate_wrapper_enum_from_str(&shared_enum_name, &parse_wrappers));
             main_enums.extend(offset_impl);
             main_enums.extend(numeric_impl);
+            main_enums.extend(runtime_impl);
         }
 
         // 生成 ISA 特定枚举
@@ -530,6 +545,10 @@ impl CodeGenerator {
                     &specific_enum_name,
                     &extension_variant_idents,
                 );
+                let runtime_impl = self.generate_wrapper_enum_runtime_operand_access_impl(
+                    &specific_enum_name,
+                    &extension_variant_idents,
+                );
                 let parse_wrappers: Vec<_> = extension_variant_idents
                     .iter()
                     .cloned()
@@ -540,6 +559,7 @@ impl CodeGenerator {
                 );
                 main_enums.extend(offset_impl);
                 main_enums.extend(numeric_impl);
+                main_enums.extend(runtime_impl);
             }
         }
 
@@ -582,6 +602,10 @@ impl CodeGenerator {
                 &specific_enum_name,
                 &specific_variant_idents,
             );
+            let runtime_impl = self.generate_wrapper_enum_runtime_operand_access_impl(
+                &specific_enum_name,
+                &specific_variant_idents,
+            );
             let parse_wrappers: Vec<_> = specific_variant_idents
                 .iter()
                 .cloned()
@@ -591,6 +615,7 @@ impl CodeGenerator {
                 .extend(self.generate_wrapper_enum_from_str(&specific_enum_name, &parse_wrappers));
             main_enums.extend(offset_impl);
             main_enums.extend(numeric_impl);
+            main_enums.extend(runtime_impl);
         }
 
         main_enums
@@ -650,6 +675,8 @@ impl CodeGenerator {
         let offset_impl = self.generate_wrapper_enum_offset_impl(&enum_name, &variant_idents);
         let numeric_impl =
             self.generate_wrapper_enum_numeric_mutation_impl(&enum_name, &variant_idents);
+        let runtime_impl =
+            self.generate_wrapper_enum_runtime_operand_access_impl(&enum_name, &variant_idents);
         let parse_wrappers: Vec<_> = variant_idents
             .iter()
             .cloned()
@@ -669,6 +696,7 @@ impl CodeGenerator {
             #parse_impl
             #offset_impl
             #numeric_impl
+            #runtime_impl
         }
     }
 
@@ -753,8 +781,14 @@ impl CodeGenerator {
                 &enum_name,
                 &instructions,
             );
+            let runtime_impl = self
+                .generate_separated_instruction_enum_runtime_operand_access_impl(
+                    &enum_name,
+                    &instructions,
+                );
             all_enums.extend(offset_impl);
             all_enums.extend(numeric_impl);
+            all_enums.extend(runtime_impl);
         }
 
         all_enums
@@ -825,6 +859,10 @@ impl CodeGenerator {
                     &isa_enum_name,
                     &extension_variant_idents,
                 );
+                let runtime_impl = self.generate_wrapper_enum_runtime_operand_access_impl(
+                    &isa_enum_name,
+                    &extension_variant_idents,
+                );
                 let parse_wrappers: Vec<_> = extension_variant_idents
                     .iter()
                     .cloned()
@@ -834,6 +872,7 @@ impl CodeGenerator {
                     .push(self.generate_wrapper_enum_from_str(&isa_enum_name, &parse_wrappers));
                 isa_enums.push(offset_impl);
                 isa_enums.push(numeric_impl);
+                isa_enums.push(runtime_impl);
             }
         }
 
@@ -880,6 +919,10 @@ impl CodeGenerator {
             self.generate_wrapper_enum_offset_impl(&main_enum_name, &main_variant_idents);
         let numeric_impl =
             self.generate_wrapper_enum_numeric_mutation_impl(&main_enum_name, &main_variant_idents);
+        let runtime_impl = self.generate_wrapper_enum_runtime_operand_access_impl(
+            &main_enum_name,
+            &main_variant_idents,
+        );
         let parse_wrappers: Vec<_> = main_variant_idents
             .iter()
             .cloned()
@@ -888,6 +931,7 @@ impl CodeGenerator {
         result.extend(self.generate_wrapper_enum_from_str(&main_enum_name, &parse_wrappers));
         result.extend(offset_impl);
         result.extend(numeric_impl);
+        result.extend(runtime_impl);
 
         result
     }

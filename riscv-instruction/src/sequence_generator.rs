@@ -607,14 +607,14 @@ pub mod merged {
 }
 
 pub use separated::{
-    flatten_assembly_lines, generate_instruction_sequences,
-    generate_instruction_sequences_with_rng, generate_instructions, generate_instructions_with_rng,
-    ExtensionSelection, SequenceGeneratorConfig,
+    ExtensionSelection, SequenceGeneratorConfig, flatten_assembly_lines,
+    generate_instruction_sequences, generate_instruction_sequences_with_rng, generate_instructions,
+    generate_instructions_with_rng,
 };
 
 #[cfg(test)]
 mod tests {
-    use rand::{rngs::StdRng, SeedableRng as _};
+    use rand::{SeedableRng as _, rngs::StdRng};
 
     use crate::merged_instructions::RV64Extensions as MergedRV64Extensions;
     use crate::separated_instructions::{
