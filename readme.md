@@ -228,7 +228,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 此模块为 RV32 和 RV64 提供各自独立的完整指令集枚举。
 
 ```rust
-// filepath: riscv-instruction/examples/separated_usage.rs
+// filepath: riscv-instruction/examples/separated_basics.rs
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{RandomConfig, RandomInstructionSequence};
 
@@ -273,7 +273,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 **3. 寄存器配置约束:**
 
 ```rust
-// filepath: riscv-instruction/examples/test_register_config.rs
 use riscv_instruction_types::*;
 
 fn main() {
@@ -328,7 +327,7 @@ fn main() {
 **5. 指令序列生成:**
 
 ```rust
-// filepath: riscv-instruction/examples/random_sequence_example.rs  
+// filepath: riscv-instruction/examples/separated_plan_generation.rs
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RandomInstructionSequence};
 
@@ -362,7 +361,7 @@ fn main() {
 **1. 使用 `merged_instructions` 进行随机生成:**
 
 ```rust
-// filepath: riscv-instruction/examples/random_merged_example.rs
+// filepath: riscv-instruction/examples/merged_basics.rs
 use riscv_instruction::merged_instructions::*;
 use riscv_instruction_types::{RandomConfig, RandomInstructionSequence};
 
@@ -390,7 +389,7 @@ fn main() {
 **2. 使用 `separated_instructions` 进行随机生成:**
 
 ```rust
-// filepath: riscv-instruction/examples/random_separated_example.rs
+// filepath: riscv-instruction/examples/separated_basics.rs
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{RandomConfig, RandomInstructionSequence};
 
@@ -659,16 +658,12 @@ riscv-instruction-crates/
 项目包含多个完整的示例程序，展示各种功能和用法：
 
 ### 基础使用示例
-- [`merged_usage.rs`](riscv-instruction/examples/merged_usage.rs) - 合并模式基本使用
-- [`separated_usage.rs`](riscv-instruction/examples/separated_usage.rs) - 分离模式基本使用
-- [`random_merged_example.rs`](riscv-instruction/examples/random_merged_example.rs) - 合并模式随机指令生成
-- [`random_separated_example.rs`](riscv-instruction/examples/random_separated_example.rs) - 分离模式随机指令生成
+- [`merged_basics.rs`](riscv-instruction/examples/merged_basics.rs) - 合并视图的类型构造、随机序列与 JSON roundtrip
+- [`separated_basics.rs`](riscv-instruction/examples/separated_basics.rs) - 分离视图的类型构造、随机序列与 offset 读取
 
-### 高级功能示例
-- [`random_sequence_example.rs`](riscv-instruction/examples/random_sequence_example.rs) - 指令序列生成和内存配置
-- [`test_register_config.rs`](riscv-instruction/examples/test_register_config.rs) - 寄存器配置约束功能
-- [`test_restricted_registers.rs`](riscv-instruction/examples/test_restricted_registers.rs) - 自定义受限寄存器类型测试
-- [`test_special_registers.rs`](riscv-instruction/examples/test_special_registers.rs) - 特殊寄存器类型测试
+### 按计划生成示例
+- [`merged_plan_generation.rs`](riscv-instruction/examples/merged_plan_generation.rs) - 合并视图下按扩展、数量、顺序批量生成
+- [`separated_plan_generation.rs`](riscv-instruction/examples/separated_plan_generation.rs) - 分离视图下按扩展、数量、顺序批量生成
 
 运行示例：
 
@@ -677,16 +672,12 @@ riscv-instruction-crates/
 现在 `RV32Extensions` 与 `RV64Extensions` 都提供了 `instruction_count()` 常量方法，可直接查询任意扩展在对应 ISA 基础上包含的指令数量（自动覆盖共享与特定指令）。
 
 # 基础使用
-cargo run --example merged_usage
-cargo run --example separated_usage
+cargo run --example merged_basics
+cargo run --example separated_basics
 
-# 随机生成
-cargo run --example random_merged_example
-cargo run --example random_sequence_example
-
-# 配置功能测试
-cargo run --example test_register_config
-cargo run --example test_restricted_registers
+# 按计划生成
+cargo run --example merged_plan_generation
+cargo run --example separated_plan_generation
 ```
 
 

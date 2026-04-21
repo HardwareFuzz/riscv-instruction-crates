@@ -3,18 +3,22 @@ pub mod sequence_generator;
 
 pub mod merged_instructions {
     use crate::generate_assemble_march;
+    use crate::generate_sequence_generator;
     riscv_instruction_macros::generate_merged_riscv_instructions!(
         "../assets/riscv_instructions.json"
     );
     generate_assemble_march!();
+    generate_sequence_generator!();
 }
 
 pub mod separated_instructions {
     use crate::generate_assemble_march;
+    use crate::generate_sequence_generator;
     riscv_instruction_macros::generate_separated_riscv_instructions!(
         "../assets/riscv_instructions.json"
     );
     generate_assemble_march!();
+    generate_sequence_generator!();
 }
 
 pub use separated_instructions::{
@@ -1001,7 +1005,10 @@ mod test {
         unified.extend(sequence.post_instructions.iter().cloned());
         assert_eq!(unified.len(), 3);
         assert!(matches!(unified[0], RiscvInstruction::Pseudo(_)));
-        assert!(matches!(unified[1], RiscvInstruction::RV32(_) | RiscvInstruction::RV64(_)));
+        assert!(matches!(
+            unified[1],
+            RiscvInstruction::RV32(_) | RiscvInstruction::RV64(_)
+        ));
         assert!(matches!(unified[2], RiscvInstruction::Pseudo(_)));
     }
 

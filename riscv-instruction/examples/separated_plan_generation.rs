@@ -1,7 +1,5 @@
-use riscv_instruction::separated_instructions::RV64Extensions;
-use riscv_instruction::sequence_generator::{
-    GenerationOrder, SequenceGeneratorConfig, flatten_assembly_lines,
-    generate_instruction_sequences,
+use riscv_instruction::separated_instructions::{
+    GenerationOrder, GenerationPlan, RV64Extensions, generate_instructions, generate_sequences,
 };
 use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RegisterOperandConfig};
 
@@ -20,21 +18,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..RandomConfig::default()
     };
 
-    let config = SequenceGeneratorConfig::rv64_uniform([RV64Extensions::I, RV64Extensions::M], 12)
-        .with_random_config(random_config)
-        .with_order(GenerationOrder::RandomShuffle)
-        .with_meaningful_only(true)
-        .with_strict_extension_quota(true)
-        .with_max_attempts_per_instruction(64);
+    let plan = GenerationPlan::new([(RV64Extensions::I, 6), (RV64Extensions::M, 4)])
+        .with_order(GenerationOrder::Sequential);
 
-    let sequences = generate_instruction_sequences(&config)?;
-    let asm_lines = flatten_assembly_lines(&sequences);
+    let sequences = generate_sequences(&plan, &random_config)?;
+    let instructions = generate_instructions(&plan, &random_config)?;
 
+    println!("Generated {} separated sequences", sequences.len());
     println!(
-        "Generated {} meaningful instruction sequences",
-        sequences.len()
+        "Collected {} separated main instructions",
+        instructions.len()
     );
-    println!("Flattened assembly line count: {}", asm_lines.len());
 
     for (idx, seq) in sequences.iter().take(8).enumerate() {
         println!("[{}] {}", idx, seq);

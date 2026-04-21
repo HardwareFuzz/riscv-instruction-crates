@@ -944,33 +944,22 @@ riscv64-unknown-elf-as -march=rv32i_zba test_rv32i_zba.S -o test.o
 
 ### 基础示例
 
-- [`merged_usage.rs`](../riscv-instruction/examples/merged_usage.rs) - 合并模式基本使用
-- [`separated_usage.rs`](../riscv-instruction/examples/separated_usage.rs) - 分离模式基本使用
+- [`merged_basics.rs`](../riscv-instruction/examples/merged_basics.rs) - 合并视图的类型构造、随机序列与 JSON roundtrip
+- [`separated_basics.rs`](../riscv-instruction/examples/separated_basics.rs) - 分离视图的类型构造、随机序列与 offset 读取
 
-### 随机生成示例
+### 按计划生成示例
 
-- [`random_merged_example.rs`](../riscv-instruction/examples/random_merged_example.rs) - 合并模式随机生成
-- [`random_separated_example.rs`](../riscv-instruction/examples/random_separated_example.rs) - 分离模式随机生成
-- [`random_sequence_example.rs`](../riscv-instruction/examples/random_sequence_example.rs) - 指令序列生成
-
-### 配置功能示例
-
-- [`test_register_config.rs`](../riscv-instruction/examples/test_register_config.rs) - 寄存器配置约束
-- [`test_restricted_registers.rs`](../riscv-instruction/examples/test_restricted_registers.rs) - 自定义受限寄存器
-- [`test_special_registers.rs`](../riscv-instruction/examples/test_special_registers.rs) - 特殊寄存器类型
+- [`merged_plan_generation.rs`](../riscv-instruction/examples/merged_plan_generation.rs) - 合并视图下按扩展、数量、顺序批量生成
+- [`separated_plan_generation.rs`](../riscv-instruction/examples/separated_plan_generation.rs) - 分离视图下按扩展、数量、顺序批量生成
 
 ### 运行示例
 
 ```bash
 # 基础使用
-cargo run --example merged_usage
-cargo run --example separated_usage
+cargo run --example merged_basics
+cargo run --example separated_basics
 
-# 随机生成
-cargo run --example random_merged_example
-cargo run --example random_sequence_example
-
-# 配置功能
-cargo run --example test_register_config
-cargo run --example test_restricted_registers
+# 按计划生成
+cargo run --example merged_plan_generation
+cargo run --example separated_plan_generation
 ```
