@@ -418,7 +418,7 @@ CSR / 控制流语义 & 自动生成 \texttt{\#[sequence(...)]}、CSR 类型映�
 
 在更高一层上，\texttt{RuntimeOperandAccess} 把生成后的指令对象继续暴露为统一的寄存器/访存 operand 视图，包括 \texttt{RuntimeRegister}、\texttt{RuntimeMemoryOperand} 与对应的 patch 结构。它允许调用端在不手写大规模枚举匹配的前提下，统一读取、分析甚至改写寄存器与内存操作数。对回归最小化、局部变异和故障重放而言，这是一项很关键的能力。
 
-此外，\texttt{riscv-instruction::sequence\_generator} 进一步把“单条主指令随机生成”提升为“按扩展批量生成序列”。调用端可以指定 RV32/RV64 扩展集合、每个扩展的目标条数、生成顺序、是否仅保留 meaningful 指令、是否严格达成 quota，以及每条指令的最大重试次数。这里所谓 meaningful，并不是泛泛而谈的“看起来更有意思”，而是显式过滤掉 \texttt{ecall}、\texttt{wfi}、条件跳转、若干 fence 类指令和会扰乱控制流的若干指令，从而让大规模序列更适合成为下游测试材料。
+此外，\texttt{riscv-instruction::sequence\_generator} 进一步把“单条主指令随机生成”提升为“按扩展批量生成 typed 序列”。当前接口围绕 \texttt{GenerationPlan} 展开：调用端显式给出一组 \texttt{(extension, count)} 请求以及目标顺序策略，生成器随后返回对应数量的 \texttt{InstructionSequence<T>}，或进一步提取为主指令组成的 \texttt{Vec<T>}。这一层不再承担字符串扁平化、meaningful 过滤或其他附加策略，而是把职责严格收敛在“根据扩展、数量与顺序生成库内指令类型”本身。
 
 最后，\texttt{NumericOperandMutation} 允许系统在保持寄存器拓扑基本稳定的前提下，对立即数、CSR、舍入模式等数值型操作数进行局部扰动。这使仓库不仅适合纯随机生成，也适合进行邻域搜索、定向变异与回归最小化。
 
