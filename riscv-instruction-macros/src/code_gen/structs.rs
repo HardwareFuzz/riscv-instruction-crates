@@ -210,12 +210,12 @@ impl CodeGenerator {
                 let role = self.runtime_register_role_tokens(semantics.role);
                 let operand_name = operand.name.clone();
                 Some(quote! {
-                    registers.push(::riscv_instruction_types::RuntimeRegisterOperand::new(
-                        #operand_name,
-                        #usage,
-                        #role,
-                        ::riscv_instruction_types::runtime_register(self.#field_ident),
-                    ));
+                    registers.push(::riscv_instruction_types::RuntimeRegisterOperand {
+                        name: #operand_name,
+                        usage: #usage,
+                        role: #role,
+                        register: ::riscv_instruction_types::runtime_register(self.#field_ident),
+                    });
                 })
             })
             .collect::<Vec<_>>();
@@ -270,12 +270,12 @@ impl CodeGenerator {
                 let role = self.runtime_register_role_tokens(semantics.role);
                 let base_name_text = base_name.clone();
                 quote! {
-                    let base_register = Some(::riscv_instruction_types::RuntimeRegisterOperand::new(
-                        #base_name_text,
-                        #usage,
-                        #role,
-                        ::riscv_instruction_types::runtime_register(self.#field_ident),
-                    ));
+                    let base_register = Some(::riscv_instruction_types::RuntimeRegisterOperand {
+                        name: #base_name_text,
+                        usage: #usage,
+                        role: #role,
+                        register: ::riscv_instruction_types::runtime_register(self.#field_ident),
+                    });
                 }
             } else {
                 quote! {

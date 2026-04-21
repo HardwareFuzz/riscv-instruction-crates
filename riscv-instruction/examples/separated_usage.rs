@@ -9,17 +9,17 @@ fn sample_random_config() -> RandomConfig {
     let memory_access_config = MemoryAccessConfig {
         memory_base_register_number_range: (8, 12),
         memory_offset_immediate_range: (0, 16),
-        ..MemoryAccessConfig::new()
+        ..MemoryAccessConfig::default()
     };
     let register_operand_config = RegisterOperandConfig {
         integer_register_number_range: (13, 20),
-        ..RegisterOperandConfig::new()
+        ..RegisterOperandConfig::default()
     };
 
     RandomConfig {
         memory_access_config,
         register_operand_config,
-        ..RandomConfig::new()
+        ..RandomConfig::default()
     }
 }
 

@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let random_config = RandomConfig {
         register_operand_config: RegisterOperandConfig {
             integer_register_number_range: (8, 20),
-            ..RegisterOperandConfig::new()
+            ..RegisterOperandConfig::default()
         },
         memory_access_config: MemoryAccessConfig {
             memory_base_address_range: (0x8000_0000, 0x8000_0FFF),
@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_base_register_number_range: (8, 12),
         },
         edge_case_probability: 0.35,
-        ..RandomConfig::new()
+        ..RandomConfig::default()
     };
 
     let config = SequenceGeneratorConfig::rv64_uniform([RV64Extensions::I, RV64Extensions::M], 12)

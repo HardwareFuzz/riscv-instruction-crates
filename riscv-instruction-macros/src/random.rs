@@ -780,15 +780,10 @@ fn generate_random_sequence_impl(
     where_clause: &Option<&syn::WhereClause>,
 ) -> TokenStream {
     let random_sequence_trait_ident = quote!(::riscv_instruction_types::RandomInstructionSequence);
-    let sequence_hints_trait_ident = quote!(::riscv_instruction_types::InstructionSequenceHints);
     let random_trait_ident = quote!(::riscv_instruction_types::Random);
     let random_config_ident = quote!(::riscv_instruction_types::RandomConfig);
     let random_error_ident = quote!(::riscv_instruction_types::RandomGenerationError);
     let instruction_sequence_ident = quote!(::riscv_instruction_types::InstructionSequence);
-    let pseudo_instruction_ident = quote!(::riscv_instruction_types::PseudoInstruction);
-    let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
-    let load_immediate_purpose_ident = quote!(::riscv_instruction_types::LoadImmediatePurpose);
-    let validated_value_ident = quote!(::riscv_instruction_types::ValidatedValue);
 
     quote! {
         impl #impl_generics #random_sequence_trait_ident for #name #ty_generics #where_clause {
@@ -798,96 +793,8 @@ fn generate_random_sequence_impl(
                 rng: &mut R,
                 config: &#random_config_ident
             ) -> Result<#instruction_sequence_ident<Self::Output>, #random_error_ident> {
-                use rand::Rng as _;
-
                 let main_instruction = <Self as #random_trait_ident>::random_with_rng(rng, config)?;
-
-                let mut pre_instructions = Vec::new();
-
-                for target_reg in #sequence_hints_trait_ident::sequence_memory_base_registers(&main_instruction) {
-                    let (min_val, max_val) = config.memory_access_config.memory_base_address_range;
-                    let random_value = if min_val == max_val {
-                        min_val as i64
-                    } else {
-                        rng.random_range(min_val as i64..=max_val as i64)
-                    };
-
-                    if #validated_value_ident::get(&target_reg) != 0 {
-                        pre_instructions.push(#pseudo_instruction_ident::LoadImmediate {
-                            rd: target_reg,
-                            immediate: random_value,
-                            purpose: #load_immediate_purpose_ident::BaseAddress,
-                        });
-                    }
-                }
-
-                if let Some(csr_setup) =
-                    #sequence_hints_trait_ident::sequence_csr_write_setup(&main_instruction)
-                {
-                    if #validated_value_ident::get(&csr_setup.rs1) != 0 {
-                        let random_value = csr_setup.csr.random_legal_value(rng) as i64;
-                        pre_instructions.push(#pseudo_instruction_ident::LoadImmediate {
-                            rd: csr_setup.rs1,
-                            immediate: random_value,
-                            purpose: #load_immediate_purpose_ident::CsrValue,
-                        });
-                    }
-                }
-
-                let mut pc_label: Option<String> = None;
-                if let Some(target_reg) =
-                    #sequence_hints_trait_ident::sequence_pc_relative_register(&main_instruction)
-                {
-                    if #validated_value_ident::get(&target_reg) != 0 {
-                        let label = format!(".Lriscv_jalr_{:016x}", rng.random::<u64>());
-                        pre_instructions.push(#pseudo_instruction_ident::LoadLabelAddress {
-                            rd: target_reg,
-                            label: label.clone(),
-                        });
-                        pc_label = Some(label);
-                    }
-                }
-
-                if !pre_instructions.is_empty() {
-                    let mut seen = ::std::collections::HashSet::new();
-                    pre_instructions.retain(|instruction| match instruction {
-                        #pseudo_instruction_ident::LoadImmediate { rd, .. } => {
-                            seen.insert(#validated_value_ident::get(rd))
-                        }
-                        #pseudo_instruction_ident::LoadAddress { rd, .. } => {
-                            seen.insert(#validated_value_ident::get(rd))
-                        }
-                        #pseudo_instruction_ident::LoadLabelAddress { rd, .. } => {
-                            seen.insert(#validated_value_ident::get(rd))
-                        }
-                        #pseudo_instruction_ident::ReadFflags { rd } => {
-                            seen.insert(#validated_value_ident::get(rd))
-                        }
-                        #pseudo_instruction_ident::Raw { .. } => true,
-                    });
-                }
-
-                let mut post_instructions = Vec::new();
-
-                if let Some(label) = pc_label {
-                    post_instructions.push(#pseudo_instruction_ident::Raw {
-                        asm: format!("{}:", label),
-                    });
-                }
-
-                if config.append_fflags_readback
-                    && #sequence_hints_trait_ident::sequence_touches_floating_point(&main_instruction)
-                {
-                    let target_reg =
-                        <#integer_register_ident as #random_trait_ident>::random_with_rng(rng, config)?;
-                    post_instructions.push(#pseudo_instruction_ident::ReadFflags { rd: target_reg });
-                }
-
-                Ok(#instruction_sequence_ident::with_full_instructions(
-                    pre_instructions,
-                    main_instruction,
-                    post_instructions,
-                ))
+                Ok(#instruction_sequence_ident::new(main_instruction))
             }
         }
     }

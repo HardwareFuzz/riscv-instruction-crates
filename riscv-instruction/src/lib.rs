@@ -43,17 +43,31 @@ mod test {
         let memory_access_config = MemoryAccessConfig {
             memory_base_register_number_range: (8, 12),
             memory_offset_immediate_range: (0, 16),
-            ..MemoryAccessConfig::new()
+            ..MemoryAccessConfig::default()
         };
         let register_operand_config = RegisterOperandConfig {
             integer_register_number_range: (13, 20),
-            ..RegisterOperandConfig::new()
+            ..RegisterOperandConfig::default()
         };
 
         RandomConfig {
             memory_access_config,
             register_operand_config,
-            ..RandomConfig::new()
+            ..RandomConfig::default()
+        }
+    }
+
+    fn rv32_test_random_config(extension: RV32Extensions) -> RandomConfig {
+        RandomConfig {
+            csr_selection_config: csr_config_from_rv32_extensions(&[extension]),
+            ..test_random_config()
+        }
+    }
+
+    fn rv64_test_random_config(extension: RV64Extensions) -> RandomConfig {
+        RandomConfig {
+            csr_selection_config: csr_config_from_rv64_extensions(&[extension]),
+            ..test_random_config()
         }
     }
 
@@ -62,7 +76,7 @@ mod test {
         count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
-        let config = test_random_config();
+        let config = rv32_test_random_config(extension);
 
         (0..count)
             .map(|_| {
@@ -78,7 +92,7 @@ mod test {
         count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
-        let config = test_random_config();
+        let config = rv64_test_random_config(extension);
 
         (0..count)
             .map(|_| {
@@ -189,9 +203,12 @@ mod test {
 
     fn assert_sequence_roundtrip<T>(sequence: &InstructionSequence<T>)
     where
-        T: Clone + FromStr<Err = AsmParseError> + std::fmt::Display,
+        T: Clone
+            + FromStr<Err = AsmParseError>
+            + std::fmt::Display
+            + riscv_instruction_types::InstructionSequenceItem,
     {
-        let instruction_asm = sequence.main_instruction().to_string();
+        let instruction_asm = sequence.instruction.to_string();
         assert_instruction_roundtrip::<T>(&instruction_asm);
 
         let sequence_asm = sequence.to_string();
@@ -205,7 +222,10 @@ mod test {
         config: &RandomConfig,
         mut generate: F,
     ) where
-        T: Clone + FromStr<Err = AsmParseError> + std::fmt::Display,
+        T: Clone
+            + FromStr<Err = AsmParseError>
+            + std::fmt::Display
+            + riscv_instruction_types::InstructionSequenceItem,
         F: FnMut(
             &mut StdRng,
             &RandomConfig,
@@ -803,15 +823,20 @@ mod test {
 
         assert!(lw.set_register_operand(
             "xd",
-            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 7),
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number: 7,
+                numbering: riscv_instruction_types::RegisterNumbering::Physical,
+            },
         )?);
         assert!(lw.set_memory_operand(
             0,
             RuntimeMemoryOperandPatch {
-                base_register: Some(RuntimeRegisterAssignment::physical(
-                    RegisterBank::Integer,
-                    11,
-                )),
+                base_register: Some(RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: 11,
+                    numbering: riscv_instruction_types::RegisterNumbering::Physical,
+                }),
                 offset_value: Some(24),
             },
         )?);
@@ -840,12 +865,20 @@ mod test {
 
         assert!(instruction.set_memory_base_register(
             0,
-            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 12),
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number: 12,
+                numbering: riscv_instruction_types::RegisterNumbering::Physical,
+            },
         )?);
         assert!(instruction.set_memory_offset_value(0, 20)?);
         assert!(instruction.set_register_operand(
             "xd",
-            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 13),
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number: 13,
+                numbering: riscv_instruction_types::RegisterNumbering::Physical,
+            },
         )?);
 
         let rewritten = instruction.to_string();
@@ -870,7 +903,11 @@ mod test {
 
         assert!(pseudo.set_register_operand(
             "rd",
-            RuntimeRegisterAssignment::physical(RegisterBank::Integer, 9),
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number: 9,
+                numbering: riscv_instruction_types::RegisterNumbering::Physical,
+            },
         )?);
         assert_eq!(pseudo.to_string(), "li x9, 32");
 
@@ -912,7 +949,7 @@ mod test {
         for asm in [
             "add x1, x2, x3",
             "li x8, 16\nlw x1, 0(x8)",
-            "li x8, 16\nfadd.s f1, f2, f3, dyn\ncsrrs x9, fflags, x0",
+            "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9",
             "lla x1, .Lriscv_jalr_deadbeef\njalr x0, 0(x1)\n.Lriscv_jalr_deadbeef:",
         ] {
             assert_instruction_roundtrip::<InstructionSequence<RiscvInstruction>>(asm);
@@ -926,7 +963,7 @@ mod test {
         for asm in [
             "add x1, x2, x3",
             "li x8, 16\nlw x1, 0(x8)",
-            "li x8, 16\nfadd.s f1, f2, f3, dyn\ncsrrs x9, fflags, x0",
+            "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9",
             "lla x1, .Lriscv_jalr_deadbeef\njalr x0, 0(x1)\n.Lriscv_jalr_deadbeef:",
         ] {
             assert_instruction_roundtrip::<InstructionSequence<merged::RiscvInstruction>>(asm);
@@ -935,35 +972,47 @@ mod test {
 
     #[test]
     fn separated_instruction_sequence_parses_expected_structure() {
-        let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\ncsrrs x9, fflags, x0";
+        let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
         let sequence = asm
             .parse::<InstructionSequence<RiscvInstruction>>()
             .expect("expected sequence to parse");
 
         assert_eq!(sequence.to_string(), asm);
         assert_eq!(
-            sequence.pre_instructions(),
-            &[PseudoInstruction::LoadImmediate {
+            sequence.pre_instructions,
+            &[RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
                 rd: IntegerRegister::new(8).expect("valid register"),
                 immediate: 16,
                 purpose: riscv_instruction_types::LoadImmediatePurpose::Generic,
-            }]
+            })]
         );
         assert_eq!(
-            sequence.post_instructions(),
-            &[PseudoInstruction::ReadFflags {
+            sequence.post_instructions,
+            &[RiscvInstruction::Pseudo(PseudoInstruction::ReadFflags {
                 rd: IntegerRegister::new(9).expect("valid register"),
-            }]
+            })]
         );
+
+        let mut unified = Vec::with_capacity(
+            sequence.pre_instructions.len() + 1 + sequence.post_instructions.len(),
+        );
+        unified.extend(sequence.pre_instructions.iter().cloned());
+        unified.push(sequence.instruction.clone());
+        unified.extend(sequence.post_instructions.iter().cloned());
+        assert_eq!(unified.len(), 3);
+        assert!(matches!(unified[0], RiscvInstruction::Pseudo(_)));
+        assert!(matches!(unified[1], RiscvInstruction::RV32(_) | RiscvInstruction::RV64(_)));
+        assert!(matches!(unified[2], RiscvInstruction::Pseudo(_)));
     }
 
     #[test]
     fn separated_instruction_sequence_rejects_ambiguous_multiline_asm() {
-        let err = "csrrs x1, fflags, x0\ncsrrs x2, fflags, x0"
+        let err = "frflags x1\nfrflags x2"
             .parse::<InstructionSequence<RiscvInstruction>>()
             .expect_err("expected ambiguous sequence to be rejected");
         assert!(
-            err.to_string().contains("ambiguous"),
+            err.to_string()
+                .contains("could not identify a unique main instruction line"),
             "unexpected error: {err}"
         );
     }
@@ -972,9 +1021,8 @@ mod test {
     fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         const SAMPLE_COUNT: usize = 64;
 
-        let config = test_random_config();
-
         for (idx, extension) in all::<RV32Extensions>().enumerate() {
+            let config = rv32_test_random_config(extension);
             assert_random_generation_roundtrip(
                 &format!("separated::{extension:?}"),
                 SAMPLE_COUNT,
@@ -985,6 +1033,7 @@ mod test {
         }
 
         for (idx, extension) in all::<RV64Extensions>().enumerate() {
+            let config = rv64_test_random_config(extension);
             assert_random_generation_roundtrip(
                 &format!("separated::{extension:?}"),
                 SAMPLE_COUNT,
@@ -1001,9 +1050,11 @@ mod test {
 
         const SAMPLE_COUNT: usize = 64;
 
-        let config = test_random_config();
-
         for (idx, extension) in all::<merged::RV32Extensions>().enumerate() {
+            let config = RandomConfig {
+                csr_selection_config: merged::csr_config_from_rv32_extensions(&[extension]),
+                ..test_random_config()
+            };
             assert_random_generation_roundtrip(
                 &format!("merged::{extension:?}"),
                 SAMPLE_COUNT,
@@ -1014,6 +1065,10 @@ mod test {
         }
 
         for (idx, extension) in all::<merged::RV64Extensions>().enumerate() {
+            let config = RandomConfig {
+                csr_selection_config: merged::csr_config_from_rv64_extensions(&[extension]),
+                ..test_random_config()
+            };
             assert_random_generation_roundtrip(
                 &format!("merged::{extension:?}"),
                 SAMPLE_COUNT,
