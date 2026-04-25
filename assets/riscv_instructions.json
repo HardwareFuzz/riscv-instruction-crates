@@ -2827,7 +2827,7 @@
   },
   {
     "name": "fcvtmod.w.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -2835,12 +2835,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3139,7 +3137,7 @@
   },
   {
     "name": "fleq.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -3147,12 +3145,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3203,7 +3199,7 @@
   },
   {
     "name": "fli.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -3211,12 +3207,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3313,7 +3307,7 @@
   },
   {
     "name": "fltq.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -3321,12 +3315,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3521,7 +3513,7 @@
   },
   {
     "name": "fmaxm.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -3529,12 +3521,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3647,7 +3637,7 @@
   },
   {
     "name": "fminm.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -3655,12 +3645,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3949,14 +3937,13 @@
   },
   {
     "name": "fmvh.x.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32"
     ],
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -3993,14 +3980,13 @@
   },
   {
     "name": "fmvp.d.x",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32"
     ],
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -4212,7 +4198,7 @@
   },
   {
     "name": "fround.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -4220,12 +4206,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -4272,7 +4256,7 @@
   },
   {
     "name": "froundnx.d",
-    "extension": "D",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -4280,12 +4264,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -11661,7 +11643,7 @@
   },
   {
     "name": "fleq.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -11670,13 +11652,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -11727,7 +11707,7 @@
   },
   {
     "name": "fli.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -11736,13 +11716,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -11909,7 +11887,7 @@
   },
   {
     "name": "fltq.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -11918,13 +11896,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12123,7 +12099,7 @@
   },
   {
     "name": "fmaxm.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -12132,13 +12108,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12253,7 +12227,7 @@
   },
   {
     "name": "fminm.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -12262,13 +12236,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12475,7 +12447,7 @@
   },
   {
     "name": "fmvh.x.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV64"
     ],
@@ -12483,7 +12455,6 @@
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12520,7 +12491,7 @@
   },
   {
     "name": "fmvp.q.x",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV64"
     ],
@@ -12528,7 +12499,6 @@
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12744,7 +12714,7 @@
   },
   {
     "name": "fround.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -12753,13 +12723,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -12806,7 +12774,7 @@
   },
   {
     "name": "froundnx.q",
-    "extension": "Q",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -12815,13 +12783,11 @@
       "RV32": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ],
       "RV64": [
         "D",
         "F",
-        "Zfa",
         "Zicsr"
       ]
     },
@@ -67043,7 +67009,7 @@
   },
   {
     "name": "fleq.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -67051,13 +67017,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -67175,7 +67139,7 @@
   },
   {
     "name": "fli.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -67183,13 +67147,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -67289,7 +67251,7 @@
   },
   {
     "name": "fltq.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -67297,13 +67259,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -67503,7 +67463,7 @@
   },
   {
     "name": "fmaxm.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -67511,13 +67471,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -67633,7 +67591,7 @@
   },
   {
     "name": "fminm.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -67641,13 +67599,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -68123,7 +68079,7 @@
   },
   {
     "name": "fround.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -68131,13 +68087,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
@@ -68185,7 +68139,7 @@
   },
   {
     "name": "froundnx.h",
-    "extension": "Zfh",
+    "extension": "Zfa",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -68193,13 +68147,11 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfa",
         "Zfhmin",
         "Zicsr"
       ]
