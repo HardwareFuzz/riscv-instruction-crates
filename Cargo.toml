@@ -3,6 +3,7 @@ members = [
     "riscv-instruction",
     "riscv-instruction-macros",
     "riscv-instruction-parser",
+    "riscv-instruction-scanner",
     "riscv-instruction-schema",
     "riscv-instruction-types",
 ]
