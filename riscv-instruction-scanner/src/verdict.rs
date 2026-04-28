@@ -3,6 +3,9 @@ use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
+use crate::data::load_instructions;
+use crate::scan::build_ext_index;
+
 pub struct VerdictOptions {
     pub scan_dir: PathBuf,
     pub out_file: Option<PathBuf>,
@@ -21,6 +24,7 @@ pub struct VerdictReport {
 struct Row {
     extension: String,
     support_status: String,
+    isa_bases: String,
     evidence_kind: String,
     distinct_instructions: String,
     sample_files: String,
@@ -32,6 +36,7 @@ struct Row {
 #[derive(Debug, Clone)]
 struct ScanRow {
     extension: String,
+    isa_bases: String,
     evidence_kind: String,
     distinct_instructions: String,
     sample_files: String,
@@ -135,6 +140,7 @@ fn read_extensions_found(scan_dir: &Path) -> Result<Vec<ScanRow>, String> {
         }
         let evidence = row.get("evidence_kind").cloned().unwrap_or_default();
         let instrs = row.get("instructions").cloned().unwrap_or_default();
+        let bases = row.get("isa_bases").cloned().unwrap_or_default();
         let files = row.get("sample_files").cloned().unwrap_or_default();
         // sample_files: take at most 5 (semicolon-separated)
         let files_limited = files
@@ -145,6 +151,7 @@ fn read_extensions_found(scan_dir: &Path) -> Result<Vec<ScanRow>, String> {
             .join(";");
         result.push(ScanRow {
             extension: ext,
+            isa_bases: bases,
             evidence_kind: evidence,
             distinct_instructions: instrs,
             sample_files: files_limited,
@@ -153,7 +160,11 @@ fn read_extensions_found(scan_dir: &Path) -> Result<Vec<ScanRow>, String> {
     Ok(result)
 }
 
-fn read_march_declared(scan_dir: &Path, used_set: &HashSet<String>) -> Result<Vec<String>, String> {
+fn read_march_declared(
+    scan_dir: &Path,
+    used_set: &HashSet<String>,
+    ext_index: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
     let path = scan_dir.join("march_flags.csv");
     if !path.exists() {
         // march_flags.csv is optional
@@ -162,11 +173,19 @@ fn read_march_declared(scan_dir: &Path, used_set: &HashSet<String>) -> Result<Ve
     let rows = read_csv_rows(&path).map_err(|e| format!("failed to read march_flags.csv: {e}"))?;
     let mut declared = Vec::new();
     for row in rows {
-        // march_flags.csv columns: march_string, expanded_extensions (semicolon-joined), files
-        let expanded = row.get("expanded_extensions").cloned().unwrap_or_default();
-        for ext in expanded.split(';') {
-            let ext = ext.trim().to_string();
-            if ext.is_empty() || used_set.contains(&ext) {
+        // march_flags.csv columns: march_string, base, declared_extensions, sample_files
+        let expanded = row.get("declared_extensions").cloned().unwrap_or_default();
+        for raw_ext in expanded.split(';') {
+            let raw = raw_ext.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            // Canonicalize: "c" → "C", "zba" → "Zba", already-canonical "Zba" → "Zba"
+            let ext = ext_index
+                .get(&raw.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| raw.to_string());
+            if used_set.contains(&ext) {
                 continue;
             }
             if !declared.contains(&ext) {
@@ -177,7 +196,10 @@ fn read_march_declared(scan_dir: &Path, used_set: &HashSet<String>) -> Result<Ve
     Ok(declared)
 }
 
-fn read_existing_supported(path: &Path) -> Result<HashMap<String, Row>, String> {
+fn read_existing_supported(
+    path: &Path,
+    ext_index: &HashMap<String, String>,
+) -> Result<HashMap<String, Row>, String> {
     if !path.exists() {
         return Ok(HashMap::new());
     }
@@ -185,13 +207,19 @@ fn read_existing_supported(path: &Path) -> Result<HashMap<String, Row>, String> 
         read_csv_rows(path).map_err(|e| format!("failed to read existing supported.csv: {e}"))?;
     let mut map = HashMap::new();
     for row in rows {
-        let ext = row.get("extension").cloned().unwrap_or_default();
-        if ext.is_empty() {
+        let raw_ext = row.get("extension").cloned().unwrap_or_default();
+        if raw_ext.is_empty() {
             continue;
         }
+        // Canonicalize extension name (handles stale lowercase entries like "c" → "C")
+        let ext = ext_index
+            .get(&raw_ext.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| raw_ext.clone());
         let r = Row {
             extension: ext.clone(),
             support_status: row.get("support_status").cloned().unwrap_or_default(),
+            isa_bases: row.get("isa_bases").cloned().unwrap_or_default(),
             evidence_kind: row.get("evidence_kind").cloned().unwrap_or_default(),
             distinct_instructions: row.get("distinct_instructions").cloned().unwrap_or_default(),
             sample_files: row.get("sample_files").cloned().unwrap_or_default(),
@@ -211,7 +239,7 @@ fn write_supported(path: &Path, rows: &[Row]) -> Result<(), String> {
         }
     }
     let mut out = String::new();
-    out.push_str("extension,support_status,evidence_kind,distinct_instructions,sample_files,notes\n");
+    out.push_str("extension,support_status,isa_bases,evidence_kind,distinct_instructions,sample_files,notes\n");
     for row in rows {
         // Escape quotes in notes (simple: replace " with "")
         let notes_escaped = row.notes.replace('"', "\"\"");
@@ -222,9 +250,10 @@ fn write_supported(path: &Path, rows: &[Row]) -> Result<(), String> {
             notes_escaped.clone()
         };
         out.push_str(&format!(
-            "{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{}\n",
             row.extension,
             row.support_status,
+            row.isa_bases,
             row.evidence_kind,
             row.distinct_instructions,
             row.sample_files,
@@ -235,6 +264,11 @@ fn write_supported(path: &Path, rows: &[Row]) -> Result<(), String> {
 }
 
 pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
+    // Build extension canonicalization index from catalog
+    let catalog =
+        load_instructions().map_err(|e| format!("failed to load instruction catalog: {e}"))?;
+    let ext_index = build_ext_index(&catalog);
+
     // Step 1: read extensions_found.csv
     let scan_rows = read_extensions_found(&opts.scan_dir)?;
     let mut used_map: HashMap<String, ScanRow> = HashMap::new();
@@ -244,7 +278,7 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
     }
 
     // Step 2: read march_flags.csv for declared-only extensions
-    let declared_exts = read_march_declared(&opts.scan_dir, &used_set)?;
+    let declared_exts = read_march_declared(&opts.scan_dir, &used_set, &ext_index)?;
 
     // Determine output path
     let out_path = opts
@@ -253,7 +287,7 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
         .unwrap_or_else(|| opts.scan_dir.join("supported.csv"));
 
     // Step 3: load existing supported.csv
-    let existing = read_existing_supported(&out_path)?;
+    let existing = read_existing_supported(&out_path, &ext_index)?;
 
     // Step 4: parse --set overrides
     let mut overrides: HashMap<String, (String, String)> = HashMap::new(); // ext -> (status, notes)
@@ -290,13 +324,13 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
     let mut output_rows: Vec<Row> = Vec::new();
     for ext in &all_exts {
         // Determine scan-derived status and data
-        let (scan_status, scan_evidence, scan_instrs, scan_files) =
+        let (scan_status, scan_bases, scan_evidence, scan_instrs, scan_files) =
             if let Some(sr) = used_map.get(ext) {
-                ("used", sr.evidence_kind.clone(), sr.distinct_instructions.clone(), sr.sample_files.clone())
+                ("used", sr.isa_bases.clone(), sr.evidence_kind.clone(), sr.distinct_instructions.clone(), sr.sample_files.clone())
             } else if declared_exts.contains(ext) {
-                ("declared", "march".to_string(), String::new(), String::new())
+                ("declared", String::new(), "march".to_string(), String::new(), String::new())
             } else {
-                ("", String::new(), String::new(), String::new())
+                ("", String::new(), String::new(), String::new(), String::new())
             };
 
         let existing_row = existing.get(ext);
@@ -327,11 +361,20 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
             continue;
         }
 
-        // evidence_kind: always use latest scan data; if override exists, may note it; else existing
+        // evidence_kind: always use latest scan data; else fall back to existing
         let evidence_kind = if !scan_evidence.is_empty() {
             scan_evidence
         } else if let Some(er) = existing_row {
             er.evidence_kind.clone()
+        } else {
+            String::new()
+        };
+
+        // isa_bases: always use latest scan; fall back to existing
+        let isa_bases = if !scan_bases.is_empty() {
+            scan_bases
+        } else if let Some(er) = existing_row {
+            er.isa_bases.clone()
         } else {
             String::new()
         };
@@ -376,6 +419,7 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
         output_rows.push(Row {
             extension: ext.clone(),
             support_status,
+            isa_bases,
             evidence_kind,
             distinct_instructions,
             sample_files,

@@ -71,7 +71,7 @@ cargo build -p riscv-instruction-scanner --release
 Outputs:
 
 - `found/instructions_found.csv` — `instruction, extension, isa_bases, evidence_kind, asm_occurrences, hdl_occurrences, sample_files`. `evidence_kind` is `asm`, `hdl`, or `asm;hdl`.
-- `found/extensions_found.csv` — same idea aggregated by extension.
+- `found/extensions_found.csv` — same idea aggregated by extension; adds `isa_bases` (union of ISA bases across matched instructions), `distinct_instructions`, `core_hits`, `tests_hits`, `vendor_hits`.
 - `found/march_flags.csv` — every `-march=...` string, with `g` already expanded to `i;m;a;f;d;zicsr;zifencei`.
 - `found/path_class_summary.csv` — per-`PathClass` breakdown. Columns: `path_class, files_scanned, asm_occurrences, hdl_occurrences, top_extensions`. Classes: `Core`, `Tests`, `Vendor`, `Examples`, `Docs`, `Software`, `Other`. `top_extensions` lists the top-5 extensions as `EXT(count)` pairs. A `stderr` WARNING is printed when `Tests + Vendor` hits exceed `Core` hits — that is your cue to re-run with targeted `--exclude` patterns.
 
@@ -81,8 +81,14 @@ What `--include-hdl` matches in `.scala/.v/.sv/.svh/.vhd/.vhdl/.chisel`:
 - `` `define INST_MNEMONIC `` and `localparam MNEMONIC ...` (Verilog/SV).
 - `pkg::OPNAME` and `PREFIX_OPNAME` — **enum-style decoders** used by CVA6 (`ariane_pkg::ADD`, `ariane_pkg::SH1ADD`) and ibex (`ALU_CLZ`, `ALU_BEXT`). These cores never write mnemonic strings in their decode tables; they use an internal op-enum. This pattern catches them.
 - `"mnemonic"` — **lowercase string literals** in HDL tracer/logging code. ibex's `ibex_tracer.sv` calls `decode_r_insn("bclr")`, `decode_cr_insn("c.add")` etc. This pattern catches compressed instructions and B-extension ops that only appear as string labels in the tracer.
+- `def C_ADD = BitPat(...)` — **Scala constant definitions** in rocket-chip / BOOM `Instructions.scala`. Covers compressed and other instructions that the decode table references by constant name rather than string literal.
 - Underscore form is auto-mapped to dotted form: `AMOMAXU_W → amomaxu.w`, `FCVT_LU_S → fcvt.lu.s`, `SH3ADD_UW → sh3add.uw`. So you do not have to translate manually.
 - `PREFIX_OPNAME` tokens also try suffix-after-first-underscore: `ALU_BCLR → bclr`, `ALU_SH1ADD → sh1add`. Handles cores whose internal ALU/MD enum constants prefix the instruction name with a function unit identifier.
+- **HDL/Makefile parameter flags**: `COMPRESSED_ISA=1`, `COMPRESSED=yes`, `RVC=1`, `ENABLE_COMPRESSED=yes` → declares `C/Zca/Zcd/Zcf`; `AMO_SUPPORT=1`, `AMO_ENABLED=yes`, `WITH_AMO=1`, `ENABLE_AMO=yes` → declares `Zaamo/Zalrsc`; `ENABLE_COUNTERS=1` → declares `Zicsr`. Also scanned in Makefiles, shell scripts, and build files (even without `--include-hdl`).
+
+Scala files are additionally scanned for (regardless of `--include-hdl`):
+- **ISA strings**: `"rv64imafdcvh"`, `"rv64gc_zba_zbb"` — parsed like `-march=` strings, all extensions folded into `march_flags.csv` as `scala-isa:Ext1_Ext2_...`.
+- **Extension name lists**: `Seq("zca", "zcb", "zimop", "zihintntl")` — each string matched against the catalog's extension name index.
 
 Skipped directories: `.git`, `target`, `node_modules`, `.direnv`, `.bloop`, `.metals`, `build`, `.idea*`. Files >4 MiB are skipped. If a real target keeps relevant code under one of those, scan a more specific subpath.
 
@@ -119,7 +125,7 @@ Re-running `verdict` without `--set` **always refreshes** scan-derived columns (
 The output `supported.csv` columns:
 
 ```
-extension, support_status, evidence_kind, distinct_instructions, sample_files, notes
+extension, support_status, isa_bases, evidence_kind, distinct_instructions, sample_files, notes
 ```
 
 - `support_status` ∈ `used` | `declared` | `intrinsics-only` | `unused`.
@@ -127,6 +133,7 @@ extension, support_status, evidence_kind, distinct_instructions, sample_files, n
   - `declared` — only `-march` / `target_feature` / parameter-flag evidence.
   - `intrinsics-only` — intrinsic calls but no raw mnemonics.
   - `unused` — extension explicitly disabled or absent.
+- `isa_bases` — `;`-joined set of `RV32` / `RV64` (union across all instructions seen for that extension). An extension appearing as `RV32;RV64` means instructions from both word-widths were found; `RV64` alone means only 64-bit variants were hit (e.g. `addw`, `clzw`). Blank for `declared`-only extensions (no instructions were matched).
 - `evidence_kind` — `;`-joined subset of `{asm, hdl, intrinsic, march, target_feature, parameter}`.
 - `distinct_instructions` — `;`-joined catalog names seen in the scan.
 - `sample_files` — up to 5 representative paths.
@@ -205,7 +212,7 @@ Examples,17,63,0,I(53);M(6);...
 - **HDL projects without `--include-hdl` look empty.** A pure-Chisel core (BOOM, Rocket) will show ~0 hits without the flag because all evidence is in `MNEMONIC -> List(...)` decode rows. Always pass `--include-hdl` for cores.
 - **Enum-style decoders (CVA6/ibex) require `--include-hdl` too.** CVA6 uses `ariane_pkg::ADD`, `ariane_pkg::SH1ADD`; ibex uses `ALU_CLZ`, `ALU_BEXT`. The scanner matches these via the `pkg::OPNAME` / `PREFIX_OPNAME` pattern. Without `--include-hdl` you get 0 HDL hits from these cores. **Note:** because enum names can clash with non-instruction identifiers, HDL hit counts for these cores may include some false positives — cross-check against the parameter file to confirm which extensions are actually wired in.
 - **`useZba/Zbb/Zbs` style flags can flip between releases.** BOOM v4's `BoomCoreParams` enables them; v3 does not. The HDL scan still reports the mnemonics from both `v3/` and `v4/` directories — read the parameter file to attribute correctly.
-- **C extension under-reports in HDL scans.** Cores often dispatch RVC through an expander (`RVCExpander`) that converts to the parent 32-bit instruction before the decode table sees it. So `c.*` mnemonics may not appear in `extensions_found.csv` even when C is supported. Confirm via `useCompressed` / `usingCompressed` parameters or grep for `RVCExpander`.
+- **C extension may under-report in HDL scans.** Cores often dispatch RVC through an expander (`RVCExpander`) that converts to the parent 32-bit instruction before the decode table sees it. So `c.*` mnemonics may not appear in `extensions_found.csv` even when C is supported. The scanner now detects compressed instructions via Scala `def C_ADD = BitPat(...)` constants (covers rocket-chip / BOOM), Scala ISA strings (`"rv64gc"`), and HDL parameters (`COMPRESSED_ISA=1`, `COMPRESSED=yes`). If none of these patterns fire, confirm C support via `useCompressed` / `usingCompressed` parameters or grep for `RVCExpander`, then annotate with `--set 'C=declared:RVCExpander found, param-gated'`.
 - **`csrr`/`csrw` are pseudos**, not absent extensions. Map them to Zicsr.
 - **`ret`, `j`, `mv`, `li`, `nop`** are all extension `I` even though they're not in the catalog by literal name.
 - **Compressed pseudos** (`c.nop`, `c.mv`) belong to `Zca`/`C`.

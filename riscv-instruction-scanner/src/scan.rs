@@ -179,6 +179,7 @@ pub fn run(
 
     let catalog = load_instructions()?;
     let mnemonic_index = build_mnemonic_index(&catalog);
+    let ext_index = build_ext_index(&catalog);
 
     // Build exclude GlobSet
     let exclude_set = build_exclude_set(&opts.exclude)?;
@@ -204,9 +205,32 @@ pub fn run(
     // decode_r_insn("bclr"), decode_cr_insn("c.add"), etc.
     // Only matches lowercase strings that could be instruction names.
     let hdl_str_re = Regex::new(r#""([a-z][a-z0-9.]*[a-z0-9])""#).unwrap();
+    // T-Head / similar RTLs put mnemonics in line-end comments:
+    //   32'b00000???...:  //amoadd .w   or   //c.fld   or   //fence.i
+    // The space inside "amoadd .w" is T-Head's style — collapse it before lookup.
+    let hdl_comment_re = Regex::new(r"//\s*([a-z][a-z0-9]*(?:\s*\.[a-z][a-z0-9]*)*)").unwrap();
+    // Scala: `def C_ADD = BitPat(...)` — rocket-chip / boom Instructions.scala style.
+    // Captures the constant name between `def ` and ` =`.
+    let scala_def_re = Regex::new(r"\bdef\s+([A-Z][A-Z0-9_]{1,})\s*=").unwrap();
+    // Scala ISA strings: "rv32gc", "rv64imafdcvh", "rv64imafdch_zba_zbb" etc.
+    // Must start with rv32/rv64 followed by letters and underscored extensions.
+    let scala_isa_re = Regex::new(r#""(rv(?:32|64)[a-z0-9_]+)""#).unwrap();
+    // Scala extension name string literals in ISAExtensions / supportedExtensions lists:
+    // "zca", "zcb", "zimop", "zihintntl" — lowercase only, 2-32 chars, no spaces.
+    // Guarded by neighbour comma/bracket/paren to reduce false positives.
+    let scala_ext_str_re = Regex::new(r#"(?:,|\[|\(|=)\s*"([a-z][a-z0-9]{1,31})""#).unwrap();
+    // HDL/Makefile parameters that imply ISA extension support:
+    // COMPRESSED_ISA=1, COMPRESSED=yes, WITH_COMPRESSED=1, RVC=1, ENABLE_COMPRESSED=yes →  C / Zca / Zcd / Zcf
+    // AMO_SUPPORT=1, AMO_ENABLED=yes, WITH_AMO=1, ENABLE_AMO=yes              → Zaamo / Zalrsc
+    // ENABLE_COUNTERS=1                                                        → Zicsr (rdcycle/rdtime)
+    let hdl_param_re = Regex::new(
+        r"(?:parameter\s+|^|\s)(COMPRESSED_ISA|COMPRESSED|WITH_COMPRESSED|RVC|ENABLE_COMPRESSED|AMO_SUPPORT|AMO_ENABLED|WITH_AMO|ENABLE_AMO|ENABLE_COUNTERS)\b[^;#\n]*?(?:1|yes|YES|true|TRUE)\b",
+    ).unwrap();
 
     let mut hits: HashMap<String, InstHit> = HashMap::new();
     let mut march = MarchHit::default();
+    // Extensions declared via Scala ISA string or extension-list literals (evidence_kind = "scala-isa")
+    let mut scala_ext_declared: BTreeSet<String> = BTreeSet::new();
     let mut files_scanned = 0usize;
     let mut hdl_files_scanned = 0usize;
     let mut total_hits = 0usize;
@@ -269,6 +293,16 @@ pub fn run(
             ext.as_deref(),
             Some("scala") | Some("v") | Some("sv") | Some("svh") | Some("vh")
                 | Some("vhd") | Some("vhdl") | Some("chisel")
+        );
+        let is_scala = ext.as_deref() == Some("scala");
+        // Makefiles and shell scripts that pass build parameters (COMPRESSED=yes, AMO=yes)
+        let is_build_script = matches!(
+            ext.as_deref(),
+            Some("mk") | Some("sh") | Some("bash") | Some("cmake") | Some("tcl")
+        ) || matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("Makefile") | Some("makefile") | Some("GNUmakefile") | Some("build.sh")
+                | Some("CMakeLists.txt") | Some("Dockerfile")
         );
         match ext.as_deref() {
             Some("s") | Some("asm") => asm_regions.push(body.clone()),
@@ -356,6 +390,89 @@ pub fn run(
                     *class_hdl.entry(path_class).or_default() += 1;
                 }
             }
+            // T-Head / similar RTLs annotate decode entries with line comments:
+            //   32'b00000???...:  //amoadd .w    //c.fld    //fence.i
+            // Collapse internal spaces (T-Head writes "amoadd .w") before lookup.
+            for cap in hdl_comment_re.captures_iter(&body) {
+                let raw_comment = cap.get(1).unwrap().as_str();
+                let normalized = raw_comment.replace(' ', "");
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, &normalized) {
+                    let h = hits.entry(canonical).or_default();
+                    h.hdl_count += 1;
+                    *h.per_class.entry(path_class).or_default() += 1;
+                    if h.files.len() < MAX_SAMPLE_PATHS {
+                        h.files.insert(rel.clone());
+                    }
+                    total_hits += 1;
+                    *class_hdl.entry(path_class).or_default() += 1;
+                }
+            }
+            // Scala: `def NAME = BitPat(...)` — Instructions.scala style.
+            // Covers rocket-chip C_ADD, C_FLDSP, etc.
+            for cap in scala_def_re.captures_iter(&body) {
+                let raw = cap.get(1).unwrap().as_str();
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
+                    let h = hits.entry(canonical).or_default();
+                    h.hdl_count += 1;
+                    *h.per_class.entry(path_class).or_default() += 1;
+                    if h.files.len() < MAX_SAMPLE_PATHS {
+                        h.files.insert(rel.clone());
+                    }
+                    total_hits += 1;
+                    *class_hdl.entry(path_class).or_default() += 1;
+                }
+            }
+        }
+
+        // Scala ISA strings and extension-list literals (both HDL and non-HDL Scala files).
+        // These don't contribute to instruction hit counts but feed the scala-isa declared set.
+        if is_scala {
+            // "rv64imafdcvh", "rv64gc_zba_zbb" etc. — parsed like -march= strings
+            for cap in scala_isa_re.captures_iter(&body) {
+                let raw = cap.get(1).unwrap().as_str();
+                let (_, exts) = parse_march(raw);
+                for ext_name in exts {
+                    if let Some(canonical) = ext_index.get(&ext_name) {
+                        scala_ext_declared.insert(canonical.clone());
+                    }
+                }
+                march.raw.insert(raw.to_string());
+                if march.files.len() < MAX_SAMPLE_PATHS {
+                    march.files.insert(rel.clone());
+                }
+            }
+            // Extension name string literals: "zca", "zcb", "zimop", etc.
+            for cap in scala_ext_str_re.captures_iter(&body) {
+                let raw = cap.get(1).unwrap().as_str();
+                if let Some(canonical) = ext_index.get(raw) {
+                    scala_ext_declared.insert(canonical.clone());
+                }
+            }
+        }
+
+        // HDL parameters and build scripts that imply extension support.
+        // Only run when --include-hdl is set (HDL files) or always for build scripts.
+        if (opts.include_hdl && is_hdl) || is_build_script {
+            for cap in hdl_param_re.captures_iter(&body) {
+                let param = cap.get(1).unwrap().as_str();
+                let implied: &[&str] = match param {
+                    "COMPRESSED_ISA" | "COMPRESSED" | "WITH_COMPRESSED"
+                    | "RVC" | "ENABLE_COMPRESSED" => &["C", "Zca", "Zcd", "Zcf"],
+                    "AMO_SUPPORT" | "AMO_ENABLED" | "WITH_AMO" | "ENABLE_AMO" => {
+                        &["Zaamo", "Zalrsc"]
+                    }
+                    "ENABLE_COUNTERS" => &["Zicsr"],
+                    _ => &[],
+                };
+                for ext_name in implied {
+                    scala_ext_declared.insert(ext_name.to_string());
+                }
+                if !implied.is_empty() {
+                    if march.files.len() < MAX_SAMPLE_PATHS {
+                        march.files.insert(rel.clone());
+                    }
+                }
+            }
         }
 
         for cap in march_re.captures_iter(&body) {
@@ -369,6 +486,13 @@ pub fn run(
 
     let by_name: HashMap<&str, &Instruction> =
         catalog.iter().map(|i| (i.name.as_str(), i)).collect();
+
+    // Fold scala-declared extensions into the march raw set so they appear in
+    // march_flags.csv and get picked up by verdict as declared evidence.
+    if !scala_ext_declared.is_empty() {
+        let exts_str = scala_ext_declared.iter().cloned().collect::<Vec<_>>().join("_");
+        march.raw.insert(format!("scala-isa:{}", exts_str));
+    }
 
     let instructions_csv = out_dir.join("instructions_found.csv");
     write_instructions_found(&hits, &by_name, &instructions_csv)?;
@@ -501,6 +625,7 @@ fn write_extensions_found(
         vendor_total: usize,
         distinct: BTreeSet<String>,
         files: BTreeSet<String>,
+        bases: BTreeSet<String>,
     }
     let mut by_ext: BTreeMap<String, Agg> = BTreeMap::new();
     for (name, hit) in hits {
@@ -513,6 +638,9 @@ fn write_extensions_found(
         agg.tests_total += hit.per_class.get(&PathClass::Tests).copied().unwrap_or(0);
         agg.vendor_total += hit.per_class.get(&PathClass::Vendor).copied().unwrap_or(0);
         agg.distinct.insert(name.clone());
+        for b in &inst.isa_bases {
+            agg.bases.insert(b.to_string());
+        }
         for f in &hit.files {
             if agg.files.len() < MAX_SAMPLE_PATHS {
                 agg.files.insert(f.clone());
@@ -530,6 +658,7 @@ fn write_extensions_found(
     let mut w = csv::Writer::from_path(path)?;
     w.write_record([
         "extension",
+        "isa_bases",
         "distinct_instructions",
         "asm_occurrences",
         "hdl_occurrences",
@@ -547,10 +676,12 @@ fn write_extensions_found(
             (false, true) => "hdl",
             _ => "",
         };
+        let bases = agg.bases.iter().cloned().collect::<Vec<_>>().join(";");
         let insts = agg.distinct.iter().cloned().collect::<Vec<_>>().join(";");
         let files = agg.files.iter().cloned().collect::<Vec<_>>().join(";");
         w.write_record([
             ext,
+            bases,
             agg.distinct.len().to_string(),
             agg.asm_total.to_string(),
             agg.hdl_total.to_string(),
@@ -572,6 +703,8 @@ fn write_march(march: &MarchHit, path: &Path) -> Result<(), Box<dyn std::error::
     let files = march.files.iter().cloned().collect::<Vec<_>>().join(";");
     for raw in &march.raw {
         let (base, exts) = parse_march(raw);
+        // For the scala-isa sentinel the exts are already canonical; for real march strings
+        // they are lowercase and need to stay as-is (verdict.rs will canonicalize them).
         w.write_record([raw.clone(), base, exts.join(";"), files.clone()])?;
     }
     w.flush()?;
@@ -775,7 +908,26 @@ fn unescape(raw: &str) -> String {
 pub fn build_mnemonic_index(catalog: &[Instruction]) -> HashMap<String, String> {
     let mut idx = HashMap::new();
     for inst in catalog {
-        idx.insert(inst.name.to_ascii_lowercase(), inst.name.clone());
+        let lower = inst.name.to_ascii_lowercase();
+        idx.insert(lower.clone(), inst.name.clone());
+        // Also index without dots so that patterns like `fencei` or `fence_i` resolve.
+        if lower.contains('.') {
+            let nodot = lower.replace('.', "");
+            idx.entry(nodot.clone()).or_insert_with(|| inst.name.clone());
+            let underscore = lower.replace('.', "_");
+            idx.entry(underscore).or_insert_with(|| inst.name.clone());
+        }
+    }
+    idx
+}
+
+/// Build a lowercase-name → canonical-ISAExtension-string index for the catalog.
+/// Used to canonicalize extension names found in Scala strings and march flags.
+pub fn build_ext_index(catalog: &[Instruction]) -> HashMap<String, String> {
+    let mut idx: HashMap<String, String> = HashMap::new();
+    for inst in catalog {
+        let ext = inst.extension.to_string();
+        idx.entry(ext.to_ascii_lowercase()).or_insert(ext);
     }
     idx
 }
@@ -851,6 +1003,12 @@ fn tokenize_asm(text: &str) -> Vec<String> {
 }
 
 fn parse_march(raw: &str) -> (String, Vec<String>) {
+    // Sentinel inserted for scala-isa extension declarations; extensions already canonical.
+    if let Some(rest) = raw.strip_prefix("scala-isa:") {
+        let exts = rest.split('_').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        return ("scala".to_string(), exts);
+    }
+
     let lower = raw.to_ascii_lowercase();
     let (base, rest) = if let Some(r) = lower.strip_prefix("rv64") {
         ("rv64".to_string(), r)
