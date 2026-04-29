@@ -44,12 +44,28 @@ impl<T: AsmEncode> AsmEncode for InstructionSequence<T> {
     }
 }
 
+impl<T: AsmEncode> std::fmt::Display for InstructionSequence<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.encode_asm())
+    }
+}
+
 impl<T> AsmDecode for InstructionSequence<T>
 where
     T: AsmDecode + InstructionSequenceItem,
 {
     fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         decode_sequence(input, |line| T::decode_asm(line))
+    }
+}
+
+impl<T> std::str::FromStr for InstructionSequence<T>
+where
+    T: AsmDecode + InstructionSequenceItem,
+{
+    type Err = AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as AsmDecode>::decode_asm(s)
     }
 }
 

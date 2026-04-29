@@ -802,6 +802,19 @@ impl AsmDecode for WritableCsr {
     }
 }
 
+impl std::fmt::Display for WritableCsr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.encode_asm())
+    }
+}
+
+impl std::str::FromStr for WritableCsr {
+    type Err = AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::decode_asm(s)
+    }
+}
+
 impl AsmDecode for ReadableCsr {
     fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         Self::from_name(input).ok_or_else(|| {
@@ -810,6 +823,19 @@ impl AsmDecode for ReadableCsr {
                 format!("unknown readable CSR `{}`", input.trim()),
             )
         })
+    }
+}
+
+impl std::fmt::Display for ReadableCsr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.encode_asm())
+    }
+}
+
+impl std::str::FromStr for ReadableCsr {
+    type Err = AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::decode_asm(s)
     }
 }
 

@@ -1006,6 +1006,13 @@ impl CodeGenerator {
                     #body
                 }
             }
+
+            impl std::str::FromStr for #struct_ident {
+                type Err = AsmParseError;
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    <Self as AsmDecode>::decode_asm(s)
+                }
+            }
         }
     }
 

@@ -140,9 +140,22 @@ macro_rules! impl_fli_immediate_wrapper {
             }
         }
 
+        impl std::fmt::Display for $type_name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&crate::AsmEncode::encode_asm(self))
+            }
+        }
+
         impl crate::AsmDecode for $type_name {
             fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
                 Ok(Self(FliConstant::decode_asm(input)?))
+            }
+        }
+
+        impl std::str::FromStr for $type_name {
+            type Err = crate::AsmParseError;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                <Self as crate::AsmDecode>::decode_asm(s)
             }
         }
 
@@ -427,6 +440,19 @@ impl crate::AsmDecode for RoundingMode {
     }
 }
 
+impl std::fmt::Display for RoundingMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::AsmEncode::encode_asm(self))
+    }
+}
+
+impl std::str::FromStr for RoundingMode {
+    type Err = crate::AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as crate::AsmDecode>::decode_asm(s)
+    }
+}
+
 /// Fence mode
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
@@ -478,6 +504,19 @@ impl crate::AsmDecode for FenceMode {
         }
 
         Self::new(value).map_err(|err| crate::AsmParseError::invalid_operand("FenceMode", err))
+    }
+}
+
+impl std::fmt::Display for FenceMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::AsmEncode::encode_asm(self))
+    }
+}
+
+impl std::str::FromStr for FenceMode {
+    type Err = crate::AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as crate::AsmDecode>::decode_asm(s)
     }
 }
 
@@ -696,6 +735,19 @@ impl crate::AsmDecode for FliConstant {
                 format!("unknown fli literal `{other}`"),
             )),
         }
+    }
+}
+
+impl std::fmt::Display for FliConstant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::AsmEncode::encode_asm(self))
+    }
+}
+
+impl std::str::FromStr for FliConstant {
+    type Err = crate::AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as crate::AsmDecode>::decode_asm(s)
     }
 }
 

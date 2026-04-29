@@ -327,3 +327,16 @@ impl AsmDecode for PseudoInstruction {
         ))
     }
 }
+
+impl std::fmt::Display for PseudoInstruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.encode_asm())
+    }
+}
+
+impl std::str::FromStr for PseudoInstruction {
+    type Err = AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::decode_asm(s)
+    }
+}

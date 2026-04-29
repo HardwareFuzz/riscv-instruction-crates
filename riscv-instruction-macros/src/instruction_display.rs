@@ -71,6 +71,12 @@ fn impl_enum_asm_encode(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream 
                 }
             }
         }
+
+        impl ::std::fmt::Display for #name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(&::riscv_instruction_types::AsmEncode::encode_asm(self))
+            }
+        }
     }
 }
 
@@ -196,6 +202,12 @@ fn impl_struct_asm_encode(
         impl ::riscv_instruction_types::AsmEncode for #name {
             fn encode_asm(&self) -> String {
                 #encode_body
+            }
+        }
+
+        impl ::std::fmt::Display for #name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(&::riscv_instruction_types::AsmEncode::encode_asm(self))
             }
         }
     }

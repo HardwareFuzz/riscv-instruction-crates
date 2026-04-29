@@ -266,6 +266,19 @@ impl<const XLEN: u8> crate::AsmDecode for SavedRegListWithStackAdj<XLEN> {
     }
 }
 
+impl<const XLEN: u8> std::fmt::Display for SavedRegListWithStackAdj<XLEN> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::AsmEncode::encode_asm(self))
+    }
+}
+
+impl<const XLEN: u8> std::str::FromStr for SavedRegListWithStackAdj<XLEN> {
+    type Err = crate::AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as crate::AsmDecode>::decode_asm(s)
+    }
+}
+
 impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
     type Output = Self;
 
@@ -416,5 +429,18 @@ impl crate::AsmDecode for NotEqualCompressedSavedIntegerRegisterPair {
         }
 
         Ok(Self { reg1, reg2 })
+    }
+}
+
+impl std::fmt::Display for NotEqualCompressedSavedIntegerRegisterPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::AsmEncode::encode_asm(self))
+    }
+}
+
+impl std::str::FromStr for NotEqualCompressedSavedIntegerRegisterPair {
+    type Err = crate::AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        <Self as crate::AsmDecode>::decode_asm(s)
     }
 }

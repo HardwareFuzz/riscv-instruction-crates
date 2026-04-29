@@ -294,6 +294,19 @@ impl<P: RegisterProfile> AsmDecode for Register<P> {
     }
 }
 
+impl<P: RegisterProfile> fmt::Display for Register<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.encode_asm())
+    }
+}
+
+impl<P: RegisterProfile> std::str::FromStr for Register<P> {
+    type Err = AsmParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::decode_asm(s)
+    }
+}
+
 impl<P: RegisterProfile> Random for Register<P> {
     type Output = Self;
 

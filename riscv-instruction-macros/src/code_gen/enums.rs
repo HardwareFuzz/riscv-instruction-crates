@@ -175,6 +175,13 @@ impl CodeGenerator {
                     }
                 }
             }
+
+            impl std::str::FromStr for #enum_name {
+                type Err = AsmParseError;
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    <Self as AsmDecode>::decode_asm(s)
+                }
+            }
         }
     }
 
@@ -220,6 +227,13 @@ impl CodeGenerator {
                             format!("unsupported mnemonic `{}`", mnemonic),
                         ))
                     }
+                }
+            }
+
+            impl std::str::FromStr for #enum_name {
+                type Err = AsmParseError;
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    <Self as AsmDecode>::decode_asm(s)
                 }
             }
         }
