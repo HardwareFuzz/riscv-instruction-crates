@@ -36,6 +36,7 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
             }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         });
 
         instruction.operands.push(Operand {
@@ -45,6 +46,7 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
             }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         });
 
         instruction.operands.push(Operand {
@@ -54,6 +56,7 @@ pub(super) fn fix_add_uw_missing_operands(instruction: &mut Instruction) {
             }),
             bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         });
     }
 }
@@ -102,31 +105,10 @@ pub(super) fn fix_prefetch_offset_alignment(instruction: &mut Instruction) {
     }
 }
 
-/// `amocas.*` pair registers must be even-aligned and stay within the legal
-/// architectural range.
-pub(super) fn fix_amocas_pair_register_constraints(instruction: &mut Instruction) {
-    if !(instruction.name.starts_with("amocas.d") || instruction.name.starts_with("amocas.q")) {
-        return;
-    }
-
-    for operand_name in ["xd", "xs2"] {
-        if let Some(operand) = instruction
-            .operands
-            .iter_mut()
-            .find(|operand| operand.name == operand_name)
-        {
-            let restriction = operand
-                .restrictions
-                .get_or_insert_with(OperandRestriction::default);
-            restriction.multiple_of = Some(2);
-            restriction.min_max = Some((0, 30));
-            restriction.forbidden_values.clear();
-        }
-    }
-}
-
-/// Zclsd pair-register forms reuse the same even-register constraint.
-pub(super) fn fix_zclsd_pair_register_constraints(instruction: &mut Instruction) {
+/// `c.ldsp`/`c.sdsp` xd/xs2 register pair alignment is RV32-only (Zilsd pair requirement).
+/// On RV64, any register is valid. Store the constraint in `per_isa_restrictions[RV32]` so the
+/// code-gen generates the correct field type per ISA base.
+pub(super) fn fix_zclsd_register_restrictions(instruction: &mut Instruction) {
     let operand_name = match instruction.name.as_str() {
         "c.ldsp" => "xd",
         "c.sdsp" => "xs2",
@@ -136,12 +118,40 @@ pub(super) fn fix_zclsd_pair_register_constraints(instruction: &mut Instruction)
     if let Some(operand) = instruction
         .operands
         .iter_mut()
-        .find(|operand| operand.name == operand_name)
+        .find(|op| op.name == operand_name)
     {
-        let restriction = operand
-            .restrictions
-            .get_or_insert_with(OperandRestriction::default);
-        restriction.multiple_of = Some(2);
+        // Clear any shared restrictions (YAML RV32-only artifacts)
+        operand.restrictions = None;
+        operand.per_isa_restrictions.clear();
+        // Set RV32-only even-register constraint
+        operand.per_isa_restrictions.insert(
+            ISABase::RV32,
+            Some(OperandRestriction {
+                multiple_of: Some(2),
+                min_max: Some((0, 30)),
+                forbidden_values: Vec::new(),
+                odd_only: false,
+            }),
+        );
+    }
+}
+
+/// `amocas.d*` and `amocas.q*` xd/xs2 must be even-aligned — GNU as enforces this because:
+/// - `amocas.d*` on RV32 is a 64-bit pair (two 32-bit registers, must be consecutive even+odd)
+/// - `amocas.q*` on RV64 is a 128-bit pair (two 64-bit registers, must be consecutive even+odd)
+/// (`amocas.d*` on RV64 does NOT need alignment, but we use a shared type, so we enforce it.)
+pub(super) fn fix_amocas_q_pair_register_constraints(instruction: &mut Instruction) {
+    if !instruction.name.starts_with("amocas.q")
+        && !instruction.name.starts_with("amocas.d")
+    {
+        return;
+    }
+    for operand_name in ["xd", "xs2"] {
+        if let Some(operand) = instruction.operands.iter_mut().find(|op| op.name == operand_name) {
+            let restriction = operand.restrictions.get_or_insert_with(OperandRestriction::default);
+            restriction.multiple_of = Some(2);
+            restriction.min_max = Some((0, 30));
+        }
     }
 }
 

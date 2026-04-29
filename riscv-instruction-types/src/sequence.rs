@@ -55,7 +55,7 @@ where
     T: AsmDecode + InstructionSequenceItem,
 {
     fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
-        decode_sequence(input, |line| T::decode_asm(line))
+        decode_sequence_with(input, |line| T::decode_asm(line))
     }
 }
 
@@ -71,16 +71,16 @@ where
 
 impl<T> AsmDecodeWithContext for InstructionSequence<T>
 where
-    T: AsmDecodeWithContext + AsmDecode + InstructionSequenceItem,
+    T: AsmDecodeWithContext + InstructionSequenceItem,
 {
     fn decode_asm_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
-        decode_sequence(input, |line| T::decode_asm_with_context(line, ctx))
+        decode_sequence_with(input, |line| T::decode_asm_with_context(line, ctx))
     }
 }
 
-fn decode_sequence<T, F>(input: &str, mut decode: F) -> Result<InstructionSequence<T>, AsmParseError>
+fn decode_sequence_with<T, F>(input: &str, mut decode: F) -> Result<InstructionSequence<T>, AsmParseError>
 where
-    T: AsmDecode + InstructionSequenceItem,
+    T: InstructionSequenceItem,
     F: FnMut(&str) -> Result<T, AsmParseError>,
 {
     let lines: Vec<_> = input
@@ -101,56 +101,50 @@ where
         });
     }
 
+    // Decode all lines upfront using the same decode function
+    let decoded: Vec<T> = lines
+        .iter()
+        .map(|line| decode(line))
+        .collect::<Result<Vec<_>, _>>()?;
+
     let mut matches = Vec::new();
 
-    for main_idx in 0..lines.len() {
-        let instruction = match decode(lines[main_idx]) {
-            Ok(instruction) if !instruction.is_pseudo_instruction() => instruction,
-            Err(_) => continue,
-            _ => continue,
-        };
+    for main_idx in 0..decoded.len() {
+        if decoded[main_idx].is_pseudo_instruction() {
+            continue;
+        }
 
-        let pre_instructions: Result<Vec<_>, _> = lines[..main_idx]
+        let pre_all_pseudo = decoded[..main_idx]
             .iter()
-            .map(|line| T::decode_asm(line))
-            .collect();
-        let pre_instructions = match pre_instructions {
-            Ok(pre_instructions)
-                if pre_instructions
-                    .iter()
-                    .all(InstructionSequenceItem::is_pseudo_instruction) =>
-            {
-                pre_instructions
-            }
-            Err(_) => continue,
-            _ => continue,
-        };
+            .all(InstructionSequenceItem::is_pseudo_instruction);
+        if !pre_all_pseudo {
+            continue;
+        }
 
-        let post_instructions: Result<Vec<_>, _> = lines[main_idx + 1..]
+        let post_all_pseudo = decoded[main_idx + 1..]
             .iter()
-            .map(|line| T::decode_asm(line))
-            .collect();
-        let post_instructions = match post_instructions {
-            Ok(post_instructions)
-                if post_instructions
-                    .iter()
-                    .all(InstructionSequenceItem::is_pseudo_instruction) =>
-            {
-                post_instructions
-            }
-            Err(_) => continue,
-            _ => continue,
-        };
+            .all(InstructionSequenceItem::is_pseudo_instruction);
+        if !post_all_pseudo {
+            continue;
+        }
 
-        matches.push(InstructionSequence {
-            pre_instructions,
-            instruction,
-            post_instructions,
-        });
+        matches.push(main_idx);
     }
 
     match matches.len() {
-        1 => Ok(matches.pop().expect("single match exists")),
+        1 => {
+            let main_idx = matches[0];
+            // We need to consume decoded — rebuild by splitting
+            let mut decoded = decoded;
+            let post_instructions: Vec<T> = decoded.drain(main_idx + 1..).collect();
+            let instruction = decoded.remove(main_idx);
+            let pre_instructions = decoded;
+            Ok(InstructionSequence {
+                pre_instructions,
+                instruction,
+                post_instructions,
+            })
+        }
         0 => Err(AsmParseError::invalid_instruction(
             "InstructionSequence",
             "could not identify a unique main instruction line in the provided multi-line asm",

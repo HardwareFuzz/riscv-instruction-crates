@@ -381,6 +381,7 @@ pub(super) fn fix_cm_instructions_reg_list_stack_adj(
                 },
                 bit_lengths: combined_bit_lengths,
                 restrictions: None,
+                per_isa_restrictions: HashMap::new(),
             };
 
             instruction.operands = vec![combined_operand];
@@ -429,6 +430,7 @@ pub(super) fn fix_cm_mvsa01_instruction(
             }),
             bit_lengths: combined_bit_lengths,
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         };
 
         instruction

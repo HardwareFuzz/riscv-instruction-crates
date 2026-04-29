@@ -1,16 +1,6 @@
 pub mod march_util;
 pub mod sequence_generator;
 
-pub mod merged_instructions {
-    use crate::generate_assemble_march;
-    use crate::generate_sequence_generator;
-    riscv_instruction_macros::generate_merged_riscv_instructions!(
-        "../assets/riscv_instructions.json"
-    );
-    generate_assemble_march!();
-    generate_sequence_generator!();
-}
-
 pub mod separated_instructions {
     use crate::generate_assemble_march;
     use crate::generate_sequence_generator;
@@ -32,9 +22,9 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecode, AsmEncode, InstructionSequence, MemoryAccessConfig,
-        MemoryAccessInstruction, PseudoInstruction, RandomGenerationError, RegisterBank,
-        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        AsmDecode, AsmDecodeWithContext, AsmEncode, InstructionSequence, IsaDecodeContext,
+        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, RandomGenerationError,
+        RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
         RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue,
     };
     use std::collections::{HashMap, VecDeque};
@@ -74,35 +64,37 @@ mod test {
         }
     }
 
+    const SAMPLES_PER_INSTRUCTION: usize = 30;
+
     fn generate_rv32_instructions(
         extension: RV32Extensions,
-        count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
         let config = rv32_test_random_config(extension);
-
-        (0..count)
-            .map(|_| {
-                extension
-                    .random_sequence_with_rng(&mut rng, &config)
-                    .map(|inst| inst.encode_asm())
-            })
+        let results = extension.all_instruction_sequences_for_test(
+            &mut rng,
+            &config,
+            SAMPLES_PER_INSTRUCTION,
+        );
+        results
+            .into_iter()
+            .map(|r| r.map(|seq| seq.encode_asm()))
             .collect()
     }
 
     fn generate_rv64_instructions(
         extension: RV64Extensions,
-        count: usize,
     ) -> Result<Vec<String>, RandomGenerationError> {
         let mut rng = rand::rng();
         let config = rv64_test_random_config(extension);
-
-        (0..count)
-            .map(|_| {
-                extension
-                    .random_sequence_with_rng(&mut rng, &config)
-                    .map(|inst| inst.encode_asm())
-            })
+        let results = extension.all_instruction_sequences_for_test(
+            &mut rng,
+            &config,
+            SAMPLES_PER_INSTRUCTION,
+        );
+        results
+            .into_iter()
+            .map(|r| r.map(|seq| seq.encode_asm()))
             .collect()
     }
 
@@ -199,6 +191,15 @@ mod test {
         assert_eq!(instruction.encode_asm(), asm);
     }
 
+    fn assert_instruction_roundtrip_with_context<T: AsmEncode + AsmDecodeWithContext>(
+        asm: &str,
+        ctx: IsaDecodeContext,
+    ) {
+        let instruction = T::decode_asm_with_context(asm, ctx)
+            .unwrap_or_else(|err| panic!("failed to parse `{asm}`: {err}"));
+        assert_eq!(instruction.encode_asm(), asm);
+    }
+
     fn assert_sequence_roundtrip<T>(sequence: &InstructionSequence<T>)
     where
         T: Clone + AsmEncode + AsmDecode + riscv_instruction_types::InstructionSequenceItem,
@@ -208,6 +209,17 @@ mod test {
 
         let sequence_asm = sequence.encode_asm();
         assert_instruction_roundtrip::<InstructionSequence<T>>(&sequence_asm);
+    }
+
+    fn assert_sequence_roundtrip_with_context<T>(sequence: &InstructionSequence<T>, ctx: IsaDecodeContext)
+    where
+        T: Clone + AsmEncode + AsmDecodeWithContext + riscv_instruction_types::InstructionSequenceItem,
+    {
+        let instruction_asm = sequence.instruction.encode_asm();
+        assert_instruction_roundtrip_with_context::<T>(&instruction_asm, ctx);
+
+        let sequence_asm = sequence.encode_asm();
+        assert_instruction_roundtrip_with_context::<InstructionSequence<T>>(&sequence_asm, ctx);
     }
 
     fn assert_random_generation_roundtrip<T, F>(
@@ -230,6 +242,30 @@ mod test {
                 panic!("failed to generate roundtrip sample {sample_idx} for {label}: {err}")
             });
             assert_sequence_roundtrip(&sequence);
+        }
+    }
+
+    fn assert_random_generation_roundtrip_with_context<T, F>(
+        label: &str,
+        sample_count: usize,
+        seed: u64,
+        config: &RandomConfig,
+        ctx: IsaDecodeContext,
+        mut generate: F,
+    ) where
+        T: Clone + AsmEncode + AsmDecodeWithContext + riscv_instruction_types::InstructionSequenceItem,
+        F: FnMut(
+            &mut StdRng,
+            &RandomConfig,
+        ) -> Result<InstructionSequence<T>, RandomGenerationError>,
+    {
+        let mut rng = StdRng::seed_from_u64(seed);
+
+        for sample_idx in 0..sample_count {
+            let sequence = generate(&mut rng, config).unwrap_or_else(|err| {
+                panic!("failed to generate roundtrip sample {sample_idx} for {label}: {err}")
+            });
+            assert_sequence_roundtrip_with_context(&sequence, ctx);
         }
     }
 
@@ -580,7 +616,7 @@ mod test {
             }
         }
 
-        let instructions = match generate_rv32_instructions(extension, 1000) {
+        let instructions = match generate_rv32_instructions(extension) {
             Ok(instrs) => instrs,
             Err(err) => {
                 return TestResult::failure(extension_name, format!("随机生成指令失败: {}", err));
@@ -646,7 +682,7 @@ mod test {
             }
         }
 
-        let instructions = match generate_rv64_instructions(extension, 1000) {
+        let instructions = match generate_rv64_instructions(extension) {
             Ok(instrs) => instrs,
             Err(err) => {
                 return TestResult::failure(extension_name, format!("随机生成指令失败: {}", err));
@@ -749,25 +785,6 @@ mod test {
         create_assembly_file(instructions, &asm_filename)?;
 
         Ok((log_filename, asm_filename))
-    }
-
-    #[test]
-    fn merged_instruction_offset_access() -> Result<(), Box<dyn std::error::Error>> {
-        use super::merged_instructions as merged;
-
-        let xd = merged::IntegerRegister::new(1)?;
-        let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
-        let imm = riscv_instruction_types::Immediate::<12, true>::new(32)?;
-        let lw_struct = merged::I_Shared_LW { imm, xs1: base, xd };
-
-        assert_eq!(lw_struct.offset_operand_value(), Some(32));
-
-        let lw_instruction = merged::RiscvInstruction::Shared(merged::SharedInstruction::I(
-            merged::ISharedInstructions::LW(lw_struct.clone()),
-        ));
-        assert_eq!(lw_instruction.offset_operand_value(), Some(32));
-
-        Ok(())
     }
 
     #[test]
@@ -916,23 +933,7 @@ mod test {
             "vadd.vi v1, v2, 7, v0.t",
             "ssamoswap.d.aqrl x1, x2, 0(x3)",
         ] {
-            assert_instruction_roundtrip::<RiscvInstruction>(asm);
-        }
-    }
-
-    #[test]
-    fn merged_instruction_from_str_roundtrips_canonical_asm() {
-        use super::merged_instructions as merged;
-
-        for asm in [
-            "add x1, x2, x3",
-            "lw x1, 16(x2)",
-            "c.lui x1, 0xfffff",
-            "cm.push {ra, s0-s1}, -32",
-            "vadd.vi v1, v2, 7, v0.t",
-            "ssamoswap.d.aqrl x1, x2, 0(x3)",
-        ] {
-            assert_instruction_roundtrip::<merged::RiscvInstruction>(asm);
+            assert_instruction_roundtrip_with_context::<RiscvInstruction>(asm, IsaDecodeContext::RV64);
         }
     }
 
@@ -944,28 +945,14 @@ mod test {
             "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9",
             "lla x1, .Lriscv_jalr_deadbeef\njalr x0, 0(x1)\n.Lriscv_jalr_deadbeef:",
         ] {
-            assert_instruction_roundtrip::<InstructionSequence<RiscvInstruction>>(asm);
-        }
-    }
-
-    #[test]
-    fn merged_instruction_sequence_from_str_roundtrips() {
-        use super::merged_instructions as merged;
-
-        for asm in [
-            "add x1, x2, x3",
-            "li x8, 16\nlw x1, 0(x8)",
-            "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9",
-            "lla x1, .Lriscv_jalr_deadbeef\njalr x0, 0(x1)\n.Lriscv_jalr_deadbeef:",
-        ] {
-            assert_instruction_roundtrip::<InstructionSequence<merged::RiscvInstruction>>(asm);
+            assert_instruction_roundtrip_with_context::<InstructionSequence<RiscvInstruction>>(asm, IsaDecodeContext::RV64);
         }
     }
 
     #[test]
     fn separated_instruction_sequence_parses_expected_structure() {
         let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
-        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm(asm)
+        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .expect("expected sequence to parse");
 
         assert_eq!(sequence.encode_asm(), asm);
@@ -1001,7 +988,7 @@ mod test {
 
     #[test]
     fn separated_instruction_sequence_rejects_ambiguous_multiline_asm() {
-        let err = InstructionSequence::<RiscvInstruction>::decode_asm("frflags x1\nfrflags x2")
+        let err = InstructionSequence::<RiscvInstruction>::decode_asm_with_context("frflags x1\nfrflags x2", IsaDecodeContext::RV64)
             .expect_err("expected ambiguous sequence to be rejected");
         assert!(
             err.to_string()
@@ -1016,57 +1003,24 @@ mod test {
 
         for (idx, extension) in all::<RV32Extensions>().enumerate() {
             let config = rv32_test_random_config(extension);
-            assert_random_generation_roundtrip(
+            assert_random_generation_roundtrip_with_context(
                 &format!("separated::{extension:?}"),
                 SAMPLE_COUNT,
                 0x5256_3332_0000_0000u64 + idx as u64,
                 &config,
+                IsaDecodeContext::RV32,
                 |rng, config| extension.random_sequence_with_rng(rng, config),
             );
         }
 
         for (idx, extension) in all::<RV64Extensions>().enumerate() {
             let config = rv64_test_random_config(extension);
-            assert_random_generation_roundtrip(
+            assert_random_generation_roundtrip_with_context(
                 &format!("separated::{extension:?}"),
                 SAMPLE_COUNT,
                 0x5256_3634_0000_0000u64 + idx as u64,
                 &config,
-                |rng, config| extension.random_sequence_with_rng(rng, config),
-            );
-        }
-    }
-
-    #[test]
-    fn merged_self_generated_asm_roundtrips_for_all_extensions() {
-        use super::merged_instructions as merged;
-
-        const SAMPLE_COUNT: usize = 64;
-
-        for (idx, extension) in all::<merged::RV32Extensions>().enumerate() {
-            let config = RandomConfig {
-                csr_selection_config: merged::csr_config_from_rv32_extensions(&[extension]),
-                ..test_random_config()
-            };
-            assert_random_generation_roundtrip(
-                &format!("merged::{extension:?}"),
-                SAMPLE_COUNT,
-                0x4d56_3332_0000_0000u64 + idx as u64,
-                &config,
-                |rng, config| extension.random_sequence_with_rng(rng, config),
-            );
-        }
-
-        for (idx, extension) in all::<merged::RV64Extensions>().enumerate() {
-            let config = RandomConfig {
-                csr_selection_config: merged::csr_config_from_rv64_extensions(&[extension]),
-                ..test_random_config()
-            };
-            assert_random_generation_roundtrip(
-                &format!("merged::{extension:?}"),
-                SAMPLE_COUNT,
-                0x4d56_3634_0000_0000u64 + idx as u64,
-                &config,
+                IsaDecodeContext::RV64,
                 |rng, config| extension.random_sequence_with_rng(rng, config),
             );
         }

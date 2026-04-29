@@ -40,6 +40,7 @@ pub(crate) fn reconcile_operand_names(
             kind: operand.kind.clone(),
             bit_lengths: operand.bit_lengths.clone(),
             restrictions: operand.restrictions.clone(),
+            per_isa_restrictions: operand.per_isa_restrictions.clone(),
         });
     }
 

@@ -1,4 +1,4 @@
-use super::{CodeGenerator, InstructionVariant};
+use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
@@ -168,7 +168,7 @@ impl CodeGenerator {
         instruction: &riscv_instruction_schema::Instruction,
     ) -> String {
         let bit_length = operand.bit_length_for(*isa_base);
-        let restrictions = operand.restrictions.as_ref();
+        let restrictions = operand.restrictions_for(*isa_base);
         let is_memory_aware = instruction.is_memory_offset_operand(&operand.name);
         if let Some(register_semantics) = operand.register_semantics(*isa_base, instruction) {
             return self.register_runtime_type_name(operand, register_semantics, restrictions);
@@ -213,51 +213,6 @@ impl CodeGenerator {
         }
     }
 
-    /// Return the extension to which a variant belongs.
-    pub fn get_extension_for_variant(&self, variant: &InstructionVariant) -> String {
-        self.extension_identifier_fragment(&variant.instruction.extension)
-    }
-
-    /// Build enum variants.
-    pub fn build_variants(
-        &self,
-        variants: &[&InstructionVariant],
-        isa_base_override: Option<&ISABase>,
-    ) -> Vec<TokenStream> {
-        variants
-            .iter()
-            .map(|variant| {
-                let variant_name = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-
-                // Prefix struct names to avoid collisions.
-                let struct_name = if variant.is_shared {
-                    format!(
-                        "{}_Shared_{}",
-                        self.get_extension_for_variant(variant),
-                        self.instruction_name_to_variant(&variant.instruction.name)
-                    )
-                } else {
-                    let isa_base = isa_base_override.unwrap_or_else(|| &variant.isa_bases[0]);
-                    format!(
-                        "{}_{}_{}",
-                        isa_base,
-                        self.get_extension_for_variant(variant),
-                        self.instruction_name_to_variant(&variant.instruction.name)
-                    )
-                };
-
-                let struct_ident = Ident::new(&struct_name, Span::call_site());
-
-                quote! {
-                    #variant_name(#struct_ident)
-                }
-            })
-            .collect()
-    }
-
     fn map_csr_runtime_type(&self, instruction: &Instruction, operand: &Operand) -> String {
         if operand.name.to_ascii_lowercase() != "csr" {
             return "CSRAddress".to_string();
@@ -267,229 +222,6 @@ impl CodeGenerator {
             "WritableCsr".to_string()
         } else {
             "ReadableCsr".to_string()
-        }
-    }
-
-    pub fn generate_instruction_enum_offset_impl(
-        &self,
-        enum_name: &Ident,
-        variants: &[&InstructionVariant],
-    ) -> TokenStream {
-        if variants.is_empty() {
-            return quote! {
-                impl MemoryAccessInstruction for #enum_name {
-                    fn offset_operand_value(&self) -> Option<i64> {
-                        None
-                    }
-                }
-            };
-        }
-
-        let match_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-
-                if variant.instruction.memory_access.is_some() {
-                    quote! {
-                        Self::#variant_ident(inner) => MemoryAccessInstruction::offset_operand_value(inner)
-                    }
-                } else {
-                    quote! {
-                        Self::#variant_ident(_) => None
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        quote! {
-            impl MemoryAccessInstruction for #enum_name {
-                fn offset_operand_value(&self) -> Option<i64> {
-                    match self {
-                        #(#match_arms),*
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn generate_instruction_enum_numeric_mutation_impl(
-        &self,
-        enum_name: &Ident,
-        variants: &[&InstructionVariant],
-    ) -> TokenStream {
-        if variants.is_empty() {
-            return quote! {
-                impl NumericOperandMutation for #enum_name {
-                    fn mutate_numeric_operands<R: rand::Rng>(
-                        &mut self,
-                        _rng: &mut R,
-                        _config: &RandomConfig,
-                    ) -> bool {
-                        false
-                    }
-                }
-            };
-        }
-
-        let match_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-                quote! {
-                    Self::#variant_ident(inner) => {
-                        NumericOperandMutation::mutate_numeric_operands(inner, rng, config)
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        quote! {
-            impl NumericOperandMutation for #enum_name {
-                fn mutate_numeric_operands<R: rand::Rng>(
-                    &mut self,
-                    rng: &mut R,
-                    config: &RandomConfig,
-                ) -> bool {
-                    match self {
-                        #(#match_arms),*
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn generate_instruction_enum_runtime_operand_access_impl(
-        &self,
-        enum_name: &Ident,
-        variants: &[&InstructionVariant],
-    ) -> TokenStream {
-        if variants.is_empty() {
-            return quote! {
-                impl RuntimeOperandAccess for #enum_name {
-                    fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
-                        Vec::new()
-                    }
-
-                    fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
-                        Vec::new()
-                    }
-
-                    fn set_register_operand(
-                        &mut self,
-                        operand_name: &str,
-                        _register: RuntimeRegisterAssignment,
-                    ) -> Result<bool, OperandAccessError> {
-                        Err(OperandAccessError::missing_register_operand(operand_name))
-                    }
-
-                    fn set_memory_operand(
-                        &mut self,
-                        index: usize,
-                        _patch: RuntimeMemoryOperandPatch,
-                    ) -> Result<bool, OperandAccessError> {
-                        Err(OperandAccessError::missing_memory_operand(index))
-                    }
-                }
-            };
-        }
-
-        let register_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-                quote! {
-                    Self::#variant_ident(inner) => RuntimeOperandAccess::register_operands(inner)
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let memory_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-                quote! {
-                    Self::#variant_ident(inner) => RuntimeOperandAccess::memory_operands(inner)
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let set_register_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-                quote! {
-                    Self::#variant_ident(inner) => {
-                        RuntimeOperandAccess::set_register_operand(inner, operand_name, register)
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let set_memory_arms = variants
-            .iter()
-            .map(|variant| {
-                let variant_ident = Ident::new(
-                    &self.instruction_name_to_variant(&variant.instruction.name),
-                    Span::call_site(),
-                );
-                quote! {
-                    Self::#variant_ident(inner) => {
-                        RuntimeOperandAccess::set_memory_operand(inner, index, patch)
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        quote! {
-            impl RuntimeOperandAccess for #enum_name {
-                fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
-                    match self {
-                        #(#register_arms),*
-                    }
-                }
-
-                fn memory_operands(&self) -> Vec<RuntimeMemoryOperand> {
-                    match self {
-                        #(#memory_arms),*
-                    }
-                }
-
-                fn set_register_operand(
-                    &mut self,
-                    operand_name: &str,
-                    register: RuntimeRegisterAssignment,
-                ) -> Result<bool, OperandAccessError> {
-                    match self {
-                        #(#set_register_arms),*
-                    }
-                }
-
-                fn set_memory_operand(
-                    &mut self,
-                    index: usize,
-                    patch: RuntimeMemoryOperandPatch,
-                ) -> Result<bool, OperandAccessError> {
-                    match self {
-                        #(#set_memory_arms),*
-                    }
-                }
-            }
         }
     }
 
@@ -978,6 +710,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 3)]),
                     restrictions: None,
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "r1s".to_string(),
@@ -986,6 +719,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5)]),
                     restrictions: None,
+                    per_isa_restrictions: HashMap::new(),
                 },
             ],
             assembly_syntax: AssemblySyntax::Format("c.sw {r1s}, 0({xs1})".to_string()),
@@ -1030,6 +764,7 @@ mod tests {
                 }),
                 bit_lengths: HashMap::from([(ISABase::RV64, 1)]),
                 restrictions: None,
+                per_isa_restrictions: HashMap::new(),
             }],
             assembly_syntax: AssemblySyntax::Format("lw x1, {imm}(x2)".to_string()),
             memory_access: Some(MemoryAddressInfo {

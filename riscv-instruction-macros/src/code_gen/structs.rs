@@ -1,4 +1,4 @@
-use super::{CodeGenerator, InstructionVariant};
+use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
@@ -1046,75 +1046,6 @@ impl CodeGenerator {
                 #(#fields),*
             }
         }
-    }
-
-    /// Generate all instruction structs.
-    pub fn generate_instruction_structs(
-        &self,
-        analysis: &HashMap<ISAExtension, Vec<InstructionVariant>>,
-    ) -> TokenStream {
-        let mut all_structs = TokenStream::new();
-        let mut processed_instructions = HashSet::new();
-
-        for (extension, variants) in analysis {
-            for variant in variants {
-                let inst_name = &variant.instruction.name;
-
-                // Prefix struct names to avoid collisions.
-                let struct_name_base = self.instruction_name_to_variant(inst_name);
-                let struct_name = if variant.is_shared {
-                    format!(
-                        "{}_Shared_{}",
-                        self.extension_identifier_fragment(extension),
-                        struct_name_base
-                    )
-                } else {
-                    let isa_base = &variant.isa_bases[0];
-                    format!(
-                        "{}_{}_{}",
-                        isa_base,
-                        self.extension_identifier_fragment(extension),
-                        struct_name_base
-                    )
-                };
-
-                if processed_instructions.contains(&struct_name) {
-                    continue;
-                }
-                processed_instructions.insert(struct_name.clone());
-
-                let struct_ident = Ident::new(&struct_name, Span::call_site());
-                let doc_comment = format!("{} instruction for {} extension", inst_name, extension);
-                let isa_base = &variant.isa_bases[0];
-
-                all_structs.extend(self.generate_instruction_struct_definition(
-                    &struct_ident,
-                    &doc_comment,
-                    &variant.instruction,
-                    isa_base,
-                ));
-                all_structs.extend(self.generate_struct_from_str_impl(
-                    &struct_ident,
-                    &variant.instruction,
-                    isa_base,
-                ));
-                all_structs.extend(self.generate_runtime_operand_access_impl(
-                    &struct_ident,
-                    &variant.instruction,
-                    isa_base,
-                ));
-                all_structs.extend(
-                    self.generate_numeric_mutation_impl(&struct_ident, &variant.instruction),
-                );
-                if let Some(memory_access_impl) =
-                    self.generate_memory_access_impl(&struct_ident, &variant.instruction)
-                {
-                    all_structs.extend(memory_access_impl);
-                }
-            }
-        }
-
-        all_structs
     }
 
     /// Generate instruction structs for separated mode.

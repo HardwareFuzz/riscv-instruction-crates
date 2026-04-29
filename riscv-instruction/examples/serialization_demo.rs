@@ -1,7 +1,7 @@
 /// Demonstrates all serialization/deserialization layers:
 ///
-///  1. Assembly layer   — AsmEncode::encode_asm / AsmDecode::decode_asm
-///                        (Display / FromStr are thin delegates to the same impls)
+///  1. Assembly layer   — AsmEncode::encode_asm / AsmDecodeWithContext::decode_asm_with_context
+///                        (Display is a thin delegate to encode_asm)
 ///  2. Serde layer      — serde_json (structured JSON, round-trips identity)
 ///
 /// Covers every hand-written impl:
@@ -12,8 +12,9 @@
 /// code_gen structs and enums).
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{
-    AsmDecode, AsmEncode, FloatingPointRegister, InstructionSequence, IntegerRegister,
-    PseudoInstruction, RoundingMode, SavedRegListWithStackAdjRv32, WritableCsr,
+    AsmDecode, AsmDecodeWithContext, AsmEncode, FloatingPointRegister, InstructionSequence,
+    IntegerRegister, IsaDecodeContext, PseudoInstruction, RoundingMode,
+    SavedRegListWithStackAdjRv32, WritableCsr,
 };
 use serde_json::{from_str as json_from_str, to_string_pretty as json_to_pretty};
 
@@ -147,19 +148,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    Display and FromStr are thin delegates to the same impls;
     //    encode_asm / decode_asm are the primary interface.
     // ------------------------------------------------------------------ //
-    section("3. Enum wrappers — AsmEncode / AsmDecode");
+    section("3. Enum wrappers — AsmEncode / AsmDecodeWithContext");
 
     let addi_instr =
         RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::ADDI(addi.clone())));
     println!("RiscvInstruction encode_asm : {}", addi_instr.encode_asm());
-    let addi_instr_rt = RiscvInstruction::decode_asm(&addi_instr.encode_asm())?;
+    let addi_instr_rt = RiscvInstruction::decode_asm_with_context(&addi_instr.encode_asm(), IsaDecodeContext::RV32)?;
     assert_eq!(addi_instr_rt, addi_instr);
     println!("RiscvInstruction decode_asm round-trip: ok");
 
     let fadd_instr =
         RiscvInstruction::RV32(RV32Instruction::F(RV32FInstructions::FADD_S(fadd_s.clone())));
     println!("RiscvInstruction(FADD.S) encode_asm : {}", fadd_instr.encode_asm());
-    let fadd_instr_rt = RiscvInstruction::decode_asm(&fadd_instr.encode_asm())?;
+    let fadd_instr_rt = RiscvInstruction::decode_asm_with_context(&fadd_instr.encode_asm(), IsaDecodeContext::RV32)?;
     assert_eq!(fadd_instr_rt, fadd_instr);
     println!("RiscvInstruction(FADD.S) decode_asm round-trip: ok");
 
@@ -203,7 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let seq_asm = seq.encode_asm();
     println!("Sequence encode_asm:\n{}", seq_asm);
-    let seq_rt = InstructionSequence::<RiscvInstruction>::decode_asm(&seq_asm)?;
+    let seq_rt = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(&seq_asm, IsaDecodeContext::RV32)?;
     assert_eq!(seq_rt, seq);
     println!("Sequence decode_asm round-trip: ok");
 
@@ -211,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let simple_seq = InstructionSequence::new(addi_main.clone());
     println!("Simple sequence encode_asm : {}", simple_seq.encode_asm());
     let simple_seq_rt =
-        InstructionSequence::<RiscvInstruction>::decode_asm(&simple_seq.encode_asm())?;
+        InstructionSequence::<RiscvInstruction>::decode_asm_with_context(&simple_seq.encode_asm(), IsaDecodeContext::RV32)?;
     assert_eq!(simple_seq_rt, simple_seq);
     println!("Simple sequence decode_asm round-trip: ok");
 
@@ -227,7 +228,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ------------------------------------------------------------------ //
     section("6. Parse error — unknown mnemonic");
 
-    let err = RiscvInstruction::decode_asm("nop_does_not_exist x1, x2");
+    let err = RiscvInstruction::decode_asm_with_context("nop_does_not_exist x1, x2", IsaDecodeContext::RV64);
     match err {
         Err(e) => println!("Expected error: {}", e),
         Ok(_) => panic!("should have failed"),

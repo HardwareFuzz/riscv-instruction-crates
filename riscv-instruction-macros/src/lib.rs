@@ -49,30 +49,6 @@ pub fn derive_validated_value(input: proc_macro::TokenStream) -> proc_macro::Tok
     proc_macro::TokenStream::from(output_stream)
 }
 
-/// Generate merged RISC-V instruction enums from a JSON file.
-/// Shared instructions are merged and grouped by RV32/RV64 support.
-#[proc_macro]
-pub fn generate_merged_riscv_instructions(
-    input: proc_macro::TokenStream,
-) -> proc_macro::TokenStream {
-    let input_str = input.to_string();
-    let json_path = input_str.trim_matches('"');
-
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-    let mut path = PathBuf::from(manifest_dir);
-    path.push(json_path);
-
-    let file_content = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
-    let instructions: Vec<Instruction> =
-        serde_json::from_str(&file_content).expect("Failed to parse JSON");
-
-    let code_generator = CodeGenerator::new(instructions);
-
-    let generated_code = code_generator.generate_instruction_enum();
-    proc_macro::TokenStream::from(generated_code)
-}
-
 /// Generate fully separated RISC-V instruction enums from a JSON file.
 /// Instructions stay split by extension and ISA base with no sharing merge.
 #[proc_macro]

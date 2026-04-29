@@ -16,9 +16,9 @@ use super::{audit::InstructionFixAudit, audited_step};
 pub(crate) use constraints::assign_operand_kinds;
 
 use constraints::{
-    fix_add_uw_missing_operands, fix_aes64ks1i_rnum_range, fix_amocas_pair_register_constraints,
+    fix_add_uw_missing_operands, fix_aes64ks1i_rnum_range, fix_amocas_q_pair_register_constraints,
     fix_c_mop_n_instruction, fix_isabase_error_instructions, fix_prefetch_offset_alignment,
-    fix_zclsd_pair_register_constraints,
+    fix_zclsd_register_restrictions,
 };
 use register_fixes::{
     fix_fixed_aqrl_operands, fix_floating_point_register_errors,
@@ -210,6 +210,16 @@ pub(crate) fn apply_special_rules(
         instruction,
         *operands_part,
         *final_syntax_operands,
+        "fix_amocas_q_pair_register_constraints",
+        {
+            fix_amocas_q_pair_register_constraints(instruction);
+        }
+    );
+    audited_step!(
+        audit,
+        instruction,
+        *operands_part,
+        *final_syntax_operands,
         "fix_aes64ks1i_rnum_range",
         {
             fix_aes64ks1i_rnum_range(instruction);
@@ -230,19 +240,9 @@ pub(crate) fn apply_special_rules(
         instruction,
         *operands_part,
         *final_syntax_operands,
-        "fix_amocas_pair_register_constraints",
+        "fix_zclsd_register_restrictions",
         {
-            fix_amocas_pair_register_constraints(instruction);
-        }
-    );
-    audited_step!(
-        audit,
-        instruction,
-        *operands_part,
-        *final_syntax_operands,
-        "fix_zclsd_pair_register_constraints",
-        {
-            fix_zclsd_pair_register_constraints(instruction);
+            fix_zclsd_register_restrictions(instruction);
         }
     );
     audited_step!(

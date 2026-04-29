@@ -219,6 +219,7 @@ mod tests {
             kind: Default::default(),
             bit_lengths: HashMap::new(),
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         }
     }
 

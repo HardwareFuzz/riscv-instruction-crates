@@ -210,6 +210,7 @@ fn parse_operands(
                             kind: OperandKind::Unknown,
                             bit_lengths: bit_lengths_map,
                             restrictions,
+                            per_isa_restrictions: HashMap::new(),
                         };
 
                         operands.push(operand);
@@ -264,29 +265,45 @@ fn parse_operands(
                         0
                     };
 
-                    // Obtain restrictions from either ISA-specific variable definition.
-                    let restrictions = if let Some(rv32_enc) = rv32 {
-                        if let Some(vars) = &rv32_enc.variables {
-                            if let Some(var) = vars.iter().find(|v| v.name == var_name) {
-                                parse_restrictions(var, max_value_for_operand)
-                            } else {
-                                None
-                            }
+                    // Compute per-ISA restrictions from the ISA-specific variable definitions.
+                    //
+                    // For RV64-only instructions, use the RV64 encoding's constraints.
+                    // For shared RV32+RV64 types where restrictions differ, store them in
+                    // per_isa_restrictions so the code-gen can generate correctly-typed fields
+                    // per ISA. When restrictions are identical, keep the shared restrictions field.
+                    let rv64_only = isa_bases == [ISABase::RV64];
+
+                    let get_restriction = |enc: Option<&SimpleEncoding>| -> Option<OperandRestriction> {
+                        enc.and_then(|e| e.variables.as_ref())
+                            .and_then(|vars| vars.iter().find(|v| v.name == var_name))
+                            .and_then(|var| parse_restrictions(var, max_value_for_operand))
+                    };
+                    let var_in_enc = |enc: Option<&SimpleEncoding>| -> bool {
+                        enc.and_then(|e| e.variables.as_ref())
+                            .map(|vars| vars.iter().any(|v| v.name == var_name))
+                            .unwrap_or(false)
+                    };
+
+                    let (restrictions, per_isa_restrictions) = if rv64_only {
+                        let r = if var_in_enc(rv64.as_ref()) {
+                            get_restriction(rv64.as_ref())
                         } else {
-                            None
-                        }
-                    } else if let Some(rv64_enc) = rv64 {
-                        if let Some(vars) = &rv64_enc.variables {
-                            if let Some(var) = vars.iter().find(|v| v.name == var_name) {
-                                parse_restrictions(var, max_value_for_operand)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+                            get_restriction(rv32.as_ref())
+                        };
+                        (r, HashMap::new())
                     } else {
-                        None
+                        let rv32_restriction = get_restriction(rv32.as_ref());
+                        let rv64_restriction = get_restriction(rv64.as_ref());
+                        if rv32_restriction == rv64_restriction {
+                            // Same (or both None): store as shared restriction
+                            (rv32_restriction, HashMap::new())
+                        } else {
+                            // Differ: store each ISA's restriction separately; common fallback = None
+                            let mut per_isa = HashMap::new();
+                            per_isa.insert(ISABase::RV32, rv32_restriction);
+                            per_isa.insert(ISABase::RV64, rv64_restriction);
+                            (None, per_isa)
+                        }
                     };
 
                     let operand = Operand {
@@ -294,6 +311,7 @@ fn parse_operands(
                         kind: OperandKind::Unknown,
                         bit_lengths: bit_lengths_map,
                         restrictions,
+                        per_isa_restrictions,
                     };
 
                     operands.push(operand);
@@ -329,6 +347,7 @@ fn infer_operands_from_assembly(assembly: &str, isa_bases: &[ISABase]) -> Vec<Op
             name,
             kind: OperandKind::Unknown,
             restrictions: None,
+            per_isa_restrictions: HashMap::new(),
         })
         .collect()
 }
@@ -431,6 +450,7 @@ fn parse_operands_from_format(
             kind: OperandKind::Unknown,
             bit_lengths: bit_lengths_map,
             restrictions,
+            per_isa_restrictions: HashMap::new(),
         });
     }
 
