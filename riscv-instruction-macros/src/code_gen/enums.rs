@@ -127,7 +127,7 @@ impl CodeGenerator {
                     .into_iter()
                     .map(|(variant_ident, inner_ident)| {
                         quote! {
-                            match <#inner_ident as FromStr>::from_str(trimmed) {
+                            match <#inner_ident as AsmDecode>::decode_asm(trimmed) {
                                 Ok(value) => return Ok(Self::#variant_ident(value)),
                                 Err(err) => {
                                     if !err.is_mnemonic_mismatch() && first_error.is_none() {
@@ -155,10 +155,8 @@ impl CodeGenerator {
             .collect();
 
         quote! {
-            impl FromStr for #enum_name {
-                type Err = AsmParseError;
-
-                fn from_str(s: &str) -> Result<Self, Self::Err> {
+            impl AsmDecode for #enum_name {
+                fn decode_asm(s: &str) -> Result<Self, AsmParseError> {
                     let trimmed = s.trim();
                     if trimmed.is_empty() {
                         return Err(AsmParseError::empty_input(stringify!(#enum_name)));
@@ -189,7 +187,7 @@ impl CodeGenerator {
             .iter()
             .map(|(variant_ident, inner_ident)| {
                 quote! {
-                    match <#inner_ident as FromStr>::from_str(trimmed) {
+                    match <#inner_ident as AsmDecode>::decode_asm(trimmed) {
                         Ok(value) => return Ok(Self::#variant_ident(value)),
                         Err(err) => {
                             if !err.is_mnemonic_mismatch() && first_error.is_none() {
@@ -202,10 +200,8 @@ impl CodeGenerator {
             .collect();
 
         quote! {
-            impl FromStr for #enum_name {
-                type Err = AsmParseError;
-
-                fn from_str(s: &str) -> Result<Self, Self::Err> {
+            impl AsmDecode for #enum_name {
+                fn decode_asm(s: &str) -> Result<Self, AsmParseError> {
                     let trimmed = s.trim();
                     if trimmed.is_empty() {
                         return Err(AsmParseError::empty_input(stringify!(#enum_name)));
@@ -213,6 +209,144 @@ impl CodeGenerator {
 
                     let mut first_error = None;
                     #(#attempts)*
+
+                    if let Some(err) = first_error {
+                        Err(err)
+                    } else {
+                        let mnemonic = asm_first_token(trimmed).unwrap_or(trimmed);
+                        Err(AsmParseError::new(
+                            stringify!(#enum_name),
+                            AsmParseErrorKind::MnemonicMismatch,
+                            format!("unsupported mnemonic `{}`", mnemonic),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Generate `impl AsmDecodeWithContext` for a wrapper enum whose inner
+    /// enums are split by ISA base.  Each variant delegates to its inner type
+    /// via `AsmDecode` (ISA-specific enums know their own ISA), except for
+    /// variants whose inner type also implements `AsmDecodeWithContext`.
+    fn generate_top_level_enum_with_context(
+        &self,
+        enum_name: &Ident,
+        wrappers: &[(Ident, Ident)],
+    ) -> TokenStream {
+        let attempts: Vec<_> = wrappers
+            .iter()
+            .map(|(variant_ident, inner_ident)| {
+                quote! {
+                    match <#inner_ident as AsmDecode>::decode_asm(trimmed) {
+                        Ok(value) => return Ok(Self::#variant_ident(value)),
+                        Err(err) => {
+                            if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    };
+                }
+            })
+            .collect();
+
+        quote! {
+            impl AsmDecodeWithContext for #enum_name {
+                fn decode_asm_with_context(
+                    s: &str,
+                    ctx: IsaDecodeContext,
+                ) -> Result<Self, AsmParseError> {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(AsmParseError::empty_input(stringify!(#enum_name)));
+                    }
+
+                    let mut first_error = None;
+                    #(#attempts)*
+
+                    if let Some(err) = first_error {
+                        Err(err)
+                    } else {
+                        let mnemonic = asm_first_token(trimmed).unwrap_or(trimmed);
+                        Err(AsmParseError::new(
+                            stringify!(#enum_name),
+                            AsmParseErrorKind::MnemonicMismatch,
+                            format!("unsupported mnemonic `{}`", mnemonic),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Generate `impl AsmDecodeWithContext` for the top-level separated
+    /// `RiscvInstruction` which has `RV32(RV32Instruction)` / `RV64(RV64Instruction)`
+    /// variants.  The context selects which ISA-specific inner enum to try first,
+    /// then falls back to the other.
+    fn generate_separated_top_level_with_context(
+        &self,
+        enum_name: &Ident,
+        rv32_inner: Option<&Ident>,
+        rv64_inner: Option<&Ident>,
+        pseudo_inner: &Ident,
+    ) -> TokenStream {
+        let rv32_attempt = rv32_inner.map(|inner| quote! {
+            match <#inner as AsmDecode>::decode_asm(trimmed) {
+                Ok(value) => return Ok(Self::RV32(value)),
+                Err(err) => {
+                    if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            };
+        });
+        let rv64_attempt = rv64_inner.map(|inner| quote! {
+            match <#inner as AsmDecode>::decode_asm(trimmed) {
+                Ok(value) => return Ok(Self::RV64(value)),
+                Err(err) => {
+                    if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            };
+        });
+
+        let ctx_preferred = quote! {
+            match ctx {
+                IsaDecodeContext::RV32 => {
+                    #rv32_attempt
+                    #rv64_attempt
+                }
+                IsaDecodeContext::RV64 => {
+                    #rv64_attempt
+                    #rv32_attempt
+                }
+            }
+        };
+
+        quote! {
+            impl AsmDecodeWithContext for #enum_name {
+                fn decode_asm_with_context(
+                    s: &str,
+                    ctx: IsaDecodeContext,
+                ) -> Result<Self, AsmParseError> {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(AsmParseError::empty_input(stringify!(#enum_name)));
+                    }
+
+                    let mut first_error = None;
+
+                    match <#pseudo_inner as AsmDecode>::decode_asm(trimmed) {
+                        Ok(value) => return Ok(Self::Pseudo(value)),
+                        Err(err) => {
+                            if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    };
+
+                    #ctx_preferred
 
                     if let Some(err) = first_error {
                         Err(err)
@@ -697,6 +831,8 @@ impl CodeGenerator {
             })
             .collect();
         let parse_impl = self.generate_wrapper_enum_from_str(&enum_name, &parse_wrappers);
+        let parse_with_context_impl =
+            self.generate_top_level_enum_with_context(&enum_name, &parse_wrappers);
         let sequence_item_impl = quote! {
             impl InstructionSequenceItem for #enum_name {
                 fn as_pseudo_instruction(&self) -> Option<&PseudoInstruction> {
@@ -724,6 +860,7 @@ impl CodeGenerator {
             }
             #sequence_item_impl
             #parse_impl
+            #parse_with_context_impl
             #offset_impl
             #numeric_impl
             #runtime_impl
@@ -964,6 +1101,25 @@ impl CodeGenerator {
             .zip(main_inner_enums.iter().cloned())
             .collect();
         result.extend(self.generate_wrapper_enum_from_str(&main_enum_name, &parse_wrappers));
+
+        // `AsmDecodeWithContext` for separated RiscvInstruction: try context-preferred ISA first.
+        let rv32_inner = main_variant_idents
+            .iter()
+            .zip(main_inner_enums.iter())
+            .find(|(v, _)| v.to_string() == "RV32")
+            .map(|(_, inner)| inner.clone());
+        let rv64_inner = main_variant_idents
+            .iter()
+            .zip(main_inner_enums.iter())
+            .find(|(v, _)| v.to_string() == "RV64")
+            .map(|(_, inner)| inner.clone());
+        let pseudo_inner = Ident::new("PseudoInstruction", Span::call_site());
+        result.extend(self.generate_separated_top_level_with_context(
+            &main_enum_name,
+            rv32_inner.as_ref(),
+            rv64_inner.as_ref(),
+            &pseudo_inner,
+        ));
         result.extend(quote! {
             impl From<PseudoInstruction> for #main_enum_name {
                 fn from(value: PseudoInstruction) -> Self {
