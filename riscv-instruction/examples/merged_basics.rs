@@ -1,6 +1,6 @@
 use riscv_instruction::merged_instructions::*;
 use riscv_instruction_types::{
-    InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
+    AsmEncode, InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
     RandomInstructionSequence, RegisterOperandConfig,
 };
 use serde_json::{from_str as json_from_str, to_string_pretty as json_to_string_pretty};
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let random_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
-    println!("Random merged instruction sequence:\n{}", random_sequence);
+    println!("Random merged instruction sequence:\n{}", random_sequence.encode_asm());
 
     let serialized = json_to_string_pretty(&random_sequence)?;
     println!("Serialized Sequence JSON:\n{}", serialized);
@@ -41,12 +41,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let add = RiscvInstruction::Shared(SharedInstruction::I(ISharedInstructions::ADD(
         I_Shared_ADD { xs2, xs1, xd },
     )));
-    println!("Merged shared ADD: {}", add);
+    println!("Merged shared ADD: {}", add.encode_asm());
 
     let addw = RiscvInstruction::Specific(SpecificInstruction::RV64(RV64SpecificInstruction::I(
         RV64ISpecificInstructions::ADDW(RV64_I_ADDW { xs2, xs1, xd }),
     )));
-    println!("Merged RV64-specific ADDW: {}", addw);
+    println!("Merged RV64-specific ADDW: {}", addw.encode_asm());
 
     let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
     let lw_offset = riscv_instruction_types::Immediate::<12, true>::new(32)?;

@@ -11,10 +11,8 @@ impl CodeGenerator {
     /// Generate the import block.
     pub fn generate_imports(&self) -> TokenStream {
         quote! {
-            use std::fmt::{self, Display};
-            use std::str::FromStr;
             pub use riscv_instruction_types::*;
-            use riscv_instruction_macros::{DeriveValidatedValue, DeriveInstructionDisplay, DeriveRandom};
+            use riscv_instruction_macros::{DeriveValidatedValue, DeriveAsmEncode, DeriveInstructionDisplay, DeriveRandom};
             use serde::{Deserialize, Serialize};
             use enum_iterator::Sequence;
         }

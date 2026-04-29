@@ -1,8 +1,3 @@
-use std::{
-    fmt::{self, Display},
-    str::FromStr,
-};
-
 use serde::{Deserialize, Serialize};
 
 use crate::*;
@@ -90,27 +85,29 @@ impl Random for PseudoInstruction {
     }
 }
 
-impl Display for PseudoInstruction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl AsmEncode for PseudoInstruction {
+    fn encode_asm(&self) -> String {
         match self {
-            PseudoInstruction::Label { name } => write!(f, "{}:", name),
+            PseudoInstruction::Label { name } => format!("{}:", name),
             PseudoInstruction::LoadAddress { rd, address } => {
-                write!(f, "la {}, 0x{:x}", rd, address)
+                format!("la {}, 0x{:x}", rd.encode_asm(), address)
             }
             PseudoInstruction::LoadImmediate { rd, immediate, .. } => {
-                write!(f, "li {}, {}", rd, immediate)
+                format!("li {}, {}", rd.encode_asm(), immediate)
             }
             PseudoInstruction::LoadLabelAddress { rd, label } => {
-                write!(f, "lla {}, {}", rd, label)
+                format!("lla {}, {}", rd.encode_asm(), label)
             }
-            PseudoInstruction::Move { rd, rs } => write!(f, "mv {}, {}", rd, rs),
-            PseudoInstruction::Nop => write!(f, "nop"),
-            PseudoInstruction::Jump { label } => write!(f, "j {}", label),
-            PseudoInstruction::JumpRegister { rs } => write!(f, "jr {}", rs),
-            PseudoInstruction::Return => write!(f, "ret"),
-            PseudoInstruction::Call { symbol } => write!(f, "call {}", symbol),
-            PseudoInstruction::Tail { symbol } => write!(f, "tail {}", symbol),
-            PseudoInstruction::ReadFflags { rd } => write!(f, "frflags {}", rd),
+            PseudoInstruction::Move { rd, rs } => {
+                format!("mv {}, {}", rd.encode_asm(), rs.encode_asm())
+            }
+            PseudoInstruction::Nop => "nop".to_string(),
+            PseudoInstruction::Jump { label } => format!("j {}", label),
+            PseudoInstruction::JumpRegister { rs } => format!("jr {}", rs.encode_asm()),
+            PseudoInstruction::Return => "ret".to_string(),
+            PseudoInstruction::Call { symbol } => format!("call {}", symbol),
+            PseudoInstruction::Tail { symbol } => format!("tail {}", symbol),
+            PseudoInstruction::ReadFflags { rd } => format!("frflags {}", rd.encode_asm()),
         }
     }
 }
@@ -233,7 +230,7 @@ fn parse_known_pseudo_instruction(
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "la {rd}, {address}", trimmed)
     {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         let address = parse_asm_u64_literal(&captures.remove("address").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::LoadAddress { rd, address }));
     }
@@ -242,7 +239,7 @@ fn parse_known_pseudo_instruction(
         parse_asm_pattern("PseudoInstruction", "li {rd}, {immediate}", trimmed)
     {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         let immediate =
             parse_asm_i64_literal(&captures.remove("immediate").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::LoadImmediate {
@@ -254,16 +251,16 @@ fn parse_known_pseudo_instruction(
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "lla {rd}, {label}", trimmed) {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         let label = captures.remove("label").expect("capture exists");
         return Ok(Some(PseudoInstruction::LoadLabelAddress { rd, label }));
     }
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "mv {rd}, {rs}", trimmed) {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         let rs =
-            IntegerRegister::parse_asm_operand(&captures.remove("rs").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rs").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::Move { rd, rs }));
     }
 
@@ -278,7 +275,7 @@ fn parse_known_pseudo_instruction(
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "jr {rs}", trimmed) {
         let rs =
-            IntegerRegister::parse_asm_operand(&captures.remove("rs").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rs").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::JumpRegister { rs }));
     }
 
@@ -298,7 +295,7 @@ fn parse_known_pseudo_instruction(
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "frflags {rd}", trimmed) {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::ReadFflags { rd }));
     }
 
@@ -306,17 +303,15 @@ fn parse_known_pseudo_instruction(
         parse_asm_pattern("PseudoInstruction", "csrrs {rd}, fflags, x0", trimmed)
     {
         let rd =
-            IntegerRegister::parse_asm_operand(&captures.remove("rd").expect("capture exists"))?;
+            IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
         return Ok(Some(PseudoInstruction::ReadFflags { rd }));
     }
 
     Ok(None)
 }
 
-impl FromStr for PseudoInstruction {
-    type Err = AsmParseError;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
+impl AsmDecode for PseudoInstruction {
+    fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(AsmParseError::empty_input("PseudoInstruction"));

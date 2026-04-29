@@ -15,8 +15,16 @@ use validated_value::impl_validated_value;
 
 use syn::parse_macro_input;
 
-/// Derive `Display` for enum variants.
+/// Derive `AsmEncode` + delegating `Display` for enum variants and structs.
 /// Requires either `#[asm("...")]` or `#[asm_code(...)]`.
+#[proc_macro_derive(DeriveAsmEncode, attributes(asm, asm_code))]
+pub fn asm_encode_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let ast = parse_macro_input!(input as syn::DeriveInput);
+    let output = impl_instruction_display(&ast);
+    proc_macro::TokenStream::from(output)
+}
+
+/// Alias for [`DeriveAsmEncode`] kept for compatibility.
 #[proc_macro_derive(DeriveInstructionDisplay, attributes(asm, asm_code))]
 pub fn instruction_display_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let ast = parse_macro_input!(input as syn::DeriveInput);

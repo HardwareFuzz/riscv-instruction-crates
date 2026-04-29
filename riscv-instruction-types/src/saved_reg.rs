@@ -1,4 +1,4 @@
-use std::fmt::{self, Display};
+use std::fmt;
 
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
@@ -237,36 +237,31 @@ impl<const XLEN: u8> SavedRegListWithStackAdj<XLEN> {
     }
 }
 
-impl<const XLEN: u8> Display for SavedRegListWithStackAdj<XLEN> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{{")?;
-
-        // Always include `ra`.
-        write!(f, "ra")?;
-
-        // Add the `s` registers when the list is not `ra`-only.
+impl<const XLEN: u8> crate::AsmEncode for SavedRegListWithStackAdj<XLEN> {
+    fn encode_asm(&self) -> String {
+        let mut s = String::from("{ra");
         if let Some(end) = self.saved_register_end {
             let end_val = end.get();
             if end_val == 0 {
-                write!(f, ", s0")?;
+                s.push_str(", s0");
             } else {
-                write!(f, ", s0-s{}", end_val)?;
+                s.push_str(&format!(", s0-s{}", end_val));
             }
         }
-
-        write!(f, "}}, {}", self.stack_adj)
+        s.push_str(&format!("}}, {}", self.stack_adj));
+        s
     }
 }
 
-impl<const XLEN: u8> ParseAsmOperand for SavedRegListWithStackAdj<XLEN> {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl<const XLEN: u8> crate::AsmDecode for SavedRegListWithStackAdj<XLEN> {
+    fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
         let (reg_list_text, stack_adj_text) = input.rsplit_once(',').ok_or_else(|| {
-            AsmParseError::invalid_operand(
+            crate::AsmParseError::invalid_operand(
                 "SavedRegListWithStackAdj",
                 format!("expected `{{ra}}, <stack_adj>`, got `{}`", input.trim()),
             )
         })?;
-        let stack_adj = parse_asm_i64_literal(stack_adj_text)?;
+        let stack_adj = crate::parse_asm_i64_literal(stack_adj_text)?;
         Self::parse_display_parts(reg_list_text, stack_adj)
     }
 }
@@ -378,7 +373,7 @@ impl Random for NotEqualCompressedSavedIntegerRegisterPair {
                 return Err(RandomGenerationError::exhausted(
                     TYPE_NAME,
                     MAX_ATTEMPTS,
-                    Some(format!("unable to find register distinct from {}", reg1)),
+                    Some(format!("unable to find register distinct from {}", reg1.encode_asm())),
                 ));
             }
         }
@@ -396,25 +391,25 @@ impl MemoryAware for NotEqualCompressedSavedIntegerRegisterPair {
     }
 }
 
-impl Display for NotEqualCompressedSavedIntegerRegisterPair {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}, {}", self.reg1, self.reg2)
+impl crate::AsmEncode for NotEqualCompressedSavedIntegerRegisterPair {
+    fn encode_asm(&self) -> String {
+        format!("{}, {}", self.reg1.encode_asm(), self.reg2.encode_asm())
     }
 }
 
-impl ParseAsmOperand for NotEqualCompressedSavedIntegerRegisterPair {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl crate::AsmDecode for NotEqualCompressedSavedIntegerRegisterPair {
+    fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
         let (reg1_text, reg2_text) = input.split_once(',').ok_or_else(|| {
-            AsmParseError::invalid_operand(
+            crate::AsmParseError::invalid_operand(
                 "NotEqualCompressedSavedIntegerRegisterPair",
                 format!("expected `<reg1>, <reg2>`, got `{}`", input.trim()),
             )
         })?;
 
-        let reg1 = CompressedSavedIntegerRegister::parse_asm_operand(reg1_text)?;
-        let reg2 = CompressedSavedIntegerRegister::parse_asm_operand(reg2_text)?;
+        let reg1 = CompressedSavedIntegerRegister::decode_asm(reg1_text)?;
+        let reg2 = CompressedSavedIntegerRegister::decode_asm(reg2_text)?;
         if reg1 == reg2 {
-            return Err(AsmParseError::invalid_operand(
+            return Err(crate::AsmParseError::invalid_operand(
                 "NotEqualCompressedSavedIntegerRegisterPair",
                 "compressed saved register pair must contain distinct registers",
             ));

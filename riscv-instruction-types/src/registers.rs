@@ -6,9 +6,10 @@ use std::{
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
 
+
 use crate::{
-    AsmParseError, AsmScalar, MemoryAware, NumericOperandMutation, OperandAccessError,
-    ParseAsmOperand, Random, RandomConfig, RandomGenerationError, RegisterNumbering,
+    AsmDecode, AsmEncode, AsmParseError, AsmScalar, MemoryAware, NumericOperandMutation,
+    OperandAccessError, Random, RandomConfig, RandomGenerationError, RegisterNumbering,
     RuntimeRegister, RuntimeRegisterAssignment, ValidatedValue,
 };
 
@@ -257,19 +258,19 @@ impl<P: RegisterProfile> ValidatedValue<u8> for Register<P> {
     }
 }
 
-impl<P: RegisterProfile> Display for Register<P> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl<P: RegisterProfile> AsmEncode for Register<P> {
+    fn encode_asm(&self) -> String {
         match P::RENDER_STYLE {
-            RegisterRenderStyle::Integer => write!(f, "x{}", self.0),
-            RegisterRenderStyle::FloatingPoint => write!(f, "f{}", self.0),
-            RegisterRenderStyle::Vector => write!(f, "v{}", self.0),
-            RegisterRenderStyle::SavedInteger => write!(f, "s{}", self.0),
+            RegisterRenderStyle::Integer => format!("x{}", self.0),
+            RegisterRenderStyle::FloatingPoint => format!("f{}", self.0),
+            RegisterRenderStyle::Vector => format!("v{}", self.0),
+            RegisterRenderStyle::SavedInteger => format!("s{}", self.0),
         }
     }
 }
 
-impl<P: RegisterProfile> ParseAsmOperand for Register<P> {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl<P: RegisterProfile> AsmDecode for Register<P> {
+    fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(AsmParseError::empty_input(P::TYPE_NAME));

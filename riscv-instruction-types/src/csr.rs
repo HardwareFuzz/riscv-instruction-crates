@@ -1,11 +1,10 @@
 use crate::{
-    AsmParseError, CsrSelectionConfig, NumericOperandMutation, ParseAsmOperand, Random,
+    AsmDecode, AsmEncode, AsmParseError, CsrSelectionConfig, NumericOperandMutation, Random,
     RandomConfig, RandomGenerationError,
 };
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CsrDomain {
@@ -347,7 +346,7 @@ impl WritableCsr {
         WRITABLE_CSRS
             .iter()
             .copied()
-            .find(|csr| csr.to_string() == needle)
+            .find(|csr| csr.encode_asm() == needle)
     }
 
     fn is_enabled(&self, cfg: &CsrSelectionConfig) -> bool {
@@ -453,9 +452,11 @@ impl_filtered_csr_selector!(
     "no writable CSR enabled for current extension filter"
 );
 
-impl fmt::Display for WritableCsr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_csr_lowercase(self, f)
+impl AsmEncode for WritableCsr {
+    fn encode_asm(&self) -> String {
+        let mut name = format!("{:?}", self);
+        name.make_ascii_lowercase();
+        name
     }
 }
 
@@ -667,7 +668,7 @@ impl ReadableCsr {
         READABLE_CSRS
             .iter()
             .copied()
-            .find(|csr| csr.to_string() == needle)
+            .find(|csr| csr.encode_asm() == needle)
     }
 
     fn domain(self) -> CsrDomain {
@@ -782,14 +783,16 @@ impl_filtered_csr_selector!(
     "no readable CSR enabled for current extension filter"
 );
 
-impl fmt::Display for ReadableCsr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_csr_lowercase(self, f)
+impl AsmEncode for ReadableCsr {
+    fn encode_asm(&self) -> String {
+        let mut name = format!("{:?}", self);
+        name.make_ascii_lowercase();
+        name
     }
 }
 
-impl ParseAsmOperand for WritableCsr {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl AsmDecode for WritableCsr {
+    fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         Self::from_name(input).ok_or_else(|| {
             AsmParseError::invalid_operand(
                 "WritableCsr",
@@ -799,8 +802,8 @@ impl ParseAsmOperand for WritableCsr {
     }
 }
 
-impl ParseAsmOperand for ReadableCsr {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl AsmDecode for ReadableCsr {
+    fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
         Self::from_name(input).ok_or_else(|| {
             AsmParseError::invalid_operand(
                 "ReadableCsr",
@@ -1059,10 +1062,4 @@ fn random_dcsr<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     let extcause = rng.random_range(0..=4) as u64;
     value |= extcause << 24;
     value
-}
-
-fn fmt_csr_lowercase<T: fmt::Debug>(value: &T, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let mut name = format!("{:?}", value);
-    name.make_ascii_lowercase();
-    f.write_str(&name)
 }

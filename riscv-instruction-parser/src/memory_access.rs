@@ -55,7 +55,11 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
                 if base_str == "sp" {
                     base_register_fixed = Some("sp".to_string());
                 } else if base_str.starts_with('{') && base_str.ends_with('}') {
-                    base_register_operand = Some(base_str[1..base_str.len() - 1].to_string());
+                    let mut name = base_str[1..base_str.len() - 1].to_string();
+                    if name.ends_with("_enc") {
+                        name.truncate(name.len() - 4);
+                    }
+                    base_register_operand = Some(name);
                 }
             }
 
@@ -63,7 +67,13 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
                 let offset_operand = caps
                     .name("offset")
                     .map(|m| m.as_str())
-                    .map(|s| s[1..s.len() - 1].to_string());
+                    .map(|s| {
+                        let mut name = s[1..s.len() - 1].to_string();
+                        if name.ends_with("_enc") {
+                            name.truncate(name.len() - 4);
+                        }
+                        name
+                    });
 
                 mem_info = Some(MemoryAddressInfo {
                     base_register_operand,

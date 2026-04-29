@@ -1,6 +1,6 @@
 use riscv_instruction::separated_instructions::*;
 use riscv_instruction_types::{
-    InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
+    AsmEncode, InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
     RandomInstructionSequence, RegisterOperandConfig,
 };
 use serde_json::{from_str as json_from_str, to_string_pretty as json_to_string_pretty};
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let random_sequence = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
     println!(
         "Random separated instruction sequence:\n{}",
-        random_sequence
+        random_sequence.encode_asm()
     );
 
     let serialized = json_to_string_pretty(&random_sequence)?;
@@ -47,14 +47,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         xs1,
         xd,
     })));
-    println!("Separated RV32 ADDI: {}", addi);
+    println!("Separated RV32 ADDI: {}", addi.encode_asm());
 
     let mulw = RiscvInstruction::RV64(RV64Instruction::M(RV64MInstructions::MULW(RV64_M_MULW {
         xs2,
         xs1,
         xd,
     })));
-    println!("Separated RV64 MULW: {}", mulw);
+    println!("Separated RV64 MULW: {}", mulw.encode_asm());
 
     let base = riscv_instruction_types::BaseAddressRegister::new(8)?;
     let lw_offset = riscv_instruction_types::Immediate::<12, true>::new(16)?;

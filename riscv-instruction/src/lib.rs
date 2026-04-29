@@ -32,15 +32,14 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmParseError, InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction,
-        PseudoInstruction, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue,
+        AsmDecode, AsmEncode, InstructionSequence, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue,
     };
     use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::str::FromStr;
     use std::sync::{Arc, Mutex, OnceLock};
 
     fn test_random_config() -> RandomConfig {
@@ -86,7 +85,7 @@ mod test {
             .map(|_| {
                 extension
                     .random_sequence_with_rng(&mut rng, &config)
-                    .map(|inst| inst.to_string())
+                    .map(|inst| inst.encode_asm())
             })
             .collect()
     }
@@ -102,7 +101,7 @@ mod test {
             .map(|_| {
                 extension
                     .random_sequence_with_rng(&mut rng, &config)
-                    .map(|inst| inst.to_string())
+                    .map(|inst| inst.encode_asm())
             })
             .collect()
     }
@@ -194,28 +193,20 @@ mod test {
         ))
     }
 
-    fn assert_instruction_roundtrip<T>(asm: &str)
-    where
-        T: FromStr + std::fmt::Display,
-        T::Err: std::fmt::Display,
-    {
-        let instruction = asm
-            .parse::<T>()
+    fn assert_instruction_roundtrip<T: AsmEncode + AsmDecode>(asm: &str) {
+        let instruction = T::decode_asm(asm)
             .unwrap_or_else(|err| panic!("failed to parse `{asm}`: {err}"));
-        assert_eq!(instruction.to_string(), asm);
+        assert_eq!(instruction.encode_asm(), asm);
     }
 
     fn assert_sequence_roundtrip<T>(sequence: &InstructionSequence<T>)
     where
-        T: Clone
-            + FromStr<Err = AsmParseError>
-            + std::fmt::Display
-            + riscv_instruction_types::InstructionSequenceItem,
+        T: Clone + AsmEncode + AsmDecode + riscv_instruction_types::InstructionSequenceItem,
     {
-        let instruction_asm = sequence.instruction.to_string();
+        let instruction_asm = sequence.instruction.encode_asm();
         assert_instruction_roundtrip::<T>(&instruction_asm);
 
-        let sequence_asm = sequence.to_string();
+        let sequence_asm = sequence.encode_asm();
         assert_instruction_roundtrip::<InstructionSequence<T>>(&sequence_asm);
     }
 
@@ -226,10 +217,7 @@ mod test {
         config: &RandomConfig,
         mut generate: F,
     ) where
-        T: Clone
-            + FromStr<Err = AsmParseError>
-            + std::fmt::Display
-            + riscv_instruction_types::InstructionSequenceItem,
+        T: Clone + AsmEncode + AsmDecode + riscv_instruction_types::InstructionSequenceItem,
         F: FnMut(
             &mut StdRng,
             &RandomConfig,
@@ -885,7 +873,7 @@ mod test {
             },
         )?);
 
-        let rewritten = instruction.to_string();
+        let rewritten = instruction.encode_asm();
         assert_eq!(rewritten, "lw x13, 20(x12)");
 
         Ok(())
@@ -913,7 +901,7 @@ mod test {
                 numbering: riscv_instruction_types::RegisterNumbering::Physical,
             },
         )?);
-        assert_eq!(pseudo.to_string(), "li x9, 32");
+        assert_eq!(pseudo.encode_asm(), "li x9, 32");
 
         Ok(())
     }
@@ -977,11 +965,10 @@ mod test {
     #[test]
     fn separated_instruction_sequence_parses_expected_structure() {
         let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
-        let sequence = asm
-            .parse::<InstructionSequence<RiscvInstruction>>()
+        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm(asm)
             .expect("expected sequence to parse");
 
-        assert_eq!(sequence.to_string(), asm);
+        assert_eq!(sequence.encode_asm(), asm);
         assert_eq!(
             sequence.pre_instructions,
             &[RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
@@ -1014,8 +1001,7 @@ mod test {
 
     #[test]
     fn separated_instruction_sequence_rejects_ambiguous_multiline_asm() {
-        let err = "frflags x1\nfrflags x2"
-            .parse::<InstructionSequence<RiscvInstruction>>()
+        let err = InstructionSequence::<RiscvInstruction>::decode_asm("frflags x1\nfrflags x2")
             .expect_err("expected ambiguous sequence to be rejected");
         assert!(
             err.to_string()

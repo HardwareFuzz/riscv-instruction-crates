@@ -1,5 +1,3 @@
-use std::fmt::{self, Display};
-
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
 use serde::{Deserialize, Serialize};
@@ -136,9 +134,15 @@ macro_rules! impl_fixed_i32_immediate {
 
 macro_rules! impl_fli_immediate_wrapper {
     ($type_name:ident) => {
-        impl fmt::Display for $type_name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(f)
+        impl crate::AsmEncode for $type_name {
+            fn encode_asm(&self) -> String {
+                self.0.encode_asm()
+            }
+        }
+
+        impl crate::AsmDecode for $type_name {
+            fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
+                Ok(Self(FliConstant::decode_asm(input)?))
             }
         }
 
@@ -388,26 +392,23 @@ pub struct RoundingMode(u8);
 
 impl_non_memory_aware_validated_mutation!(RoundingMode, mutate_validated_u8);
 
-impl Display for RoundingMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = self.0;
-        let mnemonic = match value {
+impl crate::AsmEncode for RoundingMode {
+    fn encode_asm(&self) -> String {
+        let mnemonic = match self.0 {
             0 => "rne",
             1 => "rtz",
             2 => "rdn",
             3 => "rup",
             4 => "rmm",
-            5 => "dyn",
-            6 => "dyn",
-            7 => "dyn",
+            5 | 6 | 7 => "dyn",
             _ => unreachable!(),
         };
-        write!(f, "{}", mnemonic)
+        mnemonic.to_string()
     }
 }
 
-impl ParseAsmOperand for RoundingMode {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl crate::AsmDecode for RoundingMode {
+    fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
         let value = match input.trim().to_ascii_lowercase().as_str() {
             "rne" => 0,
             "rtz" => 1,
@@ -416,13 +417,13 @@ impl ParseAsmOperand for RoundingMode {
             "rmm" => 4,
             "dyn" => 7,
             other => {
-                return Err(AsmParseError::invalid_operand(
+                return Err(crate::AsmParseError::invalid_operand(
                     "RoundingMode",
                     format!("unknown rounding mode `{other}`"),
                 ));
             }
         };
-        Self::new(value).map_err(|err| AsmParseError::invalid_operand("RoundingMode", err))
+        Self::new(value).map_err(|err| crate::AsmParseError::invalid_operand("RoundingMode", err))
     }
 }
 
@@ -441,31 +442,23 @@ pub struct FenceMode(u8);
 
 impl_non_memory_aware_validated_mutation!(FenceMode, mutate_validated_u8);
 
-impl Display for FenceMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl crate::AsmEncode for FenceMode {
+    fn encode_asm(&self) -> String {
         let value = self.0;
         let mut mnemonic = String::new();
-        if (value & 8) != 0 {
-            mnemonic.push('i');
-        }
-        if (value & 4) != 0 {
-            mnemonic.push('o');
-        }
-        if (value & 2) != 0 {
-            mnemonic.push('r');
-        }
-        if (value & 1) != 0 {
-            mnemonic.push('w');
-        }
-        write!(f, "{}", mnemonic)
+        if (value & 8) != 0 { mnemonic.push('i'); }
+        if (value & 4) != 0 { mnemonic.push('o'); }
+        if (value & 2) != 0 { mnemonic.push('r'); }
+        if (value & 1) != 0 { mnemonic.push('w'); }
+        mnemonic
     }
 }
 
-impl ParseAsmOperand for FenceMode {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl crate::AsmDecode for FenceMode {
+    fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
         let trimmed = input.trim().to_ascii_lowercase();
         if trimmed.is_empty() {
-            return Err(AsmParseError::empty_input("FenceMode"));
+            return Err(crate::AsmParseError::empty_input("FenceMode"));
         }
 
         let mut value = 0u8;
@@ -476,7 +469,7 @@ impl ParseAsmOperand for FenceMode {
                 'r' => value |= 2,
                 'w' => value |= 1,
                 other => {
-                    return Err(AsmParseError::invalid_operand(
+                    return Err(crate::AsmParseError::invalid_operand(
                         "FenceMode",
                         format!("unknown fence mode flag `{other}`"),
                     ));
@@ -484,7 +477,7 @@ impl ParseAsmOperand for FenceMode {
             }
         }
 
-        Self::new(value).map_err(|err| AsmParseError::invalid_operand("FenceMode", err))
+        Self::new(value).map_err(|err| crate::AsmParseError::invalid_operand("FenceMode", err))
     }
 }
 
@@ -622,15 +615,12 @@ impl Random for FliConstant {
     }
 }
 
-// Updated `Display` implementation.
-impl fmt::Display for FliConstant {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Return the literal strings exactly as they appear in assembly.
+// Updated `AsmEncode` implementation for FliConstant.
+impl crate::AsmEncode for FliConstant {
+    fn encode_asm(&self) -> String {
         let literal = match self {
             Self::NegativeOne => "-1.0",
-            // Use the literal string `min` directly.
             Self::MinNormal => "min",
-            // Use hexadecimal floating-point literal strings directly.
             Self::PowerOfTwoN16 => "0x1.0p-16",
             Self::PowerOfTwoN15 => "0x1.0p-15",
             Self::PowerOfTwoN8 => "0x1.0p-8",
@@ -662,12 +652,12 @@ impl fmt::Display for FliConstant {
             Self::PositiveInfinity => "inf",
             Self::NaN => "nan",
         };
-        write!(f, "{}", literal)
+        literal.to_string()
     }
 }
 
-impl ParseAsmOperand for FliConstant {
-    fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
+impl crate::AsmDecode for FliConstant {
+    fn decode_asm(input: &str) -> Result<Self, crate::AsmParseError> {
         match input.trim().to_ascii_lowercase().as_str() {
             "-1.0" => Ok(Self::NegativeOne),
             "min" => Ok(Self::MinNormal),
@@ -701,7 +691,7 @@ impl ParseAsmOperand for FliConstant {
             "65536.0" => Ok(Self::PowerOfTwo16),
             "inf" => Ok(Self::PositiveInfinity),
             "nan" => Ok(Self::NaN),
-            other => Err(AsmParseError::invalid_operand(
+            other => Err(crate::AsmParseError::invalid_operand(
                 "FliConstant",
                 format!("unknown fli literal `{other}`"),
             )),
@@ -743,22 +733,3 @@ impl_fli_immediate_wrapper!(FloatImmediate16);
 impl_fli_immediate_wrapper!(FloatImmediate32);
 impl_fli_immediate_wrapper!(FloatImmediate64);
 impl_fli_immediate_wrapper!(FloatImmediate128);
-
-macro_rules! impl_fli_operand_parse {
-    ($($type_name:ident),* $(,)?) => {
-        $(
-            impl ParseAsmOperand for $type_name {
-                fn parse_asm_operand(input: &str) -> Result<Self, AsmParseError> {
-                    Ok(Self(FliConstant::parse_asm_operand(input)?))
-                }
-            }
-        )*
-    };
-}
-
-impl_fli_operand_parse!(
-    FloatImmediate16,
-    FloatImmediate32,
-    FloatImmediate64,
-    FloatImmediate128,
-);

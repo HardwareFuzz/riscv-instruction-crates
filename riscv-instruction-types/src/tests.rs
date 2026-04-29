@@ -148,8 +148,7 @@ fn validated_value_random_range_keeps_non_memory_values_unrestricted() {
 
 #[test]
 fn pseudo_instruction_parses_canonical_asm() {
-    let label = ".Lloop:"
-        .parse::<PseudoInstruction>()
+    let label = PseudoInstruction::decode_asm(".Lloop:")
         .expect("expected label to parse");
     assert_eq!(
         label,
@@ -157,10 +156,9 @@ fn pseudo_instruction_parses_canonical_asm() {
             name: ".Lloop".to_string(),
         }
     );
-    assert_eq!(label.to_string(), ".Lloop:");
+    assert_eq!(label.encode_asm(), ".Lloop:");
 
-    let load_address = "la x1, 0x10"
-        .parse::<PseudoInstruction>()
+    let load_address = PseudoInstruction::decode_asm("la x1, 0x10")
         .expect("expected `la` to parse");
     assert_eq!(
         load_address,
@@ -169,10 +167,9 @@ fn pseudo_instruction_parses_canonical_asm() {
             address: 0x10,
         }
     );
-    assert_eq!(load_address.to_string(), "la x1, 0x10");
+    assert_eq!(load_address.encode_asm(), "la x1, 0x10");
 
-    let load_immediate = "li x2, -4"
-        .parse::<PseudoInstruction>()
+    let load_immediate = PseudoInstruction::decode_asm("li x2, -4")
         .expect("expected `li` to parse");
     assert_eq!(
         load_immediate,
@@ -182,10 +179,9 @@ fn pseudo_instruction_parses_canonical_asm() {
             purpose: LoadImmediatePurpose::Generic,
         }
     );
-    assert_eq!(load_immediate.to_string(), "li x2, -4");
+    assert_eq!(load_immediate.encode_asm(), "li x2, -4");
 
-    let load_label = "lla x3, label_7"
-        .parse::<PseudoInstruction>()
+    let load_label = PseudoInstruction::decode_asm("lla x3, label_7")
         .expect("expected `lla` to parse");
     assert_eq!(
         load_label,
@@ -194,10 +190,9 @@ fn pseudo_instruction_parses_canonical_asm() {
             label: "label_7".to_string(),
         }
     );
-    assert_eq!(load_label.to_string(), "lla x3, label_7");
+    assert_eq!(load_label.encode_asm(), "lla x3, label_7");
 
-    let mv = "mv x5, x6"
-        .parse::<PseudoInstruction>()
+    let mv = PseudoInstruction::decode_asm("mv x5, x6")
         .expect("expected `mv` to parse");
     assert_eq!(
         mv,
@@ -206,10 +201,9 @@ fn pseudo_instruction_parses_canonical_asm() {
             rs: IntegerRegister::new(6).expect("valid register"),
         }
     );
-    assert_eq!(mv.to_string(), "mv x5, x6");
+    assert_eq!(mv.encode_asm(), "mv x5, x6");
 
-    let jump = "j label_9"
-        .parse::<PseudoInstruction>()
+    let jump = PseudoInstruction::decode_asm("j label_9")
         .expect("expected `j` to parse");
     assert_eq!(
         jump,
@@ -217,16 +211,14 @@ fn pseudo_instruction_parses_canonical_asm() {
             label: "label_9".to_string(),
         }
     );
-    assert_eq!(jump.to_string(), "j label_9");
+    assert_eq!(jump.encode_asm(), "j label_9");
 
-    let ret = "ret"
-        .parse::<PseudoInstruction>()
+    let ret = PseudoInstruction::decode_asm("ret")
         .expect("expected `ret` to parse");
     assert_eq!(ret, PseudoInstruction::Return);
-    assert_eq!(ret.to_string(), "ret");
+    assert_eq!(ret.encode_asm(), "ret");
 
-    let read_fflags = "frflags x4"
-        .parse::<PseudoInstruction>()
+    let read_fflags = PseudoInstruction::decode_asm("frflags x4")
         .expect("expected pseudo `frflags` to parse");
     assert_eq!(
         read_fflags,
@@ -234,13 +226,12 @@ fn pseudo_instruction_parses_canonical_asm() {
             rd: IntegerRegister::new(4).expect("valid register"),
         }
     );
-    assert_eq!(read_fflags.to_string(), "frflags x4");
+    assert_eq!(read_fflags.encode_asm(), "frflags x4");
 }
 
 #[test]
 fn pseudo_instruction_rejects_unknown_asm() {
-    let err = "custom.op x1, x2"
-        .parse::<PseudoInstruction>()
+    let err = PseudoInstruction::decode_asm("custom.op x1, x2")
         .expect_err("unknown pseudo assembly should be rejected");
     assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
 }
@@ -248,29 +239,29 @@ fn pseudo_instruction_rejects_unknown_asm() {
 #[test]
 fn asm_operand_parsers_roundtrip_special_operands() {
     let rounding_mode =
-        RoundingMode::parse_asm_operand("dyn").expect("expected canonical rounding mode to parse");
-    assert_eq!(rounding_mode.to_string(), "dyn");
+        RoundingMode::decode_asm("dyn").expect("expected canonical rounding mode to parse");
+    assert_eq!(rounding_mode.encode_asm(), "dyn");
 
     let fence_mode =
-        FenceMode::parse_asm_operand("iorw").expect("expected canonical fence mode to parse");
-    assert_eq!(fence_mode.to_string(), "iorw");
+        FenceMode::decode_asm("iorw").expect("expected canonical fence mode to parse");
+    assert_eq!(fence_mode.encode_asm(), "iorw");
 
     let fli_constant =
-        FliConstant::parse_asm_operand("0x1.0p-16").expect("expected FLI constant to parse");
+        FliConstant::decode_asm("0x1.0p-16").expect("expected FLI constant to parse");
     assert_eq!(fli_constant, FliConstant::PowerOfTwoN16);
-    assert_eq!(fli_constant.to_string(), "0x1.0p-16");
+    assert_eq!(fli_constant.encode_asm(), "0x1.0p-16");
 
     let saved_reg_list = SavedRegListWithStackAdjRv32::parse_display_parts("{ra, s0-s1}", 32)
         .expect("expected saved register list to parse");
-    assert_eq!(saved_reg_list.to_string(), "{ra, s0-s1}, 32");
+    assert_eq!(saved_reg_list.encode_asm(), "{ra, s0-s1}, 32");
 
     let readable_csr =
-        ReadableCsr::parse_asm_operand("fflags").expect("expected readable CSR to parse");
-    assert_eq!(readable_csr.to_string(), "fflags");
+        ReadableCsr::decode_asm("fflags").expect("expected readable CSR to parse");
+    assert_eq!(readable_csr.encode_asm(), "fflags");
 
     let writable_csr =
-        WritableCsr::parse_asm_operand("frm").expect("expected writable CSR to parse");
-    assert_eq!(writable_csr.to_string(), "frm");
+        WritableCsr::decode_asm("frm").expect("expected writable CSR to parse");
+    assert_eq!(writable_csr.encode_asm(), "frm");
 }
 
 #[test]

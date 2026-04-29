@@ -241,9 +241,9 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             .unwrap_or("{}".to_string());
 
         quote! {
-            impl #impl_generics std::fmt::Display for #name #ty_generics #where_clause {
-                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    write!(f, #display_format, self.0)
+            impl #impl_generics ::riscv_instruction_types::AsmEncode for #name #ty_generics #where_clause {
+                fn encode_asm(&self) -> String {
+                    format!(#display_format, self.0)
                 }
             }
         }
@@ -282,8 +282,8 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         };
 
         quote! {
-            impl #impl_generics ::riscv_instruction_types::ParseAsmOperand for #name #ty_generics #where_clause {
-                fn parse_asm_operand(
+            impl #impl_generics ::riscv_instruction_types::AsmDecode for #name #ty_generics #where_clause {
+                fn decode_asm(
                     input: &str,
                 ) -> Result<Self, ::riscv_instruction_types::AsmParseError> {
                     #parse_value

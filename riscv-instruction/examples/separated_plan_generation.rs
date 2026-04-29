@@ -1,7 +1,7 @@
 use riscv_instruction::separated_instructions::{
     GenerationOrder, GenerationPlan, RV64Extensions, generate_instructions, generate_sequences,
 };
-use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RegisterOperandConfig};
+use riscv_instruction_types::{AsmEncode, MemoryAccessConfig, RandomConfig, RegisterOperandConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let random_config = RandomConfig {
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     for (idx, seq) in sequences.iter().take(8).enumerate() {
-        println!("[{}] {}", idx, seq);
+        println!("[{}] {}", idx, seq.encode_asm());
     }
 
     Ok(())
