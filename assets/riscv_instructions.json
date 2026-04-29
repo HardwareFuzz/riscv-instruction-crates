@@ -8853,10 +8853,6 @@
         "bit_lengths": {
           "RV64": 5,
           "RV32": 5
-        },
-        "restrictions": {
-          "multiple_of": 2,
-          "odd_only": false
         }
       },
       {
