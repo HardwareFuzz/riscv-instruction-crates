@@ -1,24 +1,15 @@
 pub mod march_util;
 pub mod sequence_generator;
 
-pub mod separated_instructions {
-    use crate::generate_assemble_march;
-    use crate::generate_sequence_generator;
-    riscv_instruction_macros::generate_separated_riscv_instructions!(
-        "../assets/riscv_instructions.json"
-    );
-    generate_assemble_march!();
-    generate_sequence_generator!();
-}
-
-pub use separated_instructions::{
-    build_rv32_march, build_rv64_march, csr_config_from_rv32_extensions,
-    csr_config_from_rv64_extensions,
-};
+riscv_instruction_macros::generate_separated_riscv_instructions!(
+    "../assets/riscv_instructions.json"
+);
+generate_assemble_march!();
+generate_sequence_generator!();
 
 #[cfg(test)]
 mod test {
-    use super::separated_instructions::*;
+    use crate::*;
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{

@@ -1,4 +1,4 @@
-use riscv_instruction::separated_instructions::*;
+use riscv_instruction::*;
 use riscv_instruction_types::{
     AsmEncode, InstructionSequence, MemoryAccessConfig, MemoryAccessInstruction, RandomConfig,
     RandomInstructionSequence, RegisterOperandConfig,

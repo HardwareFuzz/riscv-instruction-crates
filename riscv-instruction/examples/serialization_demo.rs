@@ -10,7 +10,7 @@
 ///   InstructionSequence
 /// Plus macro-generated impls (DeriveAsmEncode, DeriveValidatedValue,
 /// code_gen structs and enums).
-use riscv_instruction::separated_instructions::*;
+use riscv_instruction::*;
 use riscv_instruction_types::{
     AsmDecode, AsmDecodeWithContext, AsmEncode, FloatingPointRegister, InstructionSequence,
     IntegerRegister, IsaDecodeContext, PseudoInstruction, RoundingMode,

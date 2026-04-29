@@ -1,6 +1,4 @@
-use riscv_instruction::separated_instructions::{
-    GenerationOrder, GenerationPlan, RV64Extensions, generate_instructions, generate_sequences,
-};
+use riscv_instruction::{GenerationOrder, GenerationPlan, RV64Extensions, generate_instructions, generate_sequences};
 use riscv_instruction_types::{AsmEncode, MemoryAccessConfig, RandomConfig, RegisterOperandConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
