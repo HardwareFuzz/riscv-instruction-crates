@@ -127,6 +127,7 @@ fn main() -> ExitCode {
                         println!("wrote {}", report.extensions_csv.display());
                         println!("wrote {}", report.march_csv.display());
                         println!("wrote {}", report.path_class_summary_csv.display());
+                        println!("wrote {}", report.evidence_jsonl.display());
                         ExitCode::SUCCESS
                     }
                     Err(e) => {

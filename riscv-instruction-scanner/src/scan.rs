@@ -10,7 +10,9 @@ use walkdir::WalkDir;
 use crate::data::load_instructions;
 
 const MAX_SAMPLE_PATHS: usize = 5;
+const MAX_EVIDENCE_PER_INST: usize = 8;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SNIPPET_LEN: usize = 240;
 
 // ---------------------------------------------------------------------------
 // PathClass
@@ -118,12 +120,21 @@ pub fn classify_path(rel: &Path) -> PathClass {
 // Internal data structures
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug)]
+pub struct Evidence {
+    pub file: String,
+    pub line: usize,
+    pub kind: String, // "asm", "sv-enum", "scala-opcode", "python-key", ...
+    pub snippet: String,
+}
+
 #[derive(Default, Debug)]
 struct InstHit {
     asm_count: usize,
     hdl_count: usize,
     files: BTreeSet<String>,
     per_class: BTreeMap<PathClass, usize>,
+    evidence: Vec<Evidence>,
 }
 
 impl InstHit {
@@ -137,6 +148,66 @@ impl InstHit {
             (false, true) => "hdl".into(),
             (false, false) => String::new(),
         }
+    }
+    fn push_evidence(&mut self, ev: Evidence) {
+        if self.evidence.len() < MAX_EVIDENCE_PER_INST {
+            self.evidence.push(ev);
+        }
+    }
+}
+
+fn snippet_at(body: &str, byte_offset: usize) -> (usize, String) {
+    let mut line_no = 1usize;
+    let mut line_start = 0usize;
+    for (i, ch) in body.char_indices() {
+        if i >= byte_offset { break; }
+        if ch == '\n' {
+            line_no += 1;
+            line_start = i + 1;
+        }
+    }
+    let line_end = body[line_start..].find('\n').map(|p| line_start + p).unwrap_or(body.len());
+    let raw = &body[line_start..line_end];
+    let trimmed = raw.trim();
+    let snip = if trimmed.len() > MAX_SNIPPET_LEN {
+        format!("{}…", &trimmed[..MAX_SNIPPET_LEN])
+    } else {
+        trimmed.to_string()
+    };
+    (line_no, snip)
+}
+
+fn record_hit(
+    hits: &mut HashMap<String, InstHit>,
+    canonical: String,
+    rel: &str,
+    body: &str,
+    byte_offset: usize,
+    kind: &str,
+    is_asm: bool,
+    path_class: PathClass,
+    class_asm: &mut BTreeMap<PathClass, usize>,
+    class_hdl: &mut BTreeMap<PathClass, usize>,
+    total_hits: &mut usize,
+) {
+    let h = hits.entry(canonical).or_default();
+    if is_asm { h.asm_count += 1; } else { h.hdl_count += 1; }
+    *h.per_class.entry(path_class).or_default() += 1;
+    if h.files.len() < MAX_SAMPLE_PATHS {
+        h.files.insert(rel.to_string());
+    }
+    let (line, snip) = snippet_at(body, byte_offset);
+    h.push_evidence(Evidence {
+        file: rel.to_string(),
+        line,
+        kind: kind.to_string(),
+        snippet: snip,
+    });
+    *total_hits += 1;
+    if is_asm {
+        *class_asm.entry(path_class).or_default() += 1;
+    } else {
+        *class_hdl.entry(path_class).or_default() += 1;
     }
 }
 
@@ -162,6 +233,7 @@ pub struct ScanReport {
     pub extensions_csv: PathBuf,
     pub march_csv: PathBuf,
     pub path_class_summary_csv: PathBuf,
+    pub evidence_jsonl: PathBuf,
     pub files_scanned: usize,
     pub instruction_hits: usize,
     pub hdl_files_scanned: usize,
@@ -212,6 +284,18 @@ pub fn run(
     // Scala: `def C_ADD = BitPat(...)` — rocket-chip / boom Instructions.scala style.
     // Captures the constant name between `def ` and ` =`.
     let scala_def_re = Regex::new(r"\bdef\s+([A-Z][A-Z0-9_]{1,})\s*=").unwrap();
+    // Scala: `Opcode("name")` — riscv-torture Inst.scala style.
+    // Captures lowercase mnemonic strings inside the Opcode constructor.
+    let scala_opcode_re = Regex::new(r#"\bOpcode\s*\(\s*"([a-z][a-z0-9.]*)"\s*\)"#).unwrap();
+    // SystemVerilog typedef enum members: bare uppercase identifiers followed by `,` or `}`.
+    // Used to capture members of `typedef enum { ADD, ADDI, ... } riscv_instr_name_t;`
+    // (riscv-dv's primary instruction enumeration). Block boundaries are computed by
+    // find_sv_enum_blocks() so we don't match arbitrary uppercase identifiers in the file.
+    let sv_enum_member_re = Regex::new(r"(?m)^\s*([A-Z][A-Z0-9_]{1,})\s*[,}]").unwrap();
+    // Python (Cascade, DIFUZZ-RTL): mnemonic string literals (single or double quoted).
+    // Match lowercase tokens that look like RISC-V mnemonics: start with letter,
+    // continue with [a-z0-9.] only.
+    let py_str_re = Regex::new(r#"['"]([a-z][a-z0-9.]*)['"]"#).unwrap();
     // Scala ISA strings: "rv32gc", "rv64imafdcvh", "rv64imafdch_zba_zbb" etc.
     // Must start with rv32/rv64 followed by letters and underscored extensions.
     let scala_isa_re = Regex::new(r#""(rv(?:32|64)[a-z0-9_]+)""#).unwrap();
@@ -288,7 +372,7 @@ pub fn run(
         let path_class = classify_path(rel_path);
         *class_files.entry(path_class).or_default() += 1;
 
-        let mut asm_regions: Vec<String> = Vec::new();
+        let mut asm_regions_with_offsets: Vec<(String, usize)> = Vec::new();
         let is_hdl = matches!(
             ext.as_deref(),
             Some("scala") | Some("v") | Some("sv") | Some("svh") | Some("vh")
@@ -305,26 +389,32 @@ pub fn run(
                 | Some("CMakeLists.txt") | Some("Dockerfile")
         );
         match ext.as_deref() {
-            Some("s") | Some("asm") => asm_regions.push(body.clone()),
-            Some("rs") => collect_macro_strings(&body, &asm_macro_re, &string_lit_re, &mut asm_regions),
+            Some("s") | Some("asm") => asm_regions_with_offsets.push((body.clone(), 0)),
+            Some("rs") => collect_macro_strings_with_offsets(&body, &asm_macro_re, &string_lit_re, &mut asm_regions_with_offsets),
             Some("c") | Some("h") | Some("cc") | Some("cpp") | Some("cxx") | Some("hpp")
             | Some("hh") | Some("hxx") => {
-                collect_macro_strings(&body, &c_asm_open_re, &string_lit_re, &mut asm_regions)
+                collect_macro_strings_with_offsets(&body, &c_asm_open_re, &string_lit_re, &mut asm_regions_with_offsets)
             }
             _ => {}
         }
 
-        for region in &asm_regions {
-            for token in tokenize_asm(region) {
-                if let Some(canonical) = mnemonic_index.get(&token.to_ascii_lowercase()) {
-                    let h = hits.entry(canonical.clone()).or_default();
-                    h.asm_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_asm.entry(path_class).or_default() += 1;
+        for region_info in &asm_regions_with_offsets {
+            let (region, base_offset) = region_info;
+            for tok in tokenize_asm_with_offsets(region) {
+                if let Some(canonical) = mnemonic_index.get(&tok.text.to_ascii_lowercase()) {
+                    record_hit(
+                        &mut hits,
+                        canonical.clone(),
+                        &rel,
+                        &body,
+                        base_offset + tok.offset,
+                        "asm",
+                        true,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
         }
@@ -332,94 +422,88 @@ pub fn run(
         if opts.include_hdl && is_hdl {
             hdl_files_scanned += 1;
             for cap in hdl_decode_re.captures_iter(&body) {
-                let raw = cap.get(1).unwrap().as_str();
-                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                let m = cap.get(1).unwrap();
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-decode",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
             for cap in hdl_define_re.captures_iter(&body) {
-                let raw = cap.get(1).unwrap().as_str();
-                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                let m = cap.get(1).unwrap();
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-define",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
-            // pkg::OPNAME / PREFIX_OPNAME style (CVA6 ariane_pkg::ADD, ibex ALU_CLZ).
-            // Only try names with ≥ 2 uppercase chars to avoid single-letter noise.
             for cap in hdl_pkg_enum_re.captures_iter(&body) {
-                let raw = cap.get(1).unwrap().as_str();
-                if raw.len() < 2 {
-                    continue;
-                }
+                let m = cap.get(1).unwrap();
+                let raw = m.as_str();
+                if raw.len() < 2 { continue; }
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-pkg-enum",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
-            // Mnemonic string literals in HDL tracer/logging code (ibex_tracer.sv style):
-            // decode_r_insn("bclr"), decode_cr_insn("c.add") etc.
             for cap in hdl_str_re.captures_iter(&body) {
-                let raw = cap.get(1).unwrap().as_str();
-                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                let m = cap.get(1).unwrap();
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-str",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
-            // T-Head / similar RTLs annotate decode entries with line comments:
-            //   32'b00000???...:  //amoadd .w    //c.fld    //fence.i
-            // Collapse internal spaces (T-Head writes "amoadd .w") before lookup.
             for cap in hdl_comment_re.captures_iter(&body) {
-                let raw_comment = cap.get(1).unwrap().as_str();
-                let normalized = raw_comment.replace(' ', "");
+                let m = cap.get(1).unwrap();
+                let normalized = m.as_str().replace(' ', "");
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, &normalized) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
-                    }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-comment",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
-            // Scala: `def NAME = BitPat(...)` — Instructions.scala style.
-            // Covers rocket-chip C_ADD, C_FLDSP, etc.
             for cap in scala_def_re.captures_iter(&body) {
-                let raw = cap.get(1).unwrap().as_str();
-                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    let h = hits.entry(canonical).or_default();
-                    h.hdl_count += 1;
-                    *h.per_class.entry(path_class).or_default() += 1;
-                    if h.files.len() < MAX_SAMPLE_PATHS {
-                        h.files.insert(rel.clone());
+                let m = cap.get(1).unwrap();
+                if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
+                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "scala-def",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                }
+            }
+            // SystemVerilog typedef enum members: bare uppercase identifiers followed by `,` or `}`
+            // inside a `typedef enum { ... }` block (riscv-dv riscv_instr_name_t style).
+            for (start, end) in find_sv_enum_blocks(&body) {
+                let block = &body[start..end];
+                for cap in sv_enum_member_re.captures_iter(block) {
+                    let m = cap.get(1).unwrap();
+                    let raw = m.as_str();
+                    if SV_ENUM_BLACKLIST.contains(&raw) { continue; }
+                    if let Some(canonical) = lookup_sv_enum(&mnemonic_index, raw) {
+                        record_hit(&mut hits, canonical, &rel, &body, start + m.start(), "sv-enum",
+                            false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                     }
-                    total_hits += 1;
-                    *class_hdl.entry(path_class).or_default() += 1;
+                }
+            }
+        }
+
+        // Scala source code (riscv-torture Inst.scala): `Opcode("name")` literals
+        if is_scala {
+            for cap in scala_opcode_re.captures_iter(&body) {
+                let m = cap.get(1).unwrap();
+                if let Some(canonical) = mnemonic_index.get(&m.as_str().to_ascii_lowercase()) {
+                    record_hit(&mut hits, canonical.clone(), &rel, &body, m.start(), "scala-opcode",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                }
+            }
+        }
+
+        // Python source code (Cascade, DIFUZZ-RTL): mnemonic string literals.
+        // Only consider lowercase strings that look like RISC-V mnemonics (start with
+        // letter, contain only [a-z0-9.]) to avoid collecting unrelated strings.
+        if ext.as_deref() == Some("py") {
+            for cap in py_str_re.captures_iter(&body) {
+                let m = cap.get(1).unwrap();
+                let raw = m.as_str();
+                if raw.len() < 2 { continue; }
+                if let Some(canonical) = mnemonic_index.get(raw) {
+                    record_hit(&mut hits, canonical.clone(), &rel, &body, m.start(), "python-str",
+                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
                 }
             }
         }
@@ -530,11 +614,15 @@ pub fn run(
         );
     }
 
+    let evidence_jsonl = out_dir.join("instructions_evidence.jsonl");
+    write_evidence_jsonl(&hits, &evidence_jsonl)?;
+
     Ok(ScanReport {
         instructions_csv,
         extensions_csv,
         march_csv,
         path_class_summary_csv,
+        evidence_jsonl,
         files_scanned,
         instruction_hits: total_hits,
         hdl_files_scanned,
@@ -577,6 +665,7 @@ fn write_instructions_found(
         "tests_hits",
         "vendor_hits",
         "sample_files",
+        "evidence_locations",
     ])?;
     for (name, hit) in rows {
         let inst = by_name.get(name.as_str());
@@ -594,6 +683,12 @@ fn write_instructions_found(
         let core_h = hit.per_class.get(&PathClass::Core).copied().unwrap_or(0);
         let tests_h = hit.per_class.get(&PathClass::Tests).copied().unwrap_or(0);
         let vendor_h = hit.per_class.get(&PathClass::Vendor).copied().unwrap_or(0);
+        let evidence_locs = hit
+            .evidence
+            .iter()
+            .map(|e| format!("{}:{}({})", e.file, e.line, e.kind))
+            .collect::<Vec<_>>()
+            .join(";");
         w.write_record([
             name,
             &ext,
@@ -605,7 +700,37 @@ fn write_instructions_found(
             &tests_h.to_string(),
             &vendor_h.to_string(),
             &samples,
+            &evidence_locs,
         ])?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+/// Write per-instruction evidence as JSONL (one JSON object per line) so the
+/// AI / human reviewer can verify each match against the actual source file
+/// and line. Each record includes the instruction name, the file, the line
+/// number, the kind of pattern that matched, and a trimmed snippet of the line.
+fn write_evidence_jsonl(
+    hits: &HashMap<String, InstHit>,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut names: Vec<&String> = hits.keys().collect();
+    names.sort();
+    for name in names {
+        let hit = &hits[name];
+        for ev in &hit.evidence {
+            let obj = serde_json::json!({
+                "instruction": name,
+                "file": ev.file,
+                "line": ev.line,
+                "kind": ev.kind,
+                "snippet": ev.snippet,
+            });
+            writeln!(w, "{}", obj)?;
+        }
     }
     w.flush()?;
     Ok(())
@@ -802,6 +927,138 @@ fn collect_macro_strings(
             out.push(joined);
         }
     }
+}
+
+/// Variant of collect_macro_strings that records, for each emitted region, the
+/// byte offset in the ORIGINAL source where the first contributing string
+/// literal began. We use this offset to attribute asm-region hits back to the
+/// correct line in the original file (snippet_at).
+fn collect_macro_strings_with_offsets(
+    source: &str,
+    open_re: &Regex,
+    string_re: &Regex,
+    out: &mut Vec<(String, usize)>,
+) {
+    for m in open_re.find_iter(source) {
+        let after = &source[m.end()..];
+        let close = match find_balanced_close(after) {
+            Some(idx) => idx,
+            None => continue,
+        };
+        let inside = &after[..close];
+        let macro_call_start = m.start();
+        let mut joined = String::new();
+        for cap in string_re.captures_iter(inside) {
+            let raw = cap.get(1).unwrap().as_str();
+            joined.push_str(&unescape(raw));
+            joined.push('\n');
+        }
+        if !joined.is_empty() {
+            out.push((joined, macro_call_start));
+        }
+    }
+}
+
+/// Find every `typedef enum { ... }` block in a SystemVerilog/Verilog source,
+/// returning (start_byte_of_open_brace+1, end_byte_of_close_brace_exclusive).
+/// Used to scope SV-enum member matching so we don't pick up unrelated
+/// uppercase identifiers elsewhere in the file.
+pub fn find_sv_enum_blocks(body: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let re = Regex::new(r"\btypedef\s+enum\b[^{]*\{").unwrap();
+    for m in re.find_iter(body) {
+        let open = m.end() - 1; // position of '{'
+        // Find matching '}' with simple brace counting (SV enums don't nest braces).
+        let bytes = body.as_bytes();
+        let mut depth: i32 = 0;
+        let mut i = open;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push((open + 1, i));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Names that appear inside SystemVerilog typedef enum blocks but are NOT
+/// instruction mnemonics. Filter them out before mnemonic lookup.
+pub const SV_ENUM_BLACKLIST: &[&str] = &[
+    "INVALID_INSTR", "NOP", "ILLEGAL", "RESERVED", "DEFAULT", "NONE", "UNKNOWN",
+];
+
+/// Lookup an SV enum member token. Direct match first, then `_`→`.` (BOOM-style
+/// AMOMAXU_W → amomaxu.w). Unlike lookup_with_fallback, do NOT strip a leading
+/// PREFIX_ — riscv-dv enum members are bare mnemonics (C_FLD is c.fld, not fld).
+pub fn lookup_sv_enum(index: &HashMap<String, String>, raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    if let Some(c) = index.get(&lower) { return Some(c.clone()); }
+    if lower.contains('_') {
+        let dotted = lower.replace('_', ".");
+        if let Some(c) = index.get(&dotted) { return Some(c.clone()); }
+    }
+    None
+}
+
+/// Token produced by tokenize_asm_with_offsets — the mnemonic plus its byte
+/// offset within the input region (so callers can locate it back in the file).
+pub struct AsmTok<'a> {
+    pub text: &'a str,
+    pub offset: usize,
+}
+
+/// Like tokenize_asm but also records the byte offset of each mnemonic within
+/// the input string. Used to attach line numbers to asm-region hits.
+fn tokenize_asm_with_offsets(text: &str) -> Vec<AsmTok<'_>> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut line_start = 0usize;
+    while line_start <= bytes.len() {
+        let line_end = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| line_start + p)
+            .unwrap_or(bytes.len());
+        let raw_line = &text[line_start..line_end];
+        // strip `#` and `//` comments
+        let cut = raw_line.find('#').unwrap_or(raw_line.len());
+        let mut effective = &raw_line[..cut];
+        if let Some(p) = effective.find("//") { effective = &effective[..p]; }
+        let trimmed = effective.trim_start();
+        let lead = effective.len() - trimmed.len();
+        if !trimmed.is_empty() && !trimmed.starts_with('.') {
+            // skip optional `label:`
+            let (after_label, label_skip) = match trimmed.find(':') {
+                Some(p) => (trimmed[p + 1..].trim_start(), p + 1 + (trimmed[p + 1..].len() - trimmed[p + 1..].trim_start().len())),
+                None => (trimmed, 0),
+            };
+            if !after_label.is_empty() {
+                let first_end = after_label
+                    .find(|c: char| c.is_whitespace() || c == ',')
+                    .unwrap_or(after_label.len());
+                let first = &after_label[..first_end];
+                if !first.is_empty()
+                    && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                    && first.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+                {
+                    let off = line_start + lead + label_skip;
+                    out.push(AsmTok { text: first, offset: off });
+                }
+            }
+        }
+        if line_end >= bytes.len() { break; }
+        line_start = line_end + 1;
+    }
+    out
 }
 
 fn find_balanced_close(text: &str) -> Option<usize> {
