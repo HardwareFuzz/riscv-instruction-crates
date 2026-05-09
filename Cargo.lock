@@ -410,6 +410,7 @@ dependencies = [
  "regex",
  "riscv-instruction-macros",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

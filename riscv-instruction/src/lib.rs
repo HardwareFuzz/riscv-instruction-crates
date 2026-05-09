@@ -13,7 +13,7 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecode, AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext,
+        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext,
         IsaProfile, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
         RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
         RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment,
@@ -180,12 +180,6 @@ mod test {
         ))
     }
 
-    fn assert_instruction_roundtrip<T: AsmEncode + AsmDecode>(asm: &str) {
-        let instruction = T::decode_asm(asm)
-            .unwrap_or_else(|err| panic!("failed to parse `{asm}`: {err}"));
-        assert_eq!(instruction.encode_asm(), asm);
-    }
-
     fn assert_instruction_roundtrip_with_context<T: AsmEncode + AsmDecodeWithContext>(
         asm: &str,
         ctx: IsaDecodeContext,
@@ -193,17 +187,6 @@ mod test {
         let instruction = T::decode_asm_with_context(asm, ctx)
             .unwrap_or_else(|err| panic!("failed to parse `{asm}`: {err}"));
         assert_eq!(instruction.encode_asm(), asm);
-    }
-
-    fn assert_sequence_roundtrip<T>(sequence: &InstructionSequence<T>)
-    where
-        T: Clone + AsmEncode + AsmDecode + riscv_instruction_types::InstructionSequenceItem,
-    {
-        let instruction_asm = sequence.instruction.encode_asm();
-        assert_instruction_roundtrip::<T>(&instruction_asm);
-
-        let sequence_asm = sequence.encode_asm();
-        assert_instruction_roundtrip::<InstructionSequence<T>>(&sequence_asm);
     }
 
     fn assert_sequence_roundtrip_with_context<T>(sequence: &InstructionSequence<T>, ctx: IsaDecodeContext)
@@ -215,29 +198,6 @@ mod test {
 
         let sequence_asm = sequence.encode_asm();
         assert_instruction_roundtrip_with_context::<InstructionSequence<T>>(&sequence_asm, ctx);
-    }
-
-    fn assert_random_generation_roundtrip<T, F>(
-        label: &str,
-        sample_count: usize,
-        seed: u64,
-        config: &RandomConfig,
-        mut generate: F,
-    ) where
-        T: Clone + AsmEncode + AsmDecode + riscv_instruction_types::InstructionSequenceItem,
-        F: FnMut(
-            &mut StdRng,
-            &RandomConfig,
-        ) -> Result<InstructionSequence<T>, RandomGenerationError>,
-    {
-        let mut rng = StdRng::seed_from_u64(seed);
-
-        for sample_idx in 0..sample_count {
-            let sequence = generate(&mut rng, config).unwrap_or_else(|err| {
-                panic!("failed to generate roundtrip sample {sample_idx} for {label}: {err}")
-            });
-            assert_sequence_roundtrip(&sequence);
-        }
     }
 
     fn assert_random_generation_roundtrip_with_context<T, F>(
@@ -990,6 +950,26 @@ mod test {
                 .contains("could not identify a unique main instruction line"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn separated_instruction_sequence_json_roundtrips_with_pseudos() {
+        let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
+        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+            .expect("expected sequence to parse");
+
+        let json = serde_json::to_string(&sequence).expect("serialize sequence");
+        let decoded: InstructionSequence<RiscvInstruction> =
+            serde_json::from_str(&json).expect("deserialize sequence");
+
+        assert_eq!(decoded, sequence);
+        assert_eq!(decoded.encode_asm(), asm);
+        decoded
+            .validate_for_profile(IsaProfile::new(XLen::X64, Some(FLen::F32)))
+            .expect("sequence should validate under matching profile");
+        decoded
+            .validate_for_profile(IsaProfile::rv64())
+            .expect_err("frflags pseudo should fail without floating support");
     }
 
     #[test]

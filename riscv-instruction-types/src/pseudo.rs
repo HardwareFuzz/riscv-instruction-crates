@@ -498,8 +498,11 @@ fn parse_known_pseudo_instruction(
 }
 
 impl AsmDecode for PseudoInstruction {
-    fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
-        Self::decode_asm_with_context(input, IsaDecodeContext::RV64)
+    fn decode_asm(_input: &str) -> Result<Self, AsmParseError> {
+        Err(AsmParseError::invalid_instruction(
+            "PseudoInstruction",
+            "XLEN-sensitive pseudo instructions require decode_asm_with_context(...) instead of decode_asm()",
+        ))
     }
 }
 
@@ -518,6 +521,31 @@ impl AsmDecodeWithContext for PseudoInstruction {
             "PseudoInstruction",
             format!("unsupported pseudo instruction `{trimmed}`"),
         ))
+    }
+}
+
+impl PseudoInstruction {
+    pub fn validate_asm_decode_context(&self, ctx: IsaDecodeContext) -> Result<(), RandomGenerationError> {
+        let expected_xlen = match ctx {
+            IsaDecodeContext::RV32 => XLen::X32,
+            IsaDecodeContext::RV64 => XLen::X64,
+        };
+
+        match self {
+            Self::LoadAddress { address, .. } if address.xlen() != expected_xlen => Err(
+                RandomGenerationError::new(
+                    "PseudoInstruction",
+                    format!("address payload requires {:?} but decode context is {:?}", address.xlen(), expected_xlen),
+                ),
+            ),
+            Self::LoadImmediate { immediate, .. } if immediate.xlen() != expected_xlen => Err(
+                RandomGenerationError::new(
+                    "PseudoInstruction",
+                    format!("immediate payload requires {:?} but decode context is {:?}", immediate.xlen(), expected_xlen),
+                ),
+            ),
+            _ => Ok(()),
+        }
     }
 }
 

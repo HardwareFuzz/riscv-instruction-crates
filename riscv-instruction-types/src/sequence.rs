@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AsmDecode, AsmDecodeWithContext, AsmEncode, AsmParseError, IsaDecodeContext,
-    InstructionSequenceItem,
+    InstructionSequenceItem, IsaProfile, PseudoInstruction, RandomGenerationError,
 };
 
 /// Instruction sequence containing zero or more pre instructions followed by a single actual instruction
@@ -23,6 +23,41 @@ impl<T> InstructionSequence<T> {
             instruction,
             post_instructions: Vec::new(),
         }
+    }
+
+    pub fn try_for_each_pseudo_instruction<E, F>(&self, mut f: F) -> Result<(), E>
+    where
+        T: InstructionSequenceItem,
+        F: FnMut(&PseudoInstruction) -> Result<(), E>,
+    {
+        for instruction in &self.pre_instructions {
+            if let Some(pseudo) = instruction.as_pseudo_instruction() {
+                f(pseudo)?;
+            }
+        }
+        if let Some(pseudo) = self.instruction.as_pseudo_instruction() {
+            f(pseudo)?;
+        }
+        for instruction in &self.post_instructions {
+            if let Some(pseudo) = instruction.as_pseudo_instruction() {
+                f(pseudo)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_profile(&self, profile: IsaProfile) -> Result<(), RandomGenerationError>
+    where
+        T: InstructionSequenceItem,
+    {
+        self.try_for_each_pseudo_instruction(|pseudo| pseudo.validate_for_profile(profile))
+    }
+
+    pub fn validate_asm_decode_context(&self, ctx: IsaDecodeContext) -> Result<(), RandomGenerationError>
+    where
+        T: InstructionSequenceItem,
+    {
+        self.try_for_each_pseudo_instruction(|pseudo| pseudo.validate_asm_decode_context(ctx))
     }
 }
 
@@ -74,7 +109,11 @@ where
     T: AsmDecodeWithContext + InstructionSequenceItem,
 {
     fn decode_asm_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
-        decode_sequence_with(input, |line| T::decode_asm_with_context(line, ctx))
+        let sequence = decode_sequence_with(input, |line| T::decode_asm_with_context(line, ctx))?;
+        sequence
+            .validate_asm_decode_context(ctx)
+            .map_err(|err| AsmParseError::invalid_instruction("InstructionSequence", err.to_string()))?;
+        Ok(sequence)
     }
 }
 

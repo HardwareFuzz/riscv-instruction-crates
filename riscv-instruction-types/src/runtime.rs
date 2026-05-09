@@ -144,11 +144,13 @@ where
         post_instructions.push(T::from(PseudoInstruction::ReadFflags { rd: target_reg }));
     }
 
-    Ok(InstructionSequence {
+    let sequence = InstructionSequence {
         pre_instructions,
         instruction: main_instruction,
         post_instructions,
-    })
+    };
+    sequence.validate_for_profile(config.isa_profile)?;
+    Ok(sequence)
 }
 
 /// Trait for types that have a memory-aware const generic parameter

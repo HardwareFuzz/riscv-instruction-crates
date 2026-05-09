@@ -13,3 +13,6 @@ rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 riscv-instruction-macros = { path = "../riscv-instruction-macros" }
+
+[dev-dependencies]
+serde_json.workspace = true
