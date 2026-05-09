@@ -133,7 +133,7 @@ macro_rules! impl_fixed_i32_immediate {
 }
 
 macro_rules! impl_fli_immediate_wrapper {
-    ($type_name:ident) => {
+    ($type_name:ident, $required_width:expr) => {
         impl crate::AsmEncode for $type_name {
             fn encode_asm(&self) -> String {
                 self.0.encode_asm()
@@ -164,8 +164,14 @@ macro_rules! impl_fli_immediate_wrapper {
 
             fn random_with_rng<R: rand::Rng>(
                 rng: &mut R,
-                _config: &RandomConfig,
+                config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
+                if !config.supports_float_width($required_width) {
+                    return Err(RandomGenerationError::new(
+                        stringify!($type_name),
+                        format!("requires FLEN >= {}", $required_width),
+                    ));
+                }
                 Ok(Self(random_fli_constant(rng)))
             }
         }
@@ -180,8 +186,11 @@ macro_rules! impl_fli_immediate_wrapper {
             fn mutate_numeric_operands<R: rand::Rng>(
                 &mut self,
                 rng: &mut R,
-                _config: &RandomConfig,
+                config: &RandomConfig,
             ) -> bool {
+                if !config.supports_float_width($required_width) {
+                    return false;
+                }
                 let original = *self;
                 self.0 = random_fli_constant(rng);
                 *self != original
@@ -781,7 +790,7 @@ pub struct FloatImmediate64(pub FliConstant);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FloatImmediate128(pub FliConstant);
 
-impl_fli_immediate_wrapper!(FloatImmediate16);
-impl_fli_immediate_wrapper!(FloatImmediate32);
-impl_fli_immediate_wrapper!(FloatImmediate64);
-impl_fli_immediate_wrapper!(FloatImmediate128);
+impl_fli_immediate_wrapper!(FloatImmediate16, 32);
+impl_fli_immediate_wrapper!(FloatImmediate32, 32);
+impl_fli_immediate_wrapper!(FloatImmediate64, 64);
+impl_fli_immediate_wrapper!(FloatImmediate128, 128);

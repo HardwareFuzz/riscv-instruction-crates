@@ -2,6 +2,132 @@ use serde::{Deserialize, Serialize};
 
 use crate::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XLenImmediate {
+    X32(i32),
+    X64(i64),
+}
+
+impl XLenImmediate {
+    pub const fn xlen(self) -> XLen {
+        match self {
+            Self::X32(_) => XLen::X32,
+            Self::X64(_) => XLen::X64,
+        }
+    }
+
+    pub const fn as_i64(self) -> i64 {
+        match self {
+            Self::X32(value) => value as i64,
+            Self::X64(value) => value,
+        }
+    }
+
+    pub fn from_i64_for(profile: IsaProfile, value: i64) -> Result<Self, RandomGenerationError> {
+        match profile.xlen {
+            XLen::X32 => i32::try_from(value)
+                .map(Self::X32)
+                .map_err(|_| RandomGenerationError::new("XLenImmediate", format!("value {value} exceeds RV32 signed range"))),
+            XLen::X64 => Ok(Self::X64(value)),
+        }
+    }
+
+    pub fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self, RandomGenerationError> {
+        match config.isa_profile.xlen {
+            XLen::X32 => Ok(Self::X32(rng.random::<i32>())),
+            XLen::X64 => Ok(Self::X64(rng.random::<i64>())),
+        }
+    }
+
+    pub const fn from_unsigned_bits_for(profile: IsaProfile, value: u64) -> Self {
+        match profile.xlen {
+            XLen::X32 => Self::X32(value as u32 as i32),
+            XLen::X64 => Self::X64(value as i64),
+        }
+    }
+
+    pub const fn from_address(address: XLenAddress) -> Self {
+        match address {
+            XLenAddress::X32(value) => Self::X32(value as i32),
+            XLenAddress::X64(value) => Self::X64(value as i64),
+        }
+    }
+
+    pub fn decode_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
+        let value = parse_asm_i64_literal(input)?;
+        match ctx {
+            IsaDecodeContext::RV32 => i32::try_from(value)
+                .map(Self::X32)
+                .map_err(|_| AsmParseError::invalid_operand("XLenImmediate", format!("literal `{input}` exceeds RV32 signed range"))),
+            IsaDecodeContext::RV64 => Ok(Self::X64(value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XLenAddress {
+    X32(u32),
+    X64(u64),
+}
+
+impl XLenAddress {
+    pub const fn xlen(self) -> XLen {
+        match self {
+            Self::X32(_) => XLen::X32,
+            Self::X64(_) => XLen::X64,
+        }
+    }
+
+    pub const fn as_u64(self) -> u64 {
+        match self {
+            Self::X32(value) => value as u64,
+            Self::X64(value) => value,
+        }
+    }
+
+    pub fn from_u64_for(profile: IsaProfile, value: u64) -> Result<Self, RandomGenerationError> {
+        match profile.xlen {
+            XLen::X32 => u32::try_from(value)
+                .map(Self::X32)
+                .map_err(|_| RandomGenerationError::new("XLenAddress", format!("address {value:#x} exceeds RV32 address range"))),
+            XLen::X64 => Ok(Self::X64(value)),
+        }
+    }
+
+    pub fn random_with_rng<R: rand::Rng>(
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> Result<Self, RandomGenerationError> {
+        let (min, max) = config.memory_access_config.memory_base_address_range;
+        if min > max {
+            return Err(RandomGenerationError::new(
+                "XLenAddress",
+                format!("invalid configured address range {min:#x}..={max:#x}"),
+            ));
+        }
+        let value = if min == max { min } else { rng.random_range(min..=max) };
+        Self::from_u64_for(config.isa_profile, value)
+    }
+
+    pub fn decode_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
+        let value = parse_asm_u64_literal(input)?;
+        match ctx {
+            IsaDecodeContext::RV32 => u32::try_from(value)
+                .map(Self::X32)
+                .map_err(|_| AsmParseError::invalid_operand("XLenAddress", format!("literal `{input}` exceeds RV32 address range"))),
+            IsaDecodeContext::RV64 => Ok(Self::X64(value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PseudoRequirements {
+    pub min_flen: Option<FLen>,
+}
+
 /// Purpose metadata for `li` pseudo instructions injected ahead of real instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoadImmediatePurpose {
@@ -19,11 +145,14 @@ pub enum PseudoInstruction {
     /// Label definition - label:
     Label { name: String },
     /// Load address - la rd, symbol (expands to auipc + addi)
-    LoadAddress { rd: IntegerRegister, address: u64 },
+    LoadAddress {
+        rd: IntegerRegister,
+        address: XLenAddress,
+    },
     /// Load immediate - li rd, imm (expands to lui + addi or just addi)
     LoadImmediate {
         rd: IntegerRegister,
-        immediate: i64,
+        immediate: XLenImmediate,
         purpose: LoadImmediatePurpose,
     },
     /// Load address of label - lla rd, label (expands to auipc + addi)
@@ -60,11 +189,11 @@ impl Random for PseudoInstruction {
         match variant {
             0 => Ok(PseudoInstruction::LoadAddress {
                 rd: IntegerRegister::random_with_rng(rng, config)?,
-                address: rng.random::<u64>() & 0xFFFFFFFF, // 32-bit address
+                address: XLenAddress::random_with_rng(rng, config)?,
             }),
             1 => Ok(PseudoInstruction::LoadImmediate {
                 rd: IntegerRegister::random_with_rng(rng, config)?,
-                immediate: rng.random::<i32>() as i64, // 32-bit immediate
+                immediate: XLenImmediate::random_with_rng(rng, config)?,
                 purpose: LoadImmediatePurpose::Generic,
             }),
             2 => Ok(PseudoInstruction::LoadLabelAddress {
@@ -90,10 +219,10 @@ impl AsmEncode for PseudoInstruction {
         match self {
             PseudoInstruction::Label { name } => format!("{}:", name),
             PseudoInstruction::LoadAddress { rd, address } => {
-                format!("la {}, 0x{:x}", rd.encode_asm(), address)
+                format!("la {}, 0x{:x}", rd.encode_asm(), address.as_u64())
             }
             PseudoInstruction::LoadImmediate { rd, immediate, .. } => {
-                format!("li {}, {}", rd.encode_asm(), immediate)
+                format!("li {}, {}", rd.encode_asm(), immediate.as_i64())
             }
             PseudoInstruction::LoadLabelAddress { rd, label } => {
                 format!("lla {}, {}", rd.encode_asm(), label)
@@ -190,12 +319,20 @@ impl NumericOperandMutation for PseudoInstruction {
     ) -> bool {
         match self {
             Self::LoadAddress { address, .. } => {
-                *address = rng.random::<u64>() & 0xFFFFFFFF;
-                true
+                if let Ok(next) = XLenAddress::random_with_rng(rng, _config) {
+                    *address = next;
+                    true
+                } else {
+                    false
+                }
             }
             Self::LoadImmediate { immediate, .. } => {
-                *immediate = rng.random::<i32>() as i64;
-                true
+                if let Ok(next) = XLenImmediate::random_with_rng(rng, _config) {
+                    *immediate = next;
+                    true
+                } else {
+                    false
+                }
             }
             _ => false,
         }
@@ -214,8 +351,53 @@ impl InstructionSequenceItem for PseudoInstruction {
     }
 }
 
+impl PseudoInstruction {
+    pub fn requirements(&self) -> PseudoRequirements {
+        match self {
+            Self::ReadFflags { .. } => PseudoRequirements {
+                min_flen: Some(FLen::F32),
+            },
+            _ => PseudoRequirements::default(),
+        }
+    }
+
+    pub fn validate_for_profile(&self, profile: IsaProfile) -> Result<(), RandomGenerationError> {
+        match self {
+            Self::LoadAddress { address, .. } => {
+                if address.xlen() != profile.xlen {
+                    return Err(RandomGenerationError::new(
+                        "PseudoInstruction",
+                        format!("address payload requires {:?} but profile is {:?}", address.xlen(), profile.xlen),
+                    ));
+                }
+            }
+            Self::LoadImmediate { immediate, .. } => {
+                if immediate.xlen() != profile.xlen {
+                    return Err(RandomGenerationError::new(
+                        "PseudoInstruction",
+                        format!("immediate payload requires {:?} but profile is {:?}", immediate.xlen(), profile.xlen),
+                    ));
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(min_flen) = self.requirements().min_flen {
+            if !profile.supports_flen(min_flen) {
+                return Err(RandomGenerationError::new(
+                    "PseudoInstruction",
+                    format!("pseudo instruction requires FLEN >= {}", min_flen.bits()),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
 fn parse_known_pseudo_instruction(
     trimmed: &str,
+    ctx: IsaDecodeContext,
 ) -> Result<Option<PseudoInstruction>, AsmParseError> {
     let is_label = trimmed.ends_with(':')
         && !trimmed[..trimmed.len() - 1]
@@ -231,7 +413,10 @@ fn parse_known_pseudo_instruction(
     {
         let rd =
             IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
-        let address = parse_asm_u64_literal(&captures.remove("address").expect("capture exists"))?;
+        let address = XLenAddress::decode_with_context(
+            &captures.remove("address").expect("capture exists"),
+            ctx,
+        )?;
         return Ok(Some(PseudoInstruction::LoadAddress { rd, address }));
     }
 
@@ -240,8 +425,10 @@ fn parse_known_pseudo_instruction(
     {
         let rd =
             IntegerRegister::decode_asm(&captures.remove("rd").expect("capture exists"))?;
-        let immediate =
-            parse_asm_i64_literal(&captures.remove("immediate").expect("capture exists"))?;
+        let immediate = XLenImmediate::decode_with_context(
+            &captures.remove("immediate").expect("capture exists"),
+            ctx,
+        )?;
         return Ok(Some(PseudoInstruction::LoadImmediate {
             rd,
             immediate,
@@ -312,12 +499,18 @@ fn parse_known_pseudo_instruction(
 
 impl AsmDecode for PseudoInstruction {
     fn decode_asm(input: &str) -> Result<Self, AsmParseError> {
+        Self::decode_asm_with_context(input, IsaDecodeContext::RV64)
+    }
+}
+
+impl AsmDecodeWithContext for PseudoInstruction {
+    fn decode_asm_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(AsmParseError::empty_input("PseudoInstruction"));
         }
 
-        if let Some(pseudo) = parse_known_pseudo_instruction(trimmed)? {
+        if let Some(pseudo) = parse_known_pseudo_instruction(trimmed, ctx)? {
             return Ok(pseudo);
         }
 

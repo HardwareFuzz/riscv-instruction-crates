@@ -274,7 +274,9 @@ impl CodeGenerator {
 
                     let mut first_error = None;
 
-                    match <#pseudo_inner as AsmDecode>::decode_asm(trimmed) {
+                    #ctx_preferred
+
+                    match <#pseudo_inner as AsmDecodeWithContext>::decode_asm_with_context(trimmed, ctx) {
                         Ok(value) => return Ok(Self::Pseudo(value)),
                         Err(err) => {
                             if !err.is_mnemonic_mismatch() && first_error.is_none() {
@@ -282,8 +284,6 @@ impl CodeGenerator {
                             }
                         }
                     };
-
-                    #ctx_preferred
 
                     if let Some(err) = first_error {
                         Err(err)

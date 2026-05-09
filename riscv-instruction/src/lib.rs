@@ -13,10 +13,11 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecode, AsmDecodeWithContext, AsmEncode, InstructionSequence, IsaDecodeContext,
-        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, RandomGenerationError,
-        RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue,
+        AsmDecode, AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext,
+        IsaProfile, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
+        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment,
+        RuntimeRegisterRole, ValidatedValue, XLen, XLenImmediate,
     };
     use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ mod test {
         };
 
         RandomConfig {
+            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F64)),
             memory_access_config,
             register_operand_config,
             ..RandomConfig::default()
@@ -43,6 +45,7 @@ mod test {
 
     fn rv32_test_random_config(extension: RV32Extensions) -> RandomConfig {
         RandomConfig {
+            isa_profile: IsaProfile::new(XLen::X32, Some(FLen::F64)),
             csr_selection_config: csr_config_from_rv32_extensions(&[extension]),
             ..test_random_config()
         }
@@ -50,6 +53,7 @@ mod test {
 
     fn rv64_test_random_config(extension: RV64Extensions) -> RandomConfig {
         RandomConfig {
+            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F64)),
             csr_selection_config: csr_config_from_rv64_extensions(&[extension]),
             ..test_random_config()
         }
@@ -892,7 +896,7 @@ mod test {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut pseudo = PseudoInstruction::LoadImmediate {
             rd: IntegerRegister::new(8)?,
-            immediate: 32,
+            immediate: XLenImmediate::X64(32),
             purpose: riscv_instruction_types::LoadImmediatePurpose::Generic,
         };
 
@@ -951,7 +955,7 @@ mod test {
             sequence.pre_instructions,
             &[RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
                 rd: IntegerRegister::new(8).expect("valid register"),
-                immediate: 16,
+                immediate: XLenImmediate::X64(16),
                 purpose: riscv_instruction_types::LoadImmediatePurpose::Generic,
             })]
         );

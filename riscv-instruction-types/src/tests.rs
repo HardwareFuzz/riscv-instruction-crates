@@ -148,7 +148,7 @@ fn validated_value_random_range_keeps_non_memory_values_unrestricted() {
 
 #[test]
 fn pseudo_instruction_parses_canonical_asm() {
-    let label = PseudoInstruction::decode_asm(".Lloop:")
+    let label = PseudoInstruction::decode_asm_with_context(".Lloop:", IsaDecodeContext::RV64)
         .expect("expected label to parse");
     assert_eq!(
         label,
@@ -158,31 +158,34 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(label.encode_asm(), ".Lloop:");
 
-    let load_address = PseudoInstruction::decode_asm("la x1, 0x10")
-        .expect("expected `la` to parse");
+    let load_address =
+        PseudoInstruction::decode_asm_with_context("la x1, 0x10", IsaDecodeContext::RV64)
+            .expect("expected `la` to parse");
     assert_eq!(
         load_address,
         PseudoInstruction::LoadAddress {
             rd: IntegerRegister::new(1).expect("valid register"),
-            address: 0x10,
+            address: XLenAddress::X64(0x10),
         }
     );
     assert_eq!(load_address.encode_asm(), "la x1, 0x10");
 
-    let load_immediate = PseudoInstruction::decode_asm("li x2, -4")
-        .expect("expected `li` to parse");
+    let load_immediate =
+        PseudoInstruction::decode_asm_with_context("li x2, -4", IsaDecodeContext::RV64)
+            .expect("expected `li` to parse");
     assert_eq!(
         load_immediate,
         PseudoInstruction::LoadImmediate {
             rd: IntegerRegister::new(2).expect("valid register"),
-            immediate: -4,
+            immediate: XLenImmediate::X64(-4),
             purpose: LoadImmediatePurpose::Generic,
         }
     );
     assert_eq!(load_immediate.encode_asm(), "li x2, -4");
 
-    let load_label = PseudoInstruction::decode_asm("lla x3, label_7")
-        .expect("expected `lla` to parse");
+    let load_label =
+        PseudoInstruction::decode_asm_with_context("lla x3, label_7", IsaDecodeContext::RV64)
+            .expect("expected `lla` to parse");
     assert_eq!(
         load_label,
         PseudoInstruction::LoadLabelAddress {
@@ -192,7 +195,7 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(load_label.encode_asm(), "lla x3, label_7");
 
-    let mv = PseudoInstruction::decode_asm("mv x5, x6")
+    let mv = PseudoInstruction::decode_asm_with_context("mv x5, x6", IsaDecodeContext::RV64)
         .expect("expected `mv` to parse");
     assert_eq!(
         mv,
@@ -203,7 +206,7 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(mv.encode_asm(), "mv x5, x6");
 
-    let jump = PseudoInstruction::decode_asm("j label_9")
+    let jump = PseudoInstruction::decode_asm_with_context("j label_9", IsaDecodeContext::RV64)
         .expect("expected `j` to parse");
     assert_eq!(
         jump,
@@ -213,13 +216,14 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(jump.encode_asm(), "j label_9");
 
-    let ret = PseudoInstruction::decode_asm("ret")
+    let ret = PseudoInstruction::decode_asm_with_context("ret", IsaDecodeContext::RV64)
         .expect("expected `ret` to parse");
     assert_eq!(ret, PseudoInstruction::Return);
     assert_eq!(ret.encode_asm(), "ret");
 
-    let read_fflags = PseudoInstruction::decode_asm("frflags x4")
-        .expect("expected pseudo `frflags` to parse");
+    let read_fflags =
+        PseudoInstruction::decode_asm_with_context("frflags x4", IsaDecodeContext::RV64)
+            .expect("expected pseudo `frflags` to parse");
     assert_eq!(
         read_fflags,
         PseudoInstruction::ReadFflags {
@@ -231,9 +235,53 @@ fn pseudo_instruction_parses_canonical_asm() {
 
 #[test]
 fn pseudo_instruction_rejects_unknown_asm() {
-    let err = PseudoInstruction::decode_asm("custom.op x1, x2")
+    let err = PseudoInstruction::decode_asm_with_context("custom.op x1, x2", IsaDecodeContext::RV64)
         .expect_err("unknown pseudo assembly should be rejected");
     assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
+}
+
+#[test]
+fn pseudo_instruction_decode_uses_xlen_context() {
+    let rv32 = PseudoInstruction::decode_asm_with_context("li x1, 7", IsaDecodeContext::RV32)
+        .expect("expected rv32 pseudo parse");
+    let rv64 = PseudoInstruction::decode_asm_with_context("li x1, 7", IsaDecodeContext::RV64)
+        .expect("expected rv64 pseudo parse");
+
+    assert_eq!(
+        rv32,
+        PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(1).expect("valid register"),
+            immediate: XLenImmediate::X32(7),
+            purpose: LoadImmediatePurpose::Generic,
+        }
+    );
+    assert_eq!(
+        rv64,
+        PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(1).expect("valid register"),
+            immediate: XLenImmediate::X64(7),
+            purpose: LoadImmediatePurpose::Generic,
+        }
+    );
+}
+
+#[test]
+fn float_immediate_random_requires_matching_flen() {
+    let mut rng = rand::rng();
+    let f_only = RandomConfig {
+        isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F32)),
+        ..RandomConfig::default()
+    };
+    let no_fp = RandomConfig {
+        isa_profile: IsaProfile::new(XLen::X64, None),
+        ..RandomConfig::default()
+    };
+
+    FloatImmediate32::random_with_rng(&mut rng, &f_only).expect("f32 should be supported");
+    FloatImmediate64::random_with_rng(&mut rng, &f_only)
+        .expect_err("f64 immediate should require D/FLEN64");
+    FloatImmediate32::random_with_rng(&mut rng, &no_fp)
+        .expect_err("float immediate should require floating profile");
 }
 
 #[test]

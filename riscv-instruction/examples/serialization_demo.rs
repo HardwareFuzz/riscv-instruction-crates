@@ -75,9 +75,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("FliConstant decode_asm round-trip: ok");
 
     // PseudoInstruction
-    let pseudo = PseudoInstruction::decode_asm("li x5, 42")?;
+    let pseudo = PseudoInstruction::decode_asm_with_context("li x5, 42", IsaDecodeContext::RV64)?;
     println!("PseudoInstruction encode_asm : {}", pseudo.encode_asm());
-    let pseudo_rt = PseudoInstruction::decode_asm(&pseudo.encode_asm())?;
+    let pseudo_rt = PseudoInstruction::decode_asm_with_context(&pseudo.encode_asm(), IsaDecodeContext::RV64)?;
     assert_eq!(pseudo_rt, pseudo);
     println!("PseudoInstruction decode_asm round-trip: ok");
 
@@ -191,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sequence: pseudo pre-instruction + real instruction
     let la_pseudo = RiscvInstruction::Pseudo(PseudoInstruction::LoadAddress {
         rd: xd,
-        address: 0x1000,
+        address: XLenAddress::X32(0x1000),
     });
     let addi_main =
         RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::ADDI(addi.clone())));

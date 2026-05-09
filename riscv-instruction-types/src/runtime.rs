@@ -3,9 +3,9 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstructionSequence, IntegerRegister, LoadImmediatePurpose, PseudoInstruction, Random,
+    FLen, InstructionSequence, IntegerRegister, LoadImmediatePurpose, PseudoInstruction, Random,
     RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue,
-    WritableCsr,
+    WritableCsr, XLenAddress, XLenImmediate,
 };
 
 pub trait RandomInstructionSequence {
@@ -71,17 +71,13 @@ where
     let mut pre_instructions = Vec::new();
 
     for target_reg in main_instruction.sequence_memory_base_registers() {
-        let (min_val, max_val) = config.memory_access_config.memory_base_address_range;
-        let random_value = if min_val == max_val {
-            min_val as i64
-        } else {
-            rng.random_range(min_val as i64..=max_val as i64)
-        };
+        let address = XLenAddress::random_with_rng(rng, config)?;
+        let immediate = XLenImmediate::from_address(address);
 
         if ValidatedValue::get(&target_reg) != 0 {
             pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
                 rd: target_reg,
-                immediate: random_value,
+                immediate,
                 purpose: LoadImmediatePurpose::BaseAddress,
             }));
         }
@@ -89,10 +85,13 @@ where
 
     if let Some(csr_setup) = main_instruction.sequence_csr_write_setup() {
         if ValidatedValue::get(&csr_setup.rs1) != 0 {
-            let random_value = csr_setup.csr.random_legal_value(rng) as i64;
+            let immediate = XLenImmediate::from_unsigned_bits_for(
+                config.isa_profile,
+                csr_setup.csr.random_legal_value(rng),
+            );
             pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
                 rd: csr_setup.rs1,
-                immediate: random_value,
+                immediate,
                 purpose: LoadImmediatePurpose::CsrValue,
             }));
         }
@@ -137,7 +136,10 @@ where
         post_instructions.push(T::from(PseudoInstruction::Label { name: label }));
     }
 
-    if config.append_fflags_readback && main_instruction.sequence_touches_floating_point() {
+    if config.append_fflags_readback
+        && config.isa_profile.supports_flen(FLen::F32)
+        && main_instruction.sequence_touches_floating_point()
+    {
         let target_reg = <IntegerRegister as Random>::random_with_rng(rng, config)?;
         post_instructions.push(T::from(PseudoInstruction::ReadFflags { rd: target_reg }));
     }

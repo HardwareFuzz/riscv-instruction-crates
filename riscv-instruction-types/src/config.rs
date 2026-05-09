@@ -1,5 +1,68 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XLen {
+    X32,
+    X64,
+}
+
+impl XLen {
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::X32 => 32,
+            Self::X64 => 64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FLen {
+    F32,
+    F64,
+    F128,
+}
+
+impl FLen {
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::F32 => 32,
+            Self::F64 => 64,
+            Self::F128 => 128,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsaProfile {
+    pub xlen: XLen,
+    pub flen: Option<FLen>,
+}
+
+impl IsaProfile {
+    pub const fn new(xlen: XLen, flen: Option<FLen>) -> Self {
+        Self { xlen, flen }
+    }
+
+    pub const fn rv32() -> Self {
+        Self::new(XLen::X32, None)
+    }
+
+    pub const fn rv64() -> Self {
+        Self::new(XLen::X64, None)
+    }
+
+    pub const fn xlen_bits(self) -> u8 {
+        self.xlen.bits()
+    }
+
+    pub const fn supports_flen(self, required: FLen) -> bool {
+        match self.flen {
+            Some(flen) => flen.bits() >= required.bits(),
+            None => false,
+        }
+    }
+}
+
 /// Constrains which architectural register numbers may appear in operand
 /// positions of the main instruction.
 ///
@@ -224,6 +287,9 @@ impl Default for CsrSelectionConfig {
 /// appended.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
+    /// Active ISA profile used when random generation must respect XLEN/FLEN.
+    #[serde(default = "RandomConfig::default_isa_profile")]
+    pub isa_profile: IsaProfile,
     /// Configuration for memory instructions and memory-aware operands.
     ///
     /// Example using `lw x10, 16(x8)`:
@@ -273,6 +339,7 @@ pub struct RandomConfig {
 impl Default for RandomConfig {
     fn default() -> Self {
         Self {
+            isa_profile: Self::default_isa_profile(),
             memory_access_config: MemoryAccessConfig::default(),
             register_operand_config: RegisterOperandConfig::default(),
             append_fflags_readback: Self::default_append_fflags_readback(),
@@ -283,11 +350,36 @@ impl Default for RandomConfig {
 }
 
 impl RandomConfig {
+    pub const fn default_isa_profile() -> IsaProfile {
+        IsaProfile::new(XLen::X64, Some(FLen::F64))
+    }
+
     const fn default_edge_case_probability() -> f64 {
         0.2
     }
 
     const fn default_append_fflags_readback() -> bool {
         false
+    }
+
+    pub const fn xlen_bits(&self) -> u8 {
+        self.isa_profile.xlen_bits()
+    }
+
+    pub const fn is_rv32(&self) -> bool {
+        matches!(self.isa_profile.xlen, XLen::X32)
+    }
+
+    pub const fn is_rv64(&self) -> bool {
+        matches!(self.isa_profile.xlen, XLen::X64)
+    }
+
+    pub const fn supports_float_width(&self, width: u8) -> bool {
+        match width {
+            16 | 32 => self.isa_profile.supports_flen(FLen::F32),
+            64 => self.isa_profile.supports_flen(FLen::F64),
+            128 => self.isa_profile.supports_flen(FLen::F128),
+            _ => false,
+        }
     }
 }
