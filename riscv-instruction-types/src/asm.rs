@@ -97,6 +97,9 @@ fn parse_signed_i64_literal(input: &str) -> Result<i64, String> {
     let trimmed = input.trim();
     let (negative, magnitude) = parse_prefixed_u64(trimmed)?;
     if negative {
+        if magnitude == (i64::MAX as u64) + 1 {
+            return Ok(i64::MIN);
+        }
         let signed = i64::try_from(magnitude)
             .map_err(|_| format!("signed literal `{trimmed}` is out of range for i64"))?;
         Ok(-signed)

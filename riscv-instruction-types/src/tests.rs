@@ -285,6 +285,17 @@ fn float_immediate_random_requires_matching_flen() {
 }
 
 #[test]
+fn parse_asm_i64_literal_accepts_i64_min() {
+    let parsed = parse_asm_i64_literal("-9223372036854775808")
+        .expect("expected i64::MIN literal to parse");
+    assert_eq!(parsed, i64::MIN);
+
+    let parsed_scalar = <i64 as AsmScalar>::parse_asm_scalar("-9223372036854775808")
+        .expect("expected i64 scalar parser to accept min");
+    assert_eq!(parsed_scalar, i64::MIN);
+}
+
+#[test]
 fn asm_operand_parsers_roundtrip_special_operands() {
     let rounding_mode =
         RoundingMode::decode_asm("dyn").expect("expected canonical rounding mode to parse");
