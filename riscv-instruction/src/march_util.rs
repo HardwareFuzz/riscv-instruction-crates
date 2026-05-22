@@ -1,9 +1,258 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Display;
+use std::sync::OnceLock;
+
+use riscv_instruction_schema::{ISABase as CatalogIsaBase, Instruction as CatalogInstruction};
+
 /// Metadata interface that lets generated extension enums expose dependency hints to the `march` builder.
 pub trait MarchExtension {
     /// Returns unified-db-derived companion / required extension names.
     fn required_extension_names(&self) -> &'static [&'static str] {
         &[]
     }
+}
+
+/// ISA base used when querying embedded instruction metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstructionBase {
+    RV32,
+    RV64,
+}
+
+/// Runtime metadata for a concrete instruction mnemonic from the embedded catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionMetadata {
+    mnemonic: String,
+    extension: String,
+    rv32_required_extensions: Vec<String>,
+    rv64_required_extensions: Vec<String>,
+    reads_csr: bool,
+    writes_csr: bool,
+    branches: bool,
+    jumps: bool,
+    touches_floating_point: bool,
+    touches_vector_registers: bool,
+}
+
+impl InstructionMetadata {
+    /// Canonical lowercase instruction mnemonic, for example `fli.d`.
+    pub fn mnemonic(&self) -> &str {
+        &self.mnemonic
+    }
+
+    /// Canonical extension name, for example `Zfa`.
+    pub fn extension_name(&self) -> &str {
+        &self.extension
+    }
+
+    /// Unified-db-derived companion / required extensions for the given ISA base.
+    pub fn required_extensions_for(&self, isa_base: InstructionBase) -> &[String] {
+        match isa_base {
+            InstructionBase::RV32 => &self.rv32_required_extensions,
+            InstructionBase::RV64 => &self.rv64_required_extensions,
+        }
+    }
+
+    pub fn reads_csr(&self) -> bool {
+        self.reads_csr
+    }
+
+    pub fn writes_csr(&self) -> bool {
+        self.writes_csr
+    }
+
+    pub fn branches(&self) -> bool {
+        self.branches
+    }
+
+    pub fn jumps(&self) -> bool {
+        self.jumps
+    }
+
+    pub fn has_control_flow(&self) -> bool {
+        self.branches || self.jumps
+    }
+
+    pub fn touches_floating_point(&self) -> bool {
+        self.touches_floating_point
+    }
+
+    pub fn touches_vector_registers(&self) -> bool {
+        self.touches_vector_registers
+    }
+
+    /// Returns true when the primary extension and all required companion
+    /// extensions are present in `allowed_extension_names`.
+    pub fn is_supported_by_extensions(
+        &self,
+        allowed_extension_names: &BTreeSet<String>,
+        isa_base: InstructionBase,
+    ) -> bool {
+        allowed_extension_names.contains(self.extension_name())
+            && self
+                .required_extensions_for(isa_base)
+                .iter()
+                .all(|required| allowed_extension_names.contains(required))
+    }
+}
+
+/// Expand an extension slice into the canonical extension-name closure implied by
+/// `MarchExtension::required_extension_names()`.
+pub fn expand_extension_names<T>(extensions: &[T]) -> BTreeSet<String>
+where
+    T: Display + MarchExtension,
+{
+    let mut names = BTreeSet::new();
+
+    for extension in extensions {
+        for required in extension.required_extension_names() {
+            names.insert(required.to_string());
+        }
+        names.insert(extension.to_string());
+    }
+
+    names
+}
+
+/// Expand a selected extension slice into the closure of extensions that become
+/// enabled by architectural implication. This is intentionally narrower than
+/// `expand_extension_names()`: it does not union together every per-instruction
+/// requirement across an extension family.
+pub fn expand_enabled_extension_names<T>(extensions: &[T]) -> BTreeSet<String>
+where
+    T: Display,
+{
+    let mut names = extensions.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
+
+    loop {
+        let mut changed = false;
+        let snapshot = names.iter().cloned().collect::<Vec<_>>();
+
+        for extension in snapshot {
+            match extension.as_str() {
+                "D" => {
+                    changed |= names.insert("F".to_string());
+                }
+                "Q" => {
+                    changed |= names.insert("D".to_string());
+                    changed |= names.insert("F".to_string());
+                }
+                "Zfh" => {
+                    changed |= names.insert("Zfhmin".to_string());
+                    changed |= names.insert("F".to_string());
+                }
+                "Zfhmin" => {
+                    changed |= names.insert("F".to_string());
+                }
+                "Zfa" => {
+                    changed |= names.insert("F".to_string());
+                }
+                "Zcd" => {
+                    changed |= names.insert("D".to_string());
+                }
+                "Zcf" => {
+                    changed |= names.insert("F".to_string());
+                }
+                _ => {}
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+
+    names
+}
+
+/// Trait that resolves generated instruction enums back to the embedded instruction catalog.
+pub trait InstructionMetadataLookup: Display {
+    /// Returns the canonical lowercase mnemonic for this instruction value.
+    fn canonical_mnemonic(&self) -> String {
+        self.to_string()
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    }
+
+    /// Returns the embedded instruction-catalog metadata when the mnemonic
+    /// corresponds to a real ISA instruction. Pseudo instructions return `None`.
+    fn instruction_metadata(&self) -> Option<&'static InstructionMetadata> {
+        lookup_instruction_metadata(&self.canonical_mnemonic())
+    }
+}
+
+impl InstructionMetadataLookup for crate::RiscvInstruction {}
+impl InstructionMetadataLookup for crate::RV32Instruction {}
+impl InstructionMetadataLookup for crate::RV64Instruction {}
+
+/// Lookup catalog metadata by canonical mnemonic. The lookup is case-insensitive.
+pub fn lookup_instruction_metadata(mnemonic: &str) -> Option<&'static InstructionMetadata> {
+    instruction_metadata_index().get(&mnemonic.to_ascii_lowercase())
+}
+
+fn instruction_metadata_index() -> &'static HashMap<String, InstructionMetadata> {
+    static INDEX: OnceLock<HashMap<String, InstructionMetadata>> = OnceLock::new();
+
+    INDEX.get_or_init(|| {
+        let catalog = serde_json::from_str::<Vec<CatalogInstruction>>(include_str!(
+            "../../assets/riscv_instructions.json"
+        ))
+        .expect("parse embedded riscv instruction catalog");
+
+        let mut index = HashMap::with_capacity(catalog.len());
+        for instruction in catalog {
+            let mnemonic = instruction.name.to_ascii_lowercase();
+            let metadata = InstructionMetadata {
+                mnemonic: mnemonic.clone(),
+                extension: instruction.extension.to_string(),
+                rv32_required_extensions: instruction
+                    .required_extensions_for(CatalogIsaBase::RV32)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                rv64_required_extensions: instruction
+                    .required_extensions_for(CatalogIsaBase::RV64)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                reads_csr: instruction
+                    .semantics
+                    .csr
+                    .as_ref()
+                    .map(|csr| csr.reads)
+                    .unwrap_or(false),
+                writes_csr: instruction
+                    .semantics
+                    .csr
+                    .as_ref()
+                    .map(|csr| csr.writes)
+                    .unwrap_or(false),
+                branches: instruction
+                    .semantics
+                    .control_flow
+                    .as_ref()
+                    .map(|control_flow| control_flow.branches)
+                    .unwrap_or(false),
+                jumps: instruction
+                    .semantics
+                    .control_flow
+                    .as_ref()
+                    .map(|control_flow| control_flow.jumps)
+                    .unwrap_or(false),
+                touches_floating_point: instruction.uses_floating_point_registers(),
+                touches_vector_registers: instruction.uses_vector_registers(),
+            };
+
+            assert!(
+                index.insert(mnemonic, metadata).is_none(),
+                "duplicate mnemonic in embedded riscv instruction catalog"
+            );
+        }
+
+        index
+    })
 }
 
 #[macro_export]
@@ -698,6 +947,13 @@ macro_rules! generate_assemble_march {
 mod tests {
     use std::fmt;
 
+    use crate::march_util::{
+        InstructionBase, InstructionMetadataLookup, expand_enabled_extension_names,
+        expand_extension_names,
+        lookup_instruction_metadata,
+    };
+    use riscv_instruction_types::ValidatedValue;
+
     #[derive(Clone, Copy)]
     pub(crate) enum RV32Extensions {
         Dummy,
@@ -1007,5 +1263,73 @@ mod tests {
     fn sm_does_not_emit_unsupported_prefixed_march_fragment() {
         assert_eq!(build_fake_rv32_march(&[FakeExtension::Sm]), "rv32i");
         assert_eq!(build_fake_rv64_march(&[FakeExtension::Sm]), "rv64i");
+    }
+
+    #[test]
+    fn expand_extension_names_includes_data_driven_dependencies() {
+        let expanded = expand_extension_names(&[crate::RV64Extensions::Zfh]);
+        assert!(expanded.contains("Zfh"));
+        assert!(expanded.contains("Zfhmin"));
+        assert!(expanded.contains("Zfa"));
+        assert!(expanded.contains("Zicsr"));
+        assert!(expanded.contains("F"));
+    }
+
+    #[test]
+    fn expand_enabled_extension_names_stays_narrow_for_selected_extensions() {
+        let expanded = expand_enabled_extension_names(&[crate::RV64Extensions::D]);
+        assert!(expanded.contains("D"));
+        assert!(expanded.contains("F"));
+        assert!(!expanded.contains("Zfa"));
+        assert!(!expanded.contains("Zicsr"));
+    }
+
+    #[test]
+    fn lookup_instruction_metadata_exposes_required_extensions() {
+        let metadata = lookup_instruction_metadata("fli.d").expect("metadata for fli.d");
+        assert_eq!(metadata.extension_name(), "D");
+        assert!(
+            metadata
+                .required_extensions_for(InstructionBase::RV64)
+                .iter()
+                .any(|required| required == "Zfa")
+        );
+        assert!(
+            metadata
+                .required_extensions_for(InstructionBase::RV64)
+                .iter()
+                .any(|required| required == "F")
+        );
+    }
+
+    #[test]
+    fn instruction_metadata_lookup_uses_generated_instruction_values() {
+        let instruction = crate::RiscvInstruction::RV64(crate::RV64Instruction::D(
+            crate::RV64DInstructions::FLI_D(crate::RV64_D_FLI_D {
+                fd: riscv_instruction_types::FloatingPointRegister::new(1).expect("valid fd"),
+                uimm: riscv_instruction_types::FliConstant::MinNormal,
+            }),
+        ));
+
+        let metadata = instruction
+            .instruction_metadata()
+            .expect("generated instruction should resolve to catalog metadata");
+        assert_eq!(metadata.mnemonic(), "fli.d");
+        assert_eq!(metadata.extension_name(), "D");
+    }
+
+    #[test]
+    fn instruction_metadata_support_check_uses_primary_and_required_extensions() {
+        let metadata = lookup_instruction_metadata("fmin.h").expect("metadata for fmin.h");
+
+        let without_zfh = expand_extension_names(&[crate::RV64Extensions::I, crate::RV64Extensions::F]);
+        assert!(!metadata.is_supported_by_extensions(&without_zfh, InstructionBase::RV64));
+
+        let with_zfh = expand_extension_names(&[
+            crate::RV64Extensions::I,
+            crate::RV64Extensions::F,
+            crate::RV64Extensions::Zfh,
+        ]);
+        assert!(metadata.is_supported_by_extensions(&with_zfh, InstructionBase::RV64));
     }
 }

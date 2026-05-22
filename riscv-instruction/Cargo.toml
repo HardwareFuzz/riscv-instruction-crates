@@ -10,12 +10,13 @@ description.workspace = true
 
 [dependencies]
 riscv-instruction-macros = { path = "../riscv-instruction-macros" }
+riscv-instruction-schema = { path = "../riscv-instruction-schema" }
 riscv-instruction-types = { path = "../riscv-instruction-types" }
 serde.workspace = true
+serde_json.workspace = true
 rand.workspace = true
 regex.workspace = true
 enum-iterator.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 chrono.workspace = true
