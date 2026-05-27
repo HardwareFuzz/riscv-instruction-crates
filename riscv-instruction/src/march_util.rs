@@ -622,9 +622,6 @@ where
     let mut names = BTreeSet::new();
     for extension in extensions {
         names.insert(extension.to_string());
-        for required in extension.required_extension_names() {
-            names.insert((*required).to_string());
-        }
     }
 
     loop {
