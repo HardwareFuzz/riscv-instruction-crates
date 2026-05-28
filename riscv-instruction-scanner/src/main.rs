@@ -106,7 +106,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "scan" => match parse_args(&rest, &["--target", "--out"], &["--include-hdl"], &["--exclude"]) {
+        "scan" => match parse_args(
+            &rest,
+            &["--target", "--out"],
+            &["--include-hdl"],
+            &["--exclude"],
+        ) {
             Ok((map, flags, multi)) => {
                 let target = PathBuf::from(map.get("--target").unwrap());
                 let out = PathBuf::from(map.get("--out").unwrap());
@@ -119,9 +124,7 @@ fn main() -> ExitCode {
                     Ok(report) => {
                         println!(
                             "scanned {} files ({} HDL), {} instruction occurrences",
-                            report.files_scanned,
-                            report.hdl_files_scanned,
-                            report.instruction_hits
+                            report.files_scanned, report.hdl_files_scanned, report.instruction_hits
                         );
                         println!("wrote {}", report.instructions_csv.display());
                         println!("wrote {}", report.extensions_csv.display());
@@ -143,23 +146,22 @@ fn main() -> ExitCode {
         },
         "lookup" => match parse_args(&rest, &[], &["--stdin"], &[]) {
             Ok((map, flags, _)) => {
-                let names_res: Result<Vec<String>, Box<dyn std::error::Error>> = if let Some(list) =
-                    map.get("--names")
-                {
-                    Ok(list
-                        .split(|c: char| c == ',' || c.is_whitespace())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .collect())
-                } else if let Some(path) = map.get("--file") {
-                    lookup::read_names_from_file(std::path::Path::new(path))
-                        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
-                } else if flags.contains(&"--stdin".to_string()) {
-                    lookup::read_names_from_stdin()
-                        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
-                } else {
-                    Err("lookup needs one of --names, --file, --stdin".into())
-                };
+                let names_res: Result<Vec<String>, Box<dyn std::error::Error>> =
+                    if let Some(list) = map.get("--names") {
+                        Ok(list
+                            .split(|c: char| c == ',' || c.is_whitespace())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .collect())
+                    } else if let Some(path) = map.get("--file") {
+                        lookup::read_names_from_file(std::path::Path::new(path))
+                            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+                    } else if flags.contains(&"--stdin".to_string()) {
+                        lookup::read_names_from_stdin()
+                            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+                    } else {
+                        Err("lookup needs one of --names, --file, --stdin".into())
+                    };
                 let names = match names_res {
                     Ok(n) => n,
                     Err(e) => {
@@ -170,7 +172,10 @@ fn main() -> ExitCode {
                 let out_path = map.get("--out").map(PathBuf::from);
                 match lookup::run(names, out_path.as_deref()) {
                     Ok(rep) => {
-                        eprintln!("looked up {} mnemonics, {} matched", rep.queried, rep.matched);
+                        eprintln!(
+                            "looked up {} mnemonics, {} matched",
+                            rep.queried, rep.matched
+                        );
                         if let Some(p) = rep.written_to {
                             eprintln!("wrote {}", p.display());
                         }
@@ -192,7 +197,11 @@ fn main() -> ExitCode {
                 let scan_dir = PathBuf::from(map.get("--scan").unwrap());
                 let out_file = map.get("--out").map(PathBuf::from);
                 let set_specs = multi.get("--set").cloned().unwrap_or_default();
-                let opts = verdict::VerdictOptions { scan_dir, out_file, set_specs };
+                let opts = verdict::VerdictOptions {
+                    scan_dir,
+                    out_file,
+                    set_specs,
+                };
                 match verdict::run(opts) {
                     Ok(rep) => {
                         println!(

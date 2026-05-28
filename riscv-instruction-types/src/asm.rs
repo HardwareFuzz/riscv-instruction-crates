@@ -37,10 +37,7 @@ pub enum IsaDecodeContext {
 /// RV32 and RV64 variants and need runtime ISA context to disambiguate.
 /// Operand types and single-ISA instruction enums use [`AsmDecode`] instead.
 pub trait AsmDecodeWithContext: Sized {
-    fn decode_asm_with_context(
-        input: &str,
-        ctx: IsaDecodeContext,
-    ) -> Result<Self, AsmParseError>;
+    fn decode_asm_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError>;
 }
 
 /// Low-level parsing of a bare numeric literal (decimal, hex `0x…`, binary

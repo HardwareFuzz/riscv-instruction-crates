@@ -13,11 +13,11 @@ mod test {
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext,
-        IsaProfile, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
-        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment,
-        RuntimeRegisterRole, ValidatedValue, XLen, XLenImmediate,
+        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext, IsaProfile,
+        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, RandomGenerationError,
+        RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen,
+        XLenImmediate,
     };
     use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
@@ -189,9 +189,14 @@ mod test {
         assert_eq!(instruction.encode_asm(), asm);
     }
 
-    fn assert_sequence_roundtrip_with_context<T>(sequence: &InstructionSequence<T>, ctx: IsaDecodeContext)
-    where
-        T: Clone + AsmEncode + AsmDecodeWithContext + riscv_instruction_types::InstructionSequenceItem,
+    fn assert_sequence_roundtrip_with_context<T>(
+        sequence: &InstructionSequence<T>,
+        ctx: IsaDecodeContext,
+    ) where
+        T: Clone
+            + AsmEncode
+            + AsmDecodeWithContext
+            + riscv_instruction_types::InstructionSequenceItem,
     {
         let instruction_asm = sequence.instruction.encode_asm();
         assert_instruction_roundtrip_with_context::<T>(&instruction_asm, ctx);
@@ -208,7 +213,10 @@ mod test {
         ctx: IsaDecodeContext,
         mut generate: F,
     ) where
-        T: Clone + AsmEncode + AsmDecodeWithContext + riscv_instruction_types::InstructionSequenceItem,
+        T: Clone
+            + AsmEncode
+            + AsmDecodeWithContext
+            + riscv_instruction_types::InstructionSequenceItem,
         F: FnMut(
             &mut StdRng,
             &RandomConfig,
@@ -888,7 +896,10 @@ mod test {
             "vadd.vi v1, v2, 7, v0.t",
             "ssamoswap.d.aqrl x1, x2, 0(x3)",
         ] {
-            assert_instruction_roundtrip_with_context::<RiscvInstruction>(asm, IsaDecodeContext::RV64);
+            assert_instruction_roundtrip_with_context::<RiscvInstruction>(
+                asm,
+                IsaDecodeContext::RV64,
+            );
         }
     }
 
@@ -900,15 +911,21 @@ mod test {
             "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9",
             "lla x1, .Lriscv_jalr_deadbeef\njalr x0, 0(x1)\n.Lriscv_jalr_deadbeef:",
         ] {
-            assert_instruction_roundtrip_with_context::<InstructionSequence<RiscvInstruction>>(asm, IsaDecodeContext::RV64);
+            assert_instruction_roundtrip_with_context::<InstructionSequence<RiscvInstruction>>(
+                asm,
+                IsaDecodeContext::RV64,
+            );
         }
     }
 
     #[test]
     fn separated_instruction_sequence_parses_expected_structure() {
         let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
-        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(asm, IsaDecodeContext::RV64)
-            .expect("expected sequence to parse");
+        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(
+            asm,
+            IsaDecodeContext::RV64,
+        )
+        .expect("expected sequence to parse");
 
         assert_eq!(sequence.encode_asm(), asm);
         assert_eq!(
@@ -943,8 +960,11 @@ mod test {
 
     #[test]
     fn separated_instruction_sequence_rejects_ambiguous_multiline_asm() {
-        let err = InstructionSequence::<RiscvInstruction>::decode_asm_with_context("frflags x1\nfrflags x2", IsaDecodeContext::RV64)
-            .expect_err("expected ambiguous sequence to be rejected");
+        let err = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(
+            "frflags x1\nfrflags x2",
+            IsaDecodeContext::RV64,
+        )
+        .expect_err("expected ambiguous sequence to be rejected");
         assert!(
             err.to_string()
                 .contains("could not identify a unique main instruction line"),
@@ -955,8 +975,11 @@ mod test {
     #[test]
     fn separated_instruction_sequence_json_roundtrips_with_pseudos() {
         let asm = "li x8, 16\nfadd.s f1, f2, f3, dyn\nfrflags x9";
-        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(asm, IsaDecodeContext::RV64)
-            .expect("expected sequence to parse");
+        let sequence = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(
+            asm,
+            IsaDecodeContext::RV64,
+        )
+        .expect("expected sequence to parse");
 
         let json = serde_json::to_string(&sequence).expect("serialize sequence");
         let decoded: InstructionSequence<RiscvInstruction> =

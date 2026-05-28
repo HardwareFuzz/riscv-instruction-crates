@@ -94,11 +94,17 @@ pub fn classify_path(rel: &Path) -> PathClass {
             return PathClass::Tests;
         }
         // Examples / demos
-        if matches!(seg.as_str(), "examples" | "example" | "demo" | "demos" | "sample" | "samples") {
+        if matches!(
+            seg.as_str(),
+            "examples" | "example" | "demo" | "demos" | "sample" | "samples"
+        ) {
             return PathClass::Examples;
         }
         // Documentation
-        if matches!(seg.as_str(), "docs" | "doc" | "documentation" | "manual" | "manuals") {
+        if matches!(
+            seg.as_str(),
+            "docs" | "doc" | "documentation" | "manual" | "manuals"
+        ) {
             return PathClass::Docs;
         }
         // Software / firmware (bare-metal apps that are not the core itself)
@@ -109,7 +115,10 @@ pub fn classify_path(rel: &Path) -> PathClass {
             return PathClass::Software;
         }
         // Core RTL / source
-        if matches!(seg.as_str(), "src" | "rtl" | "hdl" | "generators" | "core" | "ip") {
+        if matches!(
+            seg.as_str(),
+            "src" | "rtl" | "hdl" | "generators" | "core" | "ip"
+        ) {
             return PathClass::Core;
         }
     }
@@ -160,13 +169,18 @@ fn snippet_at(body: &str, byte_offset: usize) -> (usize, String) {
     let mut line_no = 1usize;
     let mut line_start = 0usize;
     for (i, ch) in body.char_indices() {
-        if i >= byte_offset { break; }
+        if i >= byte_offset {
+            break;
+        }
         if ch == '\n' {
             line_no += 1;
             line_start = i + 1;
         }
     }
-    let line_end = body[line_start..].find('\n').map(|p| line_start + p).unwrap_or(body.len());
+    let line_end = body[line_start..]
+        .find('\n')
+        .map(|p| line_start + p)
+        .unwrap_or(body.len());
     let raw = &body[line_start..line_end];
     let trimmed = raw.trim();
     let snip = if trimmed.len() > MAX_SNIPPET_LEN {
@@ -191,7 +205,11 @@ fn record_hit(
     total_hits: &mut usize,
 ) {
     let h = hits.entry(canonical).or_default();
-    if is_asm { h.asm_count += 1; } else { h.hdl_count += 1; }
+    if is_asm {
+        h.asm_count += 1;
+    } else {
+        h.hdl_count += 1;
+    }
     *h.per_class.entry(path_class).or_default() += 1;
     if h.files.len() < MAX_SAMPLE_PATHS {
         h.files.insert(rel.to_string());
@@ -269,10 +287,7 @@ pub fn run(
     // pkg::OPNAME style (CVA6 ariane_pkg::ADD, ariane_pkg::SH1ADD) and
     // PREFIX_OPNAME style (ibex ALU_CLZ, ALU_BEXT, ALU_CLMUL).
     // The trailing `\b` avoids matching in mid-identifier positions.
-    let hdl_pkg_enum_re = Regex::new(
-        r"(?:[a-z][a-z0-9_]*::)?([A-Z]{2,}[A-Z0-9_]*)\b",
-    )
-    .unwrap();
+    let hdl_pkg_enum_re = Regex::new(r"(?:[a-z][a-z0-9_]*::)?([A-Z]{2,}[A-Z0-9_]*)\b").unwrap();
     // Mnemonic string literals in HDL tracer/logging code (ibex_tracer.sv style):
     // decode_r_insn("bclr"), decode_cr_insn("c.add"), etc.
     // Only matches lowercase strings that could be instruction names.
@@ -324,18 +339,22 @@ pub fn run(
     let mut class_asm: BTreeMap<PathClass, usize> = BTreeMap::new();
     let mut class_hdl: BTreeMap<PathClass, usize> = BTreeMap::new();
 
-    for entry in WalkDir::new(target).follow_links(false).into_iter().filter_entry(|e| {
-        let n = e.file_name().to_string_lossy();
-        !(e.depth() > 0
-            && (n == ".git"
-                || n == "target"
-                || n == "node_modules"
-                || n == ".direnv"
-                || n == ".bloop"
-                || n == ".metals"
-                || n == "build"
-                || n.starts_with(".idea")))
-    }) {
+    for entry in WalkDir::new(target)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !(e.depth() > 0
+                && (n == ".git"
+                    || n == "target"
+                    || n == "node_modules"
+                    || n == ".direnv"
+                    || n == ".bloop"
+                    || n == ".metals"
+                    || n == "build"
+                    || n.starts_with(".idea")))
+        })
+    {
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
@@ -375,8 +394,14 @@ pub fn run(
         let mut asm_regions_with_offsets: Vec<(String, usize)> = Vec::new();
         let is_hdl = matches!(
             ext.as_deref(),
-            Some("scala") | Some("v") | Some("sv") | Some("svh") | Some("vh")
-                | Some("vhd") | Some("vhdl") | Some("chisel")
+            Some("scala")
+                | Some("v")
+                | Some("sv")
+                | Some("svh")
+                | Some("vh")
+                | Some("vhd")
+                | Some("vhdl")
+                | Some("chisel")
         );
         let is_scala = ext.as_deref() == Some("scala");
         // Makefiles and shell scripts that pass build parameters (COMPRESSED=yes, AMO=yes)
@@ -385,16 +410,28 @@ pub fn run(
             Some("mk") | Some("sh") | Some("bash") | Some("cmake") | Some("tcl")
         ) || matches!(
             path.file_name().and_then(|s| s.to_str()),
-            Some("Makefile") | Some("makefile") | Some("GNUmakefile") | Some("build.sh")
-                | Some("CMakeLists.txt") | Some("Dockerfile")
+            Some("Makefile")
+                | Some("makefile")
+                | Some("GNUmakefile")
+                | Some("build.sh")
+                | Some("CMakeLists.txt")
+                | Some("Dockerfile")
         );
         match ext.as_deref() {
             Some("s") | Some("asm") => asm_regions_with_offsets.push((body.clone(), 0)),
-            Some("rs") => collect_macro_strings_with_offsets(&body, &asm_macro_re, &string_lit_re, &mut asm_regions_with_offsets),
+            Some("rs") => collect_macro_strings_with_offsets(
+                &body,
+                &asm_macro_re,
+                &string_lit_re,
+                &mut asm_regions_with_offsets,
+            ),
             Some("c") | Some("h") | Some("cc") | Some("cpp") | Some("cxx") | Some("hpp")
-            | Some("hh") | Some("hxx") => {
-                collect_macro_strings_with_offsets(&body, &c_asm_open_re, &string_lit_re, &mut asm_regions_with_offsets)
-            }
+            | Some("hh") | Some("hxx") => collect_macro_strings_with_offsets(
+                &body,
+                &c_asm_open_re,
+                &string_lit_re,
+                &mut asm_regions_with_offsets,
+            ),
             _ => {}
         }
 
@@ -424,46 +461,114 @@ pub fn run(
             for cap in hdl_decode_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-decode",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "hdl-decode",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             for cap in hdl_define_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-define",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "hdl-define",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             for cap in hdl_pkg_enum_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 let raw = m.as_str();
-                if raw.len() < 2 { continue; }
+                if raw.len() < 2 {
+                    continue;
+                }
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, raw) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-pkg-enum",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "hdl-pkg-enum",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             for cap in hdl_str_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-str",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "hdl-str",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             for cap in hdl_comment_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 let normalized = m.as_str().replace(' ', "");
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, &normalized) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "hdl-comment",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "hdl-comment",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             for cap in scala_def_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 if let Some(canonical) = lookup_with_fallback(&mnemonic_index, m.as_str()) {
-                    record_hit(&mut hits, canonical, &rel, &body, m.start(), "scala-def",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical,
+                        &rel,
+                        &body,
+                        m.start(),
+                        "scala-def",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
             // SystemVerilog typedef enum members: bare uppercase identifiers followed by `,` or `}`
@@ -473,10 +578,23 @@ pub fn run(
                 for cap in sv_enum_member_re.captures_iter(block) {
                     let m = cap.get(1).unwrap();
                     let raw = m.as_str();
-                    if SV_ENUM_BLACKLIST.contains(&raw) { continue; }
+                    if SV_ENUM_BLACKLIST.contains(&raw) {
+                        continue;
+                    }
                     if let Some(canonical) = lookup_sv_enum(&mnemonic_index, raw) {
-                        record_hit(&mut hits, canonical, &rel, &body, start + m.start(), "sv-enum",
-                            false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                        record_hit(
+                            &mut hits,
+                            canonical,
+                            &rel,
+                            &body,
+                            start + m.start(),
+                            "sv-enum",
+                            false,
+                            path_class,
+                            &mut class_asm,
+                            &mut class_hdl,
+                            &mut total_hits,
+                        );
                     }
                 }
             }
@@ -487,8 +605,19 @@ pub fn run(
             for cap in scala_opcode_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 if let Some(canonical) = mnemonic_index.get(&m.as_str().to_ascii_lowercase()) {
-                    record_hit(&mut hits, canonical.clone(), &rel, &body, m.start(), "scala-opcode",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical.clone(),
+                        &rel,
+                        &body,
+                        m.start(),
+                        "scala-opcode",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
         }
@@ -500,10 +629,23 @@ pub fn run(
             for cap in py_str_re.captures_iter(&body) {
                 let m = cap.get(1).unwrap();
                 let raw = m.as_str();
-                if raw.len() < 2 { continue; }
+                if raw.len() < 2 {
+                    continue;
+                }
                 if let Some(canonical) = mnemonic_index.get(raw) {
-                    record_hit(&mut hits, canonical.clone(), &rel, &body, m.start(), "python-str",
-                        false, path_class, &mut class_asm, &mut class_hdl, &mut total_hits);
+                    record_hit(
+                        &mut hits,
+                        canonical.clone(),
+                        &rel,
+                        &body,
+                        m.start(),
+                        "python-str",
+                        false,
+                        path_class,
+                        &mut class_asm,
+                        &mut class_hdl,
+                        &mut total_hits,
+                    );
                 }
             }
         }
@@ -540,8 +682,8 @@ pub fn run(
             for cap in hdl_param_re.captures_iter(&body) {
                 let param = cap.get(1).unwrap().as_str();
                 let implied: &[&str] = match param {
-                    "COMPRESSED_ISA" | "COMPRESSED" | "WITH_COMPRESSED"
-                    | "RVC" | "ENABLE_COMPRESSED" => &["C", "Zca", "Zcd", "Zcf"],
+                    "COMPRESSED_ISA" | "COMPRESSED" | "WITH_COMPRESSED" | "RVC"
+                    | "ENABLE_COMPRESSED" => &["C", "Zca", "Zcd", "Zcf"],
                     "AMO_SUPPORT" | "AMO_ENABLED" | "WITH_AMO" | "ENABLE_AMO" => {
                         &["Zaamo", "Zalrsc"]
                     }
@@ -574,7 +716,11 @@ pub fn run(
     // Fold scala-declared extensions into the march raw set so they appear in
     // march_flags.csv and get picked up by verdict as declared evidence.
     if !scala_ext_declared.is_empty() {
-        let exts_str = scala_ext_declared.iter().cloned().collect::<Vec<_>>().join("_");
+        let exts_str = scala_ext_declared
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("_");
         march.raw.insert(format!("scala-isa:{}", exts_str));
     }
 
@@ -602,9 +748,7 @@ pub fn run(
         + class_hdl.get(&PathClass::Core).copied().unwrap_or(0);
     let noise_hits = [PathClass::Tests, PathClass::Vendor]
         .iter()
-        .map(|c| {
-            class_asm.get(c).copied().unwrap_or(0) + class_hdl.get(c).copied().unwrap_or(0)
-        })
+        .map(|c| class_asm.get(c).copied().unwrap_or(0) + class_hdl.get(c).copied().unwrap_or(0))
         .sum::<usize>();
     if total_hits > 0 && noise_hits > core_hits {
         eprintln!(
@@ -754,7 +898,9 @@ fn write_extensions_found(
     }
     let mut by_ext: BTreeMap<String, Agg> = BTreeMap::new();
     for (name, hit) in hits {
-        let Some(inst) = by_name.get(name.as_str()) else { continue };
+        let Some(inst) = by_name.get(name.as_str()) else {
+            continue;
+        };
         let ext = inst.extension.to_string();
         let agg = by_ext.entry(ext).or_default();
         agg.asm_total += hit.asm_count;
@@ -824,7 +970,12 @@ fn write_extensions_found(
 
 fn write_march(march: &MarchHit, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut w = csv::Writer::from_path(path)?;
-    w.write_record(["march_string", "base", "declared_extensions", "sample_files"])?;
+    w.write_record([
+        "march_string",
+        "base",
+        "declared_extensions",
+        "sample_files",
+    ])?;
     let files = march.files.iter().cloned().collect::<Vec<_>>().join(";");
     for raw in &march.raw {
         let (base, exts) = parse_march(raw);
@@ -847,10 +998,16 @@ fn write_path_class_summary(
     // Build top extensions per class
     let mut class_ext_hits: BTreeMap<PathClass, BTreeMap<String, usize>> = BTreeMap::new();
     for (name, hit) in hits {
-        let Some(inst) = by_name.get(name.as_str()) else { continue };
+        let Some(inst) = by_name.get(name.as_str()) else {
+            continue;
+        };
         let ext_name = inst.extension.to_string();
         for (cls, cnt) in &hit.per_class {
-            *class_ext_hits.entry(*cls).or_default().entry(ext_name.clone()).or_default() += cnt;
+            *class_ext_hits
+                .entry(*cls)
+                .or_default()
+                .entry(ext_name.clone())
+                .or_default() += cnt;
         }
     }
 
@@ -903,31 +1060,6 @@ fn write_path_class_summary(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn collect_macro_strings(
-    source: &str,
-    open_re: &Regex,
-    string_re: &Regex,
-    out: &mut Vec<String>,
-) {
-    for m in open_re.find_iter(source) {
-        let after = &source[m.end()..];
-        let close = match find_balanced_close(after) {
-            Some(idx) => idx,
-            None => continue,
-        };
-        let inside = &after[..close];
-        let mut joined = String::new();
-        for cap in string_re.captures_iter(inside) {
-            let raw = cap.get(1).unwrap().as_str();
-            joined.push_str(&unescape(raw));
-            joined.push('\n');
-        }
-        if !joined.is_empty() {
-            out.push(joined);
-        }
-    }
-}
 
 /// Variant of collect_macro_strings that records, for each emitted region, the
 /// byte offset in the ORIGINAL source where the first contributing string
@@ -993,7 +1125,13 @@ pub fn find_sv_enum_blocks(body: &str) -> Vec<(usize, usize)> {
 /// Names that appear inside SystemVerilog typedef enum blocks but are NOT
 /// instruction mnemonics. Filter them out before mnemonic lookup.
 pub const SV_ENUM_BLACKLIST: &[&str] = &[
-    "INVALID_INSTR", "NOP", "ILLEGAL", "RESERVED", "DEFAULT", "NONE", "UNKNOWN",
+    "INVALID_INSTR",
+    "NOP",
+    "ILLEGAL",
+    "RESERVED",
+    "DEFAULT",
+    "NONE",
+    "UNKNOWN",
 ];
 
 /// Lookup an SV enum member token. Direct match first, then `_`→`.` (BOOM-style
@@ -1001,10 +1139,14 @@ pub const SV_ENUM_BLACKLIST: &[&str] = &[
 /// PREFIX_ — riscv-dv enum members are bare mnemonics (C_FLD is c.fld, not fld).
 pub fn lookup_sv_enum(index: &HashMap<String, String>, raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
-    if let Some(c) = index.get(&lower) { return Some(c.clone()); }
+    if let Some(c) = index.get(&lower) {
+        return Some(c.clone());
+    }
     if lower.contains('_') {
         let dotted = lower.replace('_', ".");
-        if let Some(c) = index.get(&dotted) { return Some(c.clone()); }
+        if let Some(c) = index.get(&dotted) {
+            return Some(c.clone());
+        }
     }
     None
 }
@@ -1032,13 +1174,18 @@ fn tokenize_asm_with_offsets(text: &str) -> Vec<AsmTok<'_>> {
         // strip `#` and `//` comments
         let cut = raw_line.find('#').unwrap_or(raw_line.len());
         let mut effective = &raw_line[..cut];
-        if let Some(p) = effective.find("//") { effective = &effective[..p]; }
+        if let Some(p) = effective.find("//") {
+            effective = &effective[..p];
+        }
         let trimmed = effective.trim_start();
         let lead = effective.len() - trimmed.len();
         if !trimmed.is_empty() && !trimmed.starts_with('.') {
             // skip optional `label:`
             let (after_label, label_skip) = match trimmed.find(':') {
-                Some(p) => (trimmed[p + 1..].trim_start(), p + 1 + (trimmed[p + 1..].len() - trimmed[p + 1..].trim_start().len())),
+                Some(p) => (
+                    trimmed[p + 1..].trim_start(),
+                    p + 1 + (trimmed[p + 1..].len() - trimmed[p + 1..].trim_start().len()),
+                ),
                 None => (trimmed, 0),
             };
             if !after_label.is_empty() {
@@ -1047,15 +1194,26 @@ fn tokenize_asm_with_offsets(text: &str) -> Vec<AsmTok<'_>> {
                     .unwrap_or(after_label.len());
                 let first = &after_label[..first_end];
                 if !first.is_empty()
-                    && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-                    && first.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+                    && first
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                    && first
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_alphabetic())
+                        .unwrap_or(false)
                 {
                     let off = line_start + lead + label_skip;
-                    out.push(AsmTok { text: first, offset: off });
+                    out.push(AsmTok {
+                        text: first,
+                        offset: off,
+                    });
                 }
             }
         }
-        if line_end >= bytes.len() { break; }
+        if line_end >= bytes.len() {
+            break;
+        }
         line_start = line_end + 1;
     }
     out
@@ -1170,7 +1328,8 @@ pub fn build_mnemonic_index(catalog: &[Instruction]) -> HashMap<String, String> 
         // Also index without dots so that patterns like `fencei` or `fence_i` resolve.
         if lower.contains('.') {
             let nodot = lower.replace('.', "");
-            idx.entry(nodot.clone()).or_insert_with(|| inst.name.clone());
+            idx.entry(nodot.clone())
+                .or_insert_with(|| inst.name.clone());
             let underscore = lower.replace('.', "_");
             idx.entry(underscore).or_insert_with(|| inst.name.clone());
         }
@@ -1219,50 +1378,14 @@ pub fn lookup_with_fallback(index: &HashMap<String, String>, raw: &str) -> Optio
     None
 }
 
-fn tokenize_asm(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw_line in text.lines() {
-        let line = match raw_line.split_once('#') {
-            Some((before, _)) => before,
-            None => raw_line,
-        };
-        let line = match line.split_once("//") {
-            Some((before, _)) => before,
-            None => line,
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('.') {
-            continue;
-        }
-        let after_label = match trimmed.split_once(':') {
-            Some((_, rest)) => rest.trim(),
-            None => trimmed,
-        };
-        if after_label.is_empty() {
-            continue;
-        }
-        let first = after_label
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .next()
-            .unwrap_or("");
-        if first.is_empty() {
-            continue;
-        }
-        if first
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-            && first.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
-        {
-            out.push(first.to_string());
-        }
-    }
-    out
-}
-
 fn parse_march(raw: &str) -> (String, Vec<String>) {
     // Sentinel inserted for scala-isa extension declarations; extensions already canonical.
     if let Some(rest) = raw.strip_prefix("scala-isa:") {
-        let exts = rest.split('_').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        let exts = rest
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
         return ("scala".to_string(), exts);
     }
 

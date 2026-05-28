@@ -349,6 +349,7 @@ dependencies = [
  "rand",
  "regex",
  "riscv-instruction-macros",
+ "riscv-instruction-schema",
  "riscv-instruction-types",
  "serde",
  "serde_json",

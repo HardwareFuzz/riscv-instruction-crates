@@ -273,11 +273,12 @@ fn parse_operands(
                     // per ISA. When restrictions are identical, keep the shared restrictions field.
                     let rv64_only = isa_bases == [ISABase::RV64];
 
-                    let get_restriction = |enc: Option<&SimpleEncoding>| -> Option<OperandRestriction> {
-                        enc.and_then(|e| e.variables.as_ref())
-                            .and_then(|vars| vars.iter().find(|v| v.name == var_name))
-                            .and_then(|var| parse_restrictions(var, max_value_for_operand))
-                    };
+                    let get_restriction =
+                        |enc: Option<&SimpleEncoding>| -> Option<OperandRestriction> {
+                            enc.and_then(|e| e.variables.as_ref())
+                                .and_then(|vars| vars.iter().find(|v| v.name == var_name))
+                                .and_then(|var| parse_restrictions(var, max_value_for_operand))
+                        };
                     let var_in_enc = |enc: Option<&SimpleEncoding>| -> bool {
                         enc.and_then(|e| e.variables.as_ref())
                             .map(|vars| vars.iter().any(|v| v.name == var_name))

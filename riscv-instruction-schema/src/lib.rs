@@ -624,7 +624,8 @@ impl Instruction {
         });
         let has_isa_dependent_restrictions = self.operands.iter().any(|operand| {
             !operand.per_isa_restrictions.is_empty()
-                && operand.restrictions_for(ISABase::RV32) != operand.restrictions_for(ISABase::RV64)
+                && operand.restrictions_for(ISABase::RV32)
+                    != operand.restrictions_for(ISABase::RV64)
         });
         has_xlen_dependent_operand || has_isa_dependent_restrictions
     }
@@ -1021,7 +1022,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "xs1".to_string(),
@@ -1030,7 +1031,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "imm".to_string(),
@@ -1039,7 +1040,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 12), (ISABase::RV64, 12)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
             ],
             assembly_syntax: AssemblySyntax::Format("lw {xd}, {imm}({xs1})".to_string()),
@@ -1084,7 +1085,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 3), (ISABase::RV64, 3)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "r1s".to_string(),
@@ -1093,7 +1094,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
             ],
             assembly_syntax: AssemblySyntax::Format("c.sw {r1s}, 0({xs1})".to_string()),
@@ -1239,14 +1240,14 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "csr".to_string(),
                     kind: OperandKind::Csr(CsrSpec),
                     bit_lengths: HashMap::from([(ISABase::RV32, 12), (ISABase::RV64, 12)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
                 Operand {
                     name: "xs1".to_string(),
@@ -1255,7 +1256,7 @@ mod tests {
                     }),
                     bit_lengths: HashMap::from([(ISABase::RV32, 5), (ISABase::RV64, 5)]),
                     restrictions: None,
-                per_isa_restrictions: HashMap::new(),
+                    per_isa_restrictions: HashMap::new(),
                 },
             ],
             assembly_syntax: AssemblySyntax::Format("csrrw {xd}, {csr}, {xs1}".to_string()),

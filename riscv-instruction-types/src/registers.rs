@@ -6,7 +6,6 @@ use std::{
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
 
-
 use crate::{
     AsmDecode, AsmEncode, AsmParseError, AsmScalar, MemoryAware, NumericOperandMutation,
     OperandAccessError, Random, RandomConfig, RandomGenerationError, RegisterNumbering,

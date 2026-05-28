@@ -386,7 +386,10 @@ impl Random for NotEqualCompressedSavedIntegerRegisterPair {
                 return Err(RandomGenerationError::exhausted(
                     TYPE_NAME,
                     MAX_ATTEMPTS,
-                    Some(format!("unable to find register distinct from {}", reg1.encode_asm())),
+                    Some(format!(
+                        "unable to find register distinct from {}",
+                        reg1.encode_asm()
+                    )),
                 ));
             }
         }

@@ -141,14 +141,18 @@ pub(super) fn fix_zclsd_register_restrictions(instruction: &mut Instruction) {
 /// - `amocas.q*` on RV64 is a 128-bit pair (two 64-bit registers, must be consecutive even+odd)
 /// (`amocas.d*` on RV64 does NOT need alignment, but we use a shared type, so we enforce it.)
 pub(super) fn fix_amocas_q_pair_register_constraints(instruction: &mut Instruction) {
-    if !instruction.name.starts_with("amocas.q")
-        && !instruction.name.starts_with("amocas.d")
-    {
+    if !instruction.name.starts_with("amocas.q") && !instruction.name.starts_with("amocas.d") {
         return;
     }
     for operand_name in ["xd", "xs2"] {
-        if let Some(operand) = instruction.operands.iter_mut().find(|op| op.name == operand_name) {
-            let restriction = operand.restrictions.get_or_insert_with(OperandRestriction::default);
+        if let Some(operand) = instruction
+            .operands
+            .iter_mut()
+            .find(|op| op.name == operand_name)
+        {
+            let restriction = operand
+                .restrictions
+                .get_or_insert_with(OperandRestriction::default);
             restriction.multiple_of = Some(2);
             restriction.min_max = Some((0, 30));
         }

@@ -481,10 +481,18 @@ impl crate::AsmEncode for FenceMode {
     fn encode_asm(&self) -> String {
         let value = self.0;
         let mut mnemonic = String::new();
-        if (value & 8) != 0 { mnemonic.push('i'); }
-        if (value & 4) != 0 { mnemonic.push('o'); }
-        if (value & 2) != 0 { mnemonic.push('r'); }
-        if (value & 1) != 0 { mnemonic.push('w'); }
+        if (value & 8) != 0 {
+            mnemonic.push('i');
+        }
+        if (value & 4) != 0 {
+            mnemonic.push('o');
+        }
+        if (value & 2) != 0 {
+            mnemonic.push('r');
+        }
+        if (value & 1) != 0 {
+            mnemonic.push('w');
+        }
         mnemonic
     }
 }

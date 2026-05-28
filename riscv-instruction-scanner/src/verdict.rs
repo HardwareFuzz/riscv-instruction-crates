@@ -43,9 +43,9 @@ struct ScanRow {
 }
 
 fn parse_set_spec(s: &str) -> Result<(String, String, String), String> {
-    let (ext, rest) = s
-        .split_once('=')
-        .ok_or_else(|| format!("invalid --set spec `{s}`: expected EXTENSION=STATUS or EXTENSION=STATUS:NOTES"))?;
+    let (ext, rest) = s.split_once('=').ok_or_else(|| {
+        format!("invalid --set spec `{s}`: expected EXTENSION=STATUS or EXTENSION=STATUS:NOTES")
+    })?;
     let ext = ext.trim().to_string();
     if ext.is_empty() {
         return Err(format!("invalid --set spec `{s}`: extension name is empty"));
@@ -82,7 +82,10 @@ fn read_csv_rows(path: &Path) -> io::Result<Vec<HashMap<String, String>>> {
         Some(Ok(h)) => h,
         _ => return Ok(Vec::new()),
     };
-    let headers: Vec<String> = header_line.split(',').map(|s| s.trim().to_string()).collect();
+    let headers: Vec<String> = header_line
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
     let mut rows = Vec::new();
     for line in lines.flatten() {
         if line.trim().is_empty() {
@@ -131,7 +134,8 @@ fn read_extensions_found(scan_dir: &Path) -> Result<Vec<ScanRow>, String> {
             scan_dir.display()
         ));
     }
-    let rows = read_csv_rows(&path).map_err(|e| format!("failed to read extensions_found.csv: {e}"))?;
+    let rows =
+        read_csv_rows(&path).map_err(|e| format!("failed to read extensions_found.csv: {e}"))?;
     let mut result = Vec::new();
     for row in rows {
         let ext = row.get("extension").cloned().unwrap_or_default();
@@ -221,7 +225,10 @@ fn read_existing_supported(
             support_status: row.get("support_status").cloned().unwrap_or_default(),
             isa_bases: row.get("isa_bases").cloned().unwrap_or_default(),
             evidence_kind: row.get("evidence_kind").cloned().unwrap_or_default(),
-            distinct_instructions: row.get("distinct_instructions").cloned().unwrap_or_default(),
+            distinct_instructions: row
+                .get("distinct_instructions")
+                .cloned()
+                .unwrap_or_default(),
             sample_files: row.get("sample_files").cloned().unwrap_or_default(),
             notes: row.get("notes").cloned().unwrap_or_default(),
             is_manual: false,
@@ -326,11 +333,29 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
         // Determine scan-derived status and data
         let (scan_status, scan_bases, scan_evidence, scan_instrs, scan_files) =
             if let Some(sr) = used_map.get(ext) {
-                ("used", sr.isa_bases.clone(), sr.evidence_kind.clone(), sr.distinct_instructions.clone(), sr.sample_files.clone())
+                (
+                    "used",
+                    sr.isa_bases.clone(),
+                    sr.evidence_kind.clone(),
+                    sr.distinct_instructions.clone(),
+                    sr.sample_files.clone(),
+                )
             } else if declared_exts.contains(ext) {
-                ("declared", String::new(), "march".to_string(), String::new(), String::new())
+                (
+                    "declared",
+                    String::new(),
+                    "march".to_string(),
+                    String::new(),
+                    String::new(),
+                )
             } else {
-                ("", String::new(), String::new(), String::new(), String::new())
+                (
+                    "",
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
             };
 
         let existing_row = existing.get(ext);
@@ -407,7 +432,9 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
             if let Some(er) = existing_row {
                 if !er.notes.is_empty() {
                     // Only add existing notes if not already contained in override notes
-                    let already = parts.iter().any(|p| p.contains(&er.notes) || er.notes.contains(p.as_str()));
+                    let already = parts
+                        .iter()
+                        .any(|p| p.contains(&er.notes) || er.notes.contains(p.as_str()));
                     if !already {
                         parts.push(er.notes.clone());
                     }
@@ -431,8 +458,14 @@ pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
     // Write output
     write_supported(&out_path, &output_rows)?;
 
-    let used_count = output_rows.iter().filter(|r| r.support_status == "used").count();
-    let declared_count = output_rows.iter().filter(|r| r.support_status == "declared").count();
+    let used_count = output_rows
+        .iter()
+        .filter(|r| r.support_status == "used")
+        .count();
+    let declared_count = output_rows
+        .iter()
+        .filter(|r| r.support_status == "declared")
+        .count();
     let other_count = output_rows.len() - used_count - declared_count;
 
     Ok(VerdictReport {

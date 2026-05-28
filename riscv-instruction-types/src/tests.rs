@@ -221,9 +221,8 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(jump.encode_asm(), "j label_9");
 
-    let jump_register =
-        PseudoInstruction::decode_asm_with_context("jr x7", IsaDecodeContext::RV64)
-            .expect("expected `jr` to parse");
+    let jump_register = PseudoInstruction::decode_asm_with_context("jr x7", IsaDecodeContext::RV64)
+        .expect("expected `jr` to parse");
     assert_eq!(
         jump_register,
         PseudoInstruction::JumpRegister {
@@ -268,18 +267,17 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(read_fflags.encode_asm(), "frflags x4");
 
-    let read_fflags_alias = PseudoInstruction::decode_asm_with_context(
-        "csrrs x4, fflags, x0",
-        IsaDecodeContext::RV64,
-    )
-    .expect("expected `csrrs ..., fflags, x0` alias to parse");
+    let read_fflags_alias =
+        PseudoInstruction::decode_asm_with_context("csrrs x4, fflags, x0", IsaDecodeContext::RV64)
+            .expect("expected `csrrs ..., fflags, x0` alias to parse");
     assert_eq!(read_fflags_alias, read_fflags);
 }
 
 #[test]
 fn pseudo_instruction_rejects_unknown_asm() {
-    let err = PseudoInstruction::decode_asm_with_context("custom.op x1, x2", IsaDecodeContext::RV64)
-        .expect_err("unknown pseudo assembly should be rejected");
+    let err =
+        PseudoInstruction::decode_asm_with_context("custom.op x1, x2", IsaDecodeContext::RV64)
+            .expect_err("unknown pseudo assembly should be rejected");
     assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
 }
 
@@ -313,39 +311,29 @@ fn pseudo_instruction_decode_without_context_is_rejected() {
     let err = PseudoInstruction::decode_asm("li x1, 7")
         .expect_err("pseudo decode without ISA context should be rejected");
     assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
-    assert!(err
-        .to_string()
-        .contains("decode_asm_with_context"));
+    assert!(err.to_string().contains("decode_asm_with_context"));
 }
 
 #[test]
 fn pseudo_instruction_decode_enforces_xlen_boundaries() {
-    let rv32_imm_err = PseudoInstruction::decode_asm_with_context(
-        "li x1, 2147483648",
-        IsaDecodeContext::RV32,
-    )
-    .expect_err("rv32 should reject oversized li literal");
+    let rv32_imm_err =
+        PseudoInstruction::decode_asm_with_context("li x1, 2147483648", IsaDecodeContext::RV32)
+            .expect_err("rv32 should reject oversized li literal");
     assert_eq!(rv32_imm_err.kind(), AsmParseErrorKind::InvalidOperand);
 
-    let rv32_addr_err = PseudoInstruction::decode_asm_with_context(
-        "la x1, 0x100000000",
-        IsaDecodeContext::RV32,
-    )
-    .expect_err("rv32 should reject oversized la literal");
+    let rv32_addr_err =
+        PseudoInstruction::decode_asm_with_context("la x1, 0x100000000", IsaDecodeContext::RV32)
+            .expect_err("rv32 should reject oversized la literal");
     assert_eq!(rv32_addr_err.kind(), AsmParseErrorKind::InvalidOperand);
 
-    let rv64_imm = PseudoInstruction::decode_asm_with_context(
-        "li x1, 2147483648",
-        IsaDecodeContext::RV64,
-    )
-    .expect("rv64 should accept larger li literal");
+    let rv64_imm =
+        PseudoInstruction::decode_asm_with_context("li x1, 2147483648", IsaDecodeContext::RV64)
+            .expect("rv64 should accept larger li literal");
     assert_eq!(rv64_imm.encode_asm(), "li x1, 2147483648");
 
-    let rv64_addr = PseudoInstruction::decode_asm_with_context(
-        "la x1, 0x100000000",
-        IsaDecodeContext::RV64,
-    )
-    .expect("rv64 should accept larger la literal");
+    let rv64_addr =
+        PseudoInstruction::decode_asm_with_context("la x1, 0x100000000", IsaDecodeContext::RV64)
+            .expect("rv64 should accept larger la literal");
     assert_eq!(rv64_addr.encode_asm(), "la x1, 0x100000000");
 }
 
@@ -395,9 +383,7 @@ fn instruction_sequence_decode_without_context_is_rejected() {
     let err = InstructionSequence::<PseudoInstruction>::decode_asm("li x1, 7")
         .expect_err("sequence decode without ISA context should be rejected");
     assert_eq!(err.kind(), AsmParseErrorKind::InvalidInstruction);
-    assert!(err
-        .to_string()
-        .contains("decode_asm_with_context"));
+    assert!(err.to_string().contains("decode_asm_with_context"));
 }
 
 #[test]
@@ -467,7 +453,8 @@ fn pseudo_instruction_serde_roundtrip_and_profile_validation() {
         purpose: LoadImmediatePurpose::Generic,
     };
     let json = serde_json::to_string(&pseudo).expect("serialize pseudo instruction");
-    let decoded: PseudoInstruction = serde_json::from_str(&json).expect("deserialize pseudo instruction");
+    let decoded: PseudoInstruction =
+        serde_json::from_str(&json).expect("deserialize pseudo instruction");
     assert_eq!(decoded, pseudo);
 
     decoded
@@ -480,8 +467,8 @@ fn pseudo_instruction_serde_roundtrip_and_profile_validation() {
 
 #[test]
 fn parse_asm_i64_literal_accepts_i64_min() {
-    let parsed = parse_asm_i64_literal("-9223372036854775808")
-        .expect("expected i64::MIN literal to parse");
+    let parsed =
+        parse_asm_i64_literal("-9223372036854775808").expect("expected i64::MIN literal to parse");
     assert_eq!(parsed, i64::MIN);
 
     let parsed_scalar = <i64 as AsmScalar>::parse_asm_scalar("-9223372036854775808")
@@ -495,8 +482,7 @@ fn asm_operand_parsers_roundtrip_special_operands() {
         RoundingMode::decode_asm("dyn").expect("expected canonical rounding mode to parse");
     assert_eq!(rounding_mode.encode_asm(), "dyn");
 
-    let fence_mode =
-        FenceMode::decode_asm("iorw").expect("expected canonical fence mode to parse");
+    let fence_mode = FenceMode::decode_asm("iorw").expect("expected canonical fence mode to parse");
     assert_eq!(fence_mode.encode_asm(), "iorw");
 
     let fli_constant =
@@ -508,12 +494,10 @@ fn asm_operand_parsers_roundtrip_special_operands() {
         .expect("expected saved register list to parse");
     assert_eq!(saved_reg_list.encode_asm(), "{ra, s0-s1}, 32");
 
-    let readable_csr =
-        ReadableCsr::decode_asm("fflags").expect("expected readable CSR to parse");
+    let readable_csr = ReadableCsr::decode_asm("fflags").expect("expected readable CSR to parse");
     assert_eq!(readable_csr.encode_asm(), "fflags");
 
-    let writable_csr =
-        WritableCsr::decode_asm("frm").expect("expected writable CSR to parse");
+    let writable_csr = WritableCsr::decode_asm("frm").expect("expected writable CSR to parse");
     assert_eq!(writable_csr.encode_asm(), "frm");
 }
 

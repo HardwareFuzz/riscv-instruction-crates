@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AsmDecode, AsmDecodeWithContext, AsmEncode, AsmParseError, IsaDecodeContext,
-    InstructionSequenceItem, IsaProfile, PseudoInstruction, RandomGenerationError,
+    AsmDecode, AsmDecodeWithContext, AsmEncode, AsmParseError, InstructionSequenceItem,
+    IsaDecodeContext, IsaProfile, PseudoInstruction, RandomGenerationError,
 };
 
 /// Instruction sequence containing zero or more pre instructions followed by a single actual instruction
@@ -53,7 +53,10 @@ impl<T> InstructionSequence<T> {
         self.try_for_each_pseudo_instruction(|pseudo| pseudo.validate_for_profile(profile))
     }
 
-    pub fn validate_asm_decode_context(&self, ctx: IsaDecodeContext) -> Result<(), RandomGenerationError>
+    pub fn validate_asm_decode_context(
+        &self,
+        ctx: IsaDecodeContext,
+    ) -> Result<(), RandomGenerationError>
     where
         T: InstructionSequenceItem,
     {
@@ -110,14 +113,17 @@ where
 {
     fn decode_asm_with_context(input: &str, ctx: IsaDecodeContext) -> Result<Self, AsmParseError> {
         let sequence = decode_sequence_with(input, |line| T::decode_asm_with_context(line, ctx))?;
-        sequence
-            .validate_asm_decode_context(ctx)
-            .map_err(|err| AsmParseError::invalid_instruction("InstructionSequence", err.to_string()))?;
+        sequence.validate_asm_decode_context(ctx).map_err(|err| {
+            AsmParseError::invalid_instruction("InstructionSequence", err.to_string())
+        })?;
         Ok(sequence)
     }
 }
 
-fn decode_sequence_with<T, F>(input: &str, mut decode: F) -> Result<InstructionSequence<T>, AsmParseError>
+fn decode_sequence_with<T, F>(
+    input: &str,
+    mut decode: F,
+) -> Result<InstructionSequence<T>, AsmParseError>
 where
     T: InstructionSequenceItem,
     F: FnMut(&str) -> Result<T, AsmParseError>,
@@ -190,9 +196,7 @@ where
         )),
         count => Err(AsmParseError::invalid_instruction(
             "InstructionSequence",
-            format!(
-                "found {count} possible main instruction lines; multi-line asm is ambiguous"
-            ),
+            format!("found {count} possible main instruction lines; multi-line asm is ambiguous"),
         )),
     }
 }

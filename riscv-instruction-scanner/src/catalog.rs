@@ -7,7 +7,9 @@ use crate::data::load_instructions;
 
 /// Emit `extensions.csv` and `instructions.csv` into `out_dir` from the
 /// embedded RISC-V instruction catalog. Returns the two paths written.
-pub fn run(out_dir: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
+pub fn run(
+    out_dir: &Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     let instructions = load_instructions()?;
 
@@ -20,7 +22,10 @@ pub fn run(out_dir: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), B
     Ok((ext_path, inst_path))
 }
 
-fn write_extensions_csv(instructions: &[Instruction], path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn write_extensions_csv(
+    instructions: &[Instruction],
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::collections::BTreeMap;
 
     #[derive(Default)]
@@ -69,7 +74,10 @@ fn write_extensions_csv(instructions: &[Instruction], path: &Path) -> Result<(),
     Ok(())
 }
 
-fn write_instructions_csv(instructions: &[Instruction], path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn write_instructions_csv(
+    instructions: &[Instruction],
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut sorted: Vec<&Instruction> = instructions.iter().collect();
     sorted.sort_by(|a, b| {
         a.extension
@@ -106,7 +114,12 @@ fn write_instructions_csv(instructions: &[Instruction], path: &Path) -> Result<(
         let req = |b: ISABase| {
             inst.required_extensions
                 .get(&b)
-                .map(|v| v.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(";"))
+                .map(|v| {
+                    v.iter()
+                        .map(|e| e.to_string())
+                        .collect::<Vec<_>>()
+                        .join(";")
+                })
                 .unwrap_or_default()
         };
         let operands = inst

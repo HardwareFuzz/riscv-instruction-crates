@@ -48,7 +48,11 @@ pub fn run(
             Some(c) => (c, true),
             None => (trimmed.to_ascii_lowercase().replace('_', "."), false),
         };
-        let inst = if found { by_name.get(canonical.as_str()).copied() } else { None };
+        let inst = if found {
+            by_name.get(canonical.as_str()).copied()
+        } else {
+            None
+        };
         if found {
             matched += 1;
         }

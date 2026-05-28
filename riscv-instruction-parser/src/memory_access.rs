@@ -64,16 +64,13 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
             }
 
             if base_register_operand.is_some() || base_register_fixed.is_some() {
-                let offset_operand = caps
-                    .name("offset")
-                    .map(|m| m.as_str())
-                    .map(|s| {
-                        let mut name = s[1..s.len() - 1].to_string();
-                        if name.ends_with("_enc") {
-                            name.truncate(name.len() - 4);
-                        }
-                        name
-                    });
+                let offset_operand = caps.name("offset").map(|m| m.as_str()).map(|s| {
+                    let mut name = s[1..s.len() - 1].to_string();
+                    if name.ends_with("_enc") {
+                        name.truncate(name.len() - 4);
+                    }
+                    name
+                });
 
                 mem_info = Some(MemoryAddressInfo {
                     base_register_operand,

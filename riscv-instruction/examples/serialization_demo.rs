@@ -43,7 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("FloatingPointRegister encode_asm : {}", fd.encode_asm());
     let fd_rt = FloatingPointRegister::decode_asm("f0")?;
     assert_eq!(fd_rt, fd);
-    println!("FloatingPointRegister decode_asm : {} -> ok", fd_rt.encode_asm());
+    println!(
+        "FloatingPointRegister decode_asm : {} -> ok",
+        fd_rt.encode_asm()
+    );
 
     // RoundingMode — from/to string
     let rm = RoundingMode::decode_asm("rne")?;
@@ -77,7 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // PseudoInstruction
     let pseudo = PseudoInstruction::decode_asm_with_context("li x5, 42", IsaDecodeContext::RV64)?;
     println!("PseudoInstruction encode_asm : {}", pseudo.encode_asm());
-    let pseudo_rt = PseudoInstruction::decode_asm_with_context(&pseudo.encode_asm(), IsaDecodeContext::RV64)?;
+    let pseudo_rt =
+        PseudoInstruction::decode_asm_with_context(&pseudo.encode_asm(), IsaDecodeContext::RV64)?;
     assert_eq!(pseudo_rt, pseudo);
     println!("PseudoInstruction decode_asm round-trip: ok");
 
@@ -153,14 +157,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addi_instr =
         RiscvInstruction::RV32(RV32Instruction::I(RV32IInstructions::ADDI(addi.clone())));
     println!("RiscvInstruction encode_asm : {}", addi_instr.encode_asm());
-    let addi_instr_rt = RiscvInstruction::decode_asm_with_context(&addi_instr.encode_asm(), IsaDecodeContext::RV32)?;
+    let addi_instr_rt = RiscvInstruction::decode_asm_with_context(
+        &addi_instr.encode_asm(),
+        IsaDecodeContext::RV32,
+    )?;
     assert_eq!(addi_instr_rt, addi_instr);
     println!("RiscvInstruction decode_asm round-trip: ok");
 
-    let fadd_instr =
-        RiscvInstruction::RV32(RV32Instruction::F(RV32FInstructions::FADD_S(fadd_s.clone())));
-    println!("RiscvInstruction(FADD.S) encode_asm : {}", fadd_instr.encode_asm());
-    let fadd_instr_rt = RiscvInstruction::decode_asm_with_context(&fadd_instr.encode_asm(), IsaDecodeContext::RV32)?;
+    let fadd_instr = RiscvInstruction::RV32(RV32Instruction::F(RV32FInstructions::FADD_S(
+        fadd_s.clone(),
+    )));
+    println!(
+        "RiscvInstruction(FADD.S) encode_asm : {}",
+        fadd_instr.encode_asm()
+    );
+    let fadd_instr_rt = RiscvInstruction::decode_asm_with_context(
+        &fadd_instr.encode_asm(),
+        IsaDecodeContext::RV32,
+    )?;
     assert_eq!(fadd_instr_rt, fadd_instr);
     println!("RiscvInstruction(FADD.S) decode_asm round-trip: ok");
 
@@ -204,15 +218,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let seq_asm = seq.encode_asm();
     println!("Sequence encode_asm:\n{}", seq_asm);
-    let seq_rt = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(&seq_asm, IsaDecodeContext::RV32)?;
+    let seq_rt = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(
+        &seq_asm,
+        IsaDecodeContext::RV32,
+    )?;
     assert_eq!(seq_rt, seq);
     println!("Sequence decode_asm round-trip: ok");
 
     // Single-instruction sequence
     let simple_seq = InstructionSequence::new(addi_main.clone());
     println!("Simple sequence encode_asm : {}", simple_seq.encode_asm());
-    let simple_seq_rt =
-        InstructionSequence::<RiscvInstruction>::decode_asm_with_context(&simple_seq.encode_asm(), IsaDecodeContext::RV32)?;
+    let simple_seq_rt = InstructionSequence::<RiscvInstruction>::decode_asm_with_context(
+        &simple_seq.encode_asm(),
+        IsaDecodeContext::RV32,
+    )?;
     assert_eq!(simple_seq_rt, simple_seq);
     println!("Simple sequence decode_asm round-trip: ok");
 
@@ -228,7 +247,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ------------------------------------------------------------------ //
     section("6. Parse error — unknown mnemonic");
 
-    let err = RiscvInstruction::decode_asm_with_context("nop_does_not_exist x1, x2", IsaDecodeContext::RV64);
+    let err = RiscvInstruction::decode_asm_with_context(
+        "nop_does_not_exist x1, x2",
+        IsaDecodeContext::RV64,
+    );
     match err {
         Err(e) => println!("Expected error: {}", e),
         Ok(_) => panic!("should have failed"),

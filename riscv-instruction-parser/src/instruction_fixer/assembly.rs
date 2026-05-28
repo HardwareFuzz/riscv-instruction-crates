@@ -192,7 +192,10 @@ fn generate_aqrl_assembly_code(
         let format_template = format!("{name}{{suffix}}{prefix_operands}0({{{last_operand}}})");
         let enc_fields = asm_encode_fields_from_format(&format_template);
         let bindings = enc_let_bindings(&enc_fields);
-        let escaped_prefix = replace_with_enc_suffix(&prefix_operands.replace('\\', "\\\\").replace('"', "\\\""), &enc_fields);
+        let escaped_prefix = replace_with_enc_suffix(
+            &prefix_operands.replace('\\', "\\\\").replace('"', "\\\""),
+            &enc_fields,
+        );
         let enc_last = if enc_fields.contains(&last_operand.to_string()) {
             format!("{last_operand}_enc")
         } else {

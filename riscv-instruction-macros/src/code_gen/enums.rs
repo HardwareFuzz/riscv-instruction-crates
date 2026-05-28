@@ -64,7 +64,6 @@ impl CodeGenerator {
             .unwrap_or_else(|| vec![instruction.name.clone()])
     }
 
-
     fn struct_ident_for_instruction(
         &self,
         instruction: &Instruction,
@@ -227,25 +226,29 @@ impl CodeGenerator {
         rv64_inner: Option<&Ident>,
         pseudo_inner: &Ident,
     ) -> TokenStream {
-        let rv32_attempt = rv32_inner.map(|inner| quote! {
-            match <#inner as AsmDecode>::decode_asm(trimmed) {
-                Ok(value) => return Ok(Self::RV32(value)),
-                Err(err) => {
-                    if !err.is_mnemonic_mismatch() && first_error.is_none() {
-                        first_error = Some(err);
+        let rv32_attempt = rv32_inner.map(|inner| {
+            quote! {
+                match <#inner as AsmDecode>::decode_asm(trimmed) {
+                    Ok(value) => return Ok(Self::RV32(value)),
+                    Err(err) => {
+                        if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                            first_error = Some(err);
+                        }
                     }
-                }
-            };
+                };
+            }
         });
-        let rv64_attempt = rv64_inner.map(|inner| quote! {
-            match <#inner as AsmDecode>::decode_asm(trimmed) {
-                Ok(value) => return Ok(Self::RV64(value)),
-                Err(err) => {
-                    if !err.is_mnemonic_mismatch() && first_error.is_none() {
-                        first_error = Some(err);
+        let rv64_attempt = rv64_inner.map(|inner| {
+            quote! {
+                match <#inner as AsmDecode>::decode_asm(trimmed) {
+                    Ok(value) => return Ok(Self::RV64(value)),
+                    Err(err) => {
+                        if !err.is_mnemonic_mismatch() && first_error.is_none() {
+                            first_error = Some(err);
+                        }
                     }
-                }
-            };
+                };
+            }
         });
 
         let ctx_preferred = quote! {
@@ -299,7 +302,6 @@ impl CodeGenerator {
             }
         }
     }
-
 
     fn required_extensions_for_instruction_set(
         &self,
