@@ -120,21 +120,22 @@ where
             continue;
         }
 
-        // Prefer a precise conflict when a branch has all of its positive
-        // requirements but is blocked by an incompatible extension.
-        if let Some(forbidden) = branches.iter().find_map(|branch| {
-            branch
-                .all_of
-                .iter()
-                .all(|required| names.contains(*required))
-                .then(|| {
-                    branch
-                        .none_of
-                        .iter()
-                        .find(|forbidden| names.contains(**forbidden))
-                })
-                .flatten()
-        }) {
+        // A conflict is definitive only when every alternative branch is
+        // blocked by an explicitly selected forbidden extension. If any
+        // branch remains viable after adding its missing positive
+        // requirements, report the complete alternatives instead. This is
+        // important for conditional bundles such as RV32 C+F: the Zca-only
+        // branch is blocked by F, but the Zca+Zcf branch is still satisfiable.
+        let blocking_forbidden = branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .none_of
+                    .iter()
+                    .find(|forbidden| names.contains(**forbidden))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(forbidden) = blocking_forbidden.and_then(|values| values.first().copied()) {
             return Err(MarchValidationError::ExtensionsConflict {
                 left: extension_name,
                 right: (*forbidden).to_string(),
@@ -934,7 +935,7 @@ mod tests {
         ExtensionRequirement, InstructionBase, InstructionMetadataLookup, MarchValidationError,
         expand_enabled_extension_names, expand_enabled_rv64_extension_names,
         expand_extension_names, lookup_instruction_metadata, try_build_rv64_gnu_march,
-        validate_rv64_gnu_extensions, validate_rv64_spike_extensions,
+        validate_rv32_gnu_extensions, validate_rv64_gnu_extensions, validate_rv64_spike_extensions,
     };
     use riscv_instruction_types::ValidatedValue;
 
@@ -1287,6 +1288,23 @@ mod tests {
                 right: "Zcd".into(),
             }
         );
+    }
+
+    #[test]
+    fn rv32_c_with_f_reports_missing_zcf_instead_of_a_false_c_f_conflict() {
+        let err = validate_rv32_gnu_extensions(&[
+            crate::RV32Extensions::I,
+            crate::RV32Extensions::F,
+            crate::RV32Extensions::C,
+            crate::RV32Extensions::Zicsr,
+            crate::RV32Extensions::Zca,
+        ])
+        .unwrap_err();
+
+        assert!(matches!(
+            err,
+            MarchValidationError::UnsatisfiedExtensionRequirements { ref ext, .. } if ext == "C"
+        ));
     }
 
     #[test]
