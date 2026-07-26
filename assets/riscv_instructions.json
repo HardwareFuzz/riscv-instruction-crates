@@ -670,10 +670,6 @@
       "RV32",
       "RV64"
     ],
-    "memory_access": {
-      "base_register_fixed": "sp",
-      "offset_operand": "imm"
-    },
     "name": "c.addi16sp",
     "operands": [
       {
@@ -706,10 +702,6 @@
       "RV32",
       "RV64"
     ],
-    "memory_access": {
-      "base_register_fixed": "sp",
-      "offset_operand": "uimm"
-    },
     "name": "c.addi4spn",
     "operands": [
       {
@@ -8104,10 +8096,6 @@
       "RV32",
       "RV64"
     ],
-    "memory_access": {
-      "base_register_operand": "xs1",
-      "offset_operand": "imm"
-    },
     "name": "jalr",
     "operands": [
       {
@@ -68827,10 +68815,6 @@
       "RV32",
       "RV64"
     ],
-    "memory_access": {
-      "base_register_fixed": "PC",
-      "offset_operand": "uimm"
-    },
     "name": "lpad",
     "operands": [
       {

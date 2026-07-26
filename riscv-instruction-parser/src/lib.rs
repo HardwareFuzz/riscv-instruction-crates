@@ -160,6 +160,17 @@ mod tests {
             );
         }
 
+        for non_memory in ["jalr", "lpad", "c.addi4spn", "c.addi16sp"] {
+            let instruction = new_instructions
+                .iter()
+                .find(|instruction| instruction.name == non_memory)
+                .unwrap_or_else(|| panic!("missing {non_memory}"));
+            assert_eq!(
+                instruction.memory_access, None,
+                "{non_memory} is an address/control-flow computation, not a data-memory access"
+            );
+        }
+
         Ok(())
     }
 

@@ -30,23 +30,14 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
 
         let mut mem_info: Option<MemoryAddressInfo> = None;
 
-        if inst.name == "lpad" {
-            mem_info = Some(MemoryAddressInfo {
-                base_register_fixed: Some("PC".to_string()),
-                base_register_operand: None,
-                offset_operand: Some("uimm".to_string()),
-            });
-        } else if inst.name == "c.addi4spn" || inst.name == "c.addi16sp" {
-            mem_info = Some(MemoryAddressInfo {
-                base_register_fixed: Some("sp".to_string()),
-                base_register_operand: None,
-                offset_operand: inst
-                    .operands
-                    .iter()
-                    .find(|operand| operand.name == "uimm" || operand.name == "imm")
-                    .map(|operand| operand.name.clone()),
-            });
-        } else if let Some(caps) = addr_re.captures(syntax_str) {
+        // Parenthesized assembly syntax is also used by indirect control flow
+        // (`jalr rd, imm(rs1)`). Never reinterpret a known control-flow target
+        // as a data-memory base register. Likewise, LPAD and the compressed SP
+        // arithmetic forms compute values but do not access memory.
+        let is_non_memory_address_expression = inst.semantics.control_flow.is_some()
+            || matches!(inst.name.as_str(), "lpad" | "c.addi4spn" | "c.addi16sp");
+
+        if !is_non_memory_address_expression && let Some(caps) = addr_re.captures(syntax_str) {
             let mut base_register_operand = None;
             let mut base_register_fixed = None;
 
