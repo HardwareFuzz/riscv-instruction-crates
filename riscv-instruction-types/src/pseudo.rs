@@ -1,3 +1,4 @@
+use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
 
 use crate::*;
@@ -119,6 +120,8 @@ impl XLenAddress {
         }
         let value = if min == max {
             min
+        } else if should_prefer_edge_case(rng, config, true) {
+            sample_boundary_focused_address(rng, min, max)
         } else {
             rng.random_range(min..=max)
         };
@@ -137,6 +140,49 @@ impl XLenAddress {
             IsaDecodeContext::RV64 => Ok(Self::X64(value)),
         }
     }
+}
+
+fn sample_boundary_focused_address<R: rand::Rng>(rng: &mut R, min: u64, max: u64) -> u64 {
+    const BOUNDARY_SIZES: [u64; 7] = [2, 4, 8, 16, 64, 4096, 2 * 1024 * 1024];
+    const RADIUS: u64 = 1;
+
+    let mut candidates = vec![
+        min,
+        max,
+        min.saturating_add(1).min(max),
+        max.saturating_sub(1),
+    ];
+    for boundary in BOUNDARY_SIZES {
+        let first = min.div_ceil(boundary).saturating_mul(boundary);
+        let last = (max / boundary).saturating_mul(boundary);
+        if first > max || last < min || first > last {
+            continue;
+        }
+
+        let slot_count = (last - first) / boundary;
+        let random_aligned =
+            first.saturating_add(rng.random_range(0..=slot_count).saturating_mul(boundary));
+        for aligned in [first, last, random_aligned] {
+            for delta in 0..=RADIUS {
+                if let Some(value) = aligned.checked_sub(delta)
+                    && value >= min
+                {
+                    candidates.push(value);
+                }
+                if let Some(value) = aligned.checked_add(delta)
+                    && value <= max
+                {
+                    candidates.push(value);
+                }
+            }
+        }
+    }
+
+    candidates.sort_unstable();
+    candidates.dedup();
+    *candidates
+        .choose(rng)
+        .expect("address range always contributes min and max")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

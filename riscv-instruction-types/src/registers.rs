@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AsmDecode, AsmEncode, AsmParseError, AsmScalar, MemoryAware, NumericOperandMutation,
     OperandAccessError, Random, RandomConfig, RandomGenerationError, RegisterNumbering,
-    RuntimeRegister, RuntimeRegisterAssignment, ValidatedValue,
+    RuntimeRegister, RuntimeRegisterAssignment, ValidatedValue, should_prefer_edge_case,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -315,15 +315,7 @@ impl<P: RegisterProfile> Random for Register<P> {
     ) -> Result<Self::Output, RandomGenerationError> {
         let available = Self::available_values(config)?;
 
-        let use_boundary_value = if config.edge_case_probability <= 0.0 {
-            false
-        } else if config.edge_case_probability >= 1.0 {
-            true
-        } else {
-            rng.random_range(0.0..1.0) < config.edge_case_probability
-        };
-
-        let choice = if use_boundary_value {
+        let choice = if should_prefer_edge_case(rng, config, true) {
             let mut boundary_candidates =
                 vec![*available.first().unwrap(), *available.last().unwrap()];
             if let Some(mid) = available.get(available.len() / 2) {

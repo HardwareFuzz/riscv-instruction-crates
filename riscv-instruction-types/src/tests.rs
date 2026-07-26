@@ -1,6 +1,132 @@
 use crate::*;
 
 #[test]
+fn control_flow_immediates_randomize_to_linear_continuations() {
+    let mut rng = rand::rng();
+    let config = RandomConfig::default();
+
+    let branch = LinearBranchImmediate::<12>::random_with_rng(&mut rng, &config)
+        .expect("branch continuation must be representable");
+    let compressed = LinearCompressedBranchImmediate::<11>::random_with_rng(&mut rng, &config)
+        .expect("compressed continuation must be representable");
+    let jalr = LinearJalrImmediate::<12>::random_with_rng(&mut rng, &config)
+        .expect("jalr zero offset must be representable");
+
+    assert_eq!(branch.get(), 4);
+    assert_eq!(compressed.get(), 2);
+    assert_eq!(jalr.get(), 0);
+}
+
+#[test]
+fn edge_case_probability_has_consistent_boundary_semantics() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig {
+        edge_case_probability: 0.0,
+        ..RandomConfig::default()
+    };
+    assert!(!should_prefer_edge_case(&mut rng, &config, true));
+    assert!(!should_prefer_edge_case(&mut rng, &config, false));
+
+    config.edge_case_probability = 1.0;
+    assert!(should_prefer_edge_case(&mut rng, &config, true));
+    assert!(!should_prefer_edge_case(&mut rng, &config, false));
+
+    config.edge_case_probability = f64::NAN;
+    assert!(!should_prefer_edge_case(&mut rng, &config, true));
+}
+
+#[test]
+fn scalar_float_and_vector_samplers_honor_forced_edge_mode() {
+    let mut rng = rand::rng();
+    let config = RandomConfig {
+        edge_case_probability: 1.0,
+        ..RandomConfig::default()
+    };
+
+    let signed_edges = [
+        -2048, -2047, -129, -128, -2, -1, 0, 1, 2, 127, 128, 2046, 2047,
+    ];
+    for _ in 0..128 {
+        assert!(signed_edges.contains(&sample_signed_value(&mut rng, -2048, 2047, 12, &config)));
+    }
+
+    let f32_edges = [
+        0x0000_0000u32,
+        0x8000_0000,
+        0x3f80_0000,
+        0xbf80_0000,
+        0x7f80_0000,
+        0xff80_0000,
+        0x7f7f_ffff,
+        0xff7f_ffff,
+        0x0080_0000,
+        0x8080_0000,
+        0x007f_ffff,
+        0x807f_ffff,
+        0x0000_0001,
+        0x8000_0001,
+        0x7fc0_0000,
+        0xffc0_0000,
+        0x7fc0_0001,
+        0x7f80_0001,
+        0xff80_0001,
+        0x3f7f_ffff,
+    ];
+    for _ in 0..128 {
+        assert!(f32_edges.contains(&(sample_float_bits(&mut rng, 32, &config) as u32)));
+    }
+
+    let vector_edges = [
+        0u64,
+        u32::MAX as u64,
+        1,
+        1 << 31,
+        (1 << 31) - 1,
+        0x5555_5555,
+        0xaaaa_aaaa,
+        0x0f0f_0f0f,
+        0xf0f0_f0f0,
+        0x0101_0101,
+    ];
+    for _ in 0..128 {
+        assert!(vector_edges.contains(&sample_vector_pattern(&mut rng, 32, &config)));
+    }
+}
+
+#[test]
+fn address_generation_targets_alignment_and_page_boundaries_in_edge_mode() {
+    let mut rng = rand::rng();
+    let min = 0x1003;
+    let max = 0x30f5;
+    let config = RandomConfig {
+        isa_profile: IsaProfile::rv64(),
+        memory_access_config: MemoryAccessConfig {
+            memory_base_address_range: (min, max),
+            ..MemoryAccessConfig::default()
+        },
+        edge_case_probability: 1.0,
+        ..RandomConfig::default()
+    };
+
+    for _ in 0..256 {
+        let address = XLenAddress::random_with_rng(&mut rng, &config)
+            .expect("configured RV64 address range is valid")
+            .as_u64();
+        let near_range_edge = address <= min + 1 || address >= max - 1;
+        let near_architectural_boundary = [2u64, 4, 8, 16, 64, 4096, 2 * 1024 * 1024]
+            .into_iter()
+            .any(|boundary| {
+                let remainder = address % boundary;
+                remainder <= 1 || remainder >= boundary - 1
+            });
+        assert!(
+            near_range_edge || near_architectural_boundary,
+            "edge-mode address {address:#x} is not near a configured range/alignment boundary"
+        );
+    }
+}
+
+#[test]
 fn integer_register_reports_configured_range_errors() {
     let mut rng = rand::rng();
     let config = RandomConfig {

@@ -172,7 +172,7 @@ macro_rules! impl_fli_immediate_wrapper {
                         format!("requires FLEN >= {}", $required_width),
                     ));
                 }
-                Ok(Self(random_fli_constant(rng)))
+                Ok(Self(random_fli_constant(rng, config)))
             }
         }
 
@@ -192,7 +192,7 @@ macro_rules! impl_fli_immediate_wrapper {
                     return false;
                 }
                 let original = *self;
-                self.0 = random_fli_constant(rng);
+                self.0 = random_fli_constant(rng, config);
                 *self != original
             }
         }
@@ -223,9 +223,7 @@ macro_rules! impl_non_memory_aware_validated_mutation {
 }
 
 /// Immediate value with bit length validation
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
     max = "(1i32 << (BITS - 1)) - 1",
@@ -235,22 +233,12 @@ pub struct Immediate<const BITS: u8, const MEM_AWARE: bool = false>(i32);
 
 impl_mem_aware_immediate!(Immediate);
 
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate<BITS, MEM_AWARE> {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        mutate_validated_signed_with_sampler::<Self, _, _>(self, rng, config, |rng, min, max| {
-            sample_signed_value(rng, min, max, BITS)
-        })
-    }
-}
+impl_signed_sampled_immediate!(Immediate, stringify!(Immediate), |rng, min, max, config| {
+    sample_signed_value(rng, min, max, BITS, config)
+});
 
 /// Unsigned immediate value with bit length validation
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
     max = "((1u64 << BITS) - 1) as u32",
@@ -259,6 +247,12 @@ impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for Immediate
 pub struct UImmediate<const BITS: u8, const MEM_AWARE: bool = false>(u32);
 
 impl_mem_aware_immediate!(UImmediate);
+
+impl_unsigned_sampled_immediate!(
+    UImmediate,
+    stringify!(UImmediate),
+    |rng, min, max, config| sample_unsigned_value(rng, min, max, BITS, config)
+);
 
 /// Shift amount immediate (shamt)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
@@ -270,7 +264,7 @@ impl_mem_aware_immediate!(ShiftAmount);
 impl_unsigned_sampled_immediate!(
     ShiftAmount,
     stringify!(ShiftAmount),
-    |rng, min, max, _config| sample_shamt_value(rng, min, max, BITS)
+    |rng, min, max, config| sample_shamt_value(rng, min, max, BITS, config)
 );
 
 /// Compressed signed immediate value (C/Zc* encodings).
@@ -287,7 +281,7 @@ impl_mem_aware_immediate!(CompressedImmediate);
 impl_signed_sampled_immediate!(
     CompressedImmediate,
     stringify!(CompressedImmediate),
-    |rng, min, max, _config| sample_compressed_signed_immediate(rng, min, max, BITS)
+    |rng, min, max, config| sample_compressed_signed_immediate(rng, min, max, BITS, config)
 );
 
 /// Compressed unsigned immediate value (C/Zc* encodings).
@@ -304,7 +298,7 @@ impl_mem_aware_immediate!(CompressedUImmediate);
 impl_unsigned_sampled_immediate!(
     CompressedUImmediate,
     stringify!(CompressedUImmediate),
-    |rng, min, max, _config| sample_compressed_unsigned_immediate(rng, min, max, BITS)
+    |rng, min, max, config| sample_compressed_unsigned_immediate(rng, min, max, BITS, config)
 );
 
 /// Fixed immediate for linearized branch/jump (PC-relative, 32-bit)
@@ -383,18 +377,6 @@ impl_unsigned_sampled_immediate!(
     stringify!(VectorUImmediate),
     |rng, min, max, config| sample_vector_unsigned_immediate(rng, min, max, BITS, config)
 );
-
-impl<const BITS: u8, const MEM_AWARE: bool> NumericOperandMutation for UImmediate<BITS, MEM_AWARE> {
-    fn mutate_numeric_operands<R: rand::Rng>(
-        &mut self,
-        rng: &mut R,
-        config: &RandomConfig,
-    ) -> bool {
-        mutate_validated_unsigned_with_sampler::<Self, _, _>(self, rng, config, |rng, min, max| {
-            sample_unsigned_value(rng, min, max, BITS)
-        })
-    }
-}
 
 /// CSR address
 #[derive(
@@ -652,8 +634,8 @@ const FLI_SPECIAL: [FliConstant; 8] = [
     FliConstant::NaN,
 ];
 
-fn random_fli_constant<R: rand::Rng>(rng: &mut R) -> FliConstant {
-    if rng.random_ratio(2, 3) {
+fn random_fli_constant<R: rand::Rng>(rng: &mut R, config: &RandomConfig) -> FliConstant {
+    if should_prefer_edge_case(rng, config, true) {
         *FLI_SPECIAL.choose(rng).unwrap()
     } else {
         *FLI_ALL.choose(rng).unwrap()
@@ -665,9 +647,9 @@ impl Random for FliConstant {
 
     fn random_with_rng<R: rand::Rng>(
         rng: &mut R,
-        _config: &RandomConfig,
+        config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
-        Ok(random_fli_constant(rng))
+        Ok(random_fli_constant(rng, config))
     }
 }
 
@@ -778,10 +760,10 @@ impl NumericOperandMutation for FliConstant {
     fn mutate_numeric_operands<R: rand::Rng>(
         &mut self,
         rng: &mut R,
-        _config: &RandomConfig,
+        config: &RandomConfig,
     ) -> bool {
         let original = *self;
-        *self = random_fli_constant(rng);
+        *self = random_fli_constant(rng, config);
         *self != original
     }
 }

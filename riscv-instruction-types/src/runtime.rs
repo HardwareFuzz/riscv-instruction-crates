@@ -37,6 +37,12 @@ pub trait InstructionSequenceHints {
         None
     }
 
+    /// Name of the mutable register operand used as an indirect control-flow
+    /// target. Fixed architectural target registers return `None`.
+    fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
+        None
+    }
+
     fn sequence_touches_floating_point(&self) -> bool {
         false
     }
@@ -60,12 +66,15 @@ pub trait InstructionSequenceItem {
 /// Build a typed instruction sequence by injecting any required pseudo instructions around
 /// the provided main instruction.
 pub fn build_instruction_sequence<T, R>(
-    main_instruction: T,
+    mut main_instruction: T,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<InstructionSequence<T>, RandomGenerationError>
 where
-    T: InstructionSequenceHints + From<PseudoInstruction> + InstructionSequenceItem,
+    T: InstructionSequenceHints
+        + From<PseudoInstruction>
+        + InstructionSequenceItem
+        + RuntimeOperandAccess,
     R: rand::Rng,
 {
     let mut pre_instructions = Vec::new();
@@ -98,15 +107,40 @@ where
     }
 
     let mut pc_label: Option<String> = None;
-    if let Some(target_reg) = main_instruction.sequence_pc_relative_register() {
-        if ValidatedValue::get(&target_reg) != 0 {
-            let label = format!(".Lriscv_jalr_{:016x}", rng.random::<u64>());
-            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
-                rd: target_reg,
-                label: label.clone(),
-            }));
-            pc_label = Some(label);
+    if let Some(mut target_reg) = main_instruction.sequence_pc_relative_register() {
+        if ValidatedValue::get(&target_reg) == 0 {
+            let operand_name = main_instruction
+                .sequence_pc_relative_register_operand_name()
+                .ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "indirect control-flow target",
+                        "fixed target register x0 cannot be initialized to a continuation label",
+                    )
+                })?;
+            target_reg = random_nonzero_integer_register(rng, config)?;
+            main_instruction
+                .set_register_operand(
+                    operand_name,
+                    RuntimeRegisterAssignment {
+                        bank: RegisterBank::Integer,
+                        number: ValidatedValue::get(&target_reg),
+                        numbering: RegisterNumbering::Physical,
+                    },
+                )
+                .map_err(|error| {
+                    RandomGenerationError::new(
+                        "indirect control-flow target",
+                        format!("failed to rewrite `{operand_name}` away from x0: {error}"),
+                    )
+                })?;
         }
+
+        let label = format!(".Lriscv_jalr_{:016x}", rng.random::<u64>());
+        pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+            rd: target_reg,
+            label: label.clone(),
+        }));
+        pc_label = Some(label);
     }
 
     if !pre_instructions.is_empty() {
@@ -151,6 +185,31 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+fn random_nonzero_integer_register<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError> {
+    let (configured_min, configured_max) =
+        config.register_operand_config.integer_register_number_range;
+    let min = configured_min.max(1);
+    let max = configured_max.min(31);
+    if min > max {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow target",
+            format!(
+                "integer register range {configured_min}..={configured_max} contains no nonzero architectural register"
+            ),
+        ));
+    }
+
+    IntegerRegister::new(rng.random_range(min..=max)).map_err(|error| {
+        RandomGenerationError::new(
+            "indirect control-flow target",
+            format!("failed to construct a nonzero target register: {error}"),
+        )
+    })
 }
 
 /// Trait for types that have a memory-aware const generic parameter

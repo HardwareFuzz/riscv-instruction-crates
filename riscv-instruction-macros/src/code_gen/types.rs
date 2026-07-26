@@ -176,7 +176,7 @@ impl CodeGenerator {
                     if min_u > max_u {
                         return false;
                     }
-                    let candidate = #sampler(rng, min_u, max_u, #bit_length);
+                    let candidate = #sampler(rng, min_u, max_u, #bit_length, config);
                     self.set(candidate as u32).is_ok()
                 }
             }
@@ -209,7 +209,7 @@ impl CodeGenerator {
                             max_val = cfg_max;
                         }
                     }
-                    let candidate = #sampler(rng, min_val, max_val, #bit_length);
+                    let candidate = #sampler(rng, min_val, max_val, #bit_length, config);
                     self.set(candidate as i32).is_ok()
                 }
             }
@@ -279,7 +279,7 @@ impl CodeGenerator {
                     const MAX_ATTEMPTS: usize = 10000;
                     let mut last_error: Option<String> = None;
                     for _ in 0..MAX_ATTEMPTS {
-                        let candidate = #sampler(rng, min_u, max_u, #bit_length);
+                        let candidate = #sampler(rng, min_u, max_u, #bit_length, config);
                         if Self::FORBIDDEN.contains(&(candidate as u32)) {
                             continue;
                         }
@@ -344,7 +344,7 @@ impl CodeGenerator {
                     const MAX_ATTEMPTS: usize = 10000;
                     let mut last_error: Option<String> = None;
                     for _ in 0..MAX_ATTEMPTS {
-                        let candidate = #sampler(rng, min_val, max_val, #bit_length);
+                        let candidate = #sampler(rng, min_val, max_val, #bit_length, config);
                         if Self::FORBIDDEN.contains(&(candidate as i32)) {
                             continue;
                         }

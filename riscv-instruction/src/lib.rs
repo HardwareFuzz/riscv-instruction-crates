@@ -18,7 +18,7 @@ mod test {
         MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, RandomGenerationError,
         RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
         RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen,
-        XLenImmediate,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -985,6 +985,46 @@ mod test {
                 IsaDecodeContext::RV64,
             );
         }
+    }
+
+    #[test]
+    fn jalr_sequence_rewrites_x0_target_to_a_nonzero_continuation_register() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("jalr x2, 0(x0)", IsaDecodeContext::RV64)
+                .expect("decode jalr with x0 target");
+        let mut config = test_random_config();
+        config.register_operand_config.integer_register_number_range = (0, 1);
+        let mut rng = StdRng::seed_from_u64(0x4a41_4c52_5f58_3000);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("x1 is available as a safe continuation target");
+        let asm = sequence.encode_asm();
+        let mut lines = asm.lines();
+        let setup = lines.next().expect("target setup");
+        let main = lines.next().expect("jalr");
+        let continuation = lines.next().expect("continuation label");
+
+        assert!(setup.starts_with("lla x1, .Lriscv_jalr_"), "{asm}");
+        assert_eq!(main, "jalr x2, 0(x1)");
+        assert_eq!(
+            setup.strip_prefix("lla x1, "),
+            continuation.strip_suffix(':')
+        );
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn jalr_sequence_rejects_a_register_domain_containing_only_x0() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("jalr x2, 0(x0)", IsaDecodeContext::RV64)
+                .expect("decode jalr with x0 target");
+        let mut config = test_random_config();
+        config.register_operand_config.integer_register_number_range = (0, 0);
+        let mut rng = StdRng::seed_from_u64(0x4a41_4c52_5f58_3001);
+
+        let err = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("x0 cannot hold a continuation address");
+        assert!(err.to_string().contains("contains no nonzero"), "{err}");
     }
 
     #[test]

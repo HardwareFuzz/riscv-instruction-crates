@@ -14,7 +14,32 @@ impl NumericOperandMutation for bool {
     }
 }
 
-pub fn sample_signed_value<R: rand::Rng>(rng: &mut R, min: i64, max: i64, bits: u8) -> i64 {
+pub fn should_prefer_edge_case<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig,
+    candidates_available: bool,
+) -> bool {
+    if !candidates_available {
+        return false;
+    }
+
+    let probability = config.edge_case_probability;
+    if !probability.is_finite() || probability <= 0.0 {
+        false
+    } else if probability >= 1.0 {
+        true
+    } else {
+        rng.random_range(0.0..1.0) < probability
+    }
+}
+
+pub fn sample_signed_value<R: rand::Rng>(
+    rng: &mut R,
+    min: i64,
+    max: i64,
+    bits: u8,
+    config: &RandomConfig,
+) -> i64 {
     let bounds = [
         0i64,
         1,
@@ -53,7 +78,7 @@ pub fn sample_signed_value<R: rand::Rng>(rng: &mut R, min: i64, max: i64, bits: 
         }
     }
 
-    if !candidates.is_empty() && rng.random_ratio(2, 5) {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         if let Some(choice) = candidates.choose(rng) {
             return *choice;
         }
@@ -65,7 +90,13 @@ pub fn sample_signed_value<R: rand::Rng>(rng: &mut R, min: i64, max: i64, bits: 
     rng.random_range(min..=max)
 }
 
-pub fn sample_unsigned_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits: u8) -> u64 {
+pub fn sample_unsigned_value<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+    config: &RandomConfig,
+) -> u64 {
     let bounds = [
         0u64, 1, 2, 3, 0x7f, 0x80, 0xff, 0x100, 0x7ff, 0x800, 0xfff, 0x1000, 0x7fff, 0x8000,
         0xffff, 0x1_0000, 0x7fffffff, 0x80000000, 0xffffffff,
@@ -85,7 +116,7 @@ pub fn sample_unsigned_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits
         }
     }
 
-    if !candidates.is_empty() && rng.random_ratio(2, 5) {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         if let Some(choice) = candidates.choose(rng) {
             return *choice;
         }
@@ -97,7 +128,13 @@ pub fn sample_unsigned_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits
     rng.random_range(min..=max)
 }
 
-pub fn sample_shamt_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits: u8) -> u64 {
+pub fn sample_shamt_value<R: rand::Rng>(
+    rng: &mut R,
+    min: u64,
+    max: u64,
+    bits: u8,
+    config: &RandomConfig,
+) -> u64 {
     let mut candidates = vec![0u64, 1, 2, 3, 4];
 
     if bits > 0 && bits < 64 {
@@ -116,7 +153,7 @@ pub fn sample_shamt_value<R: rand::Rng>(rng: &mut R, min: u64, max: u64, bits: u
     candidates.sort_unstable();
     candidates.dedup();
 
-    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         return *candidates.choose(rng).unwrap();
     }
 
@@ -131,6 +168,7 @@ pub fn sample_compressed_signed_immediate<R: rand::Rng>(
     min: i64,
     max: i64,
     bits: u8,
+    config: &RandomConfig,
 ) -> i64 {
     let mut candidates = vec![0i64, 1, -1, 2, -2, 4, -4, 8, -8, 16, -16];
 
@@ -151,7 +189,7 @@ pub fn sample_compressed_signed_immediate<R: rand::Rng>(
     candidates.sort_unstable();
     candidates.dedup();
 
-    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         return *candidates.choose(rng).unwrap();
     }
 
@@ -166,6 +204,7 @@ pub fn sample_compressed_unsigned_immediate<R: rand::Rng>(
     min: u64,
     max: u64,
     bits: u8,
+    config: &RandomConfig,
 ) -> u64 {
     let mut candidates = vec![0u64, 1, 2, 3, 4, 8, 16, 32, 64];
 
@@ -183,7 +222,7 @@ pub fn sample_compressed_unsigned_immediate<R: rand::Rng>(
     candidates.sort_unstable();
     candidates.dedup();
 
-    if !candidates.is_empty() && rng.random_ratio(3, 5) {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         return *candidates.choose(rng).unwrap();
     }
 
@@ -230,16 +269,7 @@ pub fn sample_vector_signed_immediate<R: rand::Rng>(
 
     candidates.retain(|v| *v >= min && *v <= max);
 
-    // Use the configured edge-case probability instead of a hard-coded `3/5`.
-    let use_boundary = if config.edge_case_probability <= 0.0 {
-        false
-    } else if config.edge_case_probability >= 1.0 {
-        !candidates.is_empty()
-    } else {
-        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.edge_case_probability
-    };
-
-    if use_boundary {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         return *candidates.choose(rng).unwrap();
     }
 
@@ -270,16 +300,7 @@ pub fn sample_vector_unsigned_immediate<R: rand::Rng>(
 
     candidates.retain(|v| *v >= min && *v <= max);
 
-    // Use the configured edge-case probability instead of a hard-coded `3/5`.
-    let use_boundary = if config.edge_case_probability <= 0.0 {
-        false
-    } else if config.edge_case_probability >= 1.0 {
-        !candidates.is_empty()
-    } else {
-        !candidates.is_empty() && rng.random_range(0.0..1.0) < config.edge_case_probability
-    };
-
-    if use_boundary {
+    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
         return *candidates.choose(rng).unwrap();
     }
 
@@ -289,71 +310,82 @@ pub fn sample_vector_unsigned_immediate<R: rand::Rng>(
     rng.random_range(min..=max)
 }
 
-fn format_nan_payload(mantissa: u64) -> u64 {
-    let payload = mantissa & 0x000f_ffff_ffff_ffff;
-    0x7ff0_0000_0000_0000u64 | payload | 0x0008_0000_0000_0000u64
+fn format_f64_nan_payload(mantissa: u64, quiet: bool, negative: bool) -> u64 {
+    let mut payload = mantissa & 0x000f_ffff_ffff_ffff;
+    if quiet {
+        payload |= 0x0008_0000_0000_0000;
+    } else {
+        payload &= !0x0008_0000_0000_0000;
+        payload |= 1;
+    }
+    let sign = u64::from(negative) << 63;
+    sign | 0x7ff0_0000_0000_0000 | payload
 }
 
 pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &RandomConfig) -> u64 {
     if width_bits == 32 {
-        let specials: [u32; 10] = [
+        let specials: [u32; 20] = [
             0x0000_0000, // +0.0
             0x8000_0000, // -0.0
             0x3f80_0000, // +1.0
             0xbf80_0000, // -1.0
             0x7f80_0000, // +Inf
             0xff80_0000, // -Inf
-            0x7fc0_0000, // NaN
-            0x0080_0000, // smallest normal
-            0x007f_ffff, // largest subnormal
-            0x0000_0001, // smallest subnormal
+            0x7f7f_ffff, // largest finite
+            0xff7f_ffff, // negative largest finite
+            0x0080_0000, // positive smallest normal
+            0x8080_0000, // negative smallest normal
+            0x007f_ffff, // positive largest subnormal
+            0x807f_ffff, // negative largest subnormal
+            0x0000_0001, // positive smallest subnormal
+            0x8000_0001, // negative smallest subnormal
+            0x7fc0_0000, // canonical quiet NaN
+            0xffc0_0000, // negative quiet NaN
+            0x7fc0_0001, // quiet NaN with payload
+            0x7f80_0001, // signaling NaN with minimum payload
+            0xff80_0001, // negative signaling NaN
+            0x3f7f_ffff, // immediately below +1.0
         ];
 
-        // Use the configured edge-case probability.
-        let use_boundary = if config.edge_case_probability <= 0.0 {
-            false
-        } else if config.edge_case_probability >= 1.0 {
-            true
-        } else {
-            rng.random_range(0.0..1.0) < config.edge_case_probability
-        };
-
-        if use_boundary {
+        if should_prefer_edge_case(rng, config, true) {
             return *specials.choose(rng).unwrap() as u64;
         }
         return rng.random::<u32>() as u64;
     }
 
     if width_bits == 64 {
-        let specials: [u64; 12] = [
+        let specials: [u64; 20] = [
             0x0000_0000_0000_0000, // +0.0
             0x8000_0000_0000_0000, // -0.0
             0x3ff0_0000_0000_0000, // +1.0
             0xbff0_0000_0000_0000, // -1.0
             0x7ff0_0000_0000_0000, // +Inf
             0xfff0_0000_0000_0000, // -Inf
-            0x7ff8_0000_0000_0000, // NaN
-            0x0010_0000_0000_0000, // smallest normal
-            0x000f_ffff_ffff_ffff, // largest subnormal
-            0x0000_0000_0000_0001, // smallest subnormal
-            0x7ff0_0000_0000_0001, // NaN with payload
-            0x7fe0_0000_0000_0000, // near max normal
+            0x7fef_ffff_ffff_ffff, // largest finite
+            0xffef_ffff_ffff_ffff, // negative largest finite
+            0x0010_0000_0000_0000, // positive smallest normal
+            0x8010_0000_0000_0000, // negative smallest normal
+            0x000f_ffff_ffff_ffff, // positive largest subnormal
+            0x800f_ffff_ffff_ffff, // negative largest subnormal
+            0x0000_0000_0000_0001, // positive smallest subnormal
+            0x8000_0000_0000_0001, // negative smallest subnormal
+            0x7ff8_0000_0000_0000, // canonical quiet NaN
+            0xfff8_0000_0000_0000, // negative quiet NaN
+            0x7ff8_0000_0000_0001, // quiet NaN with payload
+            0x7ff0_0000_0000_0001, // signaling NaN with minimum payload
+            0xfff0_0000_0000_0001, // negative signaling NaN
+            0x3fef_ffff_ffff_ffff, // immediately below +1.0
         ];
 
-        // Use the configured edge-case probability.
-        let use_boundary = if config.edge_case_probability <= 0.0 {
-            false
-        } else if config.edge_case_probability >= 1.0 {
-            true
-        } else {
-            rng.random_range(0.0..1.0) < config.edge_case_probability
-        };
-
-        if use_boundary {
-            // Generate a random NaN payload with 20% probability.
+        if should_prefer_edge_case(rng, config, true) {
+            // Vary sign, quiet/signaling class, and payload instead of only
+            // exercising one canonical NaN encoding.
             if rng.random_ratio(1, 5) {
-                let mantissa = rng.random::<u64>();
-                return format_nan_payload(mantissa);
+                return format_f64_nan_payload(
+                    rng.random::<u64>(),
+                    rng.random::<bool>(),
+                    rng.random::<bool>(),
+                );
             }
             return *specials.choose(rng).unwrap();
         }
@@ -363,25 +395,42 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
     rng.random::<u64>()
 }
 
-pub fn sample_vector_pattern<R: rand::Rng>(rng: &mut R, elem_width_bits: u8) -> u64 {
-    let base = match rng.random_range(0u8..=5u8) {
-        0 => 0u64,
-        1 => u64::MAX,
-        2 => 0x5555_5555_5555_5555,
-        3 => 0xaaaa_aaaa_aaaa_aaaa,
-        4 => 0x0f0f_0f0f_0f0f_0f0f,
-        _ => rng.random::<u64>(),
-    };
-
-    if elem_width_bits >= 64 {
-        return base;
-    }
+pub fn sample_vector_pattern<R: rand::Rng>(
+    rng: &mut R,
+    elem_width_bits: u8,
+    config: &RandomConfig,
+) -> u64 {
     let mask = if elem_width_bits == 0 {
         0u64
+    } else if elem_width_bits >= 64 {
+        u64::MAX
     } else {
         (1u64 << elem_width_bits) - 1
     };
-    base & mask
+    if !should_prefer_edge_case(rng, config, true) {
+        return rng.random::<u64>() & mask;
+    }
+
+    let high_bit = if elem_width_bits == 0 {
+        0
+    } else if elem_width_bits >= 64 {
+        1u64 << 63
+    } else {
+        1u64 << (elem_width_bits - 1)
+    };
+    let patterns = [
+        0,
+        mask,
+        1 & mask,
+        high_bit,
+        high_bit.saturating_sub(1),
+        0x5555_5555_5555_5555 & mask,
+        0xaaaa_aaaa_aaaa_aaaa & mask,
+        0x0f0f_0f0f_0f0f_0f0f & mask,
+        0xf0f0_f0f0_f0f0_f0f0 & mask,
+        0x0101_0101_0101_0101 & mask,
+    ];
+    *patterns.choose(rng).unwrap()
 }
 
 fn mutate_validated_i32<V, R>(value: &mut V, rng: &mut R, range_start: i32, range_end: i32) -> bool

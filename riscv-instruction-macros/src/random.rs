@@ -359,14 +359,12 @@ fn generate_random_impl(
                                     const MAX_ATTEMPTS: usize = 10000;
                                     let mut last_error: Option<String> = None;
                                     for _ in 0..MAX_ATTEMPTS {
-                                        // Decide whether to generate an edge-case value.
-                                        let use_boundary_value = if config.edge_case_probability <= 0.0 {
-                                            false
-                                        } else if config.edge_case_probability >= 1.0 {
-                                            true
-                                        } else {
-                                            rng.gen_range(0.0..1.0) < config.edge_case_probability
-                                        };
+                                        let use_boundary_value =
+                                            ::riscv_instruction_types::should_prefer_edge_case(
+                                                rng,
+                                                config,
+                                                true,
+                                            );
 
                                         let random_value = if use_boundary_value {
                                             // Build the edge-case candidate set.
@@ -658,6 +656,10 @@ fn generate_sequence_hints_impl(
                 },
                 (None, None) => quote! { None },
             };
+            let pc_relative_operand_name_body = match &sequence_args.pc_relative {
+                Some(field_name) => quote! { Some(#field_name) },
+                None => quote! { None },
+            };
 
             let touches_floating_point = sequence_args.touches_floating_point;
 
@@ -675,6 +677,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
                         #pc_relative_body
+                    }
+
+                    fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
+                        #pc_relative_operand_name_body
                     }
 
                     fn sequence_touches_floating_point(&self) -> bool {
@@ -725,6 +731,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let pc_relative_operand_name_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_pc_relative_register_operand_name(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let floating_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -754,6 +771,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
                         match self {
                             #(#pc_relative_match_arms),*
+                        }
+                    }
+
+                    fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
+                        match self {
+                            #(#pc_relative_operand_name_match_arms),*
                         }
                     }
 
