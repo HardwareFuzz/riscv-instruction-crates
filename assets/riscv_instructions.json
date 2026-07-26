@@ -895,7 +895,7 @@
   },
   {
     "assembly_syntax": {
-      "Format": "c.beqz {xs1}, {imm}"
+      "Format": "c.beqz {xs1}, . + {imm}"
     },
     "extension": "Zca",
     "isa_bases": [
@@ -936,13 +936,14 @@
     "semantics": {
       "control_flow": {
         "branches": true,
-        "jumps": true
+        "jumps": true,
+        "target_immediate_operand": "imm"
       }
     }
   },
   {
     "assembly_syntax": {
-      "Format": "c.bnez {xs1}, {imm}"
+      "Format": "c.bnez {xs1}, . + {imm}"
     },
     "extension": "Zca",
     "isa_bases": [
@@ -983,7 +984,8 @@
     "semantics": {
       "control_flow": {
         "branches": true,
-        "jumps": true
+        "jumps": true,
+        "target_immediate_operand": "imm"
       }
     }
   },
@@ -1001,7 +1003,7 @@
   },
   {
     "assembly_syntax": {
-      "Format": "c.j {imm}"
+      "Format": "c.j . + {imm}"
     },
     "extension": "Zca",
     "isa_bases": [
@@ -1029,14 +1031,14 @@
     ],
     "semantics": {
       "control_flow": {
-        "branches": true,
-        "jumps": true
+        "jumps": true,
+        "target_immediate_operand": "imm"
       }
     }
   },
   {
     "assembly_syntax": {
-      "Format": "c.jal {imm}"
+      "Format": "c.jal . + {imm}"
     },
     "extension": "Zca",
     "isa_bases": [
@@ -1059,7 +1061,13 @@
           "odd_only": false
         }
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -7556,7 +7564,7 @@
   },
   {
     "assembly_syntax": {
-      "Format": "beq {xs1}, {xs2}, {imm}"
+      "Format": "beq {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7605,11 +7613,18 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
-      "Format": "bge {xs1}, {xs2}, {imm}"
+      "Format": "bge {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7658,11 +7673,18 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
-      "Format": "bgeu {xs1}, {xs2}, {imm}"
+      "Format": "bgeu {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7711,11 +7733,18 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
-      "Format": "blt {xs1}, {xs2}, {imm}"
+      "Format": "blt {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7764,11 +7793,18 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
-      "Format": "bltu {xs1}, {xs2}, {imm}"
+      "Format": "bltu {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7817,11 +7853,18 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
-      "Format": "bne {xs1}, {xs2}, {imm}"
+      "Format": "bne {xs1}, {xs2}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -7870,7 +7913,14 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "branches": true,
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -8000,7 +8050,7 @@
   },
   {
     "assembly_syntax": {
-      "Format": "jal {xd}, {imm}"
+      "Format": "jal {xd}, . + {imm}"
     },
     "extension": "I",
     "isa_bases": [
@@ -8037,7 +8087,13 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "semantics": {
+      "control_flow": {
+        "jumps": true,
+        "target_immediate_operand": "imm"
+      }
+    }
   },
   {
     "assembly_syntax": {

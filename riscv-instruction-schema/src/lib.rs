@@ -456,6 +456,18 @@ impl Operand {
             return None;
         };
 
+        if instruction.pc_relative_target_immediate_name() == Some(self.name.as_str()) {
+            return Some(if instruction.name.starts_with("c.") {
+                ImmediateKind::LinearCompressedBranch
+            } else {
+                ImmediateKind::LinearBranch
+            });
+        }
+
+        if instruction.pc_relative_target_operand_name().is_some() && self.name == "imm" {
+            return Some(ImmediateKind::LinearJalr);
+        }
+
         Some(match spec.kind {
             ImmediateKind::Signed
                 if instruction.uses_vector_registers()
@@ -610,6 +622,10 @@ pub struct InstructionControlFlowSemantics {
     pub jumps: bool,
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub branches: bool,
+    /// PC-relative immediate operand used as the direct branch/jump target.
+    /// The operand is an encoded displacement, not an absolute address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_immediate_operand: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_register_operand: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -726,6 +742,13 @@ impl Instruction {
             .control_flow
             .as_ref()
             .and_then(|control_flow| control_flow.target_register_operand.as_deref())
+    }
+
+    pub fn pc_relative_target_immediate_name(&self) -> Option<&str> {
+        self.semantics
+            .control_flow
+            .as_ref()
+            .and_then(|control_flow| control_flow.target_immediate_operand.as_deref())
     }
 
     pub fn pc_relative_target_fixed_register(&self) -> Option<&str> {

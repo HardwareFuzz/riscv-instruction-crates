@@ -59,6 +59,14 @@ pub(crate) fn generate_assembly_syntax(
         "sspush.x1" | "sspush.x5" | "sspopchk.x1" | "sspopchk.x5"
     ) {
         AssemblySyntax::Format(name.replace('.', " "))
+    } else if let Some(target_operand) = instruction.pc_relative_target_immediate_name() {
+        // GNU as interprets a bare numeric branch/jump target as an absolute
+        // address. Rendering the encoded displacement relative to `.` keeps
+        // the operand PC-relative after the testcase is linked at any address.
+        let target_placeholder = format!("{{{target_operand}}}");
+        let relative_target = format!(". + {target_placeholder}");
+        let operands_segment = operands_segment.replace(&target_placeholder, &relative_target);
+        AssemblySyntax::Format(format!("{} {}", name, operands_segment))
     } else {
         let final_assembly = if operands_segment.trim().is_empty() {
             name.to_string()

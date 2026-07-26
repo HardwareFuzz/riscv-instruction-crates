@@ -51,6 +51,10 @@ fn infer_control_flow_semantics(
     yaml_inst: &YamlInstruction,
     operands: &[Operand],
 ) -> Option<InstructionControlFlowSemantics> {
+    if let Some(semantics) = explicit_control_flow_semantics(&yaml_inst.name) {
+        return Some(semantics);
+    }
+
     let operation = yaml_inst.operation.as_deref()?;
     let jump_expr = capture_jump_expression(operation)?;
     let (target_register_operand, target_fixed_register) =
@@ -59,8 +63,28 @@ fn infer_control_flow_semantics(
     Some(InstructionControlFlowSemantics {
         jumps: true,
         branches: jump_expr.contains("$pc") && contains_if_guard(operation),
+        target_immediate_operand: None,
         target_register_operand,
         target_fixed_register,
+    })
+}
+
+fn explicit_control_flow_semantics(name: &str) -> Option<InstructionControlFlowSemantics> {
+    let (branches, target_immediate_operand, target_register_operand) = match name {
+        "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu" | "c.beqz" | "c.bnez" => {
+            (true, Some("imm"), None)
+        }
+        "jal" | "c.j" | "c.jal" => (false, Some("imm"), None),
+        "jalr" | "c.jr" | "c.jalr" => (false, None, Some("xs1")),
+        _ => return None,
+    };
+
+    Some(InstructionControlFlowSemantics {
+        jumps: true,
+        branches,
+        target_immediate_operand: target_immediate_operand.map(str::to_string),
+        target_register_operand: target_register_operand.map(str::to_string),
+        target_fixed_register: None,
     })
 }
 
@@ -278,6 +302,7 @@ mod tests {
             Some(InstructionControlFlowSemantics {
                 jumps: true,
                 branches: false,
+                target_immediate_operand: None,
                 target_register_operand: Some("xs1".to_string()),
                 target_fixed_register: None,
             })
@@ -294,9 +319,48 @@ mod tests {
             Some(InstructionControlFlowSemantics {
                 jumps: true,
                 branches: false,
+                target_immediate_operand: None,
                 target_register_operand: None,
                 target_fixed_register: Some("x1".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn direct_branches_are_classified_without_operation_text() {
+        let semantics = infer_instruction_semantics(
+            &yaml("beq", ""),
+            &[operand("xs1"), operand("xs2"), operand("imm")],
+        );
+
+        assert_eq!(
+            semantics.control_flow,
+            Some(InstructionControlFlowSemantics {
+                jumps: true,
+                branches: true,
+                target_immediate_operand: Some("imm".to_string()),
+                target_register_operand: None,
+                target_fixed_register: None,
+            })
+        );
+    }
+
+    #[test]
+    fn direct_jumps_are_classified_without_operation_text() {
+        for name in ["jal", "c.j", "c.jal"] {
+            let semantics = infer_instruction_semantics(&yaml(name, ""), &[operand("imm")]);
+
+            assert_eq!(
+                semantics.control_flow,
+                Some(InstructionControlFlowSemantics {
+                    jumps: true,
+                    branches: false,
+                    target_immediate_operand: Some("imm".to_string()),
+                    target_register_operand: None,
+                    target_fixed_register: None,
+                }),
+                "unexpected semantics for {name}"
+            );
+        }
     }
 }

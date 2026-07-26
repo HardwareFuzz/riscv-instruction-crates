@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-07-27 03:15:13
+**报告生成时间**: 2026-07-27 03:50:42
 
 ## 📊 概览统计
 
@@ -214,17 +214,17 @@
 | `and` | RV32/64 | 3 | `and {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `andi` | RV32/64 | 3 | `andi {xd}, {xs1}, {imm}` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `auipc` | RV32/64 | 2 | `auipc {xd}, {uimm}` | `uimm`, `xd` | `uimm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | `uimm`: 4096的倍数 |
-| `beq` | RV32/64 | 3 | `beq {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
-| `bge` | RV32/64 | 3 | `bge {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
-| `bgeu` | RV32/64 | 3 | `bgeu {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
-| `blt` | RV32/64 | 3 | `blt {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
-| `bltu` | RV32/64 | 3 | `bltu {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
-| `bne` | RV32/64 | 3 | `bne {xs1}, {xs2}, {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `beq` | RV32/64 | 3 | `beq {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `bge` | RV32/64 | 3 | `bge {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `bgeu` | RV32/64 | 3 | `bgeu {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `blt` | RV32/64 | 3 | `blt {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `bltu` | RV32/64 | 3 | `bltu {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `bne` | RV32/64 | 3 | `bne {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
 | `ebreak` | RV32/64 | 0 | `ebreak` | 无 | 无 | 无 |
 | `ecall` | RV32/64 | 0 | `ecall` | 无 | 无 | 无 |
 | `fence` | RV32/64 | 5 | `fence {pred}, {succ}` | `fm`, `pred`, `succ`, `xs1`, `xd` | `fm`: RV32:4, RV64:4; `pred`: RV32:4, RV64:4; `succ`: RV32:4, RV64:4; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `fence.tso` | RV32/64 | 2 | `fence.tso` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `jal` | RV32/64 | 2 | `jal {xd}, {imm}` | `imm`, `xd` | `imm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | `imm`: 2的倍数 |
+| `jal` | RV32/64 | 2 | `jal {xd}, . + {imm}` | `imm`, `xd` | `imm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | `imm`: 2的倍数 |
 | `jalr` | RV32/64 | 3 | `jalr {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lb` | RV32/64 | 3 | `lb {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lbu` | RV32/64 | 3 | `lbu {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
@@ -858,11 +858,11 @@
 | `c.addw` | RV64 | 2 | `c.addw {xd}, {xs2}` | `xs2`, `xd` | `xs2`: RV64:3; `xd`: RV64:3 | 无 |
 | `c.and` | RV32/64 | 2 | `c.and {xd}, {xs2}` | `xs2`, `xd` | `xs2`: RV32:3, RV64:3; `xd`: RV32:3, RV64:3 | 无 |
 | `c.andi` | RV32/64 | 2 | `c.andi {xd}, {imm}` | `imm`, `xd` | `imm`: RV32:6, RV64:6; `xd`: RV32:3, RV64:3 | 无 |
-| `c.beqz` | RV32/64 | 2 | `c.beqz {xs1}, {imm}` | `imm`, `xs1` | `imm`: RV32:8, RV64:8; `xs1`: RV32:3, RV64:3 | `imm`: 2的倍数 |
-| `c.bnez` | RV32/64 | 2 | `c.bnez {xs1}, {imm}` | `imm`, `xs1` | `imm`: RV32:8, RV64:8; `xs1`: RV32:3, RV64:3 | `imm`: 2的倍数 |
+| `c.beqz` | RV32/64 | 2 | `c.beqz {xs1}, . + {imm}` | `imm`, `xs1` | `imm`: RV32:8, RV64:8; `xs1`: RV32:3, RV64:3 | `imm`: 2的倍数 |
+| `c.bnez` | RV32/64 | 2 | `c.bnez {xs1}, . + {imm}` | `imm`, `xs1` | `imm`: RV32:8, RV64:8; `xs1`: RV32:3, RV64:3 | `imm`: 2的倍数 |
 | `c.ebreak` | RV32/64 | 0 | `c.ebreak` | 无 | 无 | 无 |
-| `c.j` | RV32/64 | 1 | `c.j {imm}` | `imm` | `imm`: RV32:11, RV64:11 | `imm`: 2的倍数 |
-| `c.jal` | RV32 | 1 | `c.jal {imm}` | `imm` | `imm`: RV32:11 | `imm`: 2的倍数 |
+| `c.j` | RV32/64 | 1 | `c.j . + {imm}` | `imm` | `imm`: RV32:11, RV64:11 | `imm`: 2的倍数 |
+| `c.jal` | RV32 | 1 | `c.jal . + {imm}` | `imm` | `imm`: RV32:11 | `imm`: 2的倍数 |
 | `c.jalr` | RV32/64 | 1 | `c.jalr {xs1}` | `xs1` | `xs1`: RV32:5, RV64:5 | `xs1`: 禁止:0 |
 | `c.jr` | RV32/64 | 1 | `c.jr {xs1}` | `xs1` | `xs1`: RV32:5, RV64:5 | `xs1`: 禁止:0 |
 | `c.ld` | RV64 | 3 | `c.ld {xd}, {uimm}({xs1})` | `uimm`, `xd`, `xs1` | `uimm`: RV32:5, RV64:5; `xd`: RV32:3, RV64:3; `xs1`: RV32:3, RV64:3 | `uimm`: 8的倍数 |
@@ -2252,7 +2252,7 @@
 | `fd` | 120 | Compressed floating point register, Floating point register | D, F, Q, ... (共10个) | RV32:3,5, RV64:3,5 | 无 |
 | `fs2` | 88 | Compressed floating point register, Floating point register | D, F, Q, ... (共8个) | RV32:3,5, RV64:3,5 | 无 |
 | `rm` | 79 | Round Mode | D, F, Q, ... (共7个) | RV32:3, RV64:3 | 无 |
-| `imm` | 66 | Signed Immediate, Vector Signed Immediate | D, F, I, ... (共9个) | RV32:5,6,7,8,11,12,20, RV64:5,6,7,8,11,12,20 | 16的倍数, 禁止:0; 2的倍数; 32的倍数; 禁止:0; 范围[-32,31], 禁止:0 |
+| `imm` | 66 | Linear Branch Immediate, Linear Compressed Branch Immediate, Linear JALR Immediate, Signed Immediate, Vector Signed Immediate | D, F, I, ... (共9个) | RV32:5,6,7,8,11,12,20, RV64:5,6,7,8,11,12,20 | 16的倍数, 禁止:0; 2的倍数; 32的倍数; 禁止:0; 范围[-32,31], 禁止:0 |
 | `uimm` | 51 | FLI Constant, Unsigned Immediate, Vector Unsigned Immediate | D, I, Q, ... (共15个) | RV32:1,2,5,6,8,20, RV64:1,2,5,6,8,20 | 2的倍数; 4096的倍数; 4的倍数; 4的倍数, 禁止:0; 8的倍数 |
 | `fs3` | 16 | Floating point register | D, F, Q, ... (共4个) | RV32:5, RV64:5 | 无 |
 | `shamt` | 16 | Shift Amount Immediate | I, Zba, Zbb, ... (共5个) | RV32:5, RV64:5,6 | 禁止:0 |
