@@ -81,6 +81,33 @@ impl CodeGenerator {
         if let Some(pc_relative_fixed) = instruction.pc_relative_target_fixed_register() {
             args.push(quote! { pc_relative_fixed = #pc_relative_fixed });
         }
+        if matches!(
+            instruction.name.as_str(),
+            "cm.push" | "cm.pop" | "cm.popret" | "cm.popretz"
+        ) {
+            let operation = match instruction.name.as_str() {
+                "cm.push" => "push",
+                "cm.pop" => "pop",
+                "cm.popret" | "cm.popretz" => "pop_return",
+                _ => unreachable!("instruction name was matched above"),
+            };
+            let operand = instruction
+                .operands
+                .iter()
+                .find(|operand| {
+                    matches!(operand.kind, OperandKind::SavedRegListWithStackAdj { .. })
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} must define a saved-register-list stack operand",
+                        instruction.name
+                    )
+                })
+                .name
+                .as_str();
+            args.push(quote! { stack_frame_operation = #operation });
+            args.push(quote! { stack_frame_operand = #operand });
+        }
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
         }

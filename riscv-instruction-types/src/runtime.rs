@@ -3,9 +3,10 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FLen, InstructionSequence, IntegerRegister, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue,
-    WritableCsr, XLenAddress, XLenImmediate,
+    AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
+    RegisterBank, RegisterRenderStyle, ValidatedValue, WritableCsr, XLen, XLenAddress,
+    XLenImmediate,
 };
 
 pub trait RandomInstructionSequence {
@@ -21,6 +22,22 @@ pub trait RandomInstructionSequence {
 pub struct CsrWriteSequenceSetup {
     pub csr: WritableCsr,
     pub rs1: IntegerRegister,
+}
+
+/// Architectural action performed by a Zcmp stack-frame instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackFrameSequenceOperation {
+    Push,
+    Pop,
+    PopReturn,
+}
+
+/// Concrete stack layout needed to execute a generated Zcmp stack-frame instruction safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackFrameSequenceSetup {
+    pub operation: StackFrameSequenceOperation,
+    pub register_count: u8,
+    pub stack_adjustment: u32,
 }
 
 /// Structured sequence-generation metadata for generated instructions and wrappers.
@@ -40,6 +57,10 @@ pub trait InstructionSequenceHints {
     /// Name of the mutable register operand used as an indirect control-flow
     /// target. Fixed architectural target registers return `None`.
     fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn sequence_stack_frame_setup(&self) -> Option<StackFrameSequenceSetup> {
         None
     }
 
@@ -74,7 +95,8 @@ where
     T: InstructionSequenceHints
         + From<PseudoInstruction>
         + InstructionSequenceItem
-        + RuntimeOperandAccess,
+        + RuntimeOperandAccess
+        + AsmDecodeWithContext,
     R: rand::Rng,
 {
     let mut pre_instructions = Vec::new();
@@ -106,8 +128,19 @@ where
         }
     }
 
-    let mut pc_label: Option<String> = None;
-    if let Some(mut target_reg) = main_instruction.sequence_pc_relative_register() {
+    let stack_frame_setup = main_instruction.sequence_stack_frame_setup();
+    let mut pc_label = append_stack_frame_sequence_setup(
+        &mut pre_instructions,
+        &main_instruction,
+        stack_frame_setup,
+        rng,
+        config,
+    )?;
+
+    if stack_frame_setup
+        .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
+        && let Some(mut target_reg) = main_instruction.sequence_pc_relative_register()
+    {
         if ValidatedValue::get(&target_reg) == 0 {
             let operand_name = main_instruction
                 .sequence_pc_relative_register_operand_name()
@@ -187,6 +220,152 @@ where
     Ok(sequence)
 }
 
+fn append_stack_frame_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    _main_instruction: &T,
+    setup: Option<StackFrameSequenceSetup>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Option<String>, RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(setup) = setup else {
+        return Ok(None);
+    };
+
+    let stack_pointer = stack_pointer_for_sequence(setup, rng, config)?;
+    let sp = IntegerRegister::new(2).expect("x2 is an architectural integer register");
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: sp,
+        immediate: XLenImmediate::from_address(stack_pointer),
+        purpose: LoadImmediatePurpose::BaseAddress,
+    }));
+
+    if setup.operation != StackFrameSequenceOperation::PopReturn {
+        return Ok(None);
+    }
+
+    let scratch = random_nonzero_integer_register_excluding(rng, config, &[2])?;
+    let label = format!(".Lriscv_stack_return_{:016x}", rng.random::<u64>());
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: scratch,
+        label: label.clone(),
+    }));
+
+    let word_bytes = u64::from(config.xlen_bits() / 8);
+    let restored_bytes = u64::from(setup.register_count)
+        .checked_mul(word_bytes)
+        .ok_or_else(|| {
+            RandomGenerationError::new("stack-frame sequence", "restored byte count overflowed")
+        })?;
+    let return_address_offset = u64::from(setup.stack_adjustment)
+        .checked_sub(restored_bytes)
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "stack-frame sequence",
+                format!(
+                    "stack adjustment {} is smaller than {} restored bytes",
+                    setup.stack_adjustment, restored_bytes
+                ),
+            )
+        })?;
+    let return_address_offset = i64::try_from(return_address_offset).map_err(|_| {
+        RandomGenerationError::new(
+            "stack-frame sequence",
+            "return-address stack offset exceeds i64",
+        )
+    })?;
+    let store_mnemonic = match config.isa_profile.xlen {
+        XLen::X32 => "sw",
+        XLen::X64 => "sd",
+    };
+    let store_asm = format!(
+        "{store_mnemonic} {}, {return_address_offset}({})",
+        scratch.encode_asm(),
+        sp.encode_asm()
+    );
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let store = T::decode_asm_with_context(&store_asm, ctx).map_err(|error| {
+        RandomGenerationError::new(
+            "stack-frame sequence",
+            format!("failed to build `{store_asm}`: {error}"),
+        )
+    })?;
+    pre_instructions.push(store);
+
+    Ok(Some(label))
+}
+
+fn stack_pointer_for_sequence<R: rand::Rng>(
+    setup: StackFrameSequenceSetup,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<XLenAddress, RandomGenerationError> {
+    let (memory_min, memory_max) = config.memory_access_config.memory_base_address_range;
+    if memory_min > memory_max {
+        return Err(RandomGenerationError::new(
+            "stack-frame sequence",
+            format!("invalid memory range {memory_min:#x}..={memory_max:#x}"),
+        ));
+    }
+
+    let adjustment = u64::from(setup.stack_adjustment);
+    let (candidate_min, candidate_max) = match setup.operation {
+        StackFrameSequenceOperation::Push => (
+            memory_min.checked_add(adjustment).ok_or_else(|| {
+                RandomGenerationError::new(
+                    "stack-frame sequence",
+                    "minimum push stack pointer overflowed",
+                )
+            })?,
+            memory_max,
+        ),
+        StackFrameSequenceOperation::Pop | StackFrameSequenceOperation::PopReturn => (
+            memory_min,
+            memory_max.checked_sub(adjustment).ok_or_else(|| {
+                RandomGenerationError::new(
+                    "stack-frame sequence",
+                    format!(
+                        "memory range {memory_min:#x}..={memory_max:#x} is too small for {}-byte pop frame",
+                        setup.stack_adjustment
+                    ),
+                )
+            })?,
+        ),
+    };
+
+    const STACK_ALIGNMENT: u64 = 16;
+    let first = candidate_min
+        .div_ceil(STACK_ALIGNMENT)
+        .checked_mul(STACK_ALIGNMENT)
+        .ok_or_else(|| {
+            RandomGenerationError::new("stack-frame sequence", "aligned stack minimum overflowed")
+        })?;
+    let last = (candidate_max / STACK_ALIGNMENT) * STACK_ALIGNMENT;
+    if first > last {
+        return Err(RandomGenerationError::new(
+            "stack-frame sequence",
+            format!(
+                "memory range {memory_min:#x}..={memory_max:#x} contains no aligned stack pointer for a {}-byte frame",
+                setup.stack_adjustment
+            ),
+        ));
+    }
+
+    let slot_count = (last - first) / STACK_ALIGNMENT;
+    let value = if crate::should_prefer_edge_case(rng, config, true) {
+        if rng.random::<bool>() { first } else { last }
+    } else {
+        first + rng.random_range(0..=slot_count) * STACK_ALIGNMENT
+    };
+    XLenAddress::from_u64_for(config.isa_profile, value)
+}
+
 fn random_nonzero_integer_register<R: rand::Rng>(
     rng: &mut R,
     config: &RandomConfig,
@@ -208,6 +387,33 @@ fn random_nonzero_integer_register<R: rand::Rng>(
         RandomGenerationError::new(
             "indirect control-flow target",
             format!("failed to construct a nonzero target register: {error}"),
+        )
+    })
+}
+
+fn random_nonzero_integer_register_excluding<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig,
+    excluded: &[u8],
+) -> Result<IntegerRegister, RandomGenerationError> {
+    let (configured_min, configured_max) =
+        config.register_operand_config.integer_register_number_range;
+    let candidates = (configured_min.max(1)..=configured_max.min(31))
+        .filter(|number| !excluded.contains(number))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "stack-frame sequence",
+            format!(
+                "integer register range {configured_min}..={configured_max} contains no scratch register outside {excluded:?}"
+            ),
+        ));
+    }
+    let number = candidates[rng.random_range(0..candidates.len())];
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "stack-frame sequence",
+            format!("failed to construct scratch register x{number}: {error}"),
         )
     })
 }

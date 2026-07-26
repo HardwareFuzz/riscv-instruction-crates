@@ -15,10 +15,10 @@ mod test {
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext, IsaProfile,
-        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, RandomGenerationError,
-        RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen,
-        XLenImmediate, build_instruction_sequence,
+        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
+        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -1025,6 +1025,111 @@ mod test {
         let err = build_instruction_sequence(instruction, &mut rng, &config)
             .expect_err("x0 cannot hold a continuation address");
         assert!(err.to_string().contains("contains no nonzero"), "{err}");
+    }
+
+    #[test]
+    fn cm_popret_sequence_seeds_the_real_stack_return_slot_on_rv64() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("cm.popret {ra}, 16", IsaDecodeContext::RV64)
+                .expect("decode cm.popret");
+        let mut config = test_random_config();
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x2000);
+        config.register_operand_config.integer_register_number_range = (13, 13);
+        let mut rng = StdRng::seed_from_u64(0x5a43_4d50_4f50_3634);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe RV64 cm.popret capsule");
+        assert_eq!(sequence.pre_instructions.len(), 3, "{sequence:#?}");
+        let RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+            rd,
+            immediate,
+            purpose,
+        }) = &sequence.pre_instructions[0]
+        else {
+            panic!("first setup instruction must initialize sp: {sequence:#?}");
+        };
+        assert_eq!(rd.get(), 2);
+        assert_eq!(*purpose, LoadImmediatePurpose::BaseAddress);
+        assert_eq!(immediate.as_i64() % 16, 0);
+        assert!((0x1000..=0x1ff0).contains(&(immediate.as_i64() as u64)));
+
+        let setup_label = sequence.pre_instructions[1].to_string();
+        let continuation = sequence.post_instructions[0].to_string();
+        assert!(setup_label.starts_with("lla x13, .Lriscv_stack_return_"));
+        assert_eq!(sequence.pre_instructions[2].to_string(), "sd x13, 8(x2)");
+        assert_eq!(sequence.instruction.to_string(), "cm.popret {ra}, 16");
+        assert_eq!(
+            setup_label.strip_prefix("lla x13, "),
+            continuation.strip_suffix(':')
+        );
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn cm_popret_sequence_uses_the_rv32_word_slot_layout() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "cm.popretz {ra}, 16",
+            IsaDecodeContext::RV32,
+        )
+        .expect("decode cm.popretz");
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::rv32();
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x2000);
+        config.register_operand_config.integer_register_number_range = (13, 13);
+        let mut rng = StdRng::seed_from_u64(0x5a43_4d50_4f50_3332);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe RV32 cm.popretz capsule");
+        assert_eq!(sequence.pre_instructions[2].to_string(), "sw x13, 12(x2)");
+        assert_eq!(sequence.instruction.to_string(), "cm.popretz {ra}, 16");
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV32);
+    }
+
+    #[test]
+    fn cm_push_and_pop_receive_aligned_stack_windows_without_fake_control_flow() {
+        let mut config = test_random_config();
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x2000);
+        let mut rng = StdRng::seed_from_u64(0x5a43_4d50_5354_414b);
+
+        for asm in ["cm.push {ra, s0-s1}, -32", "cm.pop {ra, s0-s1}, 32"] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+
+            assert_eq!(sequence.pre_instructions.len(), 1, "{sequence:#?}");
+            let RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                rd,
+                immediate,
+                purpose,
+            }) = &sequence.pre_instructions[0]
+            else {
+                panic!("`{asm}` must initialize sp: {sequence:#?}");
+            };
+            assert_eq!(rd.get(), 2);
+            assert_eq!(*purpose, LoadImmediatePurpose::BaseAddress);
+            assert_eq!(immediate.as_i64() % 16, 0);
+            assert!(sequence.post_instructions.is_empty());
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+    }
+
+    #[test]
+    fn zcmp_stack_sequences_reject_memory_windows_smaller_than_the_frame() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("cm.push {ra}, -16", IsaDecodeContext::RV64)
+                .expect("decode cm.push");
+        let mut config = test_random_config();
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x1007);
+        let mut rng = StdRng::seed_from_u64(0x5a43_4d50_534d_414c);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("an eight-byte window cannot hold a sixteen-byte frame");
+        assert!(
+            error.to_string().contains("no aligned stack pointer"),
+            "{error}"
+        );
     }
 
     #[test]

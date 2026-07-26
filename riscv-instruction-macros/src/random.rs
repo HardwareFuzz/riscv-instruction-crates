@@ -13,6 +13,8 @@ struct SequenceArgs {
     csr_source: Option<String>,
     pc_relative: Option<String>,
     pc_relative_fixed: Option<u8>,
+    stack_frame_operation: Option<String>,
+    stack_frame_operand: Option<String>,
     touches_floating_point: bool,
 }
 
@@ -162,6 +164,23 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         parse_string_literal_value(&name_value.value, "pc_relative_fixed")?;
                     args.pc_relative_fixed =
                         parse_fixed_register_number(&raw_value, name_value.value.span())?;
+                } else if name_value.path.is_ident("stack_frame_operation") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "stack_frame_operation")?;
+                    if !matches!(operation.as_str(), "push" | "pop" | "pop_return") {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported stack frame operation `{operation}`; expected `push`, `pop`, or `pop_return`"
+                            ),
+                        ));
+                    }
+                    args.stack_frame_operation = Some(operation);
+                } else if name_value.path.is_ident("stack_frame_operand") {
+                    args.stack_frame_operand = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "stack_frame_operand",
+                    )?);
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
@@ -563,6 +582,9 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::SequenceIntegerRegisterOperand);
     let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
     let csr_setup_ident = quote!(::riscv_instruction_types::CsrWriteSequenceSetup);
+    let stack_frame_setup_ident = quote!(::riscv_instruction_types::StackFrameSequenceSetup);
+    let stack_frame_operation_ident =
+        quote!(::riscv_instruction_types::StackFrameSequenceOperation);
 
     let sequence_args = match parse_sequence_args(input_ast) {
         Ok(args) => args,
@@ -616,6 +638,23 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let stack_frame_field_ident = match &sequence_args.stack_frame_operand {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
+
+            if sequence_args.stack_frame_operation.is_some()
+                != sequence_args.stack_frame_operand.is_some()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`stack_frame_operation` and `stack_frame_operand` must be specified together",
+                )
+                .to_compile_error();
+            }
 
             let mut memory_register_pushes = Vec::new();
             if let Some(field_ident) = memory_base_field_ident {
@@ -660,6 +699,34 @@ fn generate_sequence_hints_impl(
                 Some(field_name) => quote! { Some(#field_name) },
                 None => quote! { None },
             };
+            let stack_frame_setup_body = match (
+                sequence_args.stack_frame_operation.as_deref(),
+                stack_frame_field_ident,
+            ) {
+                (Some("push"), Some(field_ident)) => quote! {
+                    Some(#stack_frame_setup_ident {
+                        operation: #stack_frame_operation_ident::Push,
+                        register_count: self.#field_ident.register_count(),
+                        stack_adjustment: self.#field_ident.get_stack_adjustment(),
+                    })
+                },
+                (Some("pop"), Some(field_ident)) => quote! {
+                    Some(#stack_frame_setup_ident {
+                        operation: #stack_frame_operation_ident::Pop,
+                        register_count: self.#field_ident.register_count(),
+                        stack_adjustment: self.#field_ident.get_stack_adjustment(),
+                    })
+                },
+                (Some("pop_return"), Some(field_ident)) => quote! {
+                    Some(#stack_frame_setup_ident {
+                        operation: #stack_frame_operation_ident::PopReturn,
+                        register_count: self.#field_ident.register_count(),
+                        stack_adjustment: self.#field_ident.get_stack_adjustment(),
+                    })
+                },
+                (None, None) => quote! { None },
+                _ => unreachable!("stack-frame sequence arguments were validated together"),
+            };
 
             let touches_floating_point = sequence_args.touches_floating_point;
 
@@ -681,6 +748,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
                         #pc_relative_operand_name_body
+                    }
+
+                    fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
+                        #stack_frame_setup_body
                     }
 
                     fn sequence_touches_floating_point(&self) -> bool {
@@ -742,6 +813,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let stack_frame_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_stack_frame_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let floating_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -777,6 +859,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
                         match self {
                             #(#pc_relative_operand_name_match_arms),*
+                        }
+                    }
+
+                    fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
+                        match self {
+                            #(#stack_frame_match_arms),*
                         }
                     }
 
@@ -856,6 +944,8 @@ mod tests {
                 csr_source: Some("xs1".to_string()),
                 pc_relative: Some("xs1".to_string()),
                 pc_relative_fixed: None,
+                stack_frame_operation: None,
+                stack_frame_operand: None,
                 touches_floating_point: true,
             }
         );
