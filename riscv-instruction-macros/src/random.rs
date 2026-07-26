@@ -15,6 +15,7 @@ struct SequenceArgs {
     pc_relative_fixed: Option<u8>,
     stack_frame_operation: Option<String>,
     stack_frame_operand: Option<String>,
+    privileged_return: Option<String>,
     touches_floating_point: bool,
 }
 
@@ -181,6 +182,18 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         &name_value.value,
                         "stack_frame_operand",
                     )?);
+                } else if name_value.path.is_ident("privileged_return") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "privileged_return")?;
+                    if operation != "machine" {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported privileged return `{operation}`; expected `machine`"
+                            ),
+                        ));
+                    }
+                    args.privileged_return = Some(operation);
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
@@ -585,6 +598,8 @@ fn generate_sequence_hints_impl(
     let stack_frame_setup_ident = quote!(::riscv_instruction_types::StackFrameSequenceSetup);
     let stack_frame_operation_ident =
         quote!(::riscv_instruction_types::StackFrameSequenceOperation);
+    let privileged_return_operation_ident =
+        quote!(::riscv_instruction_types::PrivilegedReturnSequenceOperation);
 
     let sequence_args = match parse_sequence_args(input_ast) {
         Ok(args) => args,
@@ -596,16 +611,36 @@ fn generate_sequence_hints_impl(
             let fields_named = match &data_struct.fields {
                 Fields::Named(fields_named) => fields_named,
                 Fields::Unnamed(_) | Fields::Unit => {
-                    if sequence_args != SequenceArgs::default() {
+                    let mut fieldless_args = sequence_args.clone();
+                    fieldless_args.privileged_return = None;
+                    fieldless_args.touches_floating_point = false;
+                    if fieldless_args != SequenceArgs::default() {
                         return syn::Error::new_spanned(
                             name,
-                            "`#[sequence(...)]` is only supported on structs with named fields",
+                            "this `#[sequence(...)]` configuration requires named struct fields",
                         )
                         .to_compile_error();
                     }
 
+                    let privileged_return_body = match sequence_args.privileged_return.as_deref() {
+                        Some("machine") => {
+                            quote! { Some(#privileged_return_operation_ident::Machine) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!("privileged return argument was validated while parsing"),
+                    };
+                    let touches_floating_point = sequence_args.touches_floating_point;
+
                     return quote! {
-                        impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {}
+                        impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                            fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
+                                #privileged_return_body
+                            }
+
+                            fn sequence_touches_floating_point(&self) -> bool {
+                                #touches_floating_point
+                            }
+                        }
                     };
                 }
             };
@@ -729,6 +764,11 @@ fn generate_sequence_hints_impl(
             };
 
             let touches_floating_point = sequence_args.touches_floating_point;
+            let privileged_return_body = match sequence_args.privileged_return.as_deref() {
+                Some("machine") => quote! { Some(#privileged_return_operation_ident::Machine) },
+                None => quote! { None },
+                _ => unreachable!("privileged return argument was validated while parsing"),
+            };
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -752,6 +792,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         #stack_frame_setup_body
+                    }
+
+                    fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
+                        #privileged_return_body
                     }
 
                     fn sequence_touches_floating_point(&self) -> bool {
@@ -835,6 +879,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => false },
                 }
             });
+            let privileged_return_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_privileged_return_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -865,6 +920,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         match self {
                             #(#stack_frame_match_arms),*
+                        }
+                    }
+
+                    fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
+                        match self {
+                            #(#privileged_return_match_arms),*
                         }
                     }
 
@@ -946,8 +1007,26 @@ mod tests {
                 pc_relative_fixed: None,
                 stack_frame_operation: None,
                 stack_frame_operand: None,
+                privileged_return: None,
                 touches_floating_point: true,
             }
+        );
+    }
+
+    #[test]
+    fn parse_sequence_args_accepts_machine_return_on_a_unit_struct() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(privileged_return = "machine")]
+            struct MachineReturn;
+        };
+
+        assert_eq!(
+            parse_sequence_args(&input)
+                .expect("machine return sequence args should parse")
+                .privileged_return
+                .as_deref(),
+            Some("machine")
         );
     }
 

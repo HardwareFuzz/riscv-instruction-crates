@@ -1116,6 +1116,40 @@ mod test {
     }
 
     #[test]
+    fn mret_sequence_returns_to_a_local_machine_mode_continuation_and_restores_csrs() {
+        let instruction = RiscvInstruction::decode_asm_with_context("mret", IsaDecodeContext::RV64)
+            .expect("decode mret");
+        let config = test_random_config();
+        let mut rng = StdRng::seed_from_u64(0x4d52_4554_4d4f_4445);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe MRET capsule");
+        let pre = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let post = sequence
+            .post_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+
+        assert_eq!(pre[0], "csrrs x28, mstatus, x0");
+        assert_eq!(pre[1], "csrrs x29, mepc, x0");
+        assert!(pre[2].starts_with("lla x30, .Lriscv_mret_"));
+        assert_eq!(pre[3], "csrrw x0, mepc, x30");
+        assert_eq!(pre[4], "li x27, 6144");
+        assert_eq!(pre[5], "csrrw x0, mstatus, x27");
+        assert_eq!(sequence.instruction.to_string(), "mret");
+        assert_eq!(post.len(), 3);
+        assert_eq!(pre[2].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
+        assert_eq!(post[1], "csrrw x0, mepc, x29");
+        assert_eq!(post[2], "csrrw x0, mstatus, x28");
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
     fn zcmp_stack_sequences_reject_memory_windows_smaller_than_the_frame() {
         let instruction =
             RiscvInstruction::decode_asm_with_context("cm.push {ra}, -16", IsaDecodeContext::RV64)

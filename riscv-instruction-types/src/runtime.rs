@@ -40,6 +40,12 @@ pub struct StackFrameSequenceSetup {
     pub stack_adjustment: u32,
 }
 
+/// Privileged control-flow operation that needs an execution capsule to return to linear code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivilegedReturnSequenceOperation {
+    Machine,
+}
+
 /// Structured sequence-generation metadata for generated instructions and wrappers.
 pub trait InstructionSequenceHints {
     fn sequence_memory_base_registers(&self) -> Vec<IntegerRegister> {
@@ -61,6 +67,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_stack_frame_setup(&self) -> Option<StackFrameSequenceSetup> {
+        None
+    }
+
+    fn sequence_privileged_return_setup(&self) -> Option<PrivilegedReturnSequenceOperation> {
         None
     }
 
@@ -136,6 +146,22 @@ where
         rng,
         config,
     )?;
+    let (privileged_return_label, mut privileged_return_post) =
+        append_privileged_return_sequence_setup(
+            &mut pre_instructions,
+            main_instruction.sequence_privileged_return_setup(),
+            rng,
+            config,
+        )?;
+    if privileged_return_label.is_some() {
+        if pc_label.is_some() {
+            return Err(RandomGenerationError::new(
+                "privileged return sequence",
+                "one instruction cannot use two independent continuation capsules",
+            ));
+        }
+        pc_label = privileged_return_label;
+    }
 
     if stack_frame_setup
         .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
@@ -202,6 +228,7 @@ where
     if let Some(label) = pc_label {
         post_instructions.push(T::from(PseudoInstruction::Label { name: label }));
     }
+    post_instructions.append(&mut privileged_return_post);
 
     if config.append_fflags_readback
         && config.isa_profile.supports_flen(FLen::F32)
@@ -218,6 +245,81 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+fn append_privileged_return_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    setup: Option<PrivilegedReturnSequenceOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(Option<String>, Vec<T>), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(setup) = setup else {
+        return Ok((None, Vec::new()));
+    };
+
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "privileged return sequence",
+                format!("failed to build `{asm}`: {error}"),
+            )
+        })
+    };
+
+    match setup {
+        PrivilegedReturnSequenceOperation::Machine => {
+            // Keep the capsule independent of the random operand register window. These four
+            // temporaries are framework state: the operand-free MRET cannot alias any of them.
+            let controlled_status =
+                IntegerRegister::new(27).expect("x27 is an architectural integer register");
+            let saved_status =
+                IntegerRegister::new(28).expect("x28 is an architectural integer register");
+            let saved_epc =
+                IntegerRegister::new(29).expect("x29 is an architectural integer register");
+            let target =
+                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let label = format!(".Lriscv_mret_{:016x}", rng.random::<u64>());
+
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mstatus, x0",
+                saved_status.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mepc, x0",
+                saved_epc.encode_asm()
+            ))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                rd: target,
+                label: label.clone(),
+            }));
+            pre_instructions.push(decode(&format!("csrrw x0, mepc, {}", target.encode_asm()))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: controlled_status,
+                // MPP=M and MPIE=MIE=0 make MRET remain in M-mode without opening an
+                // interrupt window. The original mstatus is restored at the continuation.
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x1800),
+                purpose: LoadImmediatePurpose::CsrValue,
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, mstatus, {}",
+                controlled_status.encode_asm()
+            ))?);
+
+            let post_instructions = vec![
+                decode(&format!("csrrw x0, mepc, {}", saved_epc.encode_asm()))?,
+                decode(&format!("csrrw x0, mstatus, {}", saved_status.encode_asm()))?,
+            ];
+            Ok((Some(label), post_instructions))
+        }
+    }
 }
 
 fn append_stack_frame_sequence_setup<T, R>(

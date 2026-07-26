@@ -108,6 +108,9 @@ impl CodeGenerator {
             args.push(quote! { stack_frame_operation = #operation });
             args.push(quote! { stack_frame_operand = #operand });
         }
+        if instruction.name == "mret" {
+            args.push(quote! { privileged_return = "machine" });
+        }
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
         }
