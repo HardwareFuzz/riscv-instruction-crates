@@ -74,6 +74,10 @@ pub trait InstructionSequenceHints {
         None
     }
 
+    fn sequence_table_jump_index(&self) -> Option<u16> {
+        None
+    }
+
     fn sequence_touches_floating_point(&self) -> bool {
         false
     }
@@ -146,6 +150,21 @@ where
         rng,
         config,
     )?;
+    let (table_jump_label, mut table_jump_post) = append_table_jump_sequence_setup(
+        &mut pre_instructions,
+        main_instruction.sequence_table_jump_index(),
+        rng,
+        config,
+    )?;
+    if table_jump_label.is_some() {
+        if pc_label.is_some() {
+            return Err(RandomGenerationError::new(
+                "table jump sequence",
+                "one instruction cannot use two independent continuation capsules",
+            ));
+        }
+        pc_label = table_jump_label;
+    }
     let (privileged_return_label, mut privileged_return_post) =
         append_privileged_return_sequence_setup(
             &mut pre_instructions,
@@ -212,6 +231,9 @@ where
             | Some(PseudoInstruction::ReadFflags { rd }) => seen.insert(ValidatedValue::get(rd)),
             Some(
                 PseudoInstruction::Label { .. }
+                | PseudoInstruction::Align { .. }
+                | PseudoInstruction::ZeroFill { .. }
+                | PseudoInstruction::SymbolAddress { .. }
                 | PseudoInstruction::Nop
                 | PseudoInstruction::Jump { .. }
                 | PseudoInstruction::JumpRegister { .. }
@@ -229,6 +251,7 @@ where
         post_instructions.push(T::from(PseudoInstruction::Label { name: label }));
     }
     post_instructions.append(&mut privileged_return_post);
+    post_instructions.append(&mut table_jump_post);
 
     if config.append_fflags_readback
         && config.isa_profile.supports_flen(FLen::F32)
@@ -245,6 +268,83 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+fn append_table_jump_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    index: Option<u16>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(Option<String>, Vec<T>), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(index) = index else {
+        return Ok((None, Vec::new()));
+    };
+    if !config.table_jump_config.jvt_writable {
+        return Err(RandomGenerationError::new(
+            "table jump sequence",
+            "cm.jt/cm.jalt require table_jump_config.jvt_writable=true because the architecture permits a read-only or constrained JVT",
+        ));
+    }
+
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "table jump sequence",
+                format!("failed to build `{asm}`: {error}"),
+            )
+        })
+    };
+    let table_base = IntegerRegister::new(30).expect("x30 is an architectural integer register");
+    let saved_jvt = IntegerRegister::new(31).expect("x31 is an architectural integer register");
+    let suffix = rng.random::<u64>();
+    let table_label = format!(".Lriscv_jvt_table_{suffix:016x}");
+    let setup_label = format!(".Lriscv_jvt_setup_{suffix:016x}");
+    let target_label = format!(".Lriscv_jvt_target_{suffix:016x}");
+    let entry_bytes = u32::from(config.xlen_bits() / 8);
+    let zero_fill_bytes = u32::from(index).checked_mul(entry_bytes).ok_or_else(|| {
+        RandomGenerationError::new("table jump sequence", "jump-table entry offset overflowed")
+    })?;
+
+    pre_instructions.push(T::from(PseudoInstruction::Jump {
+        label: setup_label.clone(),
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Align { bytes: 64 }));
+    pre_instructions.push(T::from(PseudoInstruction::Label {
+        name: table_label.clone(),
+    }));
+    if zero_fill_bytes != 0 {
+        pre_instructions.push(T::from(PseudoInstruction::ZeroFill {
+            bytes: zero_fill_bytes,
+        }));
+    }
+    pre_instructions.push(T::from(PseudoInstruction::SymbolAddress {
+        symbol: target_label.clone(),
+        xlen: config.isa_profile.xlen,
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Label { name: setup_label }));
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: table_base,
+        label: table_label,
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw {}, jvt, {}",
+        saved_jvt.encode_asm(),
+        table_base.encode_asm()
+    ))?);
+
+    let post_instructions = vec![decode(&format!(
+        "csrrw x0, jvt, {}",
+        saved_jvt.encode_asm()
+    ))?];
+    Ok((Some(target_label), post_instructions))
 }
 
 fn append_privileged_return_sequence_setup<T, R>(

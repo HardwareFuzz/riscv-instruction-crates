@@ -36,12 +36,14 @@ mod test {
             ..RegisterOperandConfig::default()
         };
 
-        RandomConfig {
+        let mut config = RandomConfig {
             isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F64)),
             memory_access_config,
             register_operand_config,
             ..RandomConfig::default()
-        }
+        };
+        config.table_jump_config.jvt_writable = true;
+        config
     }
 
     fn rv32_test_random_config(extension: RV32Extensions) -> RandomConfig {
@@ -1147,6 +1149,74 @@ mod test {
         assert_eq!(post[1], "csrrw x0, mepc, x29");
         assert_eq!(post[2], "csrrw x0, mstatus, x28");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn table_jump_generation_requires_an_explicit_writable_jvt_contract() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("cm.jt 31", IsaDecodeContext::RV64)
+                .expect("decode cm.jt");
+        let mut config = test_random_config();
+        config.table_jump_config.jvt_writable = false;
+        let mut rng = StdRng::seed_from_u64(0x4a56_545f_524f_0000);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("read-only or unknown JVT behavior must reject table-jump generation");
+        assert!(
+            error
+                .to_string()
+                .contains("table_jump_config.jvt_writable=true"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn table_jump_sequences_install_the_selected_entry_and_restore_jvt() {
+        let mut config = test_random_config();
+        config.table_jump_config.jvt_writable = true;
+        let mut rng = StdRng::seed_from_u64(0x4a56_545f_5441_424c);
+
+        for (asm, expected_zero_fill) in [("cm.jt 31", 248), ("cm.jalt 255", 2040)] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+
+            assert!(pre[0].starts_with("j .Lriscv_jvt_setup_"), "{pre:#?}");
+            assert_eq!(pre[1], ".balign 64");
+            assert!(pre[2].starts_with(".Lriscv_jvt_table_"));
+            assert_eq!(pre[3], format!(".zero {expected_zero_fill}"));
+            assert!(pre[4].starts_with(".dword .Lriscv_jvt_target_"));
+            assert!(pre[5].starts_with(".Lriscv_jvt_setup_"));
+            assert!(pre[6].starts_with("lla x30, .Lriscv_jvt_table_"));
+            assert_eq!(pre[7], "csrrw x31, jvt, x30");
+            assert_eq!(sequence.instruction.to_string(), asm);
+            assert!(post[0].starts_with(".Lriscv_jvt_target_"));
+            assert_eq!(post[1], "csrrw x0, jvt, x31");
+
+            assert_eq!(
+                pre[0].strip_prefix("j ").map(|label| format!("{label}:")),
+                Some(pre[5].clone())
+            );
+            assert_eq!(
+                pre[4]
+                    .strip_prefix(".dword ")
+                    .map(|label| format!("{label}:")),
+                Some(post[0].clone())
+            );
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
     }
 
     #[test]

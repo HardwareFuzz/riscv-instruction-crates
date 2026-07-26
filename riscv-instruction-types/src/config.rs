@@ -144,6 +144,34 @@ pub struct MemoryAccessConfig {
     pub memory_base_register_number_range: (u8, u8),
 }
 
+/// Platform contract required to execute Zcmt table-jump instructions safely.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct TableJumpConfig {
+    /// Whether software can program `jvt.BASE` and `jvt.MODE` on the target and an
+    /// aligned address in the generated executable text is preserved by JVT's WARL
+    /// transformation.
+    ///
+    /// The architecture permits an implementation to make JVT read-only. Sequence
+    /// generation therefore refuses to emit `cm.jt`/`cm.jalt` unless this capability
+    /// is explicitly enabled by the caller.
+    #[serde(default = "TableJumpConfig::default_jvt_writable")]
+    pub jvt_writable: bool,
+}
+
+impl TableJumpConfig {
+    const fn default_jvt_writable() -> bool {
+        false
+    }
+}
+
+impl Default for TableJumpConfig {
+    fn default() -> Self {
+        Self {
+            jvt_writable: Self::default_jvt_writable(),
+        }
+    }
+}
+
 impl Default for MemoryAccessConfig {
     fn default() -> Self {
         Self {
@@ -216,6 +244,9 @@ pub struct CsrSelectionConfig {
     /// Typical examples include `dcsr`, `dpc`, `dscratch0`, and `dscratch1`.
     #[serde(default = "CsrSelectionConfig::default_debug_csr_operands_enabled")]
     pub debug_csr_operands_enabled: bool,
+    /// Allow the Zcmt `jvt` CSR in generic CSR operand positions.
+    #[serde(default = "CsrSelectionConfig::default_table_jump_csr_operands_enabled")]
+    pub table_jump_csr_operands_enabled: bool,
 }
 
 impl CsrSelectionConfig {
@@ -250,6 +281,10 @@ impl CsrSelectionConfig {
     const fn default_debug_csr_operands_enabled() -> bool {
         false
     }
+
+    const fn default_table_jump_csr_operands_enabled() -> bool {
+        false
+    }
 }
 
 impl Default for CsrSelectionConfig {
@@ -264,6 +299,7 @@ impl Default for CsrSelectionConfig {
             floating_csr_operands_enabled: Self::default_floating_csr_operands_enabled(),
             vector_csr_operands_enabled: Self::default_vector_csr_operands_enabled(),
             debug_csr_operands_enabled: Self::default_debug_csr_operands_enabled(),
+            table_jump_csr_operands_enabled: Self::default_table_jump_csr_operands_enabled(),
         }
     }
 }
@@ -324,6 +360,9 @@ pub struct RandomConfig {
     /// may be chosen in the CSR slot at all.
     #[serde(default)]
     pub csr_selection_config: CsrSelectionConfig,
+    /// Platform behavior needed by table-jump execution capsules.
+    #[serde(default)]
+    pub table_jump_config: TableJumpConfig,
     /// Probability that eligible operand samplers prefer edge-case values
     /// instead of ordinary in-range values.
     ///
@@ -344,6 +383,7 @@ impl Default for RandomConfig {
             register_operand_config: RegisterOperandConfig::default(),
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
+            table_jump_config: TableJumpConfig::default(),
             edge_case_probability: 0.2, // 默认20%概率偏向边界/特殊值
         }
     }

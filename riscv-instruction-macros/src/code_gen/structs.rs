@@ -111,6 +111,16 @@ impl CodeGenerator {
         if instruction.name == "mret" {
             args.push(quote! { privileged_return = "machine" });
         }
+        if matches!(instruction.name.as_str(), "cm.jt" | "cm.jalt") {
+            let index = instruction
+                .operands
+                .iter()
+                .find(|operand| operand.name == "index")
+                .unwrap_or_else(|| panic!("{} must define an index operand", instruction.name))
+                .name
+                .as_str();
+            args.push(quote! { table_jump_index = #index });
+        }
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
         }

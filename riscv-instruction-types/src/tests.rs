@@ -284,6 +284,23 @@ fn pseudo_instruction_parses_canonical_asm() {
     );
     assert_eq!(label.encode_asm(), ".Lloop:");
 
+    for (asm, expected) in [
+        (".balign 64", PseudoInstruction::Align { bytes: 64 }),
+        (".zero 248", PseudoInstruction::ZeroFill { bytes: 248 }),
+        (
+            ".dword .Ltarget",
+            PseudoInstruction::SymbolAddress {
+                symbol: ".Ltarget".to_string(),
+                xlen: XLen::X64,
+            },
+        ),
+    ] {
+        let parsed = PseudoInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+        assert_eq!(parsed, expected);
+        assert_eq!(parsed.encode_asm(), asm);
+    }
+
     let load_address =
         PseudoInstruction::decode_asm_with_context("la x1, 0x10", IsaDecodeContext::RV64)
             .expect("expected `la` to parse");
@@ -625,6 +642,15 @@ fn asm_operand_parsers_roundtrip_special_operands() {
 
     let writable_csr = WritableCsr::decode_asm("frm").expect("expected writable CSR to parse");
     assert_eq!(writable_csr.encode_asm(), "frm");
+
+    assert_eq!(
+        WritableCsr::decode_asm("jvt").expect("expected JVT to parse"),
+        WritableCsr::Jvt
+    );
+    assert_eq!(
+        ReadableCsr::decode_asm("jvt").expect("expected readable JVT to parse"),
+        ReadableCsr::Jvt
+    );
 }
 
 #[test]

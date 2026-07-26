@@ -428,6 +428,7 @@ macro_rules! generate_assemble_march {
             floating: bool,
             vector: bool,
             debug: bool,
+            table_jump: bool,
         }
 
         impl CsrDomainFlags {
@@ -445,6 +446,7 @@ macro_rules! generate_assemble_march {
                     floating_csr_operands_enabled: self.floating,
                     vector_csr_operands_enabled: self.vector,
                     debug_csr_operands_enabled: self.debug,
+                    table_jump_csr_operands_enabled: self.table_jump,
                 }
             }
         }
@@ -472,6 +474,7 @@ macro_rules! generate_assemble_march {
             hypervisor: bool,
             rnmi: bool,
             debug: bool,
+            table_jump: bool,
         }
 
         impl CsrDomainHint {
@@ -480,6 +483,7 @@ macro_rules! generate_assemble_march {
                 hypervisor: false,
                 rnmi: false,
                 debug: false,
+                table_jump: false,
             };
 
             const SUPERVISOR: Self = Self {
@@ -487,6 +491,7 @@ macro_rules! generate_assemble_march {
                 hypervisor: false,
                 rnmi: false,
                 debug: false,
+                table_jump: false,
             };
 
             const HYPERVISOR: Self = Self {
@@ -494,6 +499,7 @@ macro_rules! generate_assemble_march {
                 hypervisor: true,
                 rnmi: false,
                 debug: false,
+                table_jump: false,
             };
 
             const RNMI: Self = Self {
@@ -501,6 +507,7 @@ macro_rules! generate_assemble_march {
                 hypervisor: false,
                 rnmi: true,
                 debug: false,
+                table_jump: false,
             };
 
             const SUPERVISOR_DEBUG: Self = Self {
@@ -508,6 +515,15 @@ macro_rules! generate_assemble_march {
                 hypervisor: false,
                 rnmi: false,
                 debug: true,
+                table_jump: false,
+            };
+
+            const TABLE_JUMP: Self = Self {
+                supervisor: false,
+                hypervisor: false,
+                rnmi: false,
+                debug: false,
+                table_jump: true,
             };
         }
 
@@ -632,7 +648,7 @@ macro_rules! generate_assemble_march {
             NamedExtensionRule {
                 extension: "Zcmt",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
-                csr_hint: CsrDomainHint::NONE,
+                csr_hint: CsrDomainHint::TABLE_JUMP,
             },
             NamedExtensionRule {
                 extension: "Zcmop",
@@ -801,6 +817,9 @@ macro_rules! generate_assemble_march {
                 }
                 if rule.csr_hint.debug {
                     self.debug_csr_operands_enabled();
+                }
+                if rule.csr_hint.table_jump {
+                    self.csr_flags.table_jump = true;
                 }
             }
 
@@ -1161,6 +1180,16 @@ mod tests {
             build_fake_csr_march(&[FakeCsrExtension::DebugSupervisor]),
             "rv64i"
         );
+    }
+
+    #[test]
+    fn zcmt_enables_the_table_jump_csr_domain() {
+        let config = crate::csr_config_from_rv64_extensions(&[crate::RV64Extensions::Zcmt]);
+
+        assert!(config.machine_csr_operands_enabled);
+        assert!(config.table_jump_csr_operands_enabled);
+        assert!(!config.supervisor_csr_operands_enabled);
+        assert!(!config.debug_csr_operands_enabled);
     }
 
     #[test]

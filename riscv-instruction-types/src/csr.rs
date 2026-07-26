@@ -16,6 +16,7 @@ enum CsrDomain {
     Floating,
     Vector,
     Debug,
+    TableJump,
 }
 
 impl CsrDomain {
@@ -29,6 +30,7 @@ impl CsrDomain {
             Self::Floating => cfg.floating_csr_operands_enabled,
             Self::Vector => cfg.vector_csr_operands_enabled,
             Self::Debug => cfg.debug_csr_operands_enabled,
+            Self::TableJump => cfg.table_jump_csr_operands_enabled,
         }
     }
 }
@@ -159,6 +161,7 @@ pub enum WritableCsr {
     Mnscratch,
     Mnepc,
     Mncause,
+    Jvt,
 }
 
 const WRITABLE_CSRS: &[WritableCsr] = &[
@@ -251,6 +254,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Mnscratch,
     WritableCsr::Mnepc,
     WritableCsr::Mncause,
+    WritableCsr::Jvt,
 ];
 
 impl WritableCsr {
@@ -334,6 +338,7 @@ impl WritableCsr {
             Self::Vtype | Self::Vstart | Self::Vxrm | Self::Vxsat => CsrDomain::Vector,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
+            Self::Jvt => CsrDomain::TableJump,
         }
     }
 
@@ -443,6 +448,7 @@ impl WritableCsr {
             Self::Mnscratch => rng.random::<u64>(),
             Self::Mnepc => random_epc(rng),
             Self::Mncause => random_cause(rng),
+            Self::Jvt => rng.random::<u64>() & !0x3f,
         }
     }
 }
@@ -558,6 +564,7 @@ pub enum ReadableCsr {
     Mncause,
     Vl,
     Vlenb,
+    Jvt,
 }
 
 const READABLE_CSRS: &[ReadableCsr] = &[
@@ -656,6 +663,7 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Mncause,
     ReadableCsr::Vl,
     ReadableCsr::Vlenb,
+    ReadableCsr::Jvt,
 ];
 
 impl ReadableCsr {
@@ -757,6 +765,7 @@ impl ReadableCsr {
             }
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
+            Self::Jvt => CsrDomain::TableJump,
         }
     }
 

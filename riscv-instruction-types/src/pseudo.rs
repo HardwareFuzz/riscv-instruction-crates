@@ -206,6 +206,12 @@ pub enum LoadImmediatePurpose {
 pub enum PseudoInstruction {
     /// Label definition - label:
     Label { name: String },
+    /// GNU assembler byte-alignment directive used by embedded control-flow tables.
+    Align { bytes: u32 },
+    /// GNU assembler zero-fill directive used to position a selected table entry.
+    ZeroFill { bytes: u32 },
+    /// XLEN-wide symbolic address stored as table data.
+    SymbolAddress { symbol: String, xlen: XLen },
     /// Load address - la rd, symbol (expands to auipc + addi)
     LoadAddress {
         rd: IntegerRegister,
@@ -280,6 +286,12 @@ impl AsmEncode for PseudoInstruction {
     fn encode_asm(&self) -> String {
         match self {
             PseudoInstruction::Label { name } => format!("{}:", name),
+            PseudoInstruction::Align { bytes } => format!(".balign {bytes}"),
+            PseudoInstruction::ZeroFill { bytes } => format!(".zero {bytes}"),
+            PseudoInstruction::SymbolAddress { symbol, xlen } => match xlen {
+                XLen::X32 => format!(".word {symbol}"),
+                XLen::X64 => format!(".dword {symbol}"),
+            },
             PseudoInstruction::LoadAddress { rd, address } => {
                 format!("la {}, 0x{:x}", rd.encode_asm(), address.as_u64())
             }
@@ -336,6 +348,9 @@ impl RuntimeOperandAccess for PseudoInstruction {
                 register: runtime_register(*rs),
             }],
             Self::Label { .. }
+            | Self::Align { .. }
+            | Self::ZeroFill { .. }
+            | Self::SymbolAddress { .. }
             | Self::Nop
             | Self::Jump { .. }
             | Self::Return
@@ -449,6 +464,17 @@ impl PseudoInstruction {
                     ));
                 }
             }
+            Self::SymbolAddress { xlen, .. } => {
+                if *xlen != profile.xlen {
+                    return Err(RandomGenerationError::new(
+                        "PseudoInstruction",
+                        format!(
+                            "symbol address requires {:?} but profile is {:?}",
+                            xlen, profile.xlen
+                        ),
+                    ));
+                }
+            }
             _ => {}
         }
 
@@ -477,6 +503,46 @@ fn parse_known_pseudo_instruction(
         return Ok(Some(PseudoInstruction::Label {
             name: trimmed[..trimmed.len() - 1].to_string(),
         }));
+    }
+
+    if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", ".balign {bytes}", trimmed) {
+        let text = captures.remove("bytes").expect("capture exists");
+        let bytes = text.parse::<u32>().map_err(|_| {
+            AsmParseError::invalid_operand(
+                "PseudoInstruction",
+                format!("invalid alignment `{text}`"),
+            )
+        })?;
+        if bytes == 0 || !bytes.is_power_of_two() {
+            return Err(AsmParseError::invalid_operand(
+                "PseudoInstruction",
+                format!("alignment `{bytes}` must be a nonzero power of two"),
+            ));
+        }
+        return Ok(Some(PseudoInstruction::Align { bytes }));
+    }
+
+    if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", ".zero {bytes}", trimmed) {
+        let text = captures.remove("bytes").expect("capture exists");
+        let bytes = text.parse::<u32>().map_err(|_| {
+            AsmParseError::invalid_operand(
+                "PseudoInstruction",
+                format!("invalid zero-fill size `{text}`"),
+            )
+        })?;
+        return Ok(Some(PseudoInstruction::ZeroFill { bytes }));
+    }
+
+    for (directive, xlen) in [(".word", XLen::X32), (".dword", XLen::X64)] {
+        if let Some(symbol) = trimmed.strip_prefix(directive).map(str::trim)
+            && !symbol.is_empty()
+            && !symbol.chars().any(char::is_whitespace)
+        {
+            return Ok(Some(PseudoInstruction::SymbolAddress {
+                symbol: symbol.to_string(),
+                xlen,
+            }));
+        }
     }
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "la {rd}, {address}", trimmed)
@@ -614,6 +680,15 @@ impl PseudoInstruction {
                         "immediate payload requires {:?} but decode context is {:?}",
                         immediate.xlen(),
                         expected_xlen
+                    ),
+                ))
+            }
+            Self::SymbolAddress { xlen, .. } if *xlen != expected_xlen => {
+                Err(RandomGenerationError::new(
+                    "PseudoInstruction",
+                    format!(
+                        "symbol address requires {:?} but decode context is {:?}",
+                        xlen, expected_xlen
                     ),
                 ))
             }

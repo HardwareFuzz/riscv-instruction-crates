@@ -16,6 +16,7 @@ struct SequenceArgs {
     stack_frame_operation: Option<String>,
     stack_frame_operand: Option<String>,
     privileged_return: Option<String>,
+    table_jump_index: Option<String>,
     touches_floating_point: bool,
 }
 
@@ -194,6 +195,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.privileged_return = Some(operation);
+                } else if name_value.path.is_ident("table_jump_index") {
+                    args.table_jump_index = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "table_jump_index",
+                    )?);
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
@@ -680,6 +686,13 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let table_jump_index_field_ident = match &sequence_args.table_jump_index {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
 
             if sequence_args.stack_frame_operation.is_some()
                 != sequence_args.stack_frame_operand.is_some()
@@ -769,6 +782,12 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("privileged return argument was validated while parsing"),
             };
+            let table_jump_index_body = match table_jump_index_field_ident {
+                Some(field_ident) => quote! {
+                    Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u16)
+                },
+                None => quote! { None },
+            };
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -796,6 +815,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                         #privileged_return_body
+                    }
+
+                    fn sequence_table_jump_index(&self) -> Option<u16> {
+                        #table_jump_index_body
                     }
 
                     fn sequence_touches_floating_point(&self) -> bool {
@@ -890,6 +913,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let table_jump_index_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_table_jump_index(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -926,6 +960,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                         match self {
                             #(#privileged_return_match_arms),*
+                        }
+                    }
+
+                    fn sequence_table_jump_index(&self) -> Option<u16> {
+                        match self {
+                            #(#table_jump_index_match_arms),*
                         }
                     }
 
@@ -1008,6 +1048,7 @@ mod tests {
                 stack_frame_operation: None,
                 stack_frame_operand: None,
                 privileged_return: None,
+                table_jump_index: None,
                 touches_floating_point: true,
             }
         );
