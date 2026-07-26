@@ -25,12 +25,12 @@ use register_fixes::{
     fix_vector_register_errors_wrapper, fix_vsetvli_operand_names,
 };
 use syntax::{
-    fix_clui_instruction, fix_cm_instructions_reg_list_stack_adj, fix_cm_mvsa01_instruction,
-    fix_compressed_stack_adjustment_instructions, fix_compressed_stack_pointer_instructions,
-    fix_fence_instruction, fix_fli_instruction_operands, fix_floating_point_load_store_addressing,
-    fix_hypervisor_load_store_instructions, fix_missing_round_mode, fix_round_mode_removal,
-    fix_sp_should_not_in_final_syntax_operands, fix_uimm_instead_of_imm,
-    fix_vector_v0_hardcoded_operands,
+    fix_c_nop_instruction, fix_clui_instruction, fix_cm_instructions_reg_list_stack_adj,
+    fix_cm_mvsa01_instruction, fix_compressed_stack_adjustment_instructions,
+    fix_compressed_stack_pointer_instructions, fix_fence_instruction, fix_fli_instruction_operands,
+    fix_floating_point_load_store_addressing, fix_hypervisor_load_store_instructions,
+    fix_missing_round_mode, fix_round_mode_removal, fix_sp_should_not_in_final_syntax_operands,
+    fix_uimm_instead_of_imm, fix_vector_v0_hardcoded_operands,
 };
 
 pub(crate) fn apply_special_rules(
@@ -49,6 +49,16 @@ pub(crate) fn apply_special_rules(
         "fix_vsetvli_operand_names",
         {
             fix_vsetvli_operand_names(instruction);
+        }
+    );
+    audited_step!(
+        audit,
+        instruction,
+        *operands_part,
+        *final_syntax_operands,
+        "fix_c_nop_instruction",
+        {
+            fix_c_nop_instruction(operands_part, instruction, final_syntax_operands);
         }
     );
     audited_step!(

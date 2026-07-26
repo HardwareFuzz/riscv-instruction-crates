@@ -10,10 +10,26 @@ use std::{env, fs, path::PathBuf};
 use code_gen::CodeGenerator;
 use instruction_display::impl_instruction_display;
 use random::impl_random_derive;
-use riscv_instruction_schema::Instruction;
+use riscv_instruction_schema::{ExtensionCatalog, Instruction};
 use validated_value::impl_validated_value;
 
-use syn::parse_macro_input;
+use syn::{LitStr, Token, parse::Parse, parse::ParseStream, parse_macro_input};
+
+struct GeneratedModelPaths {
+    instructions: LitStr,
+    _comma: Token![,],
+    extensions: LitStr,
+}
+
+impl Parse for GeneratedModelPaths {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self {
+            instructions: input.parse()?,
+            _comma: input.parse()?,
+            extensions: input.parse()?,
+        })
+    }
+}
 
 /// Derive `AsmEncode` + delegating `Display` for enum variants and structs.
 /// Requires either `#[asm("...")]` or `#[asm_code(...)]`.
@@ -55,19 +71,24 @@ pub fn derive_validated_value(input: proc_macro::TokenStream) -> proc_macro::Tok
 pub fn generate_separated_riscv_instructions(
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    let input_str = input.to_string();
-    let json_path = input_str.trim_matches('"');
+    let paths = parse_macro_input!(input as GeneratedModelPaths);
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-    let mut path = PathBuf::from(manifest_dir);
-    path.push(json_path);
+    let mut instruction_path = PathBuf::from(&manifest_dir);
+    instruction_path.push(paths.instructions.value());
+    let mut extension_path = PathBuf::from(manifest_dir);
+    extension_path.push(paths.extensions.value());
 
-    let file_content = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+    let file_content = fs::read_to_string(&instruction_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", instruction_path.display(), e));
     let instructions: Vec<Instruction> =
         serde_json::from_str(&file_content).expect("Failed to parse JSON");
+    let extension_content = fs::read_to_string(&extension_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", extension_path.display(), e));
+    let extensions: ExtensionCatalog =
+        serde_json::from_str(&extension_content).expect("Failed to parse extension JSON");
 
-    let code_generator = CodeGenerator::new(instructions);
+    let code_generator = CodeGenerator::new(instructions, extensions);
 
     let generated_code = code_generator.generate_separated_instruction_enum();
 

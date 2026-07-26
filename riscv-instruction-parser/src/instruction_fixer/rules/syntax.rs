@@ -61,6 +61,22 @@ pub(super) fn fix_clui_instruction(
     final_syntax_operands.clear();
 }
 
+/// Keep the canonical no-operand pseudoinstruction spelling. Unified DB also
+/// models nonzero C.ADDI-to-x0 hint encodings under `c.nop`, but GNU `as`
+/// intentionally accepts those through `c.addi x0, imm`, not `c.nop imm`.
+pub(super) fn fix_c_nop_instruction(
+    operands_part: &mut String,
+    instruction: &mut Instruction,
+    final_syntax_operands: &mut HashSet<String>,
+) {
+    if instruction.name != "c.nop" {
+        return;
+    }
+    instruction.operands.clear();
+    operands_part.clear();
+    final_syntax_operands.clear();
+}
+
 /// Some conversion instructions hard-code their rounding mode spelling and
 /// therefore should not expose `rm`/`frm` as explicit operands.
 pub(super) fn fix_round_mode_removal(

@@ -19,6 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let plan = GenerationPlan::new([(RV64Extensions::I, 6), (RV64Extensions::M, 4)])
+        // M formally contains/requires Zmmul. Capability-only dependencies are
+        // declared explicitly and do not receive a generation count.
+        .with_enabled_extensions([RV64Extensions::Zmmul])
         .with_order(GenerationOrder::Sequential);
 
     let sequences = generate_sequences(&plan, &random_config)?;

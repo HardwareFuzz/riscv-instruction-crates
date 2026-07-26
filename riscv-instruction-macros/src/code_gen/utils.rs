@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn sanitize_identifier_fragment_handles_problematic_extensions() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
 
         assert_eq!(
             generator.extension_identifier_fragment(&ISAExtension::new("32-bit-ext")),
@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn separated_generation_sanitizes_identifiers_but_keeps_raw_extension_names() {
-        let generator = CodeGenerator::new(vec![Instruction {
+        let generator = CodeGenerator::new_for_tests(vec![Instruction {
             name: "foo.bar".to_string(),
             extension: ISAExtension::new("32-bit-ext"),
             isa_bases: vec![ISABase::RV32],
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn operand_to_typed_struct_prefers_register_semantics_for_memory_base_and_saved_alias() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
         let instruction = Instruction {
             name: "c.sw".to_string(),
             extension: ISAExtension::new("C"),
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn operand_to_typed_struct_uses_shared_immediate_helper() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
         let instruction = Instruction {
             name: "lw".to_string(),
             extension: ISAExtension::new("I"),

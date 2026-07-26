@@ -20,12 +20,10 @@ pub fn extract_operands_from_asm_without_name(format: &str) -> HashSet<String> {
     // This works especially well for operand segments like "{xd}, {xs1}, {xs2}".
     operands.extend(extract_braced_operands(&operands_part_str));
 
-    // Method 2: use pattern matching when method 1 is incomplete or the format differs.
-    // This is most useful when braced extraction misses operands or braces are absent.
-    if operands.is_empty() || !operands_part_str.contains('{') {
-        // Optimization: if braced operands were already found, extra matching may be unnecessary.
-        operands.extend(extract_operands_regex(&operands_part_str));
-    }
+    // Method 2: also inspect the unbraced parts. Unified DB permits mixed forms
+    // such as `{reg_list}, stack_adj`; stopping after the first braced operand
+    // silently loses `stack_adj` and prevents the Zcmp compound operand repair.
+    operands.extend(extract_operands_regex(operands_part_str));
 
     // Method 3: fall back to simple token matching if nothing has been found yet.
     if operands.is_empty() {

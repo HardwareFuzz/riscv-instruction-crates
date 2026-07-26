@@ -4,11 +4,25 @@ use std::sync::OnceLock;
 
 use riscv_instruction_schema::{ISABase as CatalogIsaBase, Instruction as CatalogInstruction};
 
-/// Metadata interface that lets generated extension enums expose dependency hints to the `march` builder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtensionRequirement {
+    pub all_of: &'static [&'static str],
+    pub none_of: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedExtensionRequirement {
+    pub all_of: Vec<String>,
+    pub none_of: Vec<String>,
+}
+
+/// Metadata interface generated from the Unified DB extension catalog.
 pub trait MarchExtension {
-    /// Returns unified-db-derived companion / required extension names.
-    fn required_extension_names(&self) -> &'static [&'static str] {
-        &[]
+    fn requirement_branches(&self) -> &'static [ExtensionRequirement] {
+        &[ExtensionRequirement {
+            all_of: &[],
+            none_of: &[],
+        }]
     }
 }
 
@@ -32,675 +46,34 @@ pub enum MarchValidationError {
         ext: String,
         required_xlen: u32,
     },
-}
-
-#[derive(Clone, Copy)]
-struct ImpliedExtensionRule {
-    base: &'static str,
-    implied: &'static str,
-    condition: ImpliedExtensionCondition,
-}
-
-#[derive(Clone, Copy)]
-enum ImpliedExtensionCondition {
-    Always,
-    RequiresAll(&'static [&'static str]),
-    RequiresAllWithXlen {
-        xlen: u32,
-        requires: &'static [&'static str],
+    UnsatisfiedExtensionRequirements {
+        ext: String,
+        alternatives: Vec<OwnedExtensionRequirement>,
     },
 }
-
-impl ImpliedExtensionCondition {
-    fn is_met<F>(self, xlen: u32, has: F) -> bool
-    where
-        F: Fn(&str) -> bool,
-    {
-        match self {
-            Self::Always => true,
-            Self::RequiresAll(required) => required.iter().all(|&name| has(name)),
-            Self::RequiresAllWithXlen {
-                xlen: required_xlen,
-                requires,
-            } => xlen == required_xlen && requires.iter().all(|&name| has(name)),
-        }
-    }
-}
-
-const GNU_IMPLIED_EXTENSION_RULES: &[ImpliedExtensionRule] = &[
-    ImpliedExtensionRule {
-        base: "M",
-        implied: "Zmmul",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "A",
-        implied: "Zaamo",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "A",
-        implied: "Zalrsc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zabha",
-        implied: "Zaamo",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zacas",
-        implied: "Zaamo",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zawrs",
-        implied: "Zalrsc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "B",
-        implied: "Zba",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "B",
-        implied: "Zbb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "B",
-        implied: "Zbc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "B",
-        implied: "Zbs",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "D",
-        implied: "F",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Q",
-        implied: "D",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "F",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zfa",
-        implied: "F",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zfbfmin",
-        implied: "Zfhmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zfh",
-        implied: "Zfhmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zfhmin",
-        implied: "F",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zfinx",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zdinx",
-        implied: "Zfinx",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zhinxmin",
-        implied: "Zfinx",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zhinx",
-        implied: "Zhinxmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zqinx",
-        implied: "Zdinx",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zicfilp",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zicfiss",
-        implied: "Zimop",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zicfiss",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "H",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Xtheadvector",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "C",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "C",
-        implied: "Zcf",
-        condition: ImpliedExtensionCondition::RequiresAllWithXlen {
-            xlen: 32,
-            requires: &["F"],
-        },
-    },
-    ImpliedExtensionRule {
-        base: "C",
-        implied: "Zcd",
-        condition: ImpliedExtensionCondition::RequiresAll(&["D"]),
-    },
-    ImpliedExtensionRule {
-        base: "Zce",
-        implied: "Zcb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zce",
-        implied: "Zcmp",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zce",
-        implied: "Zcmt",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zce",
-        implied: "Zcf",
-        condition: ImpliedExtensionCondition::RequiresAllWithXlen {
-            xlen: 32,
-            requires: &["F"],
-        },
-    },
-    ImpliedExtensionRule {
-        base: "Zcd",
-        implied: "D",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcd",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcf",
-        implied: "F",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcf",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcb",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcmp",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcmop",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcmt",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zcmt",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zclsd",
-        implied: "Zca",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zclsd",
-        implied: "Zilsd",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "V",
-        implied: "Zve64d",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "V",
-        implied: "Zvl128b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve32x",
-        implied: "Zvl32b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve32x",
-        implied: "Zicsr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve32f",
-        implied: "F",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve32f",
-        implied: "Zve32x",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve32f",
-        implied: "Zvl32b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64x",
-        implied: "Zve32x",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64x",
-        implied: "Zvl64b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64f",
-        implied: "Zve32f",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64f",
-        implied: "Zve64x",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64f",
-        implied: "Zvl64b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64d",
-        implied: "D",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zve64d",
-        implied: "Zve64f",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfh",
-        implied: "Zvfhmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfh",
-        implied: "Zfhmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfhmin",
-        implied: "Zve32f",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfbfmin",
-        implied: "Zve32f",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfbfwma",
-        implied: "Zve32f",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvfbfwma",
-        implied: "Zfbfmin",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl64b",
-        implied: "Zvl32b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl128b",
-        implied: "Zvl64b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl256b",
-        implied: "Zvl128b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl512b",
-        implied: "Zvl256b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl1024b",
-        implied: "Zvl512b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl2048b",
-        implied: "Zvl1024b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl4096b",
-        implied: "Zvl2048b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl8192b",
-        implied: "Zvl4096b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl16384b",
-        implied: "Zvl8192b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl32768b",
-        implied: "Zvl16384b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvl65536b",
-        implied: "Zvl32768b",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zk",
-        implied: "Zkn",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zk",
-        implied: "Zkr",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zk",
-        implied: "Zkt",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zbkb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zbkc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zbkx",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zkne",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zknd",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zkn",
-        implied: "Zknh",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zks",
-        implied: "Zbkb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zks",
-        implied: "Zbkc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zks",
-        implied: "Zbkx",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zks",
-        implied: "Zksed",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zks",
-        implied: "Zksh",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvbb",
-        implied: "Zvkb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkn",
-        implied: "Zvkned",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkn",
-        implied: "Zvknhb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkn",
-        implied: "Zvkb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkn",
-        implied: "Zvkt",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvknc",
-        implied: "Zvkn",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvknc",
-        implied: "Zvbc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkng",
-        implied: "Zvkn",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvkng",
-        implied: "Zvkg",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvks",
-        implied: "Zvksed",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvks",
-        implied: "Zvksh",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvks",
-        implied: "Zvkb",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvks",
-        implied: "Zvkt",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvksc",
-        implied: "Zvks",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvksc",
-        implied: "Zvbc",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvksg",
-        implied: "Zvks",
-        condition: ImpliedExtensionCondition::Always,
-    },
-    ImpliedExtensionRule {
-        base: "Zvksg",
-        implied: "Zvkg",
-        condition: ImpliedExtensionCondition::Always,
-    },
-];
 
 fn is_vector_extension_name(name: &str) -> bool {
     name == "V" || name.starts_with("Zv") || name.starts_with("Zve")
 }
 
-fn normalized_enabled_extension_names_for_xlen<T>(xlen: u32, extensions: &[T]) -> BTreeSet<String>
+fn normalized_enabled_extension_names_for_xlen<T>(_xlen: u32, extensions: &[T]) -> BTreeSet<String>
 where
     T: Display + MarchExtension,
 {
-    let mut names = BTreeSet::new();
-    for extension in extensions {
-        names.insert(extension.to_string());
-    }
-
-    loop {
-        let mut changed = false;
-        for rule in GNU_IMPLIED_EXTENSION_RULES {
-            if !names.contains(rule.base) {
-                continue;
-            }
-
-            if !rule.condition.is_met(xlen, |name| names.contains(name)) {
-                continue;
-            }
-
-            changed |= names.insert(rule.implied.to_string());
-        }
-
-        if !changed {
-            break;
-        }
-    }
-
-    names
+    extensions.iter().map(ToString::to_string).collect()
 }
 
-fn validate_normalized_extension_names(
+fn validate_tool_specific_extension_names(
     xlen: u32,
     names: &BTreeSet<String>,
-    flavor: MarchValidationFlavor,
+    _flavor: MarchValidationFlavor,
 ) -> Result<(), MarchValidationError> {
     let has = |name: &str| names.contains(name);
-
-    if has("Q") && !has("D") {
-        return Err(MarchValidationError::ExtensionRequires {
-            ext: "Q".into(),
-            required: "D".into(),
-        });
-    }
 
     if xlen == 64 && has("Zcf") {
         return Err(MarchValidationError::ExtensionOnlyForXlen {
             ext: "Zcf".into(),
             required_xlen: 32,
-        });
-    }
-
-    if has("Zcmp") && has("Zcd") {
-        return Err(MarchValidationError::ExtensionsConflict {
-            left: "Zcmp".into(),
-            right: "Zcd".into(),
-        });
-    }
-
-    if matches!(flavor, MarchValidationFlavor::Spike) && has("Zcmt") && has("Zcd") {
-        return Err(MarchValidationError::ExtensionsConflict {
-            left: "Zcmt".into(),
-            right: "Zcd".into(),
-        });
-    }
-
-    if has("Zclsd") && ((has("C") && has("F")) || has("Zcf")) {
-        return Err(MarchValidationError::ExtensionsConflict {
-            left: "Zclsd".into(),
-            right: if has("Zcf") { "Zcf" } else { "C+F" }.into(),
-        });
-    }
-
-    if has("Zfinx")
-        && ["F", "D", "Q", "Zfh", "Zfhmin"]
-            .into_iter()
-            .find(|&conflict| has(conflict))
-            .is_some()
-    {
-        let conflict = ["F", "D", "Q", "Zfh", "Zfhmin"]
-            .into_iter()
-            .find(|&ext| has(ext))
-            .unwrap();
-        return Err(MarchValidationError::ExtensionsConflict {
-            left: "Zfinx".into(),
-            right: conflict.into(),
         });
     }
 
@@ -716,6 +89,80 @@ fn validate_normalized_extension_names(
     }
 
     Ok(())
+}
+
+pub fn validate_extension_selection<T>(
+    xlen: u32,
+    extensions: &[T],
+    flavor: MarchValidationFlavor,
+) -> Result<(), MarchValidationError>
+where
+    T: Display + MarchExtension,
+{
+    let names = extensions
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+
+    for extension in extensions {
+        let extension_name = extension.to_string();
+        let branches = extension.requirement_branches();
+        if branches.iter().any(|branch| {
+            branch
+                .all_of
+                .iter()
+                .all(|required| names.contains(*required))
+                && branch
+                    .none_of
+                    .iter()
+                    .all(|forbidden| !names.contains(*forbidden))
+        }) {
+            continue;
+        }
+
+        // Prefer a precise conflict when a branch has all of its positive
+        // requirements but is blocked by an incompatible extension.
+        if let Some(forbidden) = branches.iter().find_map(|branch| {
+            branch
+                .all_of
+                .iter()
+                .all(|required| names.contains(*required))
+                .then(|| {
+                    branch
+                        .none_of
+                        .iter()
+                        .find(|forbidden| names.contains(**forbidden))
+                })
+                .flatten()
+        }) {
+            return Err(MarchValidationError::ExtensionsConflict {
+                left: extension_name,
+                right: (*forbidden).to_string(),
+            });
+        }
+
+        let alternatives = branches
+            .iter()
+            .map(|branch| OwnedExtensionRequirement {
+                all_of: branch
+                    .all_of
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+                none_of: branch
+                    .none_of
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+            })
+            .collect();
+        return Err(MarchValidationError::UnsatisfiedExtensionRequirements {
+            ext: extension_name,
+            alternatives,
+        });
+    }
+
+    validate_tool_specific_extension_names(xlen, &names, flavor)
 }
 
 /// ISA base used when querying embedded instruction metadata.
@@ -802,109 +249,63 @@ impl InstructionMetadata {
     }
 }
 
-/// Expand an extension slice into the canonical extension-name closure implied by
-/// `MarchExtension::required_extension_names()`.
+/// Return exactly the extension names selected by the caller.
+///
+/// This function intentionally performs no dependency completion. Use
+/// `validate_extension_selection` to reject incomplete selections.
 pub fn expand_extension_names<T>(extensions: &[T]) -> BTreeSet<String>
 where
     T: Display + MarchExtension,
 {
-    let mut names = BTreeSet::new();
-
-    for extension in extensions {
-        for required in extension.required_extension_names() {
-            names.insert(required.to_string());
-        }
-        names.insert(extension.to_string());
-    }
-
-    names
+    extensions.iter().map(ToString::to_string).collect()
 }
 
-/// Expand a selected extension slice into the closure of extensions that become
-/// enabled by architectural implication. This is intentionally narrower than
-/// `expand_extension_names()`: it does not union together every per-instruction
-/// requirement across an extension family.
+/// Return exactly the explicitly selected extension names.
+///
+/// Kept as a separate API for callers that distinguish "selected" from
+/// "instruction metadata supported", but it deliberately performs no
+/// architectural dependency completion.
 pub fn expand_enabled_extension_names<T>(extensions: &[T]) -> BTreeSet<String>
 where
     T: Display,
 {
-    let mut names = extensions.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
-
-    loop {
-        let mut changed = false;
-        let snapshot = names.iter().cloned().collect::<Vec<_>>();
-
-        for extension in snapshot {
-            match extension.as_str() {
-                "D" => {
-                    changed |= names.insert("F".to_string());
-                }
-                "Q" => {
-                    changed |= names.insert("D".to_string());
-                    changed |= names.insert("F".to_string());
-                }
-                "Zfh" => {
-                    changed |= names.insert("Zfhmin".to_string());
-                    changed |= names.insert("F".to_string());
-                }
-                "Zfhmin" => {
-                    changed |= names.insert("F".to_string());
-                }
-                "Zfa" => {
-                    changed |= names.insert("F".to_string());
-                }
-                "Zcd" => {
-                    changed |= names.insert("D".to_string());
-                }
-                "Zcf" => {
-                    changed |= names.insert("F".to_string());
-                }
-                _ => {}
-            }
-        }
-
-        if !changed {
-            break;
-        }
-    }
-
-    names
+    extensions.iter().map(ToString::to_string).collect()
 }
 
-pub fn expand_enabled_rv32_extension_names(extensions: &[crate::RV32Extensions]) -> BTreeSet<String> {
+pub fn expand_enabled_rv32_extension_names(
+    extensions: &[crate::RV32Extensions],
+) -> BTreeSet<String> {
     normalized_enabled_extension_names_for_xlen(32, extensions)
 }
 
-pub fn expand_enabled_rv64_extension_names(extensions: &[crate::RV64Extensions]) -> BTreeSet<String> {
+pub fn expand_enabled_rv64_extension_names(
+    extensions: &[crate::RV64Extensions],
+) -> BTreeSet<String> {
     normalized_enabled_extension_names_for_xlen(64, extensions)
 }
 
 pub fn validate_rv32_gnu_extensions(
     extensions: &[crate::RV32Extensions],
 ) -> Result<(), MarchValidationError> {
-    let names = normalized_enabled_extension_names_for_xlen(32, extensions);
-    validate_normalized_extension_names(32, &names, MarchValidationFlavor::Gnu)
+    validate_extension_selection(32, extensions, MarchValidationFlavor::Gnu)
 }
 
 pub fn validate_rv64_gnu_extensions(
     extensions: &[crate::RV64Extensions],
 ) -> Result<(), MarchValidationError> {
-    let names = normalized_enabled_extension_names_for_xlen(64, extensions);
-    validate_normalized_extension_names(64, &names, MarchValidationFlavor::Gnu)
+    validate_extension_selection(64, extensions, MarchValidationFlavor::Gnu)
 }
 
 pub fn validate_rv32_spike_extensions(
     extensions: &[crate::RV32Extensions],
 ) -> Result<(), MarchValidationError> {
-    let names = normalized_enabled_extension_names_for_xlen(32, extensions);
-    validate_normalized_extension_names(32, &names, MarchValidationFlavor::Spike)
+    validate_extension_selection(32, extensions, MarchValidationFlavor::Spike)
 }
 
 pub fn validate_rv64_spike_extensions(
     extensions: &[crate::RV64Extensions],
 ) -> Result<(), MarchValidationError> {
-    let names = normalized_enabled_extension_names_for_xlen(64, extensions);
-    validate_normalized_extension_names(64, &names, MarchValidationFlavor::Spike)
+    validate_extension_selection(64, extensions, MarchValidationFlavor::Spike)
 }
 
 pub fn try_build_rv32_gnu_march(
@@ -1047,12 +448,6 @@ macro_rules! generate_assemble_march {
             }
         }
 
-        #[derive(Clone, Copy)]
-        enum MarchCompatAction {
-            InsertStd(char),
-            InsertOther(&'static str),
-        }
-
         /// Primary representation only models how the extension itself should appear in `-march`.
         #[derive(Clone, Copy)]
         enum PrimaryMarchAction {
@@ -1115,277 +510,163 @@ macro_rules! generate_assemble_march {
             };
         }
 
-        /// A named rule keeps textual representation, CSR hints, and GNU compatibility shims together.
+        /// Textual representation and CSR-domain behavior for a named extension.
         struct NamedExtensionRule {
             extension: &'static str,
             primary_action: PrimaryMarchAction,
             csr_hint: CsrDomainHint,
-            compat_common: &'static [MarchCompatAction],
-            compat_rv32_only: &'static [MarchCompatAction],
-            compat_rv64_only: &'static [MarchCompatAction],
         }
-
-        const GNU_COMPAT_B_COMMON: &[MarchCompatAction] = &[
-            MarchCompatAction::InsertOther("zba"),
-            MarchCompatAction::InsertOther("zbb"),
-            MarchCompatAction::InsertOther("zbc"),
-            MarchCompatAction::InsertOther("zbs"),
-        ];
-
-        const GNU_COMPAT_A_FAMILY_COMMON: &[MarchCompatAction] =
-            &[MarchCompatAction::InsertStd('a')];
-
-        const GNU_COMPAT_ZABHA_COMMON: &[MarchCompatAction] = &[
-            MarchCompatAction::InsertStd('a'),
-            MarchCompatAction::InsertOther("zacas"),
-        ];
-
-        const GNU_COMPAT_ZCB_COMMON: &[MarchCompatAction] = &[
-            MarchCompatAction::InsertStd('m'),
-            MarchCompatAction::InsertOther("zbb"),
-        ];
-        const GNU_COMPAT_ZCB_RV64: &[MarchCompatAction] = &[MarchCompatAction::InsertOther("zba")];
-
-        const GNU_COMPAT_ZCMOP_RV32: &[MarchCompatAction] = &[
-            MarchCompatAction::InsertStd('a'),
-            MarchCompatAction::InsertOther("zacas"),
-        ];
-
-        const GNU_COMPAT_SMDBLTRP_COMMON: &[MarchCompatAction] =
-            &[MarchCompatAction::InsertOther("smctr")];
 
         const NAMED_EXTENSION_RULES: &[NamedExtensionRule] = &[
             NamedExtensionRule {
                 extension: "I",
                 primary_action: PrimaryMarchAction::IntegerBase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "M",
                 primary_action: PrimaryMarchAction::InsertStd('m'),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "A",
                 primary_action: PrimaryMarchAction::InsertStd('a'),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "F",
                 primary_action: PrimaryMarchAction::FloatingF,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "D",
                 primary_action: PrimaryMarchAction::FloatingD,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Q",
                 primary_action: PrimaryMarchAction::FloatingQ,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "C",
                 primary_action: PrimaryMarchAction::BaseCompressed,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "V",
                 primary_action: PrimaryMarchAction::VectorBase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "U",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "S",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::SUPERVISOR,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Sm",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "B",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_B_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
+            },
+            NamedExtensionRule {
+                extension: "G",
+                primary_action: PrimaryMarchAction::Ignore,
+                csr_hint: CsrDomainHint::NONE,
             },
             NamedExtensionRule {
                 extension: "Sdext",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::SUPERVISOR_DEBUG,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zalrsc",
                 primary_action: PrimaryMarchAction::Ignore,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_A_FAMILY_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "H",
                 primary_action: PrimaryMarchAction::InsertOther("h"),
                 csr_hint: CsrDomainHint::HYPERVISOR,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zaamo",
                 primary_action: PrimaryMarchAction::InsertOther("zaamo"),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_A_FAMILY_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zacas",
                 primary_action: PrimaryMarchAction::InsertOther("zacas"),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_A_FAMILY_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zalasr",
                 primary_action: PrimaryMarchAction::InsertOther("zalasr"),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_A_FAMILY_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zabha",
                 primary_action: PrimaryMarchAction::InsertOther("zabha"),
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_ZABHA_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zcb",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: GNU_COMPAT_ZCB_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: GNU_COMPAT_ZCB_RV64,
             },
             NamedExtensionRule {
                 extension: "Zcmp",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zcmt",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zcmop",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: GNU_COMPAT_ZCMOP_RV32,
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zcd",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zcf",
                 primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Zihintntl",
-                primary_action: PrimaryMarchAction::CompressedFamilyLowercase,
+                primary_action: PrimaryMarchAction::SelfLowercase,
                 csr_hint: CsrDomainHint::NONE,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Svinval",
                 primary_action: PrimaryMarchAction::SelfLowercase,
                 csr_hint: CsrDomainHint::SUPERVISOR,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Smdbltrp",
                 primary_action: PrimaryMarchAction::SelfLowercase,
                 csr_hint: CsrDomainHint::SUPERVISOR,
-                compat_common: GNU_COMPAT_SMDBLTRP_COMMON,
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
             NamedExtensionRule {
                 extension: "Smrnmi",
                 primary_action: PrimaryMarchAction::SelfLowercase,
                 csr_hint: CsrDomainHint::RNMI,
-                compat_common: &[],
-                compat_rv32_only: &[],
-                compat_rv64_only: &[],
             },
         ];
 
@@ -1397,16 +678,14 @@ macro_rules! generate_assemble_march {
 
         /// Shared accumulator that derives both `-march` pieces and CSR domains in one pass.
         struct ExtensionBuildState {
-            xlen: u32,
             std_exts: BTreeSet<char>,
             other_exts: BTreeSet<String>,
             csr_flags: CsrDomainFlags,
         }
 
         impl ExtensionBuildState {
-            fn new(xlen: u32) -> Self {
+            fn new(_xlen: u32) -> Self {
                 Self {
-                    xlen,
                     std_exts: BTreeSet::new(),
                     other_exts: BTreeSet::new(),
                     csr_flags: CsrDomainFlags::default(),
@@ -1425,27 +704,12 @@ macro_rules! generate_assemble_march {
                 self.other_exts.insert(extension.to_ascii_lowercase());
             }
 
-            fn insert_other_many(&mut self, extensions: &[&str]) {
-                for extension in extensions {
-                    self.insert_other(extension);
-                }
-            }
-
-            /// Only the base `I` extension should inject `zilsd`.
             fn enable_integer_base(&mut self) {
                 self.insert_std('i');
-                if self.xlen == 32 {
-                    self.insert_other_many(&["zilsd"]);
-                }
             }
 
             /// Base `C` itself only contributes the compressed ISA marker; companion subsets come from data-driven metadata.
             fn enable_base_compressed(&mut self) {
-                self.insert_std('c');
-            }
-
-            /// Requires compressed encoding support without inheriting base-`C` extras.
-            fn enable_compressed_family(&mut self) {
                 self.insert_std('c');
             }
 
@@ -1456,12 +720,12 @@ macro_rules! generate_assemble_march {
 
             fn enable_floating_d(&mut self) {
                 self.insert_std('d');
-                self.enable_floating_f();
+                self.csr_flags.floating = true;
             }
 
             fn enable_floating_q(&mut self) {
                 self.insert_std('q');
-                self.enable_floating_d();
+                self.csr_flags.floating = true;
             }
 
             fn enable_vector(&mut self) {
@@ -1498,13 +762,12 @@ macro_rules! generate_assemble_march {
                     PrimaryMarchAction::InsertOther(other_ext) => self.insert_other(other_ext),
                     PrimaryMarchAction::Ignore => {}
                     PrimaryMarchAction::CompressedFamilyLowercase => {
-                        self.enable_compressed_family();
                         self.insert_other_lowercase(ext_name);
                     }
                 }
             }
 
-            /// Applies the extension's direct `-march` representation before any GNU compatibility overlays.
+            /// Applies only the extension names explicitly selected by the caller.
             fn apply_primary_extension_representation(&mut self, ext_name: &str) {
                 if let Some(rule) = lookup_named_extension_rule(ext_name) {
                     self.apply_primary_action(rule.primary_action, ext_name);
@@ -1512,7 +775,7 @@ macro_rules! generate_assemble_march {
                 }
 
                 if ext_name.starts_with("Zv") || ext_name.starts_with("Zve") {
-                    self.enable_vector();
+                    self.csr_flags.vector = true;
                     self.insert_other_lowercase(ext_name);
                     return;
                 }
@@ -1540,45 +803,13 @@ macro_rules! generate_assemble_march {
                 }
             }
 
-            fn apply_compat_actions(&mut self, actions: &[MarchCompatAction]) {
-                for action in actions {
-                    self.apply_compat_action(*action);
-                }
-            }
-
-            /// These overlays are the remaining GNU assembler compatibility shims that still need explicit handling.
-            fn apply_gnu_compatibility_overlay(&mut self, ext_name: &str) {
-                let Some(rule) = lookup_named_extension_rule(ext_name) else {
-                    return;
-                };
-
-                self.apply_compat_actions(rule.compat_common);
-
-                let arch_specific_actions = match self.xlen {
-                    32 => rule.compat_rv32_only,
-                    64 => rule.compat_rv64_only,
-                    _ => &[],
-                };
-
-                self.apply_compat_actions(arch_specific_actions);
-            }
-
-            fn apply_compat_action(&mut self, action: MarchCompatAction) {
-                match action {
-                    MarchCompatAction::InsertStd(std_ext) => self.insert_std(std_ext),
-                    MarchCompatAction::InsertOther(other_ext) => self.insert_other(other_ext),
-                }
-            }
-
             fn apply_extension(&mut self, ext_name: &str) {
                 self.apply_primary_extension_representation(ext_name);
                 self.apply_csr_domain_hints(ext_name);
-                self.apply_gnu_compatibility_overlay(ext_name);
             }
         }
 
-        /// Apply each extension reduction step at most once so an extension and its
-        /// dependencies cannot inject the same `-march` fragment repeatedly.
+        /// Apply each explicitly selected extension at most once.
         fn apply_extension_once(
             state: &mut ExtensionBuildState,
             applied_extensions: &mut BTreeSet<String>,
@@ -1647,10 +878,6 @@ macro_rules! generate_assemble_march {
             let mut applied_extensions = BTreeSet::new();
 
             for ext in extensions {
-                for dependency in ext.required_extension_names() {
-                    apply_extension_once(&mut state, &mut applied_extensions, dependency);
-                }
-
                 let extension_name = ext.to_string();
                 apply_extension_once(&mut state, &mut applied_extensions, &extension_name);
             }
@@ -1704,12 +931,10 @@ mod tests {
     use std::fmt;
 
     use crate::march_util::{
-        InstructionBase, InstructionMetadataLookup, MarchValidationError, MarchValidationFlavor,
+        ExtensionRequirement, InstructionBase, InstructionMetadataLookup, MarchValidationError,
         expand_enabled_extension_names, expand_enabled_rv64_extension_names,
-        expand_extension_names, lookup_instruction_metadata,
-        normalized_enabled_extension_names_for_xlen, try_build_rv64_gnu_march,
-        validate_normalized_extension_names, validate_rv64_gnu_extensions,
-        validate_rv64_spike_extensions,
+        expand_extension_names, lookup_instruction_metadata, try_build_rv64_gnu_march,
+        validate_rv64_gnu_extensions, validate_rv64_spike_extensions,
     };
     use riscv_instruction_types::ValidatedValue;
 
@@ -1813,8 +1038,6 @@ mod tests {
         Zaamo,
         Zabha,
         Zcb,
-        Zfhmin,
-        Zfinx,
         Zcmop,
         Zalasr,
         H,
@@ -1832,8 +1055,6 @@ mod tests {
                 Self::Zaamo => write!(f, "Zaamo"),
                 Self::Zabha => write!(f, "Zabha"),
                 Self::Zcb => write!(f, "Zcb"),
-                Self::Zfhmin => write!(f, "Zfhmin"),
-                Self::Zfinx => write!(f, "Zfinx"),
                 Self::Zcmop => write!(f, "Zcmop"),
                 Self::Zalasr => write!(f, "Zalasr"),
                 Self::H => write!(f, "H"),
@@ -1853,8 +1074,6 @@ mod tests {
                 Self::Zaamo => write!(f, "Zaamo_sanitized"),
                 Self::Zabha => write!(f, "Zabha_sanitized"),
                 Self::Zcb => write!(f, "Zcb_sanitized"),
-                Self::Zfhmin => write!(f, "Zfhmin_sanitized"),
-                Self::Zfinx => write!(f, "Zfinx_sanitized"),
                 Self::Zcmop => write!(f, "Zcmop_sanitized"),
                 Self::Zalasr => write!(f, "Zalasr_sanitized"),
                 Self::H => write!(f, "H_sanitized"),
@@ -1866,10 +1085,16 @@ mod tests {
     }
 
     impl super::MarchExtension for FakeExtension {
-        fn required_extension_names(&self) -> &'static [&'static str] {
+        fn requirement_branches(&self) -> &'static [ExtensionRequirement] {
             match self {
-                Self::Zvfbfmin => &["F"],
-                _ => &[],
+                Self::Zvfbfmin => &[ExtensionRequirement {
+                    all_of: &["F"],
+                    none_of: &[],
+                }],
+                _ => &[ExtensionRequirement {
+                    all_of: &[],
+                    none_of: &[],
+                }],
             }
         }
     }
@@ -1888,9 +1113,12 @@ mod tests {
     }
 
     impl super::MarchExtension for FakeDataDrivenExtension {
-        fn required_extension_names(&self) -> &'static [&'static str] {
+        fn requirement_branches(&self) -> &'static [ExtensionRequirement] {
             match self {
-                Self::Demo => &["M", "Zbb"],
+                Self::Demo => &[ExtensionRequirement {
+                    all_of: &["M", "Zbb"],
+                    none_of: &[],
+                }],
             }
         }
     }
@@ -1917,7 +1145,7 @@ mod tests {
     fn build_march_from_extensions_uses_display_names() {
         assert_eq!(
             build_fake_march(&[FakeMarchExtension::WeirdVector]),
-            "rv32iv_zve32x-test"
+            "rv32i_zve32x-test"
         );
     }
 
@@ -1936,7 +1164,7 @@ mod tests {
 
     #[test]
     fn generated_wrapper_functions_smoke_test() {
-        assert_eq!(build_rv32_march(&[RV32Extensions::Dummy]), "rv32i_zilsd");
+        assert_eq!(build_rv32_march(&[RV32Extensions::Dummy]), "rv32i");
         assert_eq!(build_rv64_march(&[RV64Extensions::Dummy]), "rv64i");
 
         let rv32_csr = csr_config_from_rv32_extensions(&[RV32Extensions::Dummy]);
@@ -1949,58 +1177,49 @@ mod tests {
     }
 
     #[test]
-    fn build_march_from_extensions_consumes_data_driven_dependencies() {
+    fn build_march_from_extensions_does_not_complete_dependencies() {
         assert_eq!(
             build_fake_data_driven_march(&[FakeDataDrivenExtension::Demo]),
-            "rv64im_zbb_zdemo"
+            "rv64i_zdemo"
         );
     }
 
     #[test]
     fn zcb_keeps_base_c_extras_separate() {
-        assert_eq!(
-            build_fake_rv32_march(&[FakeExtension::Zcb]),
-            "rv32imc_zbb_zcb"
-        );
-        assert_eq!(
-            build_fake_rv64_march(&[FakeExtension::Zcb]),
-            "rv64imc_zba_zbb_zcb"
-        );
+        assert_eq!(build_fake_rv32_march(&[FakeExtension::Zcb]), "rv32i_zcb");
+        assert_eq!(build_fake_rv64_march(&[FakeExtension::Zcb]), "rv64i_zcb");
     }
 
     #[test]
-    fn gnu_compatibility_overlays_stay_explicit() {
-        assert_eq!(
-            build_fake_rv64_march(&[FakeExtension::B]),
-            "rv64i_zba_zbb_zbc_zbs"
-        );
+    fn march_builder_never_adds_compatibility_extensions() {
+        assert_eq!(build_fake_rv64_march(&[FakeExtension::B]), "rv64i");
         assert_eq!(
             build_fake_rv64_march(&[FakeExtension::Zaamo]),
-            "rv64ia_zaamo"
+            "rv64i_zaamo"
         );
         assert_eq!(
             build_fake_rv64_march(&[FakeExtension::Zabha]),
-            "rv64ia_zabha_zacas"
+            "rv64i_zabha"
         );
         assert_eq!(
             build_fake_rv64_march(&[FakeExtension::Zalasr]),
-            "rv64ia_zalasr"
+            "rv64i_zalasr"
         );
         assert_eq!(
             build_fake_rv64_march(&[FakeExtension::Smdbltrp]),
-            "rv64i_smctr_smdbltrp"
+            "rv64i_smdbltrp"
         );
     }
 
     #[test]
-    fn arch_specific_compatibility_overlays_remain_arch_specific() {
+    fn compressed_extensions_do_not_enable_c_or_other_extensions() {
         assert_eq!(
             build_fake_rv32_march(&[FakeExtension::Zcmop]),
-            "rv32iac_zacas_zcmop"
+            "rv32i_zcmop"
         );
         assert_eq!(
             build_fake_rv64_march(&[FakeExtension::Zcmop]),
-            "rv64ic_zcmop"
+            "rv64i_zcmop"
         );
     }
 
@@ -2012,7 +1231,8 @@ mod tests {
         assert!(hypervisor.hypervisor_csr_operands_enabled);
         assert!(hypervisor.virtual_supervisor_csr_operands_enabled);
 
-        let vector_floating = build_fake_rv64_csr_config(&[FakeExtension::Zvfbfmin]);
+        let vector_floating =
+            build_fake_rv64_csr_config(&[FakeExtension::Zvfbfmin, FakeExtension::F]);
         assert!(vector_floating.machine_csr_operands_enabled);
         assert!(vector_floating.vector_csr_operands_enabled);
         assert!(vector_floating.floating_csr_operands_enabled);
@@ -2021,21 +1241,32 @@ mod tests {
     #[test]
     fn floating_standard_extensions_no_longer_inject_unrelated_prefixed_extensions() {
         assert_eq!(build_fake_rv64_march(&[FakeExtension::F]), "rv64if");
-        assert_eq!(build_fake_rv64_march(&[FakeExtension::Q]), "rv64ifdq");
+        assert_eq!(build_fake_rv64_march(&[FakeExtension::Q]), "rv64iq");
     }
 
     #[test]
-    fn gnu_validation_accepts_q_and_checked_builder_preserves_output() {
-        validate_rv64_gnu_extensions(&[crate::RV64Extensions::Q]).unwrap();
+    fn gnu_validation_requires_explicit_q_dependency_chain() {
+        let incomplete = validate_rv64_gnu_extensions(&[crate::RV64Extensions::Q]).unwrap_err();
+        assert!(matches!(
+            incomplete,
+            MarchValidationError::UnsatisfiedExtensionRequirements { ref ext, .. } if ext == "Q"
+        ));
+        let complete = [
+            crate::RV64Extensions::Q,
+            crate::RV64Extensions::D,
+            crate::RV64Extensions::F,
+            crate::RV64Extensions::Zicsr,
+        ];
+        validate_rv64_gnu_extensions(&complete).unwrap();
         assert_eq!(
-            try_build_rv64_gnu_march(&[crate::RV64Extensions::Q]).unwrap(),
-            crate::build_rv64_march(&[crate::RV64Extensions::Q])
+            try_build_rv64_gnu_march(&complete).unwrap(),
+            crate::build_rv64_march(&complete)
         );
 
         let expanded = expand_enabled_rv64_extension_names(&[crate::RV64Extensions::Q]);
         assert!(expanded.contains("Q"));
-        assert!(expanded.contains("D"));
-        assert!(expanded.contains("F"));
+        assert!(!expanded.contains("D"));
+        assert!(!expanded.contains("F"));
     }
 
     #[test]
@@ -2043,6 +1274,10 @@ mod tests {
         let err = validate_rv64_gnu_extensions(&[
             crate::RV64Extensions::Zcmp,
             crate::RV64Extensions::Zcd,
+            crate::RV64Extensions::Zca,
+            crate::RV64Extensions::D,
+            crate::RV64Extensions::F,
+            crate::RV64Extensions::Zicsr,
         ])
         .unwrap_err();
         assert_eq!(
@@ -2059,6 +1294,10 @@ mod tests {
         let err = validate_rv64_spike_extensions(&[
             crate::RV64Extensions::Zcmt,
             crate::RV64Extensions::Zcd,
+            crate::RV64Extensions::Zca,
+            crate::RV64Extensions::D,
+            crate::RV64Extensions::F,
+            crate::RV64Extensions::Zicsr,
         ])
         .unwrap_err();
         assert_eq!(
@@ -2072,12 +1311,12 @@ mod tests {
 
     #[test]
     fn gnu_validation_rejects_zfinx_with_float_family_members() {
-        let names = normalized_enabled_extension_names_for_xlen(
-            64,
-            &[FakeExtension::Zfinx, FakeExtension::Zfhmin],
-        );
-        let err = validate_normalized_extension_names(64, &names, MarchValidationFlavor::Gnu)
-            .unwrap_err();
+        let err = validate_rv64_gnu_extensions(&[
+            crate::RV64Extensions::Zfinx,
+            crate::RV64Extensions::Zicsr,
+            crate::RV64Extensions::F,
+        ])
+        .unwrap_err();
         assert_eq!(
             err,
             MarchValidationError::ExtensionsConflict {
@@ -2094,20 +1333,17 @@ mod tests {
     }
 
     #[test]
-    fn expand_extension_names_includes_data_driven_dependencies() {
+    fn expand_extension_names_returns_only_explicit_selection() {
         let expanded = expand_extension_names(&[crate::RV64Extensions::Zfh]);
         assert!(expanded.contains("Zfh"));
-        assert!(expanded.contains("Zfhmin"));
-        assert!(expanded.contains("Zfa"));
-        assert!(expanded.contains("Zicsr"));
-        assert!(expanded.contains("F"));
+        assert_eq!(expanded.len(), 1);
     }
 
     #[test]
     fn expand_enabled_extension_names_stays_narrow_for_selected_extensions() {
         let expanded = expand_enabled_extension_names(&[crate::RV64Extensions::D]);
         assert!(expanded.contains("D"));
-        assert!(expanded.contains("F"));
+        assert!(!expanded.contains("F"));
         assert!(!expanded.contains("Zfa"));
         assert!(!expanded.contains("Zicsr"));
     }
@@ -2150,14 +1386,16 @@ mod tests {
     fn instruction_metadata_support_check_uses_primary_and_required_extensions() {
         let metadata = lookup_instruction_metadata("fmin.h").expect("metadata for fmin.h");
 
-        let without_zfh = expand_extension_names(&[crate::RV64Extensions::I, crate::RV64Extensions::F]);
+        let without_zfh =
+            expand_extension_names(&[crate::RV64Extensions::I, crate::RV64Extensions::F]);
         assert!(!metadata.is_supported_by_extensions(&without_zfh, InstructionBase::RV64));
 
-        let with_zfh = expand_extension_names(&[
-            crate::RV64Extensions::I,
-            crate::RV64Extensions::F,
-            crate::RV64Extensions::Zfh,
-        ]);
+        let mut with_zfh = metadata
+            .required_extensions_for(InstructionBase::RV64)
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        with_zfh.insert(metadata.extension_name().to_string());
         assert!(metadata.is_supported_by_extensions(&with_zfh, InstructionBase::RV64));
     }
 }

@@ -2,7 +2,7 @@ use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{ISABase, ISAExtension, Instruction};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use syn::Ident;
 
 impl CodeGenerator {
@@ -301,25 +301,6 @@ impl CodeGenerator {
                 }
             }
         }
-    }
-
-    fn required_extensions_for_instruction_set(
-        &self,
-        instructions: &[&Instruction],
-        isa_base: ISABase,
-    ) -> Vec<String> {
-        let mut required = BTreeSet::new();
-
-        for instruction in instructions {
-            required.extend(
-                instruction
-                    .required_extensions_for(isa_base)
-                    .iter()
-                    .map(ToString::to_string),
-            );
-        }
-
-        required.into_iter().collect()
     }
 
     /// Generate fully separated instruction enums.
@@ -666,28 +647,30 @@ impl CodeGenerator {
     /// Generate separated-mode extension enum definitions.
     fn generate_separated_extension_enums(
         &self,
-        by_extension_and_isa: &HashMap<(ISAExtension, ISABase), Vec<&Instruction>>,
+        _by_extension_and_isa: &HashMap<(ISAExtension, ISABase), Vec<&Instruction>>,
     ) -> TokenStream {
         let mut all_enums = TokenStream::new();
 
-        // Collect extensions and group them by ISA base.
-        let mut rv32_extensions = HashSet::new();
-        let mut rv64_extensions = HashSet::new();
-
-        for ((extension, isa_base), _) in by_extension_and_isa {
-            match isa_base {
-                ISABase::RV32 => {
-                    rv32_extensions.insert(extension.clone());
-                }
-                ISABase::RV64 => {
-                    rv64_extensions.insert(extension.clone());
-                }
-            }
-        }
+        // Capability-only extensions must remain selectable even when they do
+        // not own instruction YAML files (for example Zmmul or Zve64d).
+        let rv32_extensions = self
+            .extension_catalog
+            .extensions
+            .iter()
+            .filter(|extension| extension.supported_bases.contains(&ISABase::RV32))
+            .map(|extension| extension.name.clone())
+            .collect::<Vec<_>>();
+        let rv64_extensions = self
+            .extension_catalog
+            .extensions
+            .iter()
+            .filter(|extension| extension.supported_bases.contains(&ISABase::RV64))
+            .map(|extension| extension.name.clone())
+            .collect::<Vec<_>>();
 
         // Generate the `RV32Extensions` enum.
         if !rv32_extensions.is_empty() {
-            let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
+            let mut rv32_variants = rv32_extensions;
             rv32_variants.sort();
 
             let rv32_enum_variants = rv32_variants.iter().map(|ext| {
@@ -703,15 +686,15 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
-            let rv32_required_arms = rv32_variants.iter().map(|ext| {
+            let rv32_requirement_arms = rv32_variants.iter().map(|ext| {
                 let ident = self.extension_variant_ident(ext);
-                let required = self.required_extensions_for_instruction_set(
-                    by_extension_and_isa
-                        .get(&(ext.clone(), ISABase::RV32))
-                        .expect("extension instruction set exists"),
-                    ISABase::RV32,
-                );
-                quote! { Self::#ident => &[#(#required),*] }
+                let metadata = self.extension_catalog.extensions.iter().find(|metadata| metadata.name == *ext).unwrap();
+                let branches = metadata.requirements.get(&ISABase::RV32).into_iter().flatten().map(|branch| {
+                    let all_of = branch.all_of.iter().map(ToString::to_string);
+                    let none_of = branch.none_of.iter().map(ToString::to_string);
+                    quote! { crate::march_util::ExtensionRequirement { all_of: &[#(#all_of),*], none_of: &[#(#none_of),*] } }
+                });
+                quote! { Self::#ident => &[#(#branches),*] }
             });
 
             all_enums.extend(quote! {
@@ -732,9 +715,9 @@ impl CodeGenerator {
                 }
 
                 impl crate::march_util::MarchExtension for RV32Extensions {
-                    fn required_extension_names(&self) -> &'static [&'static str] {
+                    fn requirement_branches(&self) -> &'static [crate::march_util::ExtensionRequirement] {
                         match self {
-                            #(#rv32_required_arms),*
+                            #(#rv32_requirement_arms),*
                         }
                     }
                 }
@@ -743,7 +726,7 @@ impl CodeGenerator {
 
         // Generate the `RV64Extensions` enum.
         if !rv64_extensions.is_empty() {
-            let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
+            let mut rv64_variants = rv64_extensions;
             rv64_variants.sort();
 
             let rv64_enum_variants = rv64_variants.iter().map(|ext| {
@@ -759,15 +742,15 @@ impl CodeGenerator {
                 let ext_name = ext.to_string();
                 quote! { Self::#ident => #ext_name }
             });
-            let rv64_required_arms = rv64_variants.iter().map(|ext| {
+            let rv64_requirement_arms = rv64_variants.iter().map(|ext| {
                 let ident = self.extension_variant_ident(ext);
-                let required = self.required_extensions_for_instruction_set(
-                    by_extension_and_isa
-                        .get(&(ext.clone(), ISABase::RV64))
-                        .expect("extension instruction set exists"),
-                    ISABase::RV64,
-                );
-                quote! { Self::#ident => &[#(#required),*] }
+                let metadata = self.extension_catalog.extensions.iter().find(|metadata| metadata.name == *ext).unwrap();
+                let branches = metadata.requirements.get(&ISABase::RV64).into_iter().flatten().map(|branch| {
+                    let all_of = branch.all_of.iter().map(ToString::to_string);
+                    let none_of = branch.none_of.iter().map(ToString::to_string);
+                    quote! { crate::march_util::ExtensionRequirement { all_of: &[#(#all_of),*], none_of: &[#(#none_of),*] } }
+                });
+                quote! { Self::#ident => &[#(#branches),*] }
             });
 
             all_enums.extend(quote! {
@@ -788,9 +771,9 @@ impl CodeGenerator {
                 }
 
                 impl crate::march_util::MarchExtension for RV64Extensions {
-                    fn required_extension_names(&self) -> &'static [&'static str] {
+                    fn requirement_branches(&self) -> &'static [crate::march_util::ExtensionRequirement] {
                         match self {
-                            #(#rv64_required_arms),*
+                            #(#rv64_requirement_arms),*
                         }
                     }
                 }
@@ -807,28 +790,37 @@ impl CodeGenerator {
     ) -> TokenStream {
         let mut all_impls = TokenStream::new();
 
-        // Collect extensions and group them by ISA base.
-        let mut rv32_extensions = HashSet::new();
-        let mut rv64_extensions = HashSet::new();
-
-        for ((extension, isa_base), _) in by_extension_and_isa {
-            match isa_base {
-                ISABase::RV32 => {
-                    rv32_extensions.insert(extension.clone());
-                }
-                ISABase::RV64 => {
-                    rv64_extensions.insert(extension.clone());
-                }
-            }
-        }
+        let rv32_extensions = self
+            .extension_catalog
+            .extensions
+            .iter()
+            .filter(|extension| extension.supported_bases.contains(&ISABase::RV32))
+            .map(|extension| extension.name.clone())
+            .collect::<Vec<_>>();
+        let rv64_extensions = self
+            .extension_catalog
+            .extensions
+            .iter()
+            .filter(|extension| extension.supported_bases.contains(&ISABase::RV64))
+            .map(|extension| extension.name.clone())
+            .collect::<Vec<_>>();
 
         // Generate the implementation for `RV32Extensions`.
         if !rv32_extensions.is_empty() {
-            let mut rv32_variants = rv32_extensions.into_iter().collect::<Vec<_>>();
+            let mut rv32_variants = rv32_extensions;
             rv32_variants.sort();
 
             let rv32_match_arms = rv32_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV32)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV32Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV32{}Instructions",
@@ -848,6 +840,15 @@ impl CodeGenerator {
 
             let rv32_sequence_match_arms = rv32_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV32)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV32Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV32{}Instructions",
@@ -881,6 +882,15 @@ impl CodeGenerator {
 
             let rv32_all_sequences_arms = rv32_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV32)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV32Extensions::#ext_ident => vec![Err(RandomGenerationError::new(
+                            "RV32Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))]
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV32{}Instructions",
@@ -959,11 +969,20 @@ impl CodeGenerator {
 
         // Generate the implementation for `RV64Extensions`.
         if !rv64_extensions.is_empty() {
-            let mut rv64_variants = rv64_extensions.into_iter().collect::<Vec<_>>();
+            let mut rv64_variants = rv64_extensions;
             rv64_variants.sort();
 
             let rv64_match_arms = rv64_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV64)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV64Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV64{}Instructions",
@@ -983,6 +1002,15 @@ impl CodeGenerator {
 
             let rv64_sequence_match_arms = rv64_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV64)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV64Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV64{}Instructions",
@@ -1016,6 +1044,15 @@ impl CodeGenerator {
 
             let rv64_all_sequences_arms = rv64_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV64)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV64Extensions::#ext_ident => vec![Err(RandomGenerationError::new(
+                            "RV64Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))]
+                    };
+                }
                 let enum_name = Ident::new(
                     &format!(
                         "RV64{}Instructions",

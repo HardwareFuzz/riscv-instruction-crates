@@ -38,6 +38,48 @@ impl Display for ISABase {
     }
 }
 
+/// Exact upstream revision used to generate the checked-in ISA data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedDbSource {
+    pub repository: String,
+    pub branch: String,
+    pub commit: String,
+}
+
+/// One satisfiable branch of an extension requirement expression.
+///
+/// Every name in `all_of` must be present and every name in `none_of` must be
+/// absent. An extension is valid when at least one of its branches is valid.
+/// This DNF representation preserves Unified DB's `allOf`/`anyOf`/`oneOf`,
+/// conditional, XLEN-dependent, and incompatibility relationships without
+/// silently adding extensions to the caller's selection.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+pub struct ExtensionRequirementBranch {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_of: Vec<ISAExtension>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub none_of: Vec<ISAExtension>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionMetadata {
+    pub name: ISAExtension,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    pub supported_bases: Vec<ISABase>,
+    pub requirements: BTreeMap<ISABase, Vec<ExtensionRequirementBranch>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCatalog {
+    pub source: UnifiedDbSource,
+    pub extensions: Vec<ExtensionMetadata>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ISAModule {
     pub base: ISABase,
@@ -916,7 +958,19 @@ pub fn save_instructions_to_json<P: AsRef<std::path::Path>>(
     instructions: &[Instruction],
     output_path: P,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let json = serde_json::to_string_pretty(instructions)?;
+    // Serializing through `Value` canonicalizes object keys. Several schema
+    // fields intentionally use `HashMap` for lookup performance, whose random
+    // iteration order otherwise creates a huge, content-free generated diff.
+    let json = serde_json::to_string_pretty(&serde_json::to_value(instructions)?)?;
+    std::fs::write(output_path, json)?;
+    Ok(())
+}
+
+pub fn save_extension_catalog_to_json<P: AsRef<std::path::Path>>(
+    catalog: &ExtensionCatalog,
+    output_path: P,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let json = serde_json::to_string_pretty(&serde_json::to_value(catalog)?)?;
     std::fs::write(output_path, json)?;
     Ok(())
 }

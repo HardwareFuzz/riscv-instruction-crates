@@ -1,3 +1,4 @@
+pub mod extension_catalog;
 mod extension_requirements;
 pub mod instruction_fixer;
 mod instruction_semantics;
@@ -250,6 +251,53 @@ encoding:
     }
 
     #[test]
+    fn parser_uses_first_leaf_of_defined_by_alternatives_instead_of_bucket_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "riscv-parser-defined-by-alternative-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
+        let extension_dir = root.join("arch/inst/B");
+        std::fs::create_dir_all(&extension_dir)?;
+        std::fs::write(
+            extension_dir.join("dyn.clmul.yaml"),
+            r#"
+$schema: https://example.com/schema
+kind: instruction
+name: dyn.clmul
+long_name: Dynamic carry-less multiply
+description: alternative extension ownership smoke test
+definedBy:
+  allOf:
+    - xlen: 64
+    - extension:
+        anyOf:
+          - name: Zbc
+          - name: Zbkc
+assembly: dyn.clmul xs1
+encoding:
+  match: "0"
+  variables:
+    - name: xs1
+      location: "11-7"
+"#,
+        )?;
+
+        let instructions = parse_insts_from_riscv_unified_db(&root)?;
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(instructions.len(), 1);
+        assert_eq!(instructions[0].extension.to_string(), "Zbc");
+        assert_eq!(
+            instructions[0].isa_bases,
+            vec![riscv_instruction_schema::ISABase::RV64]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parser_uses_extension_metadata_to_constrain_supported_isa_bases()
     -> Result<(), Box<dyn std::error::Error>> {
         let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -302,6 +350,81 @@ encoding:
         assert_eq!(
             instructions[0].isa_bases,
             vec![riscv_instruction_schema::ISABase::RV32]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn parser_keeps_all_xlens_when_defined_by_uses_different_per_xlen_leaves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unique_suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "riscv-parser-per-xlen-owner-{}-{}",
+            std::process::id(),
+            unique_suffix
+        ));
+        let instruction_dir = root.join("arch/inst/Bucket");
+        let extension_dir = root.join("arch/ext");
+        std::fs::create_dir_all(&instruction_dir)?;
+        std::fs::create_dir_all(&extension_dir)?;
+
+        std::fs::write(
+            extension_dir.join("Zrv32.yaml"),
+            "name: Zrv32\nrequirements:\n  xlen: 32\n",
+        )?;
+        std::fs::write(extension_dir.join("Zboth.yaml"), "name: Zboth\n")?;
+        std::fs::write(
+            instruction_dir.join("dyn.per-xlen.yaml"),
+            r#"
+$schema: https://example.com/schema
+kind: instruction
+name: dyn.per-xlen
+long_name: Dynamic per-XLEN owner
+description: per-XLEN extension ownership smoke test
+definedBy:
+  anyOf:
+    - allOf:
+        - xlen: 32
+        - extension: { name: Zrv32 }
+    - allOf:
+        - xlen: 64
+        - extension: { name: Zboth }
+assembly: dyn.per-xlen xs1
+encoding:
+  RV32:
+    match: "0"
+    variables:
+      - name: xs1
+        location: "11-7"
+  RV64:
+    match: "0"
+    variables:
+      - name: xs1
+        location: "11-7"
+"#,
+        )?;
+
+        let instructions = parse_insts_from_riscv_unified_db(&root)?;
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(instructions.len(), 1);
+        assert_eq!(instructions[0].extension.to_string(), "Zboth");
+        assert_eq!(
+            instructions[0].isa_bases,
+            vec![
+                riscv_instruction_schema::ISABase::RV32,
+                riscv_instruction_schema::ISABase::RV64,
+            ]
+        );
+        assert_eq!(
+            instructions[0].required_extensions_for(riscv_instruction_schema::ISABase::RV32),
+            &[riscv_instruction_schema::ISAExtension::new("Zrv32")]
+        );
+        assert!(
+            instructions[0]
+                .required_extensions_for(riscv_instruction_schema::ISABase::RV64)
+                .is_empty()
         );
 
         Ok(())

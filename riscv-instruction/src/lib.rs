@@ -2,7 +2,8 @@ pub mod march_util;
 pub mod sequence_generator;
 
 riscv_instruction_macros::generate_separated_riscv_instructions!(
-    "../assets/riscv_instructions.json"
+    "../assets/riscv_instructions.json",
+    "../assets/riscv_extensions.json"
 );
 generate_assemble_march!();
 generate_sequence_generator!();
@@ -19,7 +20,7 @@ mod test {
         RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen,
         XLenImmediate,
     };
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -60,6 +61,66 @@ mod test {
     }
 
     const SAMPLES_PER_INSTRUCTION: usize = 30;
+
+    fn complete_rv32_test_selection(extension: RV32Extensions) -> Vec<RV32Extensions> {
+        fn visit(
+            extension: RV32Extensions,
+            selected: &mut Vec<RV32Extensions>,
+            seen: &mut HashSet<RV32Extensions>,
+        ) {
+            if !seen.insert(extension) {
+                return;
+            }
+            selected.push(extension);
+            let Some(branch) =
+                crate::march_util::MarchExtension::requirement_branches(&extension).first()
+            else {
+                return;
+            };
+            for required in branch.all_of {
+                let dependency = all::<RV32Extensions>()
+                    .find(|candidate| candidate.to_string() == *required)
+                    .unwrap_or_else(|| panic!("RV32 dependency {required} is not selectable"));
+                visit(dependency, selected, seen);
+            }
+        }
+
+        let mut selected = Vec::new();
+        visit(extension, &mut selected, &mut HashSet::new());
+        crate::march_util::validate_rv32_gnu_extensions(&selected)
+            .expect("test dependency closure must be valid");
+        selected
+    }
+
+    fn complete_rv64_test_selection(extension: RV64Extensions) -> Vec<RV64Extensions> {
+        fn visit(
+            extension: RV64Extensions,
+            selected: &mut Vec<RV64Extensions>,
+            seen: &mut HashSet<RV64Extensions>,
+        ) {
+            if !seen.insert(extension) {
+                return;
+            }
+            selected.push(extension);
+            let Some(branch) =
+                crate::march_util::MarchExtension::requirement_branches(&extension).first()
+            else {
+                return;
+            };
+            for required in branch.all_of {
+                let dependency = all::<RV64Extensions>()
+                    .find(|candidate| candidate.to_string() == *required)
+                    .unwrap_or_else(|| panic!("RV64 dependency {required} is not selectable"));
+                visit(dependency, selected, seen);
+            }
+        }
+
+        let mut selected = Vec::new();
+        visit(extension, &mut selected, &mut HashSet::new());
+        crate::march_util::validate_rv64_gnu_extensions(&selected)
+            .expect("test dependency closure must be valid");
+        selected
+    }
 
     fn generate_rv32_instructions(
         extension: RV32Extensions,
@@ -567,7 +628,9 @@ mod test {
 
     fn run_rv32_extension(extension: RV32Extensions) -> TestResult {
         let extension_name = format!("RV32_{:?}", extension);
-        let march = build_rv32_march(&vec![extension]);
+        let selection = complete_rv32_test_selection(extension);
+        let march = crate::march_util::try_build_rv32_gnu_march(&selection)
+            .expect("validated RV32 test selection must build");
 
         match probe_march_support(&march) {
             MarchProbe::Supported => {}
@@ -633,7 +696,9 @@ mod test {
 
     fn run_rv64_extension(extension: RV64Extensions) -> TestResult {
         let extension_name = format!("RV64_{:?}", extension);
-        let march = build_rv64_march(&vec![extension]);
+        let selection = complete_rv64_test_selection(extension);
+        let march = crate::march_util::try_build_rv64_gnu_march(&selection)
+            .expect("validated RV64 test selection must build");
 
         match probe_march_support(&march) {
             MarchProbe::Supported => {}
@@ -698,11 +763,15 @@ mod test {
     }
 
     fn collect_rv32_extensions() -> Vec<RV32Extensions> {
-        all::<RV32Extensions>().collect()
+        all::<RV32Extensions>()
+            .filter(|extension| extension.instruction_count() != 0)
+            .collect()
     }
 
     fn collect_rv64_extensions() -> Vec<RV64Extensions> {
-        all::<RV64Extensions>().collect()
+        all::<RV64Extensions>()
+            .filter(|extension| extension.instruction_count() != 0)
+            .collect()
     }
 
     fn create_error_log(
@@ -999,7 +1068,10 @@ mod test {
     fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         const SAMPLE_COUNT: usize = 64;
 
-        for (idx, extension) in all::<RV32Extensions>().enumerate() {
+        for (idx, extension) in all::<RV32Extensions>()
+            .filter(|extension| extension.instruction_count() != 0)
+            .enumerate()
+        {
             let config = rv32_test_random_config(extension);
             assert_random_generation_roundtrip_with_context(
                 &format!("separated::{extension:?}"),
@@ -1011,7 +1083,10 @@ mod test {
             );
         }
 
-        for (idx, extension) in all::<RV64Extensions>().enumerate() {
+        for (idx, extension) in all::<RV64Extensions>()
+            .filter(|extension| extension.instruction_count() != 0)
+            .enumerate()
+        {
             let config = rv64_test_random_config(extension);
             assert_random_generation_roundtrip_with_context(
                 &format!("separated::{extension:?}"),

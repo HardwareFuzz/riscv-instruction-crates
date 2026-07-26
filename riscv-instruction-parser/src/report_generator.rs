@@ -235,7 +235,11 @@ fn generate_operand_usage_report(report: &mut String, instructions: &[Instructio
     }
 
     let mut operand_vec: Vec<_> = operand_counts.iter().collect();
-    operand_vec.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+    operand_vec.sort_by(|(left_name, left_count), (right_name, right_count)| {
+        right_count
+            .cmp(left_count)
+            .then_with(|| left_name.cmp(right_name))
+    });
 
     report.push_str("### 🏷️ 操作数详细统计\n\n");
     report.push_str(
@@ -454,7 +458,10 @@ fn format_operand_lengths(operands: &[Operand]) -> String {
         let mut lengths = Vec::new();
         for op in operands {
             let mut length_str = String::new();
-            for (base, length) in &op.bit_lengths {
+            for base in [ISABase::RV32, ISABase::RV64] {
+                let Some(length) = op.bit_lengths.get(&base) else {
+                    continue;
+                };
                 if !length_str.is_empty() {
                     length_str.push_str(", ");
                 }
@@ -615,7 +622,9 @@ fn generate_operand_restriction_statistics(report: &mut String, instructions: &[
     report.push_str("| 限制类型 | 使用次数 | 占受限操作数比例 |\n");
     report.push_str("|----------|----------|------------------|\n");
 
-    for (restriction_type, count) in restriction_stats.iter() {
+    let mut restriction_stats = restriction_stats.into_iter().collect::<Vec<_>>();
+    restriction_stats.sort_by(|left, right| left.0.cmp(&right.0));
+    for (restriction_type, count) in &restriction_stats {
         let percentage = if restricted_operands > 0 {
             *count as f64 / restricted_operands as f64 * 100.0
         } else {

@@ -58,6 +58,7 @@
 - **核心代码由JSON驱动生成**:
     - 指令的原始定义来源于 RISC-V International 的 `riscv-unified-db` 项目中的官方 YAML 文件。
     - 这些 YAML 文件经过 `riscv-instruction-parser` 工具（本项目的一部分）处理后，生成 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 文件。
+    - 扩展依赖、条件依赖、XLEN 约束和编码冲突保存在 [`assets/riscv_extensions.json`](assets/riscv_extensions.json)；当前 Unified DB 分支与 commit 也记录在该文件和 [`docs/unified-db-source.md`](docs/unified-db-source.md) 中。
     - **最重要的一点是：`riscv-instruction` 主库中所有指令的枚举、结构体及其核心实现，均由 `riscv-instruction-macros` 子包中的过程宏在编译时根据 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 的内容自动生成。这意味着 [`assets/riscv_instructions.json`](assets/riscv_instructions.json) 文件直接决定了库提供的指令集和功能。**
 
 
@@ -98,17 +99,17 @@
 | :----------------- | :--------------------------------------- | :------- | :------------- | :----------------------------------------------- |
 | **基本与标准扩展** |                                          |          |                |                                                  |
 | I                  | 基本整数指令集                           | ✅        | ✅              | `rv32i`, `rv64i`                                 |
-| M                  | 乘法和除法扩展                           | ✅        | ✅              | `rv32im`, `rv64im`                               |
-| F                  | 单精度浮点扩展                           | ✅        | ✅              | `rv32if_zfa`, `rv64if_zfa`                       |
-| D                  | 双精度浮点扩展                           | ✅        | ✅              | `rv32ifd_zfa`, `rv64ifd_zfa`                     |
-| Q                  | 四精度浮点扩展                           | ✅        | ✅              | `rv32ifdq_zfa_zfhmin`, `rv64ifdq_zfa_zfhmin`     |
-| C                  | 压缩指令扩展                             | ✅        | ✅              | `rv32ic`, `rv64ic`                               |
-| B                  | 位操作扩展 (作为 Zba/Zbb/Zbc/Zbs 的集合) | ✅        | ✅              | `rv32i_zba_zbb_zbc_zbs`, `rv64i_zba_zbb_zbc_zbs` |
-| V                  | 向量扩展                                 | ✅        | ✅              | `rv32iv`, `rv64iv`                               |
-| H                  | Hypervisor 扩展                          | ✅        | ✅              | `rv32i_h`, `rv64i_h`                             |
-| S                  | 特权架构扩展                             | ✅        | ✅              | `rv32i`, `rv64i` (S 扩展隐式包含)                |
+| M                  | 乘法和除法扩展                           | ✅        | ✅              | 选择时还须显式声明 `Zmmul`                        |
+| F                  | 单精度浮点扩展                           | ✅        | ✅              | 选择时还须显式声明 `Zicsr`                        |
+| D                  | 双精度浮点扩展                           | ✅        | ✅              | 显式依赖 `F`，并继续满足 `F -> Zicsr`             |
+| Q                  | 四精度浮点扩展                           | ✅        | ✅              | 显式依赖 `D -> F -> Zicsr`                        |
+| C                  | 压缩指令扩展                             | ✅        | ✅              | 按 XLEN 与 F/D 选择显式声明 `Zca/Zcf/Zcd`         |
+| B                  | 位操作扩展 (`Zba + Zbb + Zbs`，不含 Zbc) | ✅        | ✅              | 依赖必须显式声明；`Zbc` 单独选择                  |
+| V                  | 向量扩展                                 | ✅        | ✅              | 显式展开 `Zve64d + Zvl128b` 及其依赖链            |
+| H                  | Hypervisor 扩展                          | ✅        | ✅              | 显式依赖 `S`                                     |
+| S                  | 特权架构扩展                             | ✅        | ✅              | 显式依赖 `Sm + U`                                |
 | **Z* 系列扩展**    |                                          |          |                |                                                  |
-| Zfh                | 半精度浮点扩展                           | ✅        | ✅              | `rv32ifd_zfh_zfa`, `rv64ifd_zfh_zfa`             |
+| Zfh                | 半精度浮点扩展                           | ✅        | ✅              | 显式依赖 `Zfhmin -> F -> Zicsr`                  |
 | Zicsr              | CSR 操作扩展                             | ✅        | ✅              | `rv32i_zicsr`, `rv64i_zicsr`                     |
 | Zifencei           | 指令流同步扩展                           | ✅        | ✅              | `rv32i_zifencei`, `rv64i_zifencei`               |
 | Zba                | 地址生成位操作扩展                       | ✅        | ✅              | `rv32i_zba`, `rv64i_zba`                         |
@@ -357,6 +358,25 @@ fn main() {
 ```
 
 ### 随机指令生成
+
+批量生成使用严格的扩展集合校验。依赖扩展必须由调用方显式声明；库不会自动补全。
+例如 `M` 需要显式提供能力扩展 `Zmmul`：
+
+```rust
+use riscv_instruction::{
+    GenerationPlan, RV64Extensions, generate_sequences,
+};
+use riscv_instruction_types::RandomConfig;
+
+let plan = GenerationPlan::new([(RV64Extensions::M, 10)])
+    .with_enabled_extensions([RV64Extensions::Zmmul]);
+let sequences = generate_sequences(&plan, &RandomConfig::default())?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+如果省略 `Zmmul`，`generate_sequences` / `generate_instructions` 会在采样任何指令前
+返回 `RandomGenerationError`。条件依赖和冲突也采用相同行为，例如 RV32 的 `C + F`
+必须显式包含 `Zcf`，而 `Zcmp + Zcd`、`Zcmt + Zcd`、`Zclsd + Zcf` 会被拒绝。
 
 **1. 使用 `merged_instructions` 进行随机生成:**
 
@@ -720,6 +740,9 @@ cargo test --release -- --show-output
 本项目在 `docs/` 目录中为每个子 crate 提供了详细的技术文档，涵盖了架构设计、API 参考、使用指南和最佳实践：
 
 ### 📚 分模块文档
+
+- **[扩展关系模型](docs/extension-model.md)** - 条件依赖、冲突、XLEN 约束与严格校验语义
+- **[Unified DB 数据源](docs/unified-db-source.md)** - 当前分支、commit 和可复现刷新流程
 
 - **[riscv-instruction](docs/riscv-instruction.md)** - 核心指令库
   - 指令枚举和组织架构

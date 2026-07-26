@@ -1,9 +1,10 @@
 use riscv_instruction_parser::{
+    extension_catalog::parse_extension_catalog,
     instruction_fixer::fix_instructions_and_write_audit_reports,
     memory_access::with_memory_access_info, parser::parse_insts_from_riscv_unified_db,
     report_generator::generate_detailed_extension_report,
 };
-use riscv_instruction_schema::save_instructions_to_json;
+use riscv_instruction_schema::{save_extension_catalog_to_json, save_instructions_to_json};
 use std::{env, fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,6 +19,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| PathBuf::from("assets"));
 
     fs::create_dir_all(&output_dir)?;
+
+    let extension_catalog = parse_extension_catalog(&input_path)?;
+    let extension_catalog_path = output_dir.join("riscv_extensions.json");
+    save_extension_catalog_to_json(&extension_catalog, &extension_catalog_path)?;
+    println!(
+        "已保存扩展关系模型 {} (Unified DB {} @ {})",
+        extension_catalog_path.display(),
+        extension_catalog.source.branch,
+        extension_catalog.source.commit
+    );
 
     let mut instructions = parse_insts_from_riscv_unified_db(&input_path)?;
     println!("总指令数量: {}", instructions.len());

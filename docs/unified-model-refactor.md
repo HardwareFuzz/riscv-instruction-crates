@@ -44,11 +44,11 @@
 - [riscv-instruction-macros/src/code_gen/utils.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/utils.rs)、[riscv-instruction-macros/src/code_gen/types.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/types.rs) 和 [riscv-instruction-macros/src/code_gen/analysis.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-macros/src/code_gen/analysis.rs) 已改成直接消费这些 schema helper；原来 macros 私有的 `ImmediateRuntimeKind` 和寄存器显示/随机域字符串表已经清理掉。
 - 运行时层剩余的小型重复 glue 也进一步收敛：[riscv-instruction-types/src/lib.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-types/src/lib.rs) 里的 `CSRAddress` / `RoundingMode` / `FenceMode` 共用统一宏，[riscv-instruction-types/src/csr.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction-types/src/csr.rs) 里的 `ReadableCsr` / `WritableCsr` 也改成共享 selector 模板。
 - [riscv-instruction/src/march_util.rs](/home/canxin/Git/riscv_research/riscv-instruction-crates/riscv-instruction/src/march_util.rs) 已经把原先“march 规则一套 `match`、CSR 域规则另一套 `match`”的平行逻辑收敛成单一 `ExtensionBuildState`。现在扩展只需要走一遍统一规则收集，就能同时导出 `-march` 和 CSR 配置，避免两份表继续漂移。
-- 继续往前收敛后，`march_util` 现在也不再把所有 companion 依赖都写死在那份大 `match` 里，而是优先消费 parser 从 unified-db 产出的 `required_extensions`，再只保留一层显式命名的 GNU `as` 兼容补丁。这让“规范依赖”和“工具链兼容”终于变成两层可区分的逻辑，而不是继续糊在一起。
-- 再往前一步，`march_util` 里原来混在“浮点基类开关”里的若干隐式附带项也开始被剥离回数据层：例如 `F -> zfa`、`Q -> zfhmin` 这种旧硬编码不再由表示层偷偷注入，而是交给 `required_extensions` 决定。现在 `march_util` 主要只负责三件事：extension 自身表示、CSR 域提示、少量 GNU `as` 兼容补丁。
-- 配合最新 unified-db 的 extension 归属变化，`march_util` 这一轮也顺手修掉了 `Sm -> rv32i_sm/rv64i_sm` 这类 GNU `as` 不接受的 march 输出，当前 release 验证重新收敛到只有工具链尚未支持的 `RV32_Zalasr` / `RV64_Zalasr` 两个跳过项。
-- 这一轮又把 `march_util` 里剩余的命名规则进一步收进了一张显式表：同一个 extension 的主表示、CSR 域提示、GNU 兼容补丁现在会落在同一条规则里，不再散落在多组 `match` / 名字数组里；同时也顺手删掉了 `I -> zilsd` 的重复兼容注入，并补上了 `B / Zaamo / Zabha / Zcmop / Smdbltrp / Sdext` 这些关键边界的单测。
-- 这一轮重构后已重新通过全链路验证：最新 unified-db 可以重新 parse 并产出 JSON，`cargo test -p riscv-instruction --lib` 与 `RISCV_TEST_THREADS=4 cargo test --release -p riscv-instruction --lib -- --nocapture` 都通过；当前唯一跳过项仍只有 GNU as 尚未支持的 `RV32_Zalasr` / `RV64_Zalasr`。
+- 继续往前收敛后，扩展级依赖、条件分支、XLEN 限制和冲突统一进入 `assets/riscv_extensions.json`。`march_util` 消费生成后的精确 requirement branches 做校验，不再把 instruction-level companion union 当成扩展依赖。
+- `march_util` 现在只编码调用方显式选择的扩展和 CSR 域提示；规范依赖与旧 GNU compatibility overlay 都不会再偷偷注入 `-march`。`try_build_*` 和 `GenerationPlan` 会对缺失依赖返回错误。
+- 配合最新 unified-db 的 extension 归属变化，`march_util` 这一轮也修掉了 `Sm -> rv32i_sm/rv64i_sm` 这类 GNU `as` 不接受的 march 输出。内部汇编器测试会显式构造满足 catalog 的测试选择，再把本机 GNU 工具链尚未支持的组合标记为跳过。
+- 扩展 textual representation 与 CSR 域提示仍在一张显式表中；依赖和冲突则只来自生成的 extension catalog。`I -> Zilsd`、`B -> Zbc`、`Zawrs -> Zalrsc` 等错误补全路径已经删除。
+- 这一轮重构后已重新通过全链路验证：最新 unified-db 可以重新 parse 并产出 JSON，且 `cargo test --workspace --all-targets` 全部通过。
 
 ## 当前问题
 

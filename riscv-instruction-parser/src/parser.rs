@@ -9,7 +9,7 @@ use crate::{
 };
 use riscv_instruction_schema::*;
 use std::{
-    collections::{HashMap, HashSet}, // Keep `HashSet` imported here.
+    collections::{BTreeMap, HashMap, HashSet}, // Keep `HashSet` imported here.
     fs,
     path::{Path, PathBuf},
 };
@@ -121,7 +121,8 @@ fn parse_instruction_file(
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
     let content = fs::read_to_string(file_path)?;
     let yaml_inst: YamlInstruction = serde_yaml::from_str(&content)?;
-    let extension = resolve_instruction_extension(&yaml_inst, fallback_extension);
+    let extension =
+        resolve_instruction_extension(&yaml_inst, fallback_extension, extension_supported_bases);
 
     // Determine the supported ISA bases.
     let isa_bases = determine_isa_bases(&yaml_inst, &extension, extension_supported_bases);
@@ -163,16 +164,68 @@ fn parse_instruction_file(
 fn resolve_instruction_extension(
     yaml_inst: &YamlInstruction,
     fallback_extension: &ISAExtension,
+    extension_supported_bases: &ExtensionSupportedBases,
 ) -> ISAExtension {
-    yaml_inst
-        .defined_by
-        .as_mapping()
-        .and_then(|mapping| mapping.get(serde_yaml::Value::String("extension".to_string())))
-        .and_then(|value| value.as_mapping())
-        .and_then(|mapping| mapping.get(serde_yaml::Value::String("name".to_string())))
-        .and_then(|value| value.as_str())
-        .map(ISAExtension::new)
+    let candidate_bases = declared_isa_bases(yaml_inst);
+    let mut extension_names = Vec::new();
+    collect_extension_names(&yaml_inst.defined_by, &mut extension_names);
+
+    // Prefer the first canonical leaf unless a later leaf covers more of the
+    // instruction's declared XLENs. This preserves Unified DB ordering for
+    // alternatives such as `Zbc or Zbkc`, while avoiding data loss for
+    // per-XLEN ownership such as c.ldsp (Zclsd on RV32, Zca on RV64): Zca is
+    // the common primary and Zclsd remains an RV32 instruction companion.
+    let mut best: Option<(&str, usize)> = None;
+    for name in extension_names {
+        let supported_count = extension_supported_bases
+            .get(name)
+            .map(|supported| {
+                candidate_bases
+                    .iter()
+                    .filter(|base| supported.contains(base))
+                    .count()
+            })
+            .unwrap_or(candidate_bases.len());
+        if best.is_none_or(|(_, best_count)| supported_count > best_count) {
+            best = Some((name, supported_count));
+        }
+    }
+
+    best.map(|(name, _)| ISAExtension::new(name))
         .unwrap_or_else(|| fallback_extension.clone())
+}
+
+/// Collect canonical leaves from an extension formula in Unified DB order.
+/// Directory names such as `B` and `V` are often topical buckets rather than
+/// the extension that actually defines an instruction.
+fn collect_extension_names<'a>(value: &'a serde_yaml::Value, names: &mut Vec<&'a str>) {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => {
+            if mapping.contains_key(serde_yaml::Value::String("not".to_string())) {
+                return;
+            }
+            if let Some(name) = mapping
+                .get(serde_yaml::Value::String("name".to_string()))
+                .and_then(serde_yaml::Value::as_str)
+            {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+                return;
+            }
+            for key in ["extension", "allOf", "anyOf", "oneOf"] {
+                if let Some(child) = mapping.get(serde_yaml::Value::String(key.to_string())) {
+                    collect_extension_names(child, names);
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(values) => {
+            for child in values {
+                collect_extension_names(child, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn parse_operands(
@@ -219,14 +272,15 @@ fn parse_operands(
             }
             Encoding::PerISA { rv32, rv64 } => {
                 // Collect all variable names.
-                let mut all_variables: HashMap<String, HashMap<ISABase, String>> = HashMap::new();
+                let mut all_variables: BTreeMap<String, BTreeMap<ISABase, String>> =
+                    BTreeMap::new();
 
                 if let Some(rv32_enc) = rv32 {
                     if let Some(vars) = &rv32_enc.variables {
                         for var in vars {
                             all_variables
                                 .entry(var.name.clone())
-                                .or_insert_with(HashMap::new)
+                                .or_default()
                                 .insert(ISABase::RV32, var.location.clone());
                         }
                     }
@@ -237,7 +291,7 @@ fn parse_operands(
                         for var in vars {
                             all_variables
                                 .entry(var.name.clone())
-                                .or_insert_with(HashMap::new)
+                                .or_default()
                                 .insert(ISABase::RV64, var.location.clone());
                         }
                     }
@@ -691,6 +745,23 @@ fn determine_isa_bases(
     extension: &ISAExtension,
     extension_supported_bases: &ExtensionSupportedBases,
 ) -> Vec<ISABase> {
+    let mut isa_bases = declared_isa_bases(yaml_inst);
+
+    if let Some(supported_bases) = extension_supported_bases.get(extension.as_str()) {
+        let filtered = isa_bases
+            .iter()
+            .copied()
+            .filter(|isa_base| supported_bases.contains(isa_base))
+            .collect::<Vec<_>>();
+        if !filtered.is_empty() {
+            isa_bases = filtered;
+        }
+    }
+
+    isa_bases
+}
+
+fn declared_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
     // First check whether the instruction declares an explicit `base` field.
     if let Some(base_value) = &yaml_inst.base {
         match base_value {
@@ -712,7 +783,7 @@ fn determine_isa_bases(
         }
     }
 
-    let mut isa_bases = if !xlen_constraints.is_empty() {
+    if !xlen_constraints.is_empty() {
         let mut isa_bases = Vec::new();
         if xlen_constraints.contains(&32) {
             isa_bases.push(ISABase::RV32);
@@ -727,20 +798,7 @@ fn determine_isa_bases(
         }
     } else {
         vec![ISABase::RV32, ISABase::RV64]
-    };
-
-    if let Some(supported_bases) = extension_supported_bases.get(extension.as_str()) {
-        let filtered = isa_bases
-            .iter()
-            .copied()
-            .filter(|isa_base| supported_bases.contains(isa_base))
-            .collect::<Vec<_>>();
-        if !filtered.is_empty() {
-            isa_bases = filtered;
-        }
     }
-
-    isa_bases
 }
 
 fn collect_defined_by_xlens(value: &serde_yaml::Value, xlens: &mut HashSet<u8>) {

@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn restricted_memory_register_types_get_distinct_names_and_domains() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
         let restriction = OperandRestriction {
             min_max: Some((8, 15)),
             ..OperandRestriction::default()
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn restricted_immediate_defs_share_runtime_kinds() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
         let restriction = OperandRestriction::default();
 
         let shamt = generator.generate_restricted_immediate_type_def(
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn restricted_register_defs_use_schema_runtime_metadata() {
-        let generator = CodeGenerator::new(vec![]);
+        let generator = CodeGenerator::new_for_tests(vec![]);
         let restriction = OperandRestriction::default();
         let semantics = RegisterSemantics {
             bank: RegisterBank::FloatingPoint,

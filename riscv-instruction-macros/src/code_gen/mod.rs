@@ -6,16 +6,58 @@ pub mod utils;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use riscv_instruction_schema::Instruction;
+use riscv_instruction_schema::{ExtensionCatalog, Instruction};
 
 /// RISC-V instruction code generator.
 pub struct CodeGenerator {
     instructions: Vec<Instruction>,
+    extension_catalog: ExtensionCatalog,
 }
 
 impl CodeGenerator {
-    pub fn new(instructions: Vec<Instruction>) -> Self {
-        Self { instructions }
+    pub fn new(instructions: Vec<Instruction>, extension_catalog: ExtensionCatalog) -> Self {
+        Self {
+            instructions,
+            extension_catalog,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(instructions: Vec<Instruction>) -> Self {
+        use riscv_instruction_schema::{ExtensionMetadata, UnifiedDbSource};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut supported_bases = BTreeMap::<_, BTreeSet<_>>::new();
+        for instruction in &instructions {
+            supported_bases
+                .entry(instruction.extension.clone())
+                .or_default()
+                .extend(instruction.isa_bases.iter().copied());
+        }
+
+        let extensions = supported_bases
+            .into_iter()
+            .map(|(name, bases)| ExtensionMetadata {
+                name,
+                extension_type: None,
+                version: None,
+                state: None,
+                supported_bases: bases.into_iter().collect(),
+                requirements: BTreeMap::new(),
+            })
+            .collect();
+
+        Self::new(
+            instructions,
+            ExtensionCatalog {
+                source: UnifiedDbSource {
+                    repository: "test".to_string(),
+                    branch: "test".to_string(),
+                    commit: "test".to_string(),
+                },
+                extensions,
+            },
+        )
     }
 
     /// Generate fully separated instruction-enum code.
