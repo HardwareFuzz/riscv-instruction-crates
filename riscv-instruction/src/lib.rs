@@ -47,6 +47,7 @@ mod test {
         config
             .privileged_return_config
             .software_constructed_rnmi_context = true;
+        config.privileged_return_config.external_debug_mode = true;
         config.wait_config.supervisor_tw_trap = true;
         config
     }
@@ -1239,6 +1240,61 @@ mod test {
             error
                 .to_string()
                 .contains("privileged_return_config.software_constructed_rnmi_context=true"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn dret_sequence_enters_debug_immediately_before_the_generated_instruction() {
+        for (ctx, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context("dret", ctx).expect("decode DRET");
+            let mut config = RandomConfig {
+                isa_profile: profile,
+                ..RandomConfig::default()
+            };
+            config.privileged_return_config.external_debug_mode = true;
+            let mut rng = StdRng::seed_from_u64(0x4452_4554_4442_474d);
+
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect("build a real Debug Mode DRET capsule");
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+
+            assert_eq!(pre.len(), 2);
+            assert!(pre[0].starts_with("lla x30, .Lriscv_dret_"));
+            assert_eq!(pre[1], "ebreak");
+            assert_eq!(sequence.instruction.to_string(), "dret");
+            assert_eq!(post.len(), 1);
+            assert_eq!(pre[0].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
+            assert_sequence_roundtrip_with_context(&sequence, ctx);
+        }
+    }
+
+    #[test]
+    fn dret_generation_requires_an_explicit_external_debug_controller() {
+        let instruction = RiscvInstruction::decode_asm_with_context("dret", IsaDecodeContext::RV64)
+            .expect("decode DRET");
+        let config = RandomConfig::default();
+        let mut rng = StdRng::seed_from_u64(0x4452_4554_4552_524f);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("ordinary privilege modes must reject DRET generation");
+        assert!(
+            error
+                .to_string()
+                .contains("privileged_return_config.external_debug_mode=true"),
             "{error}"
         );
     }

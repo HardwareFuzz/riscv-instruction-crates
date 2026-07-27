@@ -112,6 +112,7 @@ impl CodeGenerator {
             "mret" => args.push(quote! { privileged_return = "machine" }),
             "sret" => args.push(quote! { privileged_return = "supervisor" }),
             "mnret" => args.push(quote! { privileged_return = "rnmi" }),
+            "dret" => args.push(quote! { privileged_return = "debug" }),
             _ => {}
         }
         if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {

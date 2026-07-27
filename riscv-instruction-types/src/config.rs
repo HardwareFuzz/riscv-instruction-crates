@@ -193,6 +193,16 @@ pub struct PrivilegedReturnConfig {
     /// when the caller explicitly selected Smrnmi and Zicsr and execution begins in M-mode.
     #[serde(default = "PrivilegedReturnConfig::default_software_constructed_rnmi_context")]
     pub software_constructed_rnmi_context: bool,
+    /// Whether an external Debug Module controller is available to execute DRET in genuine
+    /// Debug Mode.
+    ///
+    /// The DRET capsule places an EBREAK immediately before the generated DRET and loads its
+    /// local continuation in `x30`. A conforming controller must enable `dcsr.ebreakm`, detect
+    /// that debug entry, atomically exchange `dpc` with `x30`, and redirect Debug Mode execution
+    /// to the generated DRET. Ordinary M-mode execution cannot satisfy this contract because
+    /// DRET and the debug CSRs are legal only in Debug Mode.
+    #[serde(default = "PrivilegedReturnConfig::default_external_debug_mode")]
+    pub external_debug_mode: bool,
 }
 
 impl PrivilegedReturnConfig {
@@ -203,6 +213,10 @@ impl PrivilegedReturnConfig {
     const fn default_software_constructed_rnmi_context() -> bool {
         false
     }
+
+    const fn default_external_debug_mode() -> bool {
+        false
+    }
 }
 
 impl Default for PrivilegedReturnConfig {
@@ -210,6 +224,7 @@ impl Default for PrivilegedReturnConfig {
         Self {
             machine_mode_csr_access: Self::default_machine_mode_csr_access(),
             software_constructed_rnmi_context: Self::default_software_constructed_rnmi_context(),
+            external_debug_mode: Self::default_external_debug_mode(),
         }
     }
 }

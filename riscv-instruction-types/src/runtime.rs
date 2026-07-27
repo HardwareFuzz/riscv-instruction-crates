@@ -46,6 +46,7 @@ pub enum PrivilegedReturnSequenceOperation {
     Machine,
     Supervisor,
     ResumableNmi,
+    Debug,
 }
 
 /// Potentially unbounded wait operation that needs a bounded execution capsule.
@@ -514,11 +515,24 @@ where
     let Some(setup) = setup else {
         return Ok((None, Vec::new()));
     };
-    if !config.privileged_return_config.machine_mode_csr_access {
+    if setup == PrivilegedReturnSequenceOperation::Debug
+        && !config.privileged_return_config.external_debug_mode
+    {
+        return Err(RandomGenerationError::new(
+            "privileged return sequence",
+            "dret requires privileged_return_config.external_debug_mode=true because only an external Debug Module can enter Debug Mode and redirect execution to the generated DRET",
+        ));
+    }
+    if setup != PrivilegedReturnSequenceOperation::Debug
+        && !config.privileged_return_config.machine_mode_csr_access
+    {
         let instructions = match setup {
             PrivilegedReturnSequenceOperation::Machine => "mret",
             PrivilegedReturnSequenceOperation::Supervisor => "sret",
             PrivilegedReturnSequenceOperation::ResumableNmi => "mnret",
+            PrivilegedReturnSequenceOperation::Debug => {
+                unreachable!("Debug return does not use the machine-mode CSR execution contract")
+            }
         };
         return Err(RandomGenerationError::new(
             "privileged return sequence",
@@ -650,6 +664,25 @@ where
                 ))?,
             ];
             Ok((Some(label), post_instructions))
+        }
+        PrivilegedReturnSequenceOperation::Debug => {
+            // DRET cannot be made legal by writing dcsr/dpc from M-mode. Load the local
+            // continuation in x30 and deliberately enter Debug Mode through the preceding
+            // EBREAK. The external controller named by the explicit contract must configure
+            // dcsr.ebreakm, execute `csrrw x31, dpc, x30; jalr x0, x31, 0` from its Program
+            // Buffer, and thereby fetch this generated DRET from executable memory while the
+            // hart is still in Debug Mode. DRET then returns through dpc to this label.
+            let continuation =
+                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let label = format!(".Lriscv_dret_{:016x}", rng.random::<u64>());
+
+            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                rd: continuation,
+                label: label.clone(),
+            }));
+            pre_instructions.push(decode("ebreak")?);
+
+            Ok((Some(label), Vec::new()))
         }
         PrivilegedReturnSequenceOperation::Supervisor => {
             // SRET can lower privilege to S-mode, but there is no ordinary instruction that
