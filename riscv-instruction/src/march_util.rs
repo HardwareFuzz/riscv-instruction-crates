@@ -199,6 +199,28 @@ impl InstructionMetadata {
         &self.extension
     }
 
+    /// Encoded instruction size for the current checked-in catalog.
+    ///
+    /// Unified DB currently contributes 16-bit Zc-family instructions and
+    /// 32-bit instructions for every other catalog family.  Consumers that
+    /// emit GNU assembly use this value to prevent the assembler from silently
+    /// replacing a requested 32-bit instruction with a compressed alias (or a
+    /// requested compressed instruction with a non-compressed spelling).
+    pub fn encoding_length_bytes(&self) -> u8 {
+        if matches!(
+            self.extension.as_str(),
+            "Zca" | "Zcb" | "Zcd" | "Zcf" | "Zclsd" | "Zcmop" | "Zcmp" | "Zcmt"
+        ) {
+            2
+        } else {
+            4
+        }
+    }
+
+    pub fn is_compressed_encoding(&self) -> bool {
+        self.encoding_length_bytes() == 2
+    }
+
     /// Unified-db-derived companion / required extensions for the given ISA base.
     pub fn required_extensions_for(&self, isa_base: InstructionBase) -> &[String] {
         match isa_base {
@@ -1430,6 +1452,32 @@ mod tests {
             .expect("generated instruction should resolve to catalog metadata");
         assert_eq!(metadata.mnemonic(), "fli.d");
         assert_eq!(metadata.extension_name(), "D");
+    }
+
+    #[test]
+    fn instruction_metadata_distinguishes_compressed_and_standard_encodings() {
+        let compressed = lookup_instruction_metadata("c.ebreak").expect("metadata for c.ebreak");
+        let standard = lookup_instruction_metadata("ebreak").expect("metadata for ebreak");
+
+        assert_eq!(compressed.encoding_length_bytes(), 2);
+        assert!(compressed.is_compressed_encoding());
+        assert_eq!(standard.encoding_length_bytes(), 4);
+        assert!(!standard.is_compressed_encoding());
+    }
+
+    #[test]
+    fn compressed_catalog_families_and_mnemonics_remain_in_sync() {
+        for metadata in super::instruction_metadata_index().values() {
+            let compressed_name =
+                metadata.mnemonic().starts_with("c.") || metadata.mnemonic().starts_with("cm.");
+            assert_eq!(
+                metadata.is_compressed_encoding(),
+                compressed_name,
+                "catalog width classification drifted for {} ({})",
+                metadata.mnemonic(),
+                metadata.extension_name()
+            );
+        }
     }
 
     #[test]
