@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CsrDomain {
     Machine,
+    Pmp,
     Supervisor,
     Hypervisor,
     VirtualSupervisor,
@@ -23,6 +24,7 @@ impl CsrDomain {
     fn enabled(self, cfg: &CsrSelectionConfig) -> bool {
         match self {
             Self::Machine => cfg.machine_csr_operands_enabled,
+            Self::Pmp => cfg.pmp_csr_operands_enabled,
             Self::Supervisor => cfg.supervisor_csr_operands_enabled,
             Self::Hypervisor => cfg.hypervisor_csr_operands_enabled,
             Self::VirtualSupervisor => cfg.virtual_supervisor_csr_operands_enabled,
@@ -33,6 +35,65 @@ impl CsrDomain {
             Self::TableJump => cfg.table_jump_csr_operands_enabled,
         }
     }
+}
+
+fn validate_enabled_csr_domains(
+    config: &RandomConfig,
+    target: &'static str,
+) -> Result<(), RandomGenerationError> {
+    let selected = &config.csr_selection_config;
+    let execution = &config.csr_execution_config;
+    let any_non_debug_domain = [
+        CsrDomain::Machine,
+        CsrDomain::Pmp,
+        CsrDomain::Supervisor,
+        CsrDomain::Hypervisor,
+        CsrDomain::VirtualSupervisor,
+        CsrDomain::Rnmi,
+        CsrDomain::Floating,
+        CsrDomain::Vector,
+        CsrDomain::TableJump,
+    ]
+    .into_iter()
+    .any(|domain| domain.enabled(selected));
+
+    if any_non_debug_domain && !execution.machine_mode_access {
+        return Err(RandomGenerationError::new(
+            target,
+            "enabled non-Debug CSR operands require csr_execution_config.machine_mode_access=true",
+        ));
+    }
+    if selected.debug_csr_operands_enabled && !execution.debug_mode_access {
+        return Err(RandomGenerationError::new(
+            target,
+            "debug CSR operands require csr_execution_config.debug_mode_access=true; DRET-only external debug support is not sufficient",
+        ));
+    }
+    if selected.floating_csr_operands_enabled && !execution.floating_state_enabled {
+        return Err(RandomGenerationError::new(
+            target,
+            "floating CSR operands require csr_execution_config.floating_state_enabled=true",
+        ));
+    }
+    if selected.vector_csr_operands_enabled && !execution.vector_state_enabled {
+        return Err(RandomGenerationError::new(
+            target,
+            "vector CSR operands require csr_execution_config.vector_state_enabled=true",
+        ));
+    }
+    if selected.pmp_csr_operands_enabled && !execution.pmp_entries_unlocked {
+        return Err(RandomGenerationError::new(
+            target,
+            "PMP CSR operands require csr_execution_config.pmp_entries_unlocked=true",
+        ));
+    }
+    if selected.table_jump_csr_operands_enabled && !config.table_jump_config.jvt_writable {
+        return Err(RandomGenerationError::new(
+            target,
+            "JVT CSR operands require table_jump_config.jvt_writable=true",
+        ));
+    }
+    Ok(())
 }
 
 // Readable/Writable CSR selectors share the same “pick one allowed CSR from config”
@@ -46,7 +107,8 @@ macro_rules! impl_filtered_csr_selector {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
-                Self::random_enabled(rng, &config.csr_selection_config).ok_or_else(|| {
+                validate_enabled_csr_domains(config, stringify!($type_name))?;
+                Self::random_enabled(rng, config).ok_or_else(|| {
                     RandomGenerationError::new(stringify!($type_name), $empty_message)
                 })
             }
@@ -58,7 +120,10 @@ macro_rules! impl_filtered_csr_selector {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> bool {
-                if let Some(next) = Self::random_enabled(rng, &config.csr_selection_config) {
+                if validate_enabled_csr_domains(config, stringify!($type_name)).is_err() {
+                    return false;
+                }
+                if let Some(next) = Self::random_enabled(rng, config) {
                     let changed = next != *self;
                     *self = next;
                     return changed;
@@ -107,9 +172,6 @@ pub enum WritableCsr {
     Pmpaddr13,
     Pmpaddr14,
     Pmpaddr15,
-    Cycle,
-    Time,
-    Instret,
     Scounteren,
     Sstatus,
     Sie,
@@ -120,7 +182,6 @@ pub enum WritableCsr {
     Scause,
     Stval,
     Satp,
-    Vtype,
     Vstart,
     Vxrm,
     Vxsat,
@@ -138,7 +199,6 @@ pub enum WritableCsr {
     Hip,
     Hvip,
     Hgeie,
-    Hgeip,
     Hvictl,
     Htval,
     Htinst,
@@ -200,9 +260,6 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Pmpaddr13,
     WritableCsr::Pmpaddr14,
     WritableCsr::Pmpaddr15,
-    WritableCsr::Cycle,
-    WritableCsr::Time,
-    WritableCsr::Instret,
     WritableCsr::Scounteren,
     WritableCsr::Sstatus,
     WritableCsr::Sie,
@@ -213,7 +270,6 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Scause,
     WritableCsr::Stval,
     WritableCsr::Satp,
-    WritableCsr::Vtype,
     WritableCsr::Vstart,
     WritableCsr::Vxrm,
     WritableCsr::Vxsat,
@@ -231,7 +287,6 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Hip,
     WritableCsr::Hvip,
     WritableCsr::Hgeie,
-    WritableCsr::Hgeip,
     WritableCsr::Hvictl,
     WritableCsr::Htval,
     WritableCsr::Htinst,
@@ -272,8 +327,8 @@ impl WritableCsr {
             | Self::Mcounteren
             | Self::Menvcfg
             | Self::Menvcfgh
-            | Self::Mtval2
-            | Self::Pmpcfg0
+            | Self::Mtval2 => CsrDomain::Machine,
+            Self::Pmpcfg0
             | Self::Pmpcfg1
             | Self::Pmpcfg2
             | Self::Pmpcfg3
@@ -292,10 +347,7 @@ impl WritableCsr {
             | Self::Pmpaddr12
             | Self::Pmpaddr13
             | Self::Pmpaddr14
-            | Self::Pmpaddr15
-            | Self::Cycle
-            | Self::Time
-            | Self::Instret => CsrDomain::Machine,
+            | Self::Pmpaddr15 => CsrDomain::Pmp,
             Self::Medeleg
             | Self::Mideleg
             | Self::Scounteren
@@ -315,7 +367,6 @@ impl WritableCsr {
             | Self::Hip
             | Self::Hvip
             | Self::Hgeie
-            | Self::Hgeip
             | Self::Hvictl
             | Self::Htval
             | Self::Htinst
@@ -335,7 +386,7 @@ impl WritableCsr {
             | Self::Vstval
             | Self::Vsatp => CsrDomain::VirtualSupervisor,
             Self::Mnstatus | Self::Mnscratch | Self::Mnepc | Self::Mncause => CsrDomain::Rnmi,
-            Self::Vtype | Self::Vstart | Self::Vxrm | Self::Vxsat => CsrDomain::Vector,
+            Self::Vstart | Self::Vxrm | Self::Vxsat => CsrDomain::Vector,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
             Self::Jvt => CsrDomain::TableJump,
@@ -358,36 +409,127 @@ impl WritableCsr {
         self.domain().enabled(cfg)
     }
 
+    fn is_available_for_profile(self, config: &RandomConfig) -> bool {
+        match self {
+            // RV32 exposes the high half of split XLEN-wide CSRs and all four
+            // 32-bit pmpcfg CSRs. RV64 uses the even pmpcfg CSRs and does not
+            // expose the split high-half aliases.
+            Self::Menvcfgh | Self::Pmpcfg1 | Self::Pmpcfg3 | Self::Henvcfgh | Self::Htimedeltah => {
+                config.is_rv32()
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn validate_write_execution(
+        self,
+        config: &RandomConfig,
+    ) -> Result<(), RandomGenerationError> {
+        let execution = &config.csr_execution_config;
+        if !self.is_available_for_profile(config) {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                format!(
+                    "{} is not available for RV{}",
+                    self.encode_asm(),
+                    config.xlen_bits()
+                ),
+            ));
+        }
+        if !execution.linearize_writes {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                "writable CSR instructions require csr_execution_config.linearize_writes=true",
+            ));
+        }
+        match self.domain() {
+            CsrDomain::Debug if !execution.debug_mode_access => {
+                return Err(RandomGenerationError::new(
+                    "CSR write sequence",
+                    format!(
+                        "{} requires csr_execution_config.debug_mode_access=true",
+                        self.encode_asm()
+                    ),
+                ));
+            }
+            CsrDomain::Debug => {}
+            _ if !execution.machine_mode_access => {
+                return Err(RandomGenerationError::new(
+                    "CSR write sequence",
+                    format!(
+                        "{} requires csr_execution_config.machine_mode_access=true",
+                        self.encode_asm()
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        if self.domain() == CsrDomain::Floating && !execution.floating_state_enabled {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                format!(
+                    "{} requires csr_execution_config.floating_state_enabled=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::Vector && !execution.vector_state_enabled {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                format!(
+                    "{} requires csr_execution_config.vector_state_enabled=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::Pmp && !execution.pmp_entries_unlocked {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                format!(
+                    "{} requires csr_execution_config.pmp_entries_unlocked=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::TableJump && !config.table_jump_config.jvt_writable {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                "jvt requires table_jump_config.jvt_writable=true",
+            ));
+        }
+        Ok(())
+    }
+
     /// Randomly pick one writable CSR variant allowed by the provided extensions.
-    pub fn random_enabled<R: Rng + ?Sized>(
-        rng: &mut R,
-        csr_selection_config: &CsrSelectionConfig,
-    ) -> Option<Self> {
+    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
         let choices: Vec<_> = WRITABLE_CSRS
             .iter()
             .copied()
-            .filter(|csr| csr.is_enabled(csr_selection_config))
+            .filter(|csr| csr.is_enabled(&config.csr_selection_config))
+            .filter(|csr| csr.is_available_for_profile(config))
             .collect();
         choices.choose(rng).copied()
     }
 
     /// Generate a random legal value for the current CSR variant.
-    pub fn random_legal_value<R: Rng + ?Sized>(&self, rng: &mut R) -> u64 {
+    pub fn random_legal_value<R: Rng + ?Sized>(&self, rng: &mut R, config: &RandomConfig) -> u64 {
         match self {
-            Self::Mstatus => random_mstatus(rng),
-            Self::Misa => random_misa(rng),
+            Self::Mstatus => random_mstatus(rng, config),
+            Self::Misa => random_misa(rng, config),
             Self::Mtvec => random_mtvec(rng),
             Self::Medeleg => random_masked(rng, MEDELEG_MASK),
             Self::Mideleg => random_masked(rng, MIDELEG_MASK),
             Self::Mie | Self::Mip => random_masked(rng, INTERRUPT_MASK),
             Self::Mscratch => rng.random::<u64>(),
             Self::Mepc => random_epc(rng),
-            Self::Mcause => random_cause(rng),
+            Self::Mcause => random_cause(rng, config),
             Self::Mtval => rng.random::<u64>(),
             Self::Mcounteren => random_masked(rng, HPM_MASK),
             Self::Menvcfg | Self::Menvcfgh => random_menvcfg(rng),
             Self::Mtval2 => rng.random::<u64>(),
-            Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => random_pmpcfg(rng),
+            Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
+                random_pmpcfg(rng, config)
+            }
             Self::Pmpaddr0
             | Self::Pmpaddr1
             | Self::Pmpaddr2
@@ -403,18 +545,16 @@ impl WritableCsr {
             | Self::Pmpaddr12
             | Self::Pmpaddr13
             | Self::Pmpaddr14
-            | Self::Pmpaddr15 => random_pmpaddr(rng),
-            Self::Cycle | Self::Time | Self::Instret => random_counter(rng),
+            | Self::Pmpaddr15 => random_pmpaddr(rng, config),
             Self::Scounteren => random_masked(rng, HPM_MASK),
-            Self::Sstatus => random_sstatus(rng),
+            Self::Sstatus => random_sstatus(rng, config),
             Self::Sie | Self::Sip => random_masked(rng, SUPERVISOR_INTERRUPT_MASK),
             Self::Stvec => random_mtvec(rng),
             Self::Sscratch => rng.random::<u64>(),
             Self::Sepc => random_epc(rng),
-            Self::Scause => random_cause(rng),
+            Self::Scause => random_cause(rng, config),
             Self::Stval => rng.random::<u64>(),
-            Self::Satp => random_satp(rng),
-            Self::Vtype => random_vtype(rng),
+            Self::Satp => random_satp(rng, config),
             Self::Vstart => random_vstart(rng),
             Self::Vxrm => random_vxrm(rng),
             Self::Vxsat => random_vxsat(rng),
@@ -424,30 +564,30 @@ impl WritableCsr {
             Self::Dcsr => random_dcsr(rng),
             Self::Dpc => random_epc(rng),
             Self::Dscratch0 | Self::Dscratch1 => rng.random::<u64>(),
-            Self::Hstatus => random_hstatus(rng),
+            Self::Hstatus => random_hstatus(rng, config),
             Self::Hedeleg => random_masked(rng, HEDELEG_MASK),
             Self::Hideleg => random_masked(rng, HIDELEG_MASK),
-            Self::Hie | Self::Hip | Self::Hvip | Self::Hgeie | Self::Hgeip => {
+            Self::Hie | Self::Hip | Self::Hvip | Self::Hgeie => {
                 random_masked(rng, HYPERVISOR_INTERRUPT_MASK)
             }
             Self::Hvictl => random_hvictl(rng),
             Self::Htval | Self::Htinst => rng.random::<u64>(),
-            Self::Hgatp => random_hgatp(rng),
+            Self::Hgatp => random_hgatp(rng, config),
             Self::Henvcfg | Self::Henvcfgh => random_henvcfg(rng),
             Self::Hcounteren => random_masked(rng, HPM_MASK),
             Self::Htimedelta | Self::Htimedeltah => rng.random::<u64>(),
-            Self::Vsstatus => random_sstatus(rng),
+            Self::Vsstatus => random_sstatus(rng, config),
             Self::Vsie | Self::Vsip => random_masked(rng, SUPERVISOR_INTERRUPT_MASK),
             Self::Vstvec => random_mtvec(rng),
             Self::Vsscratch => rng.random::<u64>(),
             Self::Vsepc => random_epc(rng),
-            Self::Vscause => random_cause(rng),
+            Self::Vscause => random_cause(rng, config),
             Self::Vstval => rng.random::<u64>(),
-            Self::Vsatp => random_satp(rng),
-            Self::Mnstatus => random_mnstatus(rng),
+            Self::Vsatp => random_satp(rng, config),
+            Self::Mnstatus => random_mnstatus(rng, config),
             Self::Mnscratch => rng.random::<u64>(),
             Self::Mnepc => random_epc(rng),
-            Self::Mncause => random_cause(rng),
+            Self::Mncause => random_cause(rng, config),
             Self::Jvt => rng.random::<u64>() & !0x3f,
         }
     }
@@ -694,7 +834,14 @@ impl ReadableCsr {
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
-            | Self::Pmpcfg0
+            | Self::Cycle
+            | Self::Instret
+            | Self::Time
+            | Self::Mhartid
+            | Self::Mvendorid
+            | Self::Marchid
+            | Self::Mimpid => CsrDomain::Machine,
+            Self::Pmpcfg0
             | Self::Pmpcfg1
             | Self::Pmpcfg2
             | Self::Pmpcfg3
@@ -713,14 +860,7 @@ impl ReadableCsr {
             | Self::Pmpaddr12
             | Self::Pmpaddr13
             | Self::Pmpaddr14
-            | Self::Pmpaddr15
-            | Self::Cycle
-            | Self::Instret
-            | Self::Time
-            | Self::Mhartid
-            | Self::Mvendorid
-            | Self::Marchid
-            | Self::Mimpid => CsrDomain::Machine,
+            | Self::Pmpaddr15 => CsrDomain::Pmp,
             Self::Medeleg
             | Self::Mideleg
             | Self::Scounteren
@@ -773,17 +913,152 @@ impl ReadableCsr {
         self.domain().enabled(cfg)
     }
 
+    fn is_available_for_profile(self, config: &RandomConfig) -> bool {
+        match self {
+            Self::Menvcfgh | Self::Pmpcfg1 | Self::Pmpcfg3 | Self::Henvcfgh | Self::Htimedeltah => {
+                config.is_rv32()
+            }
+            _ => true,
+        }
+    }
+
+    /// Return the writable view of this address when the architecture permits
+    /// software writes. Read-only counters, IDs, vector state descriptors, and
+    /// pending-interrupt views return `None`.
+    pub fn as_writable(self) -> Option<WritableCsr> {
+        WritableCsr::from_name(&self.encode_asm())
+    }
+
+    pub(crate) fn validate_read_execution(
+        self,
+        config: &RandomConfig,
+    ) -> Result<(), RandomGenerationError> {
+        let execution = &config.csr_execution_config;
+        if !self.is_available_for_profile(config) {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                format!(
+                    "{} is not available for RV{}",
+                    self.encode_asm(),
+                    config.xlen_bits()
+                ),
+            ));
+        }
+        match self.domain() {
+            CsrDomain::Debug if !execution.debug_mode_access => {
+                return Err(RandomGenerationError::new(
+                    "CSR read sequence",
+                    format!(
+                        "{} requires csr_execution_config.debug_mode_access=true",
+                        self.encode_asm()
+                    ),
+                ));
+            }
+            CsrDomain::Debug => {}
+            _ if !execution.machine_mode_access => {
+                return Err(RandomGenerationError::new(
+                    "CSR read sequence",
+                    format!(
+                        "{} requires csr_execution_config.machine_mode_access=true",
+                        self.encode_asm()
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        if self.domain() == CsrDomain::Floating && !execution.floating_state_enabled {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                format!(
+                    "{} requires csr_execution_config.floating_state_enabled=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::Vector && !execution.vector_state_enabled {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                format!(
+                    "{} requires csr_execution_config.vector_state_enabled=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::Pmp && !execution.pmp_entries_unlocked {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                format!(
+                    "{} requires csr_execution_config.pmp_entries_unlocked=true",
+                    self.encode_asm()
+                ),
+            ));
+        }
+        if self.domain() == CsrDomain::TableJump && !config.table_jump_config.jvt_writable {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                "jvt requires table_jump_config.jvt_writable=true",
+            ));
+        }
+        Ok(())
+    }
+
     /// Randomly pick one readable CSR variant allowed by the provided configuration.
-    pub fn random_enabled<R: Rng + ?Sized>(
-        rng: &mut R,
-        csr_selection_config: &CsrSelectionConfig,
-    ) -> Option<Self> {
+    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
+        let (integer_min, integer_max) =
+            config.register_operand_config.integer_register_number_range;
+        let source_zero_is_available = integer_min == 0 && integer_min <= integer_max;
         let choices: Vec<_> = READABLE_CSRS
             .iter()
             .copied()
-            .filter(|csr| csr.is_enabled(csr_selection_config))
+            .filter(|csr| csr.is_enabled(&config.csr_selection_config))
+            .filter(|csr| csr.is_available_for_profile(config))
+            .filter(|csr| csr.as_writable().is_some() || source_zero_is_available)
             .collect();
         choices.choose(rng).copied()
+    }
+}
+
+/// CSR operand carried by sequence-generation hints.
+///
+/// Swap instructions expose a statically writable operand. Set/clear
+/// instructions expose a readable operand because a zero source suppresses the
+/// write and permits architectural read-only CSRs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CsrSequenceOperand {
+    Writable(WritableCsr),
+    Readable(ReadableCsr),
+}
+
+impl CsrSequenceOperand {
+    pub(crate) fn writable(self) -> Option<WritableCsr> {
+        match self {
+            Self::Writable(csr) => Some(csr),
+            Self::Readable(csr) => csr.as_writable(),
+        }
+    }
+
+    pub(crate) fn validate_read_execution(
+        self,
+        config: &RandomConfig,
+    ) -> Result<(), RandomGenerationError> {
+        match self {
+            Self::Writable(csr) => ReadableCsr::from_name(&csr.encode_asm())
+                .expect("every writable CSR must also be readable")
+                .validate_read_execution(config),
+            Self::Readable(csr) => csr.validate_read_execution(config),
+        }
+    }
+}
+
+impl From<WritableCsr> for CsrSequenceOperand {
+    fn from(value: WritableCsr) -> Self {
+        Self::Writable(value)
+    }
+}
+
+impl From<ReadableCsr> for CsrSequenceOperand {
+    fn from(value: ReadableCsr) -> Self {
+        Self::Readable(value)
     }
 }
 
@@ -881,7 +1156,6 @@ const HEDELEG_MASK: u64 = MEDELEG_MASK;
 const HIDELEG_MASK: u64 = MIDELEG_MASK;
 const HYPERVISOR_INTERRUPT_MASK: u64 = INTERRUPT_MASK;
 const HSTATUS_VISIBLE_MASK: u64 = (0b11 << 32) | (1 << 9) | (1 << 8) | (1 << 6) | (1 << 5);
-const PMPADDR_MASK: u64 = (1u64 << 54) - 1;
 
 fn random_masked<R: Rng + ?Sized>(rng: &mut R, mask: u64) -> u64 {
     rng.random::<u64>() & mask
@@ -891,7 +1165,7 @@ fn pick<'a, R: Rng + ?Sized, T: Copy>(rng: &mut R, values: &'a [T]) -> T {
     *values.choose(rng).expect("non-empty value list")
 }
 
-fn random_mstatus<R: Rng + ?Sized>(rng: &mut R) -> u64 {
+fn random_mstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     let mut value = rng.random::<u64>() & SIMPLE_MSTATUS_MASK;
     // SPP (bit 8)
     value |= (rng.random::<bool>() as u64) << 8;
@@ -908,25 +1182,50 @@ fn random_mstatus<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     // XS bits 16-15
     let xs = pick(rng, &[0b00u64, 0b01, 0b10, 0b11]);
     value |= xs << 15;
-    // UXL bits 33-32
-    let uxl = pick(rng, &[0b01u64, 0b10]);
-    value |= uxl << 32;
-    // SXL bits 35-34
-    let sxl = pick(rng, &[0b01u64, 0b10]);
-    value |= sxl << 34;
+    if config.is_rv64() {
+        // UXL/SXL only exist when XLEN is wider than 32 bits.
+        let uxl = pick(rng, &[0b01u64, 0b10]);
+        value |= uxl << 32;
+        let sxl = pick(rng, &[0b01u64, 0b10]);
+        value |= sxl << 34;
+    }
     value
 }
 
-fn random_misa<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    // Force RV64 base ISA (MXL = 2) and always include I.
-    let mut value = 2u64 << 62;
+fn random_misa<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    let mut value = if config.is_rv32() {
+        1u64 << 30
+    } else {
+        2u64 << 62
+    };
+    // A writable MISA must retain a base ISA. Use I so the following Zicsr
+    // restoration instruction remains decodable on either XLEN.
     let isa_bit = |letter: char| -> u64 { 1u64 << (letter as u32 - 'A' as u32) };
     value |= isa_bit('I');
-    // Optional extensions
-    for &ext in &['M', 'A', 'F', 'D', 'C', 'V', 'S', 'U'] {
+    // Independent optional extensions.
+    for &ext in &['M', 'A', 'C'] {
         if rng.random::<bool>() {
             value |= isa_bit(ext);
         }
+    }
+    let floating = rng.random::<bool>();
+    if floating {
+        value |= isa_bit('F');
+        if rng.random::<bool>() {
+            value |= isa_bit('D');
+        }
+    }
+    let supervisor = rng.random::<bool>();
+    if supervisor {
+        value |= isa_bit('S') | isa_bit('U');
+    } else if rng.random::<bool>() {
+        value |= isa_bit('U');
+    }
+    // The application V extension includes scalar F and D support. Keep the
+    // temporary MISA value internally consistent rather than relying on a WARL
+    // implementation to repair a dependency-invalid combination.
+    if floating && value & isa_bit('D') != 0 && rng.random::<bool>() {
+        value |= isa_bit('V');
     }
     value
 }
@@ -937,20 +1236,18 @@ fn random_mtvec<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     base | mode
 }
 
-fn random_satp<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    const MODES: &[u64] = &[0, 8, 9, 10];
-    let mode = pick(rng, MODES);
-    let asid = rng.random::<u16>() as u64;
-    let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
-    (mode << 60) | (asid << 44) | ppn
-}
-
-fn random_vtype<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    let vlmul = pick(rng, &[0b000u64, 0b001, 0b010, 0b011, 0b101, 0b110, 0b111]);
-    let sew_log2 = pick(rng, &[0u64, 1, 2, 3, 4, 5, 6]);
-    let vta = rng.random::<bool>() as u64;
-    let vma = rng.random::<bool>() as u64;
-    vlmul | (sew_log2 << 3) | (vta << 6) | (vma << 7)
+fn random_satp<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    if config.is_rv32() {
+        let mode = rng.random::<bool>() as u64;
+        let asid = (rng.random::<u16>() as u64) & 0x1ff;
+        let ppn = rng.random::<u64>() & ((1u64 << 22) - 1);
+        (mode << 31) | (asid << 22) | ppn
+    } else {
+        let mode = pick(rng, &[0u64, 8, 9, 10]);
+        let asid = rng.random::<u16>() as u64;
+        let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
+        (mode << 60) | (asid << 44) | ppn
+    }
 }
 
 fn random_vstart<R: Rng + ?Sized>(rng: &mut R) -> u64 {
@@ -964,10 +1261,6 @@ fn random_vxrm<R: Rng + ?Sized>(rng: &mut R) -> u64 {
 
 fn random_vxsat<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     rng.random::<bool>() as u64
-}
-
-fn random_counter<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    rng.random::<u64>()
 }
 
 fn random_fflags<R: Rng + ?Sized>(rng: &mut R) -> u64 {
@@ -994,44 +1287,64 @@ fn random_henvcfg<R: Rng + ?Sized>(rng: &mut R) -> u64 {
 
 fn random_pmpcfg_entry<R: Rng + ?Sized>(rng: &mut R) -> u8 {
     let r = rng.random::<bool>() as u8;
-    let w = rng.random::<bool>() as u8;
+    // W=1 with R=0 is a reserved encoding when Smepmp is absent. Preserve a
+    // stable architectural interpretation while still covering every A/X bit.
+    let w = (rng.random::<bool>() as u8) & r;
     let x = rng.random::<bool>() as u8;
     let a = pick(rng, &[0b00u8, 0b01, 0b10, 0b11]);
-    let l = rng.random::<bool>() as u8;
-    r | (w << 1) | (x << 2) | ((a & 0b11) << 3) | (l << 7)
+    // Never set L: it is sticky until reset and cannot participate in a
+    // save/execute/restore capsule.
+    r | (w << 1) | (x << 2) | ((a & 0b11) << 3)
 }
 
-fn random_pmpcfg<R: Rng + ?Sized>(rng: &mut R) -> u64 {
+fn random_pmpcfg<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     let mut value = 0u64;
-    for idx in 0..8 {
+    let entry_count = if config.is_rv32() { 4 } else { 8 };
+    for idx in 0..entry_count {
         value |= (random_pmpcfg_entry(rng) as u64) << (idx * 8);
     }
     value
 }
 
-fn random_pmpaddr<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    rng.random::<u64>() & PMPADDR_MASK
+fn random_pmpaddr<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    let mask = if config.is_rv32() {
+        u32::MAX as u64
+    } else {
+        (1u64 << 54) - 1
+    };
+    rng.random::<u64>() & mask
 }
 
-fn random_hstatus<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    let vsxl = pick(rng, &[0b01u64, 0b10]) << 32;
+fn random_hstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     let base = random_masked(rng, HSTATUS_VISIBLE_MASK & !(0b11 << 32));
-    vsxl | base
+    if config.is_rv32() {
+        base
+    } else {
+        let vsxl = pick(rng, &[0b01u64, 0b10]) << 32;
+        vsxl | base
+    }
 }
 
-fn random_hgatp<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    let mode = pick(rng, &[0u64, 8, 9, 10]);
-    let vmid = rng.random::<u64>() & 0x3FFF; // 14-bit VMID per spec
-    let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
-    (mode << 60) | (vmid << 44) | ppn
+fn random_hgatp<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    if config.is_rv32() {
+        let mode = rng.random::<bool>() as u64;
+        let vmid = rng.random::<u64>() & 0x7f;
+        let ppn = rng.random::<u64>() & ((1u64 << 22) - 1);
+        (mode << 31) | (vmid << 22) | ppn
+    } else {
+        let mode = pick(rng, &[0u64, 8, 9, 10]);
+        let vmid = rng.random::<u64>() & 0x3fff;
+        let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
+        (mode << 60) | (vmid << 44) | ppn
+    }
 }
 
 fn random_hvictl<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     random_masked(rng, 0xFFFF)
 }
 
-fn random_mnstatus<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    random_mstatus(rng)
+fn random_mnstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    random_mstatus(rng, config)
 }
 
 fn random_epc<R: Rng + ?Sized>(rng: &mut R) -> u64 {
@@ -1039,14 +1352,15 @@ fn random_epc<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     value & !0b11
 }
 
-fn random_cause<R: Rng + ?Sized>(rng: &mut R) -> u64 {
+fn random_cause<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     let interrupt = rng.random::<bool>() as u64;
     let code = rng.random_range(0..=31u8) as u64;
-    (interrupt << 63) | code
+    let interrupt_bit = u32::from(config.xlen_bits() - 1);
+    (interrupt << interrupt_bit) | code
 }
 
-fn random_sstatus<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    random_mstatus(rng) & SSTATUS_VISIBLE_MASK
+fn random_sstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    random_mstatus(rng, config) & SSTATUS_VISIBLE_MASK
 }
 
 fn random_dcsr<R: Rng + ?Sized>(rng: &mut R) -> u64 {

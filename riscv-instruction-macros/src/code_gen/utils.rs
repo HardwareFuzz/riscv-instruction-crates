@@ -2,8 +2,8 @@ use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
-    ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandKind, OperandRestriction,
-    RegisterBank, RegisterPairSpec, RegisterRole, RegisterSemantics,
+    CsrWriteKind, ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandKind,
+    OperandRestriction, RegisterBank, RegisterPairSpec, RegisterRole, RegisterSemantics,
 };
 use syn::Ident;
 
@@ -218,7 +218,9 @@ impl CodeGenerator {
             return "CSRAddress".to_string();
         }
 
-        if instruction.writable_csr_operand_name() == Some(operand.name.as_str()) {
+        if instruction.writable_csr_operand_name() == Some(operand.name.as_str())
+            && instruction.csr_write_kind() == Some(CsrWriteKind::Swap)
+        {
             "WritableCsr".to_string()
         } else {
             "ReadableCsr".to_string()

@@ -3,10 +3,10 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IntegerRegister, IsaDecodeContext,
-    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
-    RegisterBank, RegisterRenderStyle, ValidatedValue, WritableCsr, XLen, XLenAddress,
-    XLenImmediate,
+    AsmDecodeWithContext, AsmEncode, CsrSequenceOperand, FLen, InstructionSequence,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue, XLen,
+    XLenAddress, XLenImmediate,
 };
 
 pub trait RandomInstructionSequence {
@@ -20,8 +20,13 @@ pub trait RandomInstructionSequence {
 /// Runtime hints used when assembling a safe random instruction sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsrWriteSequenceSetup {
-    pub csr: WritableCsr,
-    pub rs1: IntegerRegister,
+    pub csr: CsrSequenceOperand,
+    /// Register source used by CSRRW/CSRRS/CSRRC, or `None` for immediate CSR
+    /// forms. Immediate forms still need the same state-preservation capsule.
+    pub rs1: Option<IntegerRegister>,
+    /// Whether the conditional register/immediate source is currently zero.
+    /// Swap forms report false because they cannot suppress their write.
+    pub write_source_is_zero: bool,
 }
 
 /// Architectural action performed by a Zcmp stack-frame instruction.
@@ -63,6 +68,12 @@ pub trait InstructionSequenceHints {
 
     fn sequence_csr_write_setup(&self) -> Option<CsrWriteSequenceSetup> {
         None
+    }
+
+    /// Force a conditional CSR set/clear source to zero so a read-only CSR is
+    /// accessed without attempting a write. Returns whether a source changed.
+    fn sequence_disable_csr_write(&mut self) -> bool {
+        false
     }
 
     fn sequence_pc_relative_register(&self) -> Option<IntegerRegister> {
@@ -141,19 +152,56 @@ where
         }
     }
 
-    if let Some(csr_setup) = main_instruction.sequence_csr_write_setup() {
-        if ValidatedValue::get(&csr_setup.rs1) != 0 {
-            let immediate = XLenImmediate::from_unsigned_bits_for(
-                config.isa_profile,
-                csr_setup.csr.random_legal_value(rng),
-            );
-            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-                rd: csr_setup.rs1,
-                immediate,
-                purpose: LoadImmediatePurpose::CsrValue,
-            }));
+    let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
+    if let Some(csr_setup) = csr_write_setup
+        && csr_setup.csr.writable().is_none()
+    {
+        csr_setup.csr.validate_read_execution(config)?;
+        if csr_setup
+            .rs1
+            .is_some_and(|rs1| ValidatedValue::get(&rs1) != 0)
+            && config
+                .register_operand_config
+                .integer_register_number_range
+                .0
+                != 0
+        {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                "a read-only CSR register form requires x0 in register_operand_config.integer_register_number_range",
+            ));
+        }
+        main_instruction.sequence_disable_csr_write();
+        csr_write_setup = main_instruction.sequence_csr_write_setup();
+        if !csr_write_setup.is_some_and(|setup| setup.write_source_is_zero) {
+            return Err(RandomGenerationError::new(
+                "CSR read sequence",
+                "a read-only CSR requires a zero register/immediate source, but the generated instruction could not suppress its write",
+            ));
         }
     }
+    if let Some(csr_setup) = csr_write_setup
+        && let Some(writable_csr) = csr_setup.csr.writable()
+        && let Some(rs1) = csr_setup.rs1
+        && ValidatedValue::get(&rs1) != 0
+    {
+        let immediate = XLenImmediate::from_unsigned_bits_for(
+            config.isa_profile,
+            writable_csr.random_legal_value(rng, config),
+        );
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: rs1,
+            immediate,
+            purpose: LoadImmediatePurpose::CsrValue,
+        }));
+    }
+
+    let mut csr_write_post = append_csr_write_sequence_setup(
+        &mut pre_instructions,
+        &main_instruction,
+        csr_write_setup,
+        config,
+    )?;
 
     let stack_frame_setup = main_instruction.sequence_stack_frame_setup();
     let mut pc_label = append_stack_frame_sequence_setup(
@@ -272,6 +320,11 @@ where
 
     let mut post_instructions = Vec::new();
 
+    // A CSR restoration must be the first instruction after the generated CSR
+    // operation. In particular, no unrelated helper may observe a temporary
+    // mstatus/mie/PMP/translation configuration.
+    post_instructions.append(&mut csr_write_post);
+
     if let Some(label) = pc_label {
         post_instructions.push(T::from(PseudoInstruction::Label { name: label }));
     }
@@ -294,6 +347,125 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+fn append_csr_write_sequence_setup<T>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    setup: Option<CsrWriteSequenceSetup>,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext + RuntimeOperandAccess,
+{
+    let Some(setup) = setup else {
+        return Ok(Vec::new());
+    };
+    setup.csr.validate_read_execution(config)?;
+    let Some(writable_csr) = setup.csr.writable() else {
+        return Ok(Vec::new());
+    };
+    writable_csr.validate_write_execution(config)?;
+
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    if scratch_min > scratch_max || scratch_max > 31 {
+        return Err(RandomGenerationError::new(
+            "CSR write sequence",
+            format!(
+                "invalid csr_execution_config.scratch_register_number_range {scratch_min}..={scratch_max}; expected architectural x0..x31"
+            ),
+        ));
+    }
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    if operand_min > operand_max || operand_max > 31 {
+        return Err(RandomGenerationError::new(
+            "CSR write sequence",
+            format!(
+                "invalid integer operand register range {operand_min}..={operand_max}; expected architectural x0..x31"
+            ),
+        ));
+    }
+    if scratch_min <= operand_max && operand_min <= scratch_max {
+        return Err(RandomGenerationError::new(
+            "CSR write sequence",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve at least three disjoint nonzero registers"
+            ),
+        ));
+    }
+
+    let used_registers = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let scratch = (scratch_min..=scratch_max)
+        .filter(|number| *number != 0 && !used_registers.contains(number))
+        .take(3)
+        .map(|number| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    "CSR write sequence",
+                    format!("invalid CSR scratch register x{number}: {error}"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if scratch.len() != 3 {
+        return Err(RandomGenerationError::new(
+            "CSR write sequence",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} does not contain three nonzero registers unused by the generated instruction"
+            ),
+        ));
+    }
+    let saved_mstatus = scratch[0];
+    let saved_mie = scratch[1];
+    let saved_csr = scratch[2];
+
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "CSR write sequence",
+                format!("failed to build `{asm}`: {error}"),
+            )
+        })
+    };
+    let csr = writable_csr.encode_asm();
+
+    // Save the exact incoming status while closing MIE atomically, then clear
+    // every individually enabled machine interrupt. Even a generated mstatus
+    // write that sets MIE cannot redirect control before the target CSR is
+    // restored because mie remains zero for the entire critical section.
+    pre_instructions.push(decode(&format!(
+        "csrrci {}, mstatus, 8",
+        saved_mstatus.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "csrrw {}, mie, x0",
+        saved_mie.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "csrrs {}, {csr}, x0",
+        saved_csr.encode_asm()
+    ))?);
+
+    Ok(vec![
+        decode(&format!("csrrw x0, {csr}, {}", saved_csr.encode_asm()))?,
+        decode(&format!("csrrw x0, mie, {}", saved_mie.encode_asm()))?,
+        // Restore mstatus last. If MIE was originally set, all other CSR state
+        // and the original mie mask are already back in place before an
+        // interrupt can be taken.
+        decode(&format!(
+            "csrrw x0, mstatus, {}",
+            saved_mstatus.encode_asm()
+        ))?,
+    ])
 }
 
 fn append_privileged_wait_sequence_setup<T, R>(

@@ -11,6 +11,7 @@ struct SequenceArgs {
     memory_base_fixed: Option<u8>,
     csr: Option<String>,
     csr_source: Option<String>,
+    csr_immediate: Option<String>,
     pc_relative: Option<String>,
     pc_relative_fixed: Option<u8>,
     stack_frame_operation: Option<String>,
@@ -157,6 +158,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("csr_source") {
                     args.csr_source =
                         Some(parse_string_literal_value(&name_value.value, "csr_source")?);
+                } else if name_value.path.is_ident("csr_immediate") {
+                    args.csr_immediate = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "csr_immediate",
+                    )?);
                 } else if name_value.path.is_ident("pc_relative") {
                     args.pc_relative = Some(parse_string_literal_value(
                         &name_value.value,
@@ -711,6 +717,13 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let csr_immediate_field_ident = match &sequence_args.csr_immediate {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
             let pc_relative_field_ident = match &sequence_args.pc_relative {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -761,15 +774,55 @@ fn generate_sequence_hints_impl(
                 });
             }
 
-            let csr_write_setup_body = match (csr_field_ident, csr_source_field_ident) {
+            let csr_write_source_is_zero_body = match (
+                csr_source_field_ident.as_ref(),
+                csr_immediate_field_ident.as_ref(),
+            ) {
+                (Some(field_ident), None) | (None, Some(field_ident)) => quote! {
+                    ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) == 0
+                },
+                (None, None) => quote! { false },
+                (Some(_), Some(_)) => {
+                    unreachable!("one CSR instruction cannot have two write sources")
+                }
+            };
+            let csr_write_setup_body = match (
+                csr_field_ident.as_ref(),
+                csr_source_field_ident.as_ref(),
+            ) {
                 (Some(csr_field_ident), Some(csr_source_field_ident)) => quote! {
                     Some(#csr_setup_ident {
-                        csr: self.#csr_field_ident,
-                        rs1: #sequence_register_operand_ident::sequence_integer_register(self.#csr_source_field_ident)
-                            .expect("sequence csr_source must map to an integer register"),
+                        csr: ::core::convert::Into::into(self.#csr_field_ident),
+                        rs1: Some(
+                            #sequence_register_operand_ident::sequence_integer_register(self.#csr_source_field_ident)
+                                .expect("sequence csr_source must map to an integer register"),
+                        ),
+                        write_source_is_zero: #csr_write_source_is_zero_body,
+                    })
+                },
+                (Some(csr_field_ident), None) => quote! {
+                    Some(#csr_setup_ident {
+                        csr: ::core::convert::Into::into(self.#csr_field_ident),
+                        rs1: None,
+                        write_source_is_zero: #csr_write_source_is_zero_body,
                     })
                 },
                 _ => quote! { None },
+            };
+            let disable_csr_write_body = match (
+                csr_source_field_ident.as_ref(),
+                csr_immediate_field_ident.as_ref(),
+            ) {
+                (Some(field_ident), None) | (None, Some(field_ident)) => quote! {
+                    let changed = ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) != 0;
+                    ::riscv_instruction_types::ValidatedValue::set(&mut self.#field_ident, 0)
+                        .expect("zero must be valid for a conditional CSR write source");
+                    changed
+                },
+                (None, None) => quote! { false },
+                (Some(_), Some(_)) => {
+                    unreachable!("one CSR instruction cannot have two write sources")
+                }
             };
 
             let pc_relative_body = match (pc_relative_field_ident, sequence_args.pc_relative_fixed)
@@ -854,6 +907,10 @@ fn generate_sequence_hints_impl(
                         #csr_write_setup_body
                     }
 
+                    fn sequence_disable_csr_write(&mut self) -> bool {
+                        #disable_csr_write_body
+                    }
+
                     fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
                         #pc_relative_body
                     }
@@ -913,6 +970,17 @@ fn generate_sequence_hints_impl(
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
                     Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let disable_csr_write_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_disable_csr_write(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => false },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => false },
+                    Fields::Unit => quote! { Self::#variant_ident => false },
                 }
             });
             let pc_relative_match_arms = data_enum.variants.iter().map(|variant| {
@@ -1004,6 +1072,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_csr_write_setup(&self) -> Option<#csr_setup_ident> {
                         match self {
                             #(#csr_match_arms),*
+                        }
+                    }
+
+                    fn sequence_disable_csr_write(&mut self) -> bool {
+                        match self {
+                            #(#disable_csr_write_match_arms),*
                         }
                     }
 
@@ -1117,6 +1191,7 @@ mod tests {
                 memory_base_fixed: Some(2),
                 csr: Some("csr".to_string()),
                 csr_source: Some("xs1".to_string()),
+                csr_immediate: None,
                 pc_relative: Some("xs1".to_string()),
                 pc_relative_fixed: None,
                 stack_frame_operation: None,

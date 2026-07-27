@@ -616,6 +616,18 @@ pub struct InstructionCsrSemantics {
     pub source_register_operand: Option<String>,
 }
 
+/// Architectural update performed by a Zicsr instruction.
+///
+/// Swap forms always attempt a write. Set/clear forms suppress the write when
+/// their register or immediate source is zero and can therefore legally target
+/// read-only CSRs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CsrWriteKind {
+    Swap,
+    SetBits,
+    ClearBits,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InstructionControlFlowSemantics {
     #[serde(default, skip_serializing_if = "bool_is_false")]
@@ -727,6 +739,32 @@ impl Instruction {
             .as_ref()
             .filter(|csr| csr.writes)
             .map(|csr| csr.address_operand.as_str())
+    }
+
+    pub fn csr_write_kind(&self) -> Option<CsrWriteKind> {
+        self.semantics.csr.as_ref().filter(|csr| csr.writes)?;
+        match self.name.as_str() {
+            "csrrw" | "csrrwi" => Some(CsrWriteKind::Swap),
+            "csrrs" | "csrrsi" => Some(CsrWriteKind::SetBits),
+            "csrrc" | "csrrci" => Some(CsrWriteKind::ClearBits),
+            _ => None,
+        }
+    }
+
+    pub fn csr_source_immediate_operand_name(&self) -> Option<&str> {
+        matches!(
+            self.csr_write_kind(),
+            Some(CsrWriteKind::SetBits | CsrWriteKind::ClearBits)
+        )
+        .then(|| {
+            self.operands.iter().find(|operand| {
+                operand.name != "csr"
+                    && matches!(operand.kind, OperandKind::Immediate(_))
+                    && operand.name.to_ascii_lowercase().contains("imm")
+            })
+        })
+        .flatten()
+        .map(|operand| operand.name.as_str())
     }
 
     pub fn csr_source_register_operand_name(&self) -> Option<&str> {

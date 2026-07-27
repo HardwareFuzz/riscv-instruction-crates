@@ -75,6 +75,9 @@ impl CodeGenerator {
         if let Some(csr_source) = instruction.csr_source_register_operand_name() {
             args.push(quote! { csr_source = #csr_source });
         }
+        if let Some(csr_immediate) = instruction.csr_source_immediate_operand_name() {
+            args.push(quote! { csr_immediate = #csr_immediate });
+        }
         if let Some(pc_relative) = instruction.pc_relative_target_operand_name() {
             args.push(quote! { pc_relative = #pc_relative });
         }

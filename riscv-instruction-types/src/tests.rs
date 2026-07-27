@@ -654,6 +654,98 @@ fn asm_operand_parsers_roundtrip_special_operands() {
 }
 
 #[test]
+fn writable_csr_model_rejects_architecturally_read_only_addresses() {
+    for name in ["cycle", "time", "instret", "vtype", "hgeip"] {
+        assert!(
+            WritableCsr::decode_asm(name).is_err(),
+            "{name} must not be accepted as a writable CSR"
+        );
+        assert!(
+            ReadableCsr::decode_asm(name).is_ok(),
+            "{name} must remain available to a readable CSR model"
+        );
+    }
+}
+
+#[test]
+fn csr_selection_requires_explicit_execution_contracts() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig::default();
+    config.csr_selection_config.machine_csr_operands_enabled = true;
+
+    let error = WritableCsr::random_with_rng(&mut rng, &config)
+        .expect_err("machine CSR selection without an execution mode must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("csr_execution_config.machine_mode_access=true"),
+        "{error}"
+    );
+
+    config.csr_execution_config.machine_mode_access = true;
+    WritableCsr::random_with_rng(&mut rng, &config)
+        .expect("an explicit M-mode contract should permit machine CSR selection");
+
+    config.csr_selection_config.debug_csr_operands_enabled = true;
+    let error = WritableCsr::random_with_rng(&mut rng, &config)
+        .expect_err("Sdext availability does not place generic code in Debug Mode");
+    assert!(
+        error
+            .to_string()
+            .contains("csr_execution_config.debug_mode_access=true"),
+        "{error}"
+    );
+}
+
+#[test]
+fn writable_csr_selection_and_values_are_xlen_aware() {
+    let mut rng = rand::rng();
+    for (profile, rv32) in [(IsaProfile::rv32(), true), (IsaProfile::rv64(), false)] {
+        let mut config = RandomConfig {
+            isa_profile: profile,
+            ..RandomConfig::default()
+        };
+        config.csr_selection_config.machine_csr_operands_enabled = true;
+        config.csr_selection_config.pmp_csr_operands_enabled = true;
+        config.csr_execution_config.machine_mode_access = true;
+        config.csr_execution_config.pmp_entries_unlocked = true;
+
+        for _ in 0..2048 {
+            let csr = WritableCsr::random_with_rng(&mut rng, &config)
+                .expect("configured CSR domain must contain candidates");
+            if !rv32 {
+                assert!(!matches!(
+                    csr,
+                    WritableCsr::Menvcfgh
+                        | WritableCsr::Pmpcfg1
+                        | WritableCsr::Pmpcfg3
+                        | WritableCsr::Henvcfgh
+                        | WritableCsr::Htimedeltah
+                ));
+            }
+        }
+
+        let misa = WritableCsr::Misa.random_legal_value(&mut rng, &config);
+        if rv32 {
+            assert_eq!(misa >> 30, 1, "RV32 MISA must encode MXL=1");
+            assert_eq!(misa >> 32, 0);
+        } else {
+            assert_eq!(misa >> 62, 2, "RV64 MISA must encode MXL=2");
+        }
+
+        for _ in 0..256 {
+            let value = WritableCsr::Pmpcfg0.random_legal_value(&mut rng, &config);
+            let entry_count = if rv32 { 4 } else { 8 };
+            for index in 0..entry_count {
+                let entry = ((value >> (index * 8)) & 0xff) as u8;
+                assert_eq!(entry & 0x80, 0, "PMP L must remain clear");
+                assert!(entry & 0b10 == 0 || entry & 0b1 != 0, "W requires R");
+            }
+        }
+    }
+}
+
+#[test]
 fn parse_asm_sign_extended_literal_supports_c_lui_display_form() {
     let parsed = parse_asm_sign_extended_literal("0xfffff", 20)
         .expect("expected c.lui display literal to parse");

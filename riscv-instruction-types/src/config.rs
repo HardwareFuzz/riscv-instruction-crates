@@ -279,10 +279,17 @@ pub struct CsrSelectionConfig {
     /// as `csrrw x10, mstatus, x11`.
     ///
     /// When this is enabled, names such as `mstatus`, `misa`, `mtvec`,
-    /// `mepc`, `mcause`, `cycle`, and `time` may be chosen in place of
-    /// `mstatus`.
+    /// `mepc`, and `mcause` may be chosen in place of `mstatus`.
     #[serde(default = "CsrSelectionConfig::default_machine_csr_operands_enabled")]
     pub machine_csr_operands_enabled: bool,
+    /// Allow PMP configuration/address CSR operands.
+    ///
+    /// PMP is an optional privileged-architecture facility and its entries can
+    /// be irreversibly locked until reset. It is therefore selected separately
+    /// from ordinary machine CSRs and additionally requires
+    /// `CsrExecutionConfig::pmp_entries_unlocked`.
+    #[serde(default = "CsrSelectionConfig::default_pmp_csr_operands_enabled")]
+    pub pmp_csr_operands_enabled: bool,
     /// Allow supervisor-level CSR operands in the CSR slot of instructions
     /// such as `csrrw x10, satp, x11`.
     ///
@@ -339,6 +346,10 @@ impl CsrSelectionConfig {
         false
     }
 
+    const fn default_pmp_csr_operands_enabled() -> bool {
+        false
+    }
+
     const fn default_supervisor_csr_operands_enabled() -> bool {
         false
     }
@@ -376,6 +387,7 @@ impl Default for CsrSelectionConfig {
     fn default() -> Self {
         Self {
             machine_csr_operands_enabled: Self::default_machine_csr_operands_enabled(),
+            pmp_csr_operands_enabled: Self::default_pmp_csr_operands_enabled(),
             supervisor_csr_operands_enabled: Self::default_supervisor_csr_operands_enabled(),
             hypervisor_csr_operands_enabled: Self::default_hypervisor_csr_operands_enabled(),
             virtual_supervisor_csr_operands_enabled:
@@ -385,6 +397,102 @@ impl Default for CsrSelectionConfig {
             vector_csr_operands_enabled: Self::default_vector_csr_operands_enabled(),
             debug_csr_operands_enabled: Self::default_debug_csr_operands_enabled(),
             table_jump_csr_operands_enabled: Self::default_table_jump_csr_operands_enabled(),
+        }
+    }
+}
+
+/// Execution-environment contract for generic Zicsr instruction sequences.
+///
+/// Selecting a CSR name and being able to execute an access to it are separate
+/// concerns. `CsrSelectionConfig` describes the former. This structure makes
+/// the latter explicit so sequence generation never assumes a privilege mode,
+/// enabled extension state, writable PMP reset state, or disposable scratch
+/// registers on the caller's behalf.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CsrExecutionConfig {
+    /// Generated code starts in M-mode and may use `mstatus`/`mie` to close the
+    /// asynchronous-interrupt window around a CSR write.
+    #[serde(default = "CsrExecutionConfig::default_machine_mode_access")]
+    pub machine_mode_access: bool,
+    /// Generic CSR instructions are executed in Debug Mode, rather than merely
+    /// on a target that implements the external debug architecture.
+    ///
+    /// This is deliberately distinct from
+    /// `PrivilegedReturnConfig::external_debug_mode`: a controller that enters
+    /// Debug Mode only for a DRET capsule does not make arbitrary surrounding
+    /// Zicsr instructions legal Debug-Mode accesses.
+    #[serde(default = "CsrExecutionConfig::default_debug_mode_access")]
+    pub debug_mode_access: bool,
+    /// Floating-point architectural state is enabled (for example, `mstatus.FS`
+    /// is not Off) while generic floating-point CSR accesses execute.
+    #[serde(default = "CsrExecutionConfig::default_floating_state_enabled")]
+    pub floating_state_enabled: bool,
+    /// Vector architectural state is enabled (for example, `mstatus.VS` is not
+    /// Off) while generic vector CSR accesses execute.
+    #[serde(default = "CsrExecutionConfig::default_vector_state_enabled")]
+    pub vector_state_enabled: bool,
+    /// Permit sequence generation to save a writable CSR, execute the generated
+    /// instruction, and restore the CSR before continuing.
+    ///
+    /// When false, any generated writable CSR access is rejected instead of
+    /// being emitted without a recovery strategy.
+    #[serde(default = "CsrExecutionConfig::default_linearize_writes")]
+    pub linearize_writes: bool,
+    /// The selected PMP entries begin unlocked, so writes with `L=0` actually
+    /// exercise their WARL state and remain restorable within the sequence.
+    #[serde(default = "CsrExecutionConfig::default_pmp_entries_unlocked")]
+    pub pmp_entries_unlocked: bool,
+    /// Inclusive integer-register range reserved exclusively for CSR capsule
+    /// bookkeeping.
+    ///
+    /// At least three nonzero registers are required. The range must not
+    /// overlap `RegisterOperandConfig::integer_register_number_range`; otherwise
+    /// a capsule could destroy a value intentionally carried between generated
+    /// instructions.
+    #[serde(default = "CsrExecutionConfig::default_scratch_register_number_range")]
+    pub scratch_register_number_range: (u8, u8),
+}
+
+impl CsrExecutionConfig {
+    const fn default_machine_mode_access() -> bool {
+        false
+    }
+
+    const fn default_debug_mode_access() -> bool {
+        false
+    }
+
+    const fn default_floating_state_enabled() -> bool {
+        false
+    }
+
+    const fn default_vector_state_enabled() -> bool {
+        false
+    }
+
+    const fn default_linearize_writes() -> bool {
+        false
+    }
+
+    const fn default_pmp_entries_unlocked() -> bool {
+        false
+    }
+
+    const fn default_scratch_register_number_range() -> (u8, u8) {
+        (28, 31)
+    }
+}
+
+impl Default for CsrExecutionConfig {
+    fn default() -> Self {
+        Self {
+            machine_mode_access: Self::default_machine_mode_access(),
+            debug_mode_access: Self::default_debug_mode_access(),
+            floating_state_enabled: Self::default_floating_state_enabled(),
+            vector_state_enabled: Self::default_vector_state_enabled(),
+            linearize_writes: Self::default_linearize_writes(),
+            pmp_entries_unlocked: Self::default_pmp_entries_unlocked(),
+            scratch_register_number_range: Self::default_scratch_register_number_range(),
         }
     }
 }
@@ -445,6 +553,11 @@ pub struct RandomConfig {
     /// may be chosen in the CSR slot at all.
     #[serde(default)]
     pub csr_selection_config: CsrSelectionConfig,
+    /// Runtime contract used to make generic CSR accesses legal and to restore
+    /// writable architectural state before the linear instruction stream
+    /// continues.
+    #[serde(default)]
+    pub csr_execution_config: CsrExecutionConfig,
     /// Platform behavior needed by table-jump execution capsules.
     #[serde(default)]
     pub table_jump_config: TableJumpConfig,
@@ -474,6 +587,7 @@ impl Default for RandomConfig {
             register_operand_config: RegisterOperandConfig::default(),
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
+            csr_execution_config: CsrExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
             privileged_return_config: PrivilegedReturnConfig::default(),
             wait_config: WaitConfig::default(),

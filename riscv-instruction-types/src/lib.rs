@@ -17,7 +17,7 @@ mod validated;
 
 pub use asm::*;
 pub use config::*;
-pub use csr::{ReadableCsr, WritableCsr};
+pub use csr::{CsrSequenceOperand, ReadableCsr, WritableCsr};
 pub use errors::*;
 pub use immediates::*;
 pub use pseudo::*;

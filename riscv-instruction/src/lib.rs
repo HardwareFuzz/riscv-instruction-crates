@@ -49,6 +49,12 @@ mod test {
             .software_constructed_rnmi_context = true;
         config.privileged_return_config.external_debug_mode = true;
         config.wait_config.supervisor_tw_trap = true;
+        config.csr_execution_config.machine_mode_access = true;
+        config.csr_execution_config.debug_mode_access = true;
+        config.csr_execution_config.floating_state_enabled = true;
+        config.csr_execution_config.vector_state_enabled = true;
+        config.csr_execution_config.linearize_writes = true;
+        config.csr_execution_config.pmp_entries_unlocked = true;
         config
     }
 
@@ -1121,6 +1127,165 @@ mod test {
             assert!(sequence.post_instructions.is_empty());
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }
+    }
+
+    #[test]
+    fn register_and_immediate_csr_writes_restore_state_before_continuing() {
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::rv64();
+        let mut rng = StdRng::seed_from_u64(0x4353_5257_5249_5445);
+
+        for (asm, source_setup) in [
+            ("csrrw x13, mtvec, x14", true),
+            ("csrrwi x15, mstatus, 31", false),
+            ("csrrs x16, mie, x17", true),
+            ("csrrsi x18, mscratch, 31", false),
+            ("csrrc x19, mepc, x20", true),
+            ("csrrci x13, mcause, 31", false),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}` CSR capsule: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+
+            let capsule_start = usize::from(source_setup);
+            if source_setup {
+                assert!(pre[0].starts_with("li "), "{asm}: {pre:?}");
+            }
+            assert_eq!(pre[capsule_start], "csrrci x28, mstatus, 8", "{asm}");
+            assert_eq!(pre[capsule_start + 1], "csrrw x29, mie, x0", "{asm}");
+            assert!(
+                pre[capsule_start + 2].starts_with("csrrs x30, "),
+                "{asm}: {pre:?}"
+            );
+            assert_eq!(post.len(), 3, "{asm}: {post:?}");
+            assert!(post[0].starts_with("csrrw x0, "), "{asm}: {post:?}");
+            assert_eq!(post[1], "csrrw x0, mie, x29", "{asm}");
+            assert_eq!(post[2], "csrrw x0, mstatus, x28", "{asm}");
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+    }
+
+    #[test]
+    fn read_only_csrs_use_the_architectural_zero_source_without_a_fake_write() {
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::rv64();
+        config.register_operand_config.integer_register_number_range = (0, 20);
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_5245_4144);
+
+        for (asm, expected) in [
+            ("csrrs x13, cycle, x14", "csrrs x13, cycle, x0"),
+            ("csrrc x14, vtype, x15", "csrrc x14, vtype, x0"),
+            ("csrrsi x15, time, 7", "csrrsi x15, time, 0"),
+            ("csrrci x16, hgeip, 31", "csrrci x16, hgeip, 0"),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build read-only `{asm}`: {error}"));
+
+            assert!(sequence.pre_instructions.is_empty(), "{asm}: {sequence:#?}");
+            assert!(
+                sequence.post_instructions.is_empty(),
+                "{asm}: {sequence:#?}"
+            );
+            assert_eq!(sequence.instruction.to_string(), expected);
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+    }
+
+    #[test]
+    fn read_only_csr_register_form_rejects_an_operand_domain_without_x0() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "csrrs x13, cycle, x14",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode cycle read");
+        let config = test_random_config();
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_5830_4552);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("x0 is required to suppress a read-only CSR write");
+        assert!(
+            error.to_string().contains("requires x0"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn csr_write_generation_rejects_missing_or_overlapping_runtime_contracts() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "csrrw x13, mstatus, x14",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode CSRRW");
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_434f_4e54);
+
+        let mut config = RandomConfig {
+            isa_profile: IsaProfile::rv64(),
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (13, 20),
+                ..RegisterOperandConfig::default()
+            },
+            ..RandomConfig::default()
+        };
+        config.csr_execution_config.machine_mode_access = true;
+        let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+            .expect_err("CSR writes without a restoration contract must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("csr_execution_config.linearize_writes=true"),
+            "{error}"
+        );
+
+        config.csr_execution_config.linearize_writes = true;
+        config.csr_execution_config.scratch_register_number_range = (18, 21);
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("CSR scratch registers must not alias generated operands");
+        assert!(error.to_string().contains("overlaps"), "{error}");
+    }
+
+    #[test]
+    fn pmp_csr_writes_require_an_unlocked_platform_contract() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "csrrw x13, pmpcfg0, x14",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode PMP CSRRW");
+        let mut config = test_random_config();
+        config.csr_execution_config.pmp_entries_unlocked = false;
+        let mut rng = StdRng::seed_from_u64(0x504d_505f_4c4f_434b);
+
+        let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+            .expect_err("unknown PMP lock state must reject a reversible capsule");
+        assert!(
+            error
+                .to_string()
+                .contains("csr_execution_config.pmp_entries_unlocked=true"),
+            "{error}"
+        );
+
+        config.csr_execution_config.pmp_entries_unlocked = true;
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("unlocked PMP state should permit a reversible CSR capsule");
+        assert_eq!(sequence.instruction.to_string(), "csrrw x13, pmpcfg0, x14");
+        assert_eq!(
+            sequence.post_instructions[0].to_string(),
+            "csrrw x0, pmpcfg0, x30"
+        );
     }
 
     #[test]
