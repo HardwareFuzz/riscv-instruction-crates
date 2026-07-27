@@ -1137,7 +1137,7 @@ mod test {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
 
-        assert_eq!(pre[0], "csrrs x28, mstatus, x0");
+        assert_eq!(pre[0], "csrrci x28, mstatus, 8");
         assert_eq!(pre[1], "csrrs x29, mepc, x0");
         assert!(pre[2].starts_with("lla x30, .Lriscv_mret_"));
         assert_eq!(pre[3], "csrrw x0, mepc, x30");
@@ -1148,6 +1148,57 @@ mod test {
         assert_eq!(pre[2].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
         assert_eq!(post[1], "csrrw x0, mepc, x29");
         assert_eq!(post[2], "csrrw x0, mstatus, x28");
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn sret_sequence_returns_through_a_private_machine_trap_and_restores_state() {
+        let instruction = RiscvInstruction::decode_asm_with_context("sret", IsaDecodeContext::RV64)
+            .expect("decode sret");
+        let config = test_random_config();
+        let mut rng = StdRng::seed_from_u64(0x5352_4554_534d_4f44);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe SRET capsule");
+        let pre = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let post = sequence
+            .post_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+
+        assert_eq!(pre[0], "csrrci x24, mstatus, 8");
+        assert_eq!(pre[1], "csrrs x25, sepc, x0");
+        assert_eq!(pre[2], "csrrs x26, mtvec, x0");
+        assert_eq!(pre[3], "csrrs x27, medeleg, x0");
+        assert!(pre[4].starts_with("lla x29, .Lriscv_sret_supervisor_"));
+        assert_eq!(pre[5], "csrrw x0, sepc, x29");
+        assert!(pre[6].starts_with("lla x30, .Lriscv_sret_trap_"));
+        assert_eq!(pre[7], "csrrw x0, mtvec, x30");
+        assert_eq!(pre[8], "csrrw x0, medeleg, x0");
+        assert_eq!(pre[9], "li x28, 256");
+        assert_eq!(pre[10], "csrrw x0, mstatus, x28");
+        assert_eq!(sequence.instruction.to_string(), "sret");
+
+        assert_eq!(post.len(), 14);
+        assert_eq!(pre[4].strip_prefix("lla x29, "), post[0].strip_suffix(':'));
+        assert_eq!(post[1], "ecall");
+        assert_eq!(post[2], ".balign 4");
+        assert_eq!(pre[6].strip_prefix("lla x30, "), post[3].strip_suffix(':'));
+        assert!(post[4].starts_with("lla x29, .Lriscv_sret_resume_"));
+        assert_eq!(post[5], "csrrw x0, mepc, x29");
+        assert_eq!(post[6], "li x28, 6144");
+        assert_eq!(post[7], "csrrw x0, mstatus, x28");
+        assert_eq!(post[8], "mret");
+        assert_eq!(post[4].strip_prefix("lla x29, "), post[9].strip_suffix(':'));
+        assert_eq!(post[10], "csrrw x0, sepc, x25");
+        assert_eq!(post[11], "csrrw x0, medeleg, x27");
+        assert_eq!(post[12], "csrrw x0, mtvec, x26");
+        assert_eq!(post[13], "csrrw x0, mstatus, x24");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 

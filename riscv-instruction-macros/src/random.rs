@@ -186,11 +186,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("privileged_return") {
                     let operation =
                         parse_string_literal_value(&name_value.value, "privileged_return")?;
-                    if operation != "machine" {
+                    if !matches!(operation.as_str(), "machine" | "supervisor") {
                         return Err(syn::Error::new(
                             name_value.value.span(),
                             format!(
-                                "unsupported privileged return `{operation}`; expected `machine`"
+                                "unsupported privileged return `{operation}`; expected `machine` or `supervisor`"
                             ),
                         ));
                     }
@@ -632,6 +632,9 @@ fn generate_sequence_hints_impl(
                         Some("machine") => {
                             quote! { Some(#privileged_return_operation_ident::Machine) }
                         }
+                        Some("supervisor") => {
+                            quote! { Some(#privileged_return_operation_ident::Supervisor) }
+                        }
                         None => quote! { None },
                         _ => unreachable!("privileged return argument was validated while parsing"),
                     };
@@ -779,6 +782,9 @@ fn generate_sequence_hints_impl(
             let touches_floating_point = sequence_args.touches_floating_point;
             let privileged_return_body = match sequence_args.privileged_return.as_deref() {
                 Some("machine") => quote! { Some(#privileged_return_operation_ident::Machine) },
+                Some("supervisor") => {
+                    quote! { Some(#privileged_return_operation_ident::Supervisor) }
+                }
                 None => quote! { None },
                 _ => unreachable!("privileged return argument was validated while parsing"),
             };
@@ -1068,6 +1074,23 @@ mod tests {
                 .privileged_return
                 .as_deref(),
             Some("machine")
+        );
+    }
+
+    #[test]
+    fn parse_sequence_args_accepts_supervisor_return_on_a_unit_struct() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(privileged_return = "supervisor")]
+            struct SupervisorReturn;
+        };
+
+        assert_eq!(
+            parse_sequence_args(&input)
+                .expect("supervisor return sequence args should parse")
+                .privileged_return
+                .as_deref(),
+            Some("supervisor")
         );
     }
 

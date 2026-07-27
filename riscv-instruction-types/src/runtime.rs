@@ -44,6 +44,7 @@ pub struct StackFrameSequenceSetup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrivilegedReturnSequenceOperation {
     Machine,
+    Supervisor,
 }
 
 /// Structured sequence-generation metadata for generated instructions and wrappers.
@@ -389,7 +390,7 @@ where
             let label = format!(".Lriscv_mret_{:016x}", rng.random::<u64>());
 
             pre_instructions.push(decode(&format!(
-                "csrrs {}, mstatus, x0",
+                "csrrci {}, mstatus, 8",
                 saved_status.encode_asm()
             ))?);
             pre_instructions.push(decode(&format!(
@@ -418,6 +419,115 @@ where
                 decode(&format!("csrrw x0, mstatus, {}", saved_status.encode_asm()))?,
             ];
             Ok((Some(label), post_instructions))
+        }
+        PrivilegedReturnSequenceOperation::Supervisor => {
+            // SRET can lower privilege to S-mode, but there is no ordinary instruction that
+            // raises privilege again. Install a private direct-mode M trap target, execute the
+            // real SRET into a local S-mode continuation, and use an S-mode ECALL to return to a
+            // controlled M-mode continuation. Interrupts and exception delegation stay disabled
+            // throughout the capsule, and all replaced architectural state is restored before
+            // generated code resumes.
+            let saved_status =
+                IntegerRegister::new(24).expect("x24 is an architectural integer register");
+            let saved_sepc =
+                IntegerRegister::new(25).expect("x25 is an architectural integer register");
+            let saved_mtvec =
+                IntegerRegister::new(26).expect("x26 is an architectural integer register");
+            let saved_medeleg =
+                IntegerRegister::new(27).expect("x27 is an architectural integer register");
+            let controlled_status =
+                IntegerRegister::new(28).expect("x28 is an architectural integer register");
+            let address =
+                IntegerRegister::new(29).expect("x29 is an architectural integer register");
+            let trap_address =
+                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let suffix = rng.random::<u64>();
+            let supervisor_label = format!(".Lriscv_sret_supervisor_{suffix:016x}");
+            let trap_label = format!(".Lriscv_sret_trap_{suffix:016x}");
+            let resume_label = format!(".Lriscv_sret_resume_{suffix:016x}");
+
+            // CSRR(C)I saves the exact incoming mstatus and closes the machine-interrupt
+            // window atomically. SPP=S, SPIE=0 and SIE=0 then make SRET enter S-mode with
+            // interrupts disabled. MPRV is also cleared by the controlled value.
+            pre_instructions.push(decode(&format!(
+                "csrrci {}, mstatus, 8",
+                saved_status.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, sepc, x0",
+                saved_sepc.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mtvec, x0",
+                saved_mtvec.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, medeleg, x0",
+                saved_medeleg.encode_asm()
+            ))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                rd: address,
+                label: supervisor_label.clone(),
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, sepc, {}",
+                address.encode_asm()
+            ))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                rd: trap_address,
+                label: trap_label.clone(),
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, mtvec, {}",
+                trap_address.encode_asm()
+            ))?);
+            pre_instructions.push(decode("csrrw x0, medeleg, x0")?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: controlled_status,
+                // SPP=S with all interrupt-enable bits clear.
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x100),
+                purpose: LoadImmediatePurpose::CsrValue,
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, mstatus, {}",
+                controlled_status.encode_asm()
+            ))?);
+
+            let post_instructions = vec![
+                // This ECALL is deliberately executed in S-mode. medeleg=0 routes it to the
+                // private M-mode handler instead of the surrounding program's trap handler.
+                decode("ecall")?,
+                T::from(PseudoInstruction::Align { bytes: 4 }),
+                T::from(PseudoInstruction::Label { name: trap_label }),
+                T::from(PseudoInstruction::LoadLabelAddress {
+                    rd: address,
+                    label: resume_label.clone(),
+                }),
+                decode(&format!("csrrw x0, mepc, {}", address.encode_asm()))?,
+                T::from(PseudoInstruction::LoadImmediate {
+                    rd: controlled_status,
+                    // MPP=M and MPIE=MIE=0 make the handler's MRET reach the local
+                    // M-mode continuation without opening an interrupt window.
+                    immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x1800),
+                    purpose: LoadImmediatePurpose::CsrValue,
+                }),
+                decode(&format!(
+                    "csrrw x0, mstatus, {}",
+                    controlled_status.encode_asm()
+                ))?,
+                decode("mret")?,
+                T::from(PseudoInstruction::Label { name: resume_label }),
+                decode(&format!("csrrw x0, sepc, {}", saved_sepc.encode_asm()))?,
+                decode(&format!(
+                    "csrrw x0, medeleg, {}",
+                    saved_medeleg.encode_asm()
+                ))?,
+                decode(&format!("csrrw x0, mtvec, {}", saved_mtvec.encode_asm()))?,
+                // Restore mstatus last so an originally enabled MIE cannot fire while the
+                // capsule still owns mtvec or delegation state.
+                decode(&format!("csrrw x0, mstatus, {}", saved_status.encode_asm()))?,
+            ];
+            Ok((Some(supervisor_label), post_instructions))
         }
     }
 }

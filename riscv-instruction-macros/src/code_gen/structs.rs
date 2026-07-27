@@ -108,8 +108,10 @@ impl CodeGenerator {
             args.push(quote! { stack_frame_operation = #operation });
             args.push(quote! { stack_frame_operand = #operand });
         }
-        if instruction.name == "mret" {
-            args.push(quote! { privileged_return = "machine" });
+        match instruction.name.as_str() {
+            "mret" => args.push(quote! { privileged_return = "machine" }),
+            "sret" => args.push(quote! { privileged_return = "supervisor" }),
+            _ => {}
         }
         if matches!(instruction.name.as_str(), "cm.jt" | "cm.jalt") {
             let index = instruction
