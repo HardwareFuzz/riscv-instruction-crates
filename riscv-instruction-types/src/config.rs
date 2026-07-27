@@ -172,6 +172,33 @@ impl Default for TableJumpConfig {
     }
 }
 
+/// Execution-environment contract required by privileged-return capsules.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PrivilegedReturnConfig {
+    /// Whether generated code begins in M-mode and can execute Zicsr accesses to the
+    /// machine/supervisor trap-state CSRs used by the MRET and SRET capsules.
+    ///
+    /// MRET and SRET do not formally imply Zicsr, and a generic instruction generator
+    /// cannot infer the caller's initial privilege mode. Sequence generation therefore
+    /// refuses to build these capsules unless the caller explicitly supplies this contract.
+    #[serde(default = "PrivilegedReturnConfig::default_machine_mode_csr_access")]
+    pub machine_mode_csr_access: bool,
+}
+
+impl PrivilegedReturnConfig {
+    const fn default_machine_mode_csr_access() -> bool {
+        false
+    }
+}
+
+impl Default for PrivilegedReturnConfig {
+    fn default() -> Self {
+        Self {
+            machine_mode_csr_access: Self::default_machine_mode_csr_access(),
+        }
+    }
+}
+
 impl Default for MemoryAccessConfig {
     fn default() -> Self {
         Self {
@@ -363,6 +390,9 @@ pub struct RandomConfig {
     /// Platform behavior needed by table-jump execution capsules.
     #[serde(default)]
     pub table_jump_config: TableJumpConfig,
+    /// Execution context and auxiliary ISA support needed by MRET/SRET capsules.
+    #[serde(default)]
+    pub privileged_return_config: PrivilegedReturnConfig,
     /// Probability that eligible operand samplers prefer edge-case values
     /// instead of ordinary in-range values.
     ///
@@ -384,6 +414,7 @@ impl Default for RandomConfig {
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
+            privileged_return_config: PrivilegedReturnConfig::default(),
             edge_case_probability: 0.2, // 默认20%概率偏向边界/特殊值
         }
     }

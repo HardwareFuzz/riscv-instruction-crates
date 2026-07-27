@@ -43,6 +43,7 @@ mod test {
             ..RandomConfig::default()
         };
         config.table_jump_config.jvt_writable = true;
+        config.privileged_return_config.machine_mode_csr_access = true;
         config
     }
 
@@ -1149,6 +1150,23 @@ mod test {
         assert_eq!(post[1], "csrrw x0, mepc, x29");
         assert_eq!(post[2], "csrrw x0, mstatus, x28");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn privileged_return_generation_requires_an_explicit_execution_contract() {
+        let instruction = RiscvInstruction::decode_asm_with_context("mret", IsaDecodeContext::RV64)
+            .expect("decode mret");
+        let config = RandomConfig::default();
+        let mut rng = StdRng::seed_from_u64(0x5052_4956_434f_4e54);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("unknown privilege and Zicsr support must reject MRET generation");
+        assert!(
+            error
+                .to_string()
+                .contains("privileged_return_config.machine_mode_csr_access=true"),
+            "{error}"
+        );
     }
 
     #[test]

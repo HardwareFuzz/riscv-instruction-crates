@@ -361,6 +361,12 @@ where
     let Some(setup) = setup else {
         return Ok((None, Vec::new()));
     };
+    if !config.privileged_return_config.machine_mode_csr_access {
+        return Err(RandomGenerationError::new(
+            "privileged return sequence",
+            "mret/sret require privileged_return_config.machine_mode_csr_access=true because their execution capsules begin in M-mode and use Zicsr trap-state accesses",
+        ));
+    }
 
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
