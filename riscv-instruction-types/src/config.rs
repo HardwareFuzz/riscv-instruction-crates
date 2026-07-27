@@ -606,6 +606,19 @@ impl VectorMaskPattern {
     }
 }
 
+/// Explicit restart position strategy for a generated vector instruction.
+///
+/// Strategies that require a nonzero active element are rejected when the
+/// selected VL or instruction semantics do not permit them; they are never
+/// silently replaced with `Zero`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorStartStrategy {
+    Zero,
+    FirstNonzero,
+    MiddleActive,
+    LastActive,
+}
+
 /// Explicit execution-environment and strategy contract for vector instructions.
 ///
 /// Merely selecting `V`, `Zve*`, `Zv*`, or `Zvl*` does not tell a standalone
@@ -640,6 +653,25 @@ pub struct VectorExecutionConfig {
     /// further (for example vector crypto element-group multiples).
     #[serde(default = "VectorExecutionConfig::default_active_element_count_range")]
     pub active_element_count_range: (u32, u32),
+    /// Restart positions available for ordinary vector instructions. Empty is
+    /// an explicit missing contract and is rejected when such an instruction
+    /// is generated.
+    #[serde(default)]
+    pub vstart_strategies: Vec<VectorStartStrategy>,
+    /// Legal fixed-point rounding modes (`vxrm`, encodings 0..=3) available to
+    /// averaging, scaling-shift, fractional-multiply, and narrowing-clip
+    /// instructions. Empty is rejected only for instructions that read VXRM.
+    #[serde(default)]
+    pub vxrm_values: Vec<u8>,
+    /// Initial sticky saturation states available to instructions that can set
+    /// `vxsat`. Empty is rejected only for such instructions.
+    #[serde(default)]
+    pub vxsat_values: Vec<bool>,
+    /// Read `vxsat` into an explicitly reserved CSR scratch register after a
+    /// saturating instruction, making its sticky outcome architecturally
+    /// observable to differential execution.
+    #[serde(default = "VectorExecutionConfig::default_append_vxsat_readback")]
+    pub append_vxsat_readback: bool,
     /// Probability of selecting tail-agnostic (`ta`) instead of tail-undisturbed
     /// (`tu`) when both are legal.
     #[serde(default = "VectorExecutionConfig::default_tail_agnostic_probability")]
@@ -697,6 +729,10 @@ impl VectorExecutionConfig {
     const fn default_floating_rounding_mode_valid() -> bool {
         false
     }
+
+    const fn default_append_vxsat_readback() -> bool {
+        false
+    }
 }
 
 impl Default for VectorExecutionConfig {
@@ -709,6 +745,10 @@ impl Default for VectorExecutionConfig {
             floating_sew_bits: Vec::new(),
             lmul_values: Vec::new(),
             active_element_count_range: Self::default_active_element_count_range(),
+            vstart_strategies: Vec::new(),
+            vxrm_values: Vec::new(),
+            vxsat_values: Vec::new(),
+            append_vxsat_readback: Self::default_append_vxsat_readback(),
             tail_agnostic_probability: Self::default_tail_agnostic_probability(),
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),
@@ -987,6 +1027,13 @@ impl RandomConfig {
                 return Err(invalid_config(format!(
                     "vector_execution_config.floating_sew_bits contains SEW {sew} larger than ELEN {}",
                     vector.elen_bits
+                )));
+            }
+        }
+        for &vxrm in &vector.vxrm_values {
+            if vxrm > 3 {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.vxrm_values contains reserved VXRM encoding {vxrm}; expected 0..=3"
                 )));
             }
         }

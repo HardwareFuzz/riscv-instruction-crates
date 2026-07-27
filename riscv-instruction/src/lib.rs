@@ -73,6 +73,15 @@ mod test {
                 riscv_instruction_types::VectorLmul::M8,
             ],
             active_element_count_range: (1, 8),
+            vstart_strategies: vec![
+                riscv_instruction_types::VectorStartStrategy::Zero,
+                riscv_instruction_types::VectorStartStrategy::FirstNonzero,
+                riscv_instruction_types::VectorStartStrategy::MiddleActive,
+                riscv_instruction_types::VectorStartStrategy::LastActive,
+            ],
+            vxrm_values: vec![0, 1, 2, 3],
+            vxsat_values: vec![false, true],
+            append_vxsat_readback: true,
             tail_agnostic_probability: 0.5,
             mask_agnostic_probability: 0.5,
             masked_operation_probability: 0.0,
@@ -555,9 +564,67 @@ mod test {
             "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks", "Zvksed",
             "Zvksh", "Zvl32b",
         ];
+        #[derive(Default)]
+        struct VectorStateCounts {
+            vstart: usize,
+            vxrm: usize,
+            vxsat: usize,
+            vxsat_readback: usize,
+        }
+        fn audit_vector_state(
+            sequence: &InstructionSequence<RiscvInstruction>,
+            counts: &mut VectorStateCounts,
+        ) {
+            let name = sequence
+                .instruction
+                .sequence_vector_instruction_name()
+                .expect("catalog vector variant must expose its mnemonic");
+            let is_vset = matches!(name, "vsetivli" | "vsetvl" | "vsetvli");
+            let vstart = sequence
+                .pre_instructions
+                .iter()
+                .filter(|instruction| instruction.encode_asm().starts_with("csrrwi x0, vstart, "))
+                .count();
+            assert_eq!(vstart, usize::from(!is_vset), "{name}");
+            if !is_vset {
+                counts.vstart += 1;
+                assert!(
+                    sequence
+                        .pre_instructions
+                        .last()
+                        .is_some_and(|instruction| instruction
+                            .encode_asm()
+                            .starts_with("csrrwi x0, vstart, ")),
+                    "{name} must write vstart after every vector helper"
+                );
+            }
+            if sequence
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().starts_with("csrrwi x0, vxrm, "))
+            {
+                counts.vxrm += 1;
+            }
+            if sequence
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().starts_with("csrrwi x0, vxsat, "))
+            {
+                counts.vxsat += 1;
+            }
+            if sequence
+                .post_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().contains(", vxsat, x0"))
+            {
+                counts.vxsat_readback += 1;
+            }
+        }
+
         let mut rng = StdRng::seed_from_u64(0x564d_5f43_4154_414c);
         let mut vector_variants = 0usize;
         let mut masked_variants = 0usize;
+        let mut state_counts = VectorStateCounts::default();
 
         for extension in all::<RV32Extensions>()
             .filter(|extension| VECTOR_OWNERS.contains(&extension.to_string().as_str()))
@@ -576,6 +643,7 @@ mod test {
                         .sequence_vector_instruction_name()
                         .is_some()
                 );
+                audit_vector_state(&sequence, &mut state_counts);
                 vector_variants += 1;
                 if sequence
                     .instruction
@@ -619,6 +687,7 @@ mod test {
                         .sequence_vector_instruction_name()
                         .is_some()
                 );
+                audit_vector_state(&sequence, &mut state_counts);
                 vector_variants += 1;
                 if sequence
                     .instruction
@@ -647,6 +716,10 @@ mod test {
 
         assert_eq!(vector_variants, 1_344);
         assert_eq!(masked_variants, 1_172);
+        assert_eq!(state_counts.vstart, 1_338);
+        assert_eq!(state_counts.vxrm, 44);
+        assert_eq!(state_counts.vxsat, 36);
+        assert_eq!(state_counts.vxsat_readback, 36);
     }
 
     #[test]
@@ -924,6 +997,117 @@ mod test {
                 .encode_asm()
                 .starts_with("vsetivli x0, 1, e32, m1")
         }));
+    }
+
+    #[test]
+    fn vector_restart_rounding_and_saturation_states_are_explicit_and_observable() {
+        let mut rng = StdRng::seed_from_u64(0x5653_5441_5445_4353);
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![8];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (8, 8);
+        config.vector_execution_config.masked_operation_probability = 0.0;
+
+        for (strategy, expected) in [
+            (VectorStartStrategy::Zero, 0),
+            (VectorStartStrategy::FirstNonzero, 1),
+            (VectorStartStrategy::MiddleActive, 4),
+            (VectorStartStrategy::LastActive, 7),
+        ] {
+            config.vector_execution_config.vstart_strategies = vec![strategy];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vadd.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode vector add");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {strategy:?}: {error}"));
+            assert_eq!(
+                sequence.pre_instructions.last().map(AsmEncode::encode_asm),
+                Some(format!("csrrwi x0, vstart, {expected}"))
+            );
+        }
+
+        config.vector_execution_config.vstart_strategies.clear();
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vector add");
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("missing vstart contract must not imply zero");
+        assert!(error.to_string().contains("vstart_strategies"), "{error}");
+
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::LastActive];
+        let reduction = RiscvInstruction::decode_asm_with_context(
+            "vredsum.vs v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode vector reduction");
+        let error = build_instruction_sequence(reduction, &mut rng, &config)
+            .expect_err("a reduction must not receive a nonzero vstart");
+        assert!(error.to_string().contains("zero_required=true"), "{error}");
+
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+        for vxrm in 0..=3 {
+            config.vector_execution_config.vxrm_values = vec![vxrm];
+            let averaging = RiscvInstruction::decode_asm_with_context(
+                "vaadd.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode averaging vector add");
+            let sequence = build_instruction_sequence(averaging, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build vxrm={vxrm}: {error}"));
+            assert!(sequence.pre_instructions.iter().any(|instruction| {
+                instruction.encode_asm() == format!("csrrwi x0, vxrm, {vxrm}")
+            }));
+        }
+
+        config.vector_execution_config.vxrm_values.clear();
+        let averaging = RiscvInstruction::decode_asm_with_context(
+            "vaadd.vv v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode averaging vector add");
+        let error = build_instruction_sequence(averaging, &mut rng, &config)
+            .expect_err("missing vxrm contract must be rejected");
+        assert!(
+            error.to_string().contains("vxrm_values is empty"),
+            "{error}"
+        );
+
+        config.vector_execution_config.vxrm_values = vec![0, 1, 2, 3];
+        for initial_vxsat in [false, true] {
+            config.vector_execution_config.vxsat_values = vec![initial_vxsat];
+            let saturating = RiscvInstruction::decode_asm_with_context(
+                "vsadd.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode saturating vector add");
+            let sequence = build_instruction_sequence(saturating, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build vxsat={initial_vxsat}: {error}"));
+            assert!(sequence.pre_instructions.iter().any(|instruction| {
+                instruction.encode_asm() == format!("csrrwi x0, vxsat, {}", u8::from(initial_vxsat))
+            }));
+            assert!(
+                sequence
+                    .post_instructions
+                    .iter()
+                    .any(|instruction| instruction.encode_asm() == "csrrs x28, vxsat, x0")
+            );
+        }
+
+        config.vector_execution_config.vxsat_values.clear();
+        let saturating = RiscvInstruction::decode_asm_with_context(
+            "vsadd.vv v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode saturating vector add");
+        let error = build_instruction_sequence(saturating, &mut rng, &config)
+            .expect_err("missing vxsat initial-state contract must be rejected");
+        assert!(
+            error.to_string().contains("vxsat_values is empty"),
+            "{error}"
+        );
     }
 
     #[test]

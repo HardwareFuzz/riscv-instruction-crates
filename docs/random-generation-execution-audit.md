@@ -57,6 +57,9 @@
 - checked-in 回归逐一生成 1344 个 RV32/RV64 向量变体（669 条向量寄存器/状态记录加 3 条
   vset 指令的双 XLEN 展开），其中 1172 个 `vm` 变体逐一证明 `v0.t`、mask 初始化和 `v0`
   operand 避让，不是随机抽样。
+- 1338 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
+  指令（44 个双 XLEN 变体）显式选择 `vxrm=0..3`；18 条可能设置 VXSAT 的指令（36 个变体）
+  显式初始化 sticky bit，并可立即读回到调用者预留的 CSR scratch register。
 - 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄；indexed/strided
   安全策略把 index/stride 置零并限定 VL=1。edge 模式会在不越出配置窗口的前提下覆盖
   cache-line/page/large-page 的起点、终点和跨界访问。
@@ -77,6 +80,9 @@
   segment EMUL 的非法组合；现在逐候选计算并拒绝非法组。
 - 向量 footprint 地址曾可能被通用 scalar base 初始化覆盖；现在向量序列独占并最后确定
   footprint-safe base。
+- `vstart/vxrm/vxsat` 曾依赖 reset 或前一条指令遗留值；现在分别使用显式 restart、fixed-point
+  rounding 和 sticky-saturation 合同。缺列表、reserved VXRM、VL=1 却只允许 nonzero vstart、
+  或 reduction/crypto/prefix-scan 指令只配置 nonzero vstart 都会直接返回错误。
 
 现在初始化在显式 vector-state 合同下设置 `mstatus.VS=Dirty`，使用合法 `e8,m1`，并通过
 `rd != x0, rs1 = x0` 请求 VLMAX。Spike RV32/RV64 回归证明初始化、`vmv.v.x`、`vadd.vv`、
@@ -87,8 +93,9 @@
 
 - 当前先采用完全 disjoint 的保守布局；还没有把 ISA 允许的同组 alias、低端/高端 overlap、
   RAW/WAR/WAW 与 ISA 禁止的 partial overlap 分成显式可选策略。
-- `vstart`、`vxrm`、`vxsat` 的逐场景初始化/读回尚未完成；crypto EGS/EGW 已有安全的固定
-  VL 和最小 group-bit 约束，但还没有覆盖所有 SHA-256/SHA-512 双宽组合。
+- crypto EGS/EGW 已有安全的固定 VL、零 vstart 和最小 group-bit 约束，但还没有覆盖所有
+  SHA-256/SHA-512 双宽组合；VXSAT 目前读回 sticky result，尚未为每条饱和指令构造必饱和与
+  必不饱和的源操作数关系。
 - 627 条指令当前由上游记录为 `Zvl32b`。`Zvl32b` 只是最小 VLEN property，不足以证明这些
   整数、浮点、64-bit element 或 memory/vector-crypto 指令都存在；必须继续区分 instruction
   ownership、最低 capability extension 与 software profile。
@@ -132,7 +139,7 @@
 后续配置必须由调用者显式选择，不能看到某个扩展后静默补齐依赖或执行合同：
 
 - vector execution contract：VLEN、ELEN、合法 SEW/LMUL 集合、VL 范围、mask/tail policy、
-  vstart 策略、register-group allocator 和 crypto EGS/EGW。
+  vstart 策略、VXRM 值、VXSAT 初值/读回、register-group allocator 和 crypto EGS/EGW。
 - memory scenario：普通安全窗口、cache-line/page 边界、故意 fault、wraparound、alias、共享/竞争。
 - register relationship：独立、全 alias、部分 alias、RAW/WAR/WAW、特殊寄存器边界。
 - arithmetic scenario：零、单位元、最大/最小、进位链、除数零、商溢出、饱和和舍入边界。

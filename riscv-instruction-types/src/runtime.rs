@@ -194,7 +194,8 @@ where
 
     // Vector memory needs the complete active footprint, not merely one legal
     // scalar address, so its dedicated setup owns the base initialization.
-    append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
+    let mut vector_post =
+        append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
     if let Some(csr_setup) = csr_write_setup
@@ -386,6 +387,10 @@ where
     // operation. In particular, no unrelated helper may observe a temporary
     // mstatus/mie/PMP/translation configuration.
     post_instructions.append(&mut csr_write_post);
+
+    // Vector saturation readback must immediately observe the generated
+    // instruction before any later helper can change vector CSR state.
+    post_instructions.append(&mut vector_post);
 
     post_instructions.append(&mut direct_control_flow_post);
 
@@ -1379,12 +1384,173 @@ where
     })
 }
 
+fn vector_instruction_reads_vxrm(name: &str) -> bool {
+    [
+        "vaadd", "vaaddu", "vasub", "vasubu", "vnclip", "vnclipu", "vsmul", "vssra", "vssrl",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_instruction_sets_vxsat(name: &str) -> bool {
+    [
+        "vnclip", "vnclipu", "vsadd", "vsaddu", "vsmul", "vssub", "vssubu",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_instruction_requires_zero_vstart(name: &str) -> bool {
+    vector_instruction_is_crypto(name)
+        || vector_instruction_is_reduction(name)
+        || matches!(
+            name,
+            "vcompress.vm"
+                | "vcpop.m"
+                | "vfirst.m"
+                | "viota.m"
+                | "vmsbf.m"
+                | "vmsif.m"
+                | "vmsof.m"
+                | "vmv.x.s"
+                | "vmv.s.x"
+                | "vfmv.f.s"
+                | "vfmv.s.f"
+        )
+}
+
+fn choose_vector_state_index<R: rand::Rng>(
+    candidate_count: usize,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> usize {
+    if crate::should_prefer_edge_case(rng, config, candidate_count > 1) {
+        if rng.random::<bool>() {
+            0
+        } else {
+            candidate_count - 1
+        }
+    } else {
+        rng.random_range(0..candidate_count)
+    }
+}
+
+fn vector_vstart_value<R: rand::Rng>(
+    name: &str,
+    vl: u32,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<u32, RandomGenerationError> {
+    use crate::VectorStartStrategy;
+
+    let strategies = &config.vector_execution_config.vstart_strategies;
+    if strategies.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires vector_execution_config.vstart_strategies to explicitly describe restart positions"
+            ),
+        ));
+    }
+    let requires_zero = vector_instruction_requires_zero_vstart(name);
+    let candidates = strategies
+        .iter()
+        .filter_map(|strategy| match strategy {
+            VectorStartStrategy::Zero => Some(0),
+            VectorStartStrategy::FirstNonzero if !requires_zero && vl > 1 => Some(1),
+            VectorStartStrategy::MiddleActive if !requires_zero && vl > 1 => Some(vl / 2),
+            VectorStartStrategy::LastActive if !requires_zero && vl > 1 => Some(vl - 1),
+            VectorStartStrategy::FirstNonzero
+            | VectorStartStrategy::MiddleActive
+            | VectorStartStrategy::LastActive => None,
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} has no legal configured vstart for VL={vl}; zero_required={requires_zero}, strategies={strategies:?}"
+            ),
+        ));
+    }
+    Ok(candidates[choose_vector_state_index(candidates.len(), rng, config)])
+}
+
+fn configured_vxrm_value<R: rand::Rng>(
+    name: &str,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<u8, RandomGenerationError> {
+    let values = &config.vector_execution_config.vxrm_values;
+    if values.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!("{name} reads vxrm but vector_execution_config.vxrm_values is empty"),
+        ));
+    }
+    Ok(values[choose_vector_state_index(values.len(), rng, config)])
+}
+
+fn configured_vxsat_value<R: rand::Rng>(
+    name: &str,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<bool, RandomGenerationError> {
+    let values = &config.vector_execution_config.vxsat_values;
+    if values.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!("{name} can set vxsat but vector_execution_config.vxsat_values is empty"),
+        ));
+    }
+    Ok(values[choose_vector_state_index(values.len(), rng, config)])
+}
+
+fn vector_vxsat_readback<T>(
+    main_instruction: &T,
+    config: &RandomConfig,
+) -> Result<T, RandomGenerationError>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess + AsmDecodeWithContext,
+{
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    if scratch_min <= operand_max && operand_min <= scratch_max {
+        return Err(RandomGenerationError::new(
+            "vector saturation readback",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for vxsat readback"
+            ),
+        ));
+    }
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let number = (scratch_min..=scratch_max.min(31))
+        .find(|number| *number != 0 && !used.contains(number))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector saturation readback",
+                format!(
+                    "CSR scratch register range x{scratch_min}-x{scratch_max} contains no nonzero register unused by {name}",
+                    name = main_instruction
+                        .sequence_vector_instruction_name()
+                        .unwrap_or("vector instruction")
+                ),
+            )
+        })?;
+    decode_sequence_instruction(&format!("csrrs x{number}, vxsat, x0"), config)
+}
+
 fn append_vector_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
     rng: &mut R,
     config: &RandomConfig,
-) -> Result<(), RandomGenerationError>
+) -> Result<Vec<T>, RandomGenerationError>
 where
     T: InstructionSequenceHints
         + From<PseudoInstruction>
@@ -1393,7 +1559,7 @@ where
     R: rand::Rng,
 {
     let Some(name) = main_instruction.sequence_vector_instruction_name() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     if !config.vector_execution_config.state_enabled {
         return Err(RandomGenerationError::new(
@@ -1407,7 +1573,7 @@ where
     if name == "vsetivli" {
         // Its structured VectorTypeImmediate field already validated the
         // explicit VLEN/ELEN/SEW/LMUL contract during main-instruction randomization.
-        return Ok(());
+        return Ok(Vec::new());
     }
     if name == "vsetvli" {
         let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
@@ -1416,7 +1582,7 @@ where
             immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 1),
             purpose: LoadImmediatePurpose::Generic,
         }));
-        return Ok(());
+        return Ok(Vec::new());
     }
     if name == "vsetvl" {
         let context = vector_context_for_instruction(name, &[], rng, config)?;
@@ -1444,7 +1610,7 @@ where
             ),
             purpose: LoadImmediatePurpose::Generic,
         }));
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let vector_operand_names = main_instruction
@@ -1544,7 +1710,37 @@ where
         }
     }
 
-    Ok(())
+    if vector_instruction_reads_vxrm(name) {
+        let vxrm = configured_vxrm_value(name, rng, config)?;
+        pre_instructions.push(decode_sequence_instruction(
+            &format!("csrrwi x0, vxrm, {vxrm}"),
+            config,
+        )?);
+    }
+    let sets_vxsat = vector_instruction_sets_vxsat(name);
+    if sets_vxsat {
+        let vxsat = u8::from(configured_vxsat_value(name, rng, config)?);
+        pre_instructions.push(decode_sequence_instruction(
+            &format!("csrrwi x0, vxsat, {vxsat}"),
+            config,
+        )?);
+    }
+
+    // VSET* and every helper vector instruction above reset vstart to zero on
+    // successful completion. Write the requested restart position last so it
+    // applies only to the generated main instruction and cannot truncate mask
+    // or indexed-offset initialization.
+    let vstart = vector_vstart_value(name, context.vl, rng, config)?;
+    pre_instructions.push(decode_sequence_instruction(
+        &format!("csrrwi x0, vstart, {vstart}"),
+        config,
+    )?);
+
+    let mut post_instructions = Vec::new();
+    if sets_vxsat && config.vector_execution_config.append_vxsat_readback {
+        post_instructions.push(vector_vxsat_readback(main_instruction, config)?);
+    }
+    Ok(post_instructions)
 }
 
 fn assign_direct_control_flow_register<T>(

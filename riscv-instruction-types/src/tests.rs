@@ -133,6 +133,16 @@ fn random_config_rejects_invalid_global_probabilities_and_ranges() {
             .to_string()
             .contains("absent from sew_bits")
     );
+
+    let mut config = RandomConfig::default();
+    config.vector_execution_config.vxrm_values = vec![0, 1, 2, 3, 4];
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("reserved VXRM encoding 4")
+    );
 }
 
 #[test]
@@ -980,6 +990,15 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
             VectorLmul::M8,
         ],
         active_element_count_range: (2, 2),
+        vstart_strategies: vec![
+            VectorStartStrategy::Zero,
+            VectorStartStrategy::FirstNonzero,
+            VectorStartStrategy::MiddleActive,
+            VectorStartStrategy::LastActive,
+        ],
+        vxrm_values: vec![0, 1, 2, 3],
+        vxsat_values: vec![false, true],
+        append_vxsat_readback: true,
         tail_agnostic_probability: 0.5,
         mask_agnostic_probability: 0.5,
         masked_operation_probability: 0.0,
