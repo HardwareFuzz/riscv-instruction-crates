@@ -888,7 +888,7 @@ pub enum AssemblySyntax {
     RustCode(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryAddressInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_register_operand: Option<String>,
@@ -896,6 +896,26 @@ pub struct MemoryAddressInfo {
     pub base_register_fixed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_operand: Option<String>,
+    /// Architectural footprint category used by executable sequence setup.
+    pub access: MemoryAccessKind,
+}
+
+/// Architectural data footprint described by a memory instruction.
+///
+/// This is deliberately separate from the assembly address syntax. Two
+/// instructions can both use `imm(xs1)` while accessing one, four, sixteen,
+/// a runtime cache-block size, or a vector-state-dependent number of bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemoryAccessKind {
+    /// One scalar/atomic access with a fixed byte width.
+    Fixed { bytes: u16 },
+    /// Footprint depends on VTYPE, VL, EEW, NFIELDS, and addressing mode.
+    Vector,
+    /// CBO operates on a platform-defined cache-block footprint.
+    CacheBlock,
+    /// Non-faulting prefetch hint; address setup uses a one-byte safe anchor.
+    Prefetch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1099,8 +1119,8 @@ mod tests {
     use super::{
         AssemblySyntax, CsrSpec, ISABase, ISAExtension, ImmediateKind, ImmediateSpec, Instruction,
         InstructionCsrSemantics, InstructionSemantics, InstructionSequenceSemantics,
-        MemoryAddressInfo, Operand, OperandKind, OperandRestriction, OperandUsage, RegisterBank,
-        RegisterEncoding, RegisterRole, RegisterSpec,
+        MemoryAccessKind, MemoryAddressInfo, Operand, OperandKind, OperandRestriction,
+        OperandUsage, RegisterBank, RegisterEncoding, RegisterRole, RegisterSpec,
     };
     use std::collections::{BTreeMap, HashMap};
 
@@ -1194,6 +1214,7 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: Some("imm".to_string()),
+                access: MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),
         };
@@ -1248,6 +1269,7 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: None,
+                access: MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),
         };

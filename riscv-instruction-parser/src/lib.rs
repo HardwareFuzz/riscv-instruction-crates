@@ -12,7 +12,7 @@ pub mod report_generator;
 mod tests {
     use super::memory_access::with_memory_access_info;
     use super::parser::parse_insts_from_riscv_unified_db;
-    use riscv_instruction_schema::Instruction;
+    use riscv_instruction_schema::{Instruction, MemoryAccessKind};
     use std::{
         path::Path,
         time::{SystemTime, UNIX_EPOCH},
@@ -88,6 +88,25 @@ mod tests {
             mem_instruction_count <= total_instructions,
             "内存访问指令数量异常，超过了总指令数量"
         );
+        assert_eq!(mem_instruction_count, 568);
+        let access_count = |expected: MemoryAccessKind| {
+            new_instructions
+                .iter()
+                .filter_map(|instruction| instruction.memory_access.as_ref())
+                .filter(|memory| memory.access == expected)
+                .count()
+        };
+        assert_eq!(
+            new_instructions
+                .iter()
+                .filter_map(|instruction| instruction.memory_access.as_ref())
+                .filter(|memory| matches!(memory.access, MemoryAccessKind::Fixed { .. }))
+                .count(),
+            251
+        );
+        assert_eq!(access_count(MemoryAccessKind::Vector), 310);
+        assert_eq!(access_count(MemoryAccessKind::CacheBlock), 4);
+        assert_eq!(access_count(MemoryAccessKind::Prefetch), 3);
 
         let lw_inst = new_instructions.iter().find(|i| i.name == "lw").unwrap();
         assert_eq!(

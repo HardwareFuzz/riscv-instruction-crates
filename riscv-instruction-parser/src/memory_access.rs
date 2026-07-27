@@ -1,5 +1,66 @@
 use regex::Regex;
-use riscv_instruction_schema::{AssemblySyntax, Instruction, MemoryAddressInfo};
+use riscv_instruction_schema::{AssemblySyntax, Instruction, MemoryAccessKind, MemoryAddressInfo};
+
+fn strip_atomic_ordering_suffix(name: &str) -> &str {
+    for suffix in [".aqrl", ".aq", ".rl"] {
+        if let Some(base) = name.strip_suffix(suffix) {
+            return base;
+        }
+    }
+    name
+}
+
+fn atomic_access_bytes(name: &str) -> Option<u16> {
+    let base = strip_atomic_ordering_suffix(name);
+    if !(base.starts_with("amo")
+        || base.starts_with("lr.")
+        || base.starts_with("sc.")
+        || base.starts_with("ssamoswap."))
+    {
+        return None;
+    }
+    match base.rsplit_once('.')?.1 {
+        "b" => Some(1),
+        "h" => Some(2),
+        "w" => Some(4),
+        "d" => Some(8),
+        "q" => Some(16),
+        _ => None,
+    }
+}
+
+fn fixed_scalar_access_bytes(name: &str) -> Option<u16> {
+    if let Some(bytes) = atomic_access_bytes(name) {
+        return Some(bytes);
+    }
+
+    let base = strip_atomic_ordering_suffix(name);
+    match base {
+        "lb" | "lbu" | "sb" | "c.lbu" | "c.sb" | "hlv.b" | "hlv.bu" | "hsv.b" => Some(1),
+        "lh" | "lhu" | "sh" | "flh" | "fsh" | "c.lh" | "c.lhu" | "c.sh" | "hlv.h" | "hlv.hu"
+        | "hlvx.hu" | "hsv.h" => Some(2),
+        "lw" | "lwu" | "sw" | "flw" | "fsw" | "c.lw" | "c.lwsp" | "c.sw" | "c.swsp" | "c.flw"
+        | "c.flwsp" | "c.fsw" | "c.fswsp" | "hlv.w" | "hlv.wu" | "hlvx.wu" | "hsv.w" => Some(4),
+        "ld" | "sd" | "fld" | "fsd" | "c.ld" | "c.ldsp" | "c.sd" | "c.sdsp" | "c.fld"
+        | "c.fldsp" | "c.fsd" | "c.fsdsp" | "hlv.d" | "hsv.d" => Some(8),
+        "flq" | "fsq" => Some(16),
+        _ => None,
+    }
+}
+
+fn memory_access_kind(name: &str) -> MemoryAccessKind {
+    if name.starts_with('v') {
+        MemoryAccessKind::Vector
+    } else if name.starts_with("cbo.") {
+        MemoryAccessKind::CacheBlock
+    } else if name.starts_with("prefetch.") {
+        MemoryAccessKind::Prefetch
+    } else if let Some(bytes) = fixed_scalar_access_bytes(name) {
+        MemoryAccessKind::Fixed { bytes }
+    } else {
+        panic!("memory instruction `{name}` has no classified architectural footprint")
+    }
+}
 
 pub fn with_memory_access_info(mut instructions: Vec<Instruction>) -> (Vec<Instruction>, usize) {
     let count = annotate_memory_access_info(&mut instructions);
@@ -67,6 +128,7 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
                     base_register_operand,
                     base_register_fixed,
                     offset_operand,
+                    access: memory_access_kind(&inst.name),
                 });
             }
         }

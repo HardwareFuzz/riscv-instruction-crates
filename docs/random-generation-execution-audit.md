@@ -11,6 +11,10 @@
 - commit：`7d567238c8380fe4e6543abc7086b16459f38080`
 - 指令记录：1351 条
 - 访存指令记录：568 条
+- 固定宽度标量/原子访存：251 条 catalog 记录、441 个 RV32/RV64 变体
+- 向量访存：310 条 catalog 记录
+- cache-block 访存：4 条 catalog 记录、8 个 RV32/RV64 变体
+- prefetch hint：3 条 catalog 记录、6 个 RV32/RV64 变体
 - 带向量寄存器或向量状态语义的指令：669 条
 - 带浮点寄存器或浮点状态语义的指令：214 条
 - 控制流语义记录：18 条
@@ -39,7 +43,12 @@
 
 - 标量立即数已经按有符号、无符号、shift、压缩、向量立即数等类型限制编码位宽，并有零、
   正负一、边界、交替位等 edge-case 偏置。
-- 标量访存基址和偏移已结构化；基址寄存器在序列生成时会得到范围内地址，原子访存会按自然宽度对齐。
+- 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类。251 条固定宽度
+  标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从 XLEN 或字符串后缀在运行时猜测。
+- 441 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
+  级 sequence 构造证明：base、signed offset、完整最后字节和自然对齐同时落在配置窗口内。
+  `AlignedInterior/AlignedLowest/AlignedHighest/CacheLineEdge/PageEdge` 都是显式策略；空策略、空
+  合法域以及 CBO 缺 cache-block-size 平台合同会直接返回错误。
 - 直接分支、JAL/JALR、压缩跳转、Zcmp return、Zcmt table jump、MRET/SRET/MNRET/DRET、
   WFI/WRS 已有局部 continuation 或受控特权态胶囊，不再依靠删除指令维持程序结束。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
@@ -113,7 +122,9 @@
 
 - 标量地址 edge 模式已覆盖 cache-line/page/large-page 附近，但尚未把安全跨界、地址回绕、
   fault region、MMIO、同址/邻址 alias 分成独立可配置策略。
-- 访存基址选择没有统一扣除完整访问 footprint；范围末端附近的宽访存仍可能越界。
+- 标量安全路径已经统一扣除完整 footprint，并覆盖正负 offset、固定 `sp`、可改写的 `x0` base、
+  FP128/AMOCAS.Q 的 16-byte 访问和 cache-block 平台尺寸。尚未加入的是显式 misaligned、地址回绕、
+  intentional fault、MMIO 和 memory-type/PMA 场景；这些不能混进当前无异常安全策略。
 - 向量 unit/segment/whole-register/indexed/strided 已计算完整安全 footprint；indexed 已覆盖
   正向和反向非零 offset，strided 已覆盖正负 stride。重复地址（除显式 VL=1 零模式）、稀疏/随机
   offset、非 element-span stride 和 fault-only-first 仍需要各自的显式窗口与 resume 合同。

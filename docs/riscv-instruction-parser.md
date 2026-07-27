@@ -268,11 +268,20 @@ pub struct OperandRestriction {
 #### `MemoryAddressInfo` - 内存访问信息
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryAddressInfo {
     pub base_register_operand: Option<String>,  // 基址寄存器操作数名称
     pub base_register_fixed: Option<String>,    // 固定基址寄存器（如 "sp"）
     pub offset_operand: Option<String>,         // 偏移量操作数名称
+    pub access: MemoryAccessKind,                // fixed/vector/cache-block/prefetch
+}
+
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemoryAccessKind {
+    Fixed { bytes: u16 },
+    Vector,
+    CacheBlock,
+    Prefetch,
 }
 ```
 

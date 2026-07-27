@@ -11,6 +11,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         memory_access_config: MemoryAccessConfig {
             memory_base_register_number_range: (8, 12),
             memory_offset_immediate_range: (0, 16),
+            address_patterns: vec![
+                riscv_instruction_types::MemoryAddressPattern::AlignedInterior,
+                riscv_instruction_types::MemoryAddressPattern::AlignedLowest,
+                riscv_instruction_types::MemoryAddressPattern::AlignedHighest,
+            ],
             ..MemoryAccessConfig::default()
         },
         register_operand_config: RegisterOperandConfig {

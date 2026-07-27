@@ -31,6 +31,14 @@ mod test {
         let memory_access_config = MemoryAccessConfig {
             memory_base_register_number_range: (8, 12),
             memory_offset_immediate_range: (0, 16),
+            address_patterns: vec![
+                riscv_instruction_types::MemoryAddressPattern::AlignedInterior,
+                riscv_instruction_types::MemoryAddressPattern::AlignedLowest,
+                riscv_instruction_types::MemoryAddressPattern::AlignedHighest,
+                riscv_instruction_types::MemoryAddressPattern::CacheLineEdge,
+                riscv_instruction_types::MemoryAddressPattern::PageEdge,
+            ],
+            cache_block_size_bytes: Some(64),
             ..MemoryAccessConfig::default()
         };
         let register_operand_config = RegisterOperandConfig {
@@ -337,6 +345,259 @@ mod test {
             let expected_offset = if asm.contains(", 2(") { 2 } else { 0 };
             assert_eq!(memory[0].offset_value, Some(expected_offset), "{asm}");
         }
+    }
+
+    fn scalar_base_load(
+        sequence: &InstructionSequence<RiscvInstruction>,
+        base_register: u8,
+    ) -> u64 {
+        sequence
+            .pre_instructions
+            .iter()
+            .find_map(|instruction| match instruction {
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    rd,
+                    immediate,
+                    purpose: LoadImmediatePurpose::BaseAddress,
+                }) if rd.get() == base_register => Some(match immediate {
+                    XLenImmediate::X32(value) => u64::from(*value as u32),
+                    XLenImmediate::X64(value) => *value as u64,
+                }),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing base load for x{base_register}: {sequence:#?}"))
+    }
+
+    fn assert_scalar_memory_sequence_is_safe(
+        sequence: &InstructionSequence<RiscvInstruction>,
+        config: &RandomConfig,
+    ) -> Option<riscv_instruction_types::RuntimeMemoryAccess> {
+        let memories = sequence.instruction.memory_operands();
+        if memories.is_empty()
+            || memories
+                .iter()
+                .all(|memory| memory.access == riscv_instruction_types::RuntimeMemoryAccess::Vector)
+        {
+            return None;
+        }
+        assert_eq!(memories.len(), 1, "{sequence:#?}");
+        let memory = &memories[0];
+        let base_register = memory
+            .base_register
+            .as_ref()
+            .map(|operand| operand.register.physical_number)
+            .or_else(|| match memory.fixed_base {
+                Some(riscv_instruction_types::RuntimeMemoryBase::Register(register)) => {
+                    Some(register.physical_number)
+                }
+                _ => None,
+            })
+            .expect("scalar memory instruction must expose a register base");
+        assert_ne!(base_register, 0, "{sequence:#?}");
+        let base = scalar_base_load(sequence, base_register);
+        let effective = memory
+            .effective_address_from_base_value(base)
+            .expect("safe scalar address arithmetic must not wrap");
+        let footprint = match memory.access {
+            riscv_instruction_types::RuntimeMemoryAccess::Fixed { bytes } => u64::from(bytes),
+            riscv_instruction_types::RuntimeMemoryAccess::CacheBlock => u64::from(
+                config
+                    .memory_access_config
+                    .cache_block_size_bytes
+                    .expect("catalog test supplies a cache-block contract"),
+            ),
+            riscv_instruction_types::RuntimeMemoryAccess::Prefetch => 1,
+            riscv_instruction_types::RuntimeMemoryAccess::Vector => unreachable!(),
+        };
+        let (minimum, maximum) = config.memory_access_config.memory_base_address_range;
+        assert!((minimum..=maximum).contains(&base), "{sequence:#?}");
+        assert!((minimum..=maximum).contains(&effective), "{sequence:#?}");
+        assert_eq!(effective % footprint, 0, "{sequence:#?}");
+        assert!(
+            effective
+                .checked_add(footprint - 1)
+                .is_some_and(|last| last <= maximum),
+            "{sequence:#?}"
+        );
+        Some(memory.access)
+    }
+
+    #[test]
+    fn scalar_memory_footprints_offsets_and_boundary_patterns_are_exact() {
+        let mut rng = StdRng::seed_from_u64(0x5343_414c_4d45_4d31);
+        let mut config = test_random_config();
+        config.edge_case_probability = 1.0;
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x100f);
+        config.memory_access_config.address_patterns =
+            vec![riscv_instruction_types::MemoryAddressPattern::AlignedLowest];
+
+        let lw = RiscvInstruction::decode_asm_with_context("lw x13, 7(x8)", IsaDecodeContext::RV64)
+            .expect("decode positive-offset word load");
+        let lw = build_instruction_sequence(lw, &mut rng, &config).expect("build bounded lw");
+        assert_eq!(scalar_base_load(&lw, 8), 0x1001);
+        assert_scalar_memory_sequence_is_safe(&lw, &config);
+        assert_eq!(
+            lw.instruction.memory_operands()[0].access,
+            riscv_instruction_types::RuntimeMemoryAccess::Fixed { bytes: 4 }
+        );
+
+        config.memory_access_config.address_patterns =
+            vec![riscv_instruction_types::MemoryAddressPattern::AlignedHighest];
+        let sd =
+            RiscvInstruction::decode_asm_with_context("sd x13, -5(x8)", IsaDecodeContext::RV64)
+                .expect("decode negative-offset doubleword store");
+        let sd = build_instruction_sequence(sd, &mut rng, &config).expect("build bounded sd");
+        assert_eq!(scalar_base_load(&sd, 8), 0x100d);
+        assert_scalar_memory_sequence_is_safe(&sd, &config);
+
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x10ff);
+        for (pattern, boundary) in [
+            (
+                riscv_instruction_types::MemoryAddressPattern::CacheLineEdge,
+                64u64,
+            ),
+            (
+                riscv_instruction_types::MemoryAddressPattern::PageEdge,
+                4096u64,
+            ),
+        ] {
+            config.memory_access_config.address_patterns = vec![pattern];
+            if pattern == riscv_instruction_types::MemoryAddressPattern::PageEdge {
+                config.memory_access_config.memory_base_address_range = (0x0ff0, 0x1010);
+            }
+            let ld =
+                RiscvInstruction::decode_asm_with_context("ld x13, 0(x8)", IsaDecodeContext::RV64)
+                    .expect("decode boundary doubleword load");
+            let ld = build_instruction_sequence(ld, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            let base = scalar_base_load(&ld, 8);
+            let end = base + 7;
+            assert!(
+                base.is_multiple_of(boundary) || end % boundary == boundary - 1,
+                "{pattern:?} did not touch a boundary edge: {base:#x}..={end:#x}"
+            );
+            assert_scalar_memory_sequence_is_safe(&ld, &config);
+            config.memory_access_config.memory_base_address_range = (0x1000, 0x10ff);
+        }
+    }
+
+    #[test]
+    fn scalar_memory_contracts_reject_missing_or_empty_legal_domains() {
+        let mut rng = StdRng::seed_from_u64(0x5343_414c_4552_5253);
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("ld x13, 0(x0)", IsaDecodeContext::RV64)
+                .expect("decode x0-base doubleword load");
+        let mut config = test_random_config();
+        config.memory_access_config.address_patterns.clear();
+        let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+            .expect_err("missing scalar address strategy must not imply one");
+        assert!(error.to_string().contains("address_patterns"), "{error}");
+
+        config.memory_access_config.address_patterns =
+            vec![riscv_instruction_types::MemoryAddressPattern::AlignedInterior];
+        config
+            .memory_access_config
+            .memory_base_register_number_range = (9, 9);
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("mutable x0 base should be rewritten inside its explicit register domain");
+        assert_eq!(
+            sequence.instruction.memory_operands()[0]
+                .base_register
+                .as_ref()
+                .expect("rewritten load has a base")
+                .register
+                .physical_number,
+            9
+        );
+
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x1006);
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("ld x13, 0(x8)", IsaDecodeContext::RV64)
+                .expect("decode too-wide load");
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("seven-byte window cannot hold an eight-byte load");
+        assert!(error.to_string().contains("no base"), "{error}");
+
+        config.memory_access_config.memory_base_address_range = (0x1000, 0x10ff);
+        config.memory_access_config.cache_block_size_bytes = None;
+        let cbo =
+            RiscvInstruction::decode_asm_with_context("cbo.zero (x8)", IsaDecodeContext::RV64)
+                .expect("decode CBO.ZERO");
+        let error = build_instruction_sequence(cbo.clone(), &mut rng, &config)
+            .expect_err("CBO size is a platform property, not an implied default");
+        assert!(
+            error.to_string().contains("cache_block_size_bytes"),
+            "{error}"
+        );
+        config.memory_access_config.cache_block_size_bytes = Some(64);
+        let cbo = build_instruction_sequence(cbo, &mut rng, &config)
+            .expect("explicit 64-byte CBO contract should build");
+        assert_scalar_memory_sequence_is_safe(&cbo, &config);
+    }
+
+    #[test]
+    fn every_catalog_scalar_memory_variant_has_an_exact_safe_footprint() {
+        const MEMORY_OWNERS: [&str; 19] = [
+            "D", "F", "H", "I", "Q", "Zaamo", "Zabha", "Zacas", "Zalasr", "Zalrsc", "Zca", "Zcb",
+            "Zcd", "Zcf", "Zfhmin", "Zicbom", "Zicbop", "Zicboz", "Zicfiss",
+        ];
+
+        fn audit_extension_sequences(
+            sequences: Vec<Result<InstructionSequence<RiscvInstruction>, RandomGenerationError>>,
+            config: &RandomConfig,
+            label: &str,
+            counts: &mut [usize; 3],
+        ) {
+            for result in sequences {
+                let sequence = result
+                    .unwrap_or_else(|error| panic!("{label} sequence generation failed: {error}"));
+                let Some(access) = assert_scalar_memory_sequence_is_safe(&sequence, config) else {
+                    continue;
+                };
+                match access {
+                    riscv_instruction_types::RuntimeMemoryAccess::Fixed { .. } => counts[0] += 1,
+                    riscv_instruction_types::RuntimeMemoryAccess::CacheBlock => counts[1] += 1,
+                    riscv_instruction_types::RuntimeMemoryAccess::Prefetch => counts[2] += 1,
+                    riscv_instruction_types::RuntimeMemoryAccess::Vector => unreachable!(),
+                }
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x5343_414c_4341_5441);
+        let mut counts = [0usize; 3];
+        for extension in all::<RV32Extensions>()
+            .filter(|extension| MEMORY_OWNERS.contains(&extension.to_string().as_str()))
+        {
+            let mut config = rv32_test_random_config(extension);
+            config.isa_profile = IsaProfile::new(XLen::X32, Some(FLen::F128));
+            config.memory_access_config.memory_base_address_range = (0x8000_2000, 0x8000_3fff);
+            config.memory_access_config.address_patterns =
+                vec![riscv_instruction_types::MemoryAddressPattern::AlignedInterior];
+            audit_extension_sequences(
+                extension.all_instruction_sequences_for_test(&mut rng, &config, 1),
+                &config,
+                &format!("RV32 {extension}"),
+                &mut counts,
+            );
+        }
+        for extension in all::<RV64Extensions>()
+            .filter(|extension| MEMORY_OWNERS.contains(&extension.to_string().as_str()))
+        {
+            let mut config = rv64_test_random_config(extension);
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F128));
+            config.memory_access_config.memory_base_address_range = (0x8000_2000, 0x8000_3fff);
+            config.memory_access_config.address_patterns =
+                vec![riscv_instruction_types::MemoryAddressPattern::AlignedInterior];
+            audit_extension_sequences(
+                extension.all_instruction_sequences_for_test(&mut rng, &config, 1),
+                &config,
+                &format!("RV64 {extension}"),
+                &mut counts,
+            );
+        }
+
+        assert_eq!(counts, [441, 8, 6]);
+        assert_eq!(counts.iter().sum::<usize>(), 455);
     }
 
     #[test]

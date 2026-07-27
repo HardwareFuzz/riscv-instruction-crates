@@ -407,6 +407,10 @@ fn memory_constraints_example() {
         memory_base_address_range: (0x10000, 0x20000),     // 控制前置 `li x8, <addr>` 里的 `<addr>`
         memory_offset_immediate_range: (-512, 511),        // 控制 `lw x10, 16(x8)` 里的 `16`
         memory_base_register_number_range: (8, 15),        // 控制 `lw x10, 16(x8)` 里的 `x8`
+        address_patterns: vec![MemoryAddressPattern::AlignedInterior,
+                               MemoryAddressPattern::CacheLineEdge,
+                               MemoryAddressPattern::PageEdge],
+        cache_block_size_bytes: Some(64),
     };
 
     let config = RandomConfig {

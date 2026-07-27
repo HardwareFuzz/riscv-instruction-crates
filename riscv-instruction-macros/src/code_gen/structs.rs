@@ -2,8 +2,8 @@ use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
-    AssemblySyntax, ISABase, ISAExtension, ImmediateKind, Instruction, Operand, OperandKind,
-    OperandUsage, RegisterBank, RegisterRole,
+    AssemblySyntax, ISABase, ISAExtension, ImmediateKind, Instruction, MemoryAccessKind, Operand,
+    OperandKind, OperandUsage, RegisterBank, RegisterRole,
 };
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
@@ -247,6 +247,23 @@ impl CodeGenerator {
         }
     }
 
+    fn runtime_memory_access_tokens(&self, access: MemoryAccessKind) -> TokenStream {
+        match access {
+            MemoryAccessKind::Fixed { bytes } => {
+                quote!(::riscv_instruction_types::RuntimeMemoryAccess::Fixed { bytes: #bytes })
+            }
+            MemoryAccessKind::Vector => {
+                quote!(::riscv_instruction_types::RuntimeMemoryAccess::Vector)
+            }
+            MemoryAccessKind::CacheBlock => {
+                quote!(::riscv_instruction_types::RuntimeMemoryAccess::CacheBlock)
+            }
+            MemoryAccessKind::Prefetch => {
+                quote!(::riscv_instruction_types::RuntimeMemoryAccess::Prefetch)
+            }
+        }
+    }
+
     fn fixed_integer_register_number(&self, value: &str) -> Option<u8> {
         let normalized = value.trim().to_ascii_lowercase();
         let number = match normalized.as_str() {
@@ -331,6 +348,7 @@ impl CodeGenerator {
             .collect::<Vec<_>>();
 
         let memory_operands_impl = if let Some(memory_access) = instruction.memory_access.as_ref() {
+            let access = self.runtime_memory_access_tokens(memory_access.access);
             let base_name_literal = match memory_access.base_register_operand.as_deref() {
                 Some(name) => quote! { Some(#name) },
                 None => quote! { None },
@@ -558,6 +576,7 @@ impl CodeGenerator {
                         fixed_base,
                         offset_operand_name: #offset_name_literal,
                         offset_value,
+                        access: #access,
                     }]
                 }
 

@@ -303,7 +303,7 @@ fn main() {
 **4. 内存地址配置:**
 
 ```rust
-use riscv_instruction_types::{MemoryAccessConfig, RandomConfig};
+use riscv_instruction_types::{MemoryAccessConfig, MemoryAddressPattern, RandomConfig};
 
 fn main() {
     // 按 `lw x10, 16(x8)` 这条完整指令来理解各个字段
@@ -311,6 +311,10 @@ fn main() {
         memory_base_address_range: (0x10000, 0x20000),        // 控制前置 `li x8, <addr>` 里的 `<addr>`
         memory_offset_immediate_range: (-512, 511),           // 控制 `lw x10, 16(x8)` 里的 `16`
         memory_base_register_number_range: (8, 15),           // 控制 `lw x10, 16(x8)` 里的 `x8`
+        address_patterns: vec![MemoryAddressPattern::AlignedInterior,
+                               MemoryAddressPattern::CacheLineEdge,
+                               MemoryAddressPattern::PageEdge],
+        cache_block_size_bytes: Some(64),
     };
 
     let config = RandomConfig {
@@ -330,7 +334,7 @@ fn main() {
 ```rust
 // filepath: riscv-instruction/examples/separated_plan_generation.rs
 use riscv_instruction::separated_instructions::*;
-use riscv_instruction_types::{MemoryAccessConfig, RandomConfig, RandomInstructionSequence};
+use riscv_instruction_types::{MemoryAccessConfig, MemoryAddressPattern, RandomConfig, RandomInstructionSequence};
 
 fn main() {
     let mut rng = rand::rng();
@@ -339,6 +343,8 @@ fn main() {
             memory_base_address_range: (0x10000, 0x20000),
             memory_offset_immediate_range: (-512, 511),
             memory_base_register_number_range: (8, 15),
+            address_patterns: vec![MemoryAddressPattern::AlignedInterior],
+            cache_block_size_bytes: None,
         },
         ..RandomConfig::new()
     };

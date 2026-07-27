@@ -154,6 +154,378 @@ pub trait InstructionSequenceItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScalarMemoryAddressDomain {
+    first_base: u64,
+    last_base: u64,
+    offset: i64,
+    footprint: u64,
+    alignment: u64,
+}
+
+impl ScalarMemoryAddressDomain {
+    fn first_effective(self) -> u64 {
+        scalar_effective_address(self.first_base, self.offset)
+            .expect("validated scalar memory domain has a first effective address")
+    }
+
+    fn last_effective(self) -> u64 {
+        scalar_effective_address(self.last_base, self.offset)
+            .expect("validated scalar memory domain has a last effective address")
+    }
+
+    fn contains_base(self, base: u64) -> bool {
+        base >= self.first_base
+            && base <= self.last_base
+            && scalar_effective_address(base, self.offset)
+                .is_some_and(|effective| effective.is_multiple_of(self.alignment))
+    }
+}
+
+fn scalar_effective_address(base: u64, offset: i64) -> Option<u64> {
+    if offset >= 0 {
+        base.checked_add(offset as u64)
+    } else {
+        base.checked_sub(offset.unsigned_abs())
+    }
+}
+
+fn scalar_memory_footprint(
+    access: RuntimeMemoryAccess,
+    config: &RandomConfig,
+) -> Result<(u64, u64), RandomGenerationError> {
+    let bytes = match access {
+        RuntimeMemoryAccess::Fixed { bytes } => u64::from(bytes),
+        RuntimeMemoryAccess::CacheBlock => u64::from(
+            config
+                .memory_access_config
+                .cache_block_size_bytes
+                .ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "scalar memory sequence",
+                        "cache-block instruction requires memory_access_config.cache_block_size_bytes",
+                    )
+                })?,
+        ),
+        RuntimeMemoryAccess::Prefetch => 1,
+        RuntimeMemoryAccess::Vector => {
+            return Err(RandomGenerationError::new(
+                "scalar memory sequence",
+                "vector memory footprint reached scalar address setup",
+            ));
+        }
+    };
+    if bytes == 0 || !bytes.is_power_of_two() {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!("invalid non-power-of-two scalar memory footprint {bytes}"),
+        ));
+    }
+    Ok((bytes, bytes))
+}
+
+fn scalar_memory_address_domain(
+    offset: i64,
+    footprint: u64,
+    alignment: u64,
+    config: &RandomConfig,
+) -> Result<ScalarMemoryAddressDomain, RandomGenerationError> {
+    let (minimum, maximum) = config.memory_access_config.memory_base_address_range;
+    let minimum = i128::from(minimum);
+    let maximum = i128::from(maximum);
+    let offset = i128::from(offset);
+    let footprint_tail = i128::from(footprint.saturating_sub(1));
+    let alignment_i128 = i128::from(alignment);
+
+    // Both the injected base value and the complete effective access must
+    // remain in the caller-provided inclusive window. Arithmetic is performed
+    // without XLEN wrapping; wraparound is a separate fault scenario.
+    let base_minimum = minimum.max(minimum - offset);
+    let base_maximum = maximum.min(maximum - footprint_tail - offset);
+    if base_minimum > base_maximum {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!(
+                "memory range {minimum:#x}..={maximum:#x} has no base for offset {offset}, footprint {footprint}, alignment {alignment}"
+            ),
+        ));
+    }
+
+    let first_effective_unaligned = base_minimum + offset;
+    let first_remainder = first_effective_unaligned.rem_euclid(alignment_i128);
+    let first_effective = if first_remainder == 0 {
+        first_effective_unaligned
+    } else {
+        first_effective_unaligned + alignment_i128 - first_remainder
+    };
+    let first_base = first_effective - offset;
+    let last_effective_unaligned = base_maximum + offset;
+    let last_effective =
+        last_effective_unaligned - last_effective_unaligned.rem_euclid(alignment_i128);
+    let last_base = last_effective - offset;
+    if first_base > last_base {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!(
+                "memory range {minimum:#x}..={maximum:#x} has no naturally aligned base for offset {offset}, footprint {footprint}, alignment {alignment}"
+            ),
+        ));
+    }
+
+    let first_base = u64::try_from(first_base).map_err(|_| {
+        RandomGenerationError::new("scalar memory sequence", "first scalar base exceeds u64")
+    })?;
+    let last_base = u64::try_from(last_base).map_err(|_| {
+        RandomGenerationError::new("scalar memory sequence", "last scalar base exceeds u64")
+    })?;
+    Ok(ScalarMemoryAddressDomain {
+        first_base,
+        last_base,
+        offset: i64::try_from(offset).expect("offset originated as i64"),
+        footprint,
+        alignment,
+    })
+}
+
+fn scalar_boundary_base_candidates<R: rand::Rng>(
+    domain: ScalarMemoryAddressDomain,
+    boundary_size: u64,
+    rng: &mut R,
+) -> Vec<u64> {
+    let effective_minimum = domain.first_effective();
+    let effective_maximum = domain.last_effective();
+    let touched_maximum = effective_maximum.saturating_add(domain.footprint.saturating_sub(1));
+    let first_boundary = effective_minimum
+        .div_ceil(boundary_size)
+        .saturating_mul(boundary_size);
+    let last_boundary = (touched_maximum / boundary_size).saturating_mul(boundary_size);
+    if first_boundary > touched_maximum || first_boundary > last_boundary {
+        return Vec::new();
+    }
+    let boundary_slots = (last_boundary - first_boundary) / boundary_size;
+    let random_boundary = first_boundary.saturating_add(
+        rng.random_range(0..=boundary_slots)
+            .saturating_mul(boundary_size),
+    );
+    let mut bases = Vec::new();
+    for boundary in [first_boundary, last_boundary, random_boundary] {
+        let candidates = [Some(boundary), boundary.checked_sub(domain.footprint)];
+        for effective in candidates.into_iter().flatten() {
+            if effective < effective_minimum
+                || effective > effective_maximum
+                || !effective.is_multiple_of(domain.alignment)
+            {
+                continue;
+            }
+            let base = if domain.offset >= 0 {
+                effective.checked_sub(domain.offset as u64)
+            } else {
+                effective.checked_add(domain.offset.unsigned_abs())
+            };
+            if let Some(base) = base
+                && domain.contains_base(base)
+            {
+                bases.push(base);
+            }
+        }
+    }
+    bases.sort_unstable();
+    bases.dedup();
+    bases
+}
+
+fn scalar_memory_base_candidates<R: rand::Rng>(
+    domain: ScalarMemoryAddressDomain,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Vec<u64>, RandomGenerationError> {
+    use crate::MemoryAddressPattern;
+
+    let patterns = &config.memory_access_config.address_patterns;
+    if patterns.is_empty() {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            "non-vector memory instruction requires memory_access_config.address_patterns",
+        ));
+    }
+    let mut candidates = Vec::new();
+    for pattern in patterns {
+        match pattern {
+            MemoryAddressPattern::AlignedInterior => {
+                let slots = (domain.last_base - domain.first_base) / domain.alignment;
+                candidates.push(
+                    domain.first_base
+                        + rng.random_range(0..=slots).saturating_mul(domain.alignment),
+                );
+            }
+            MemoryAddressPattern::AlignedLowest => candidates.push(domain.first_base),
+            MemoryAddressPattern::AlignedHighest => candidates.push(domain.last_base),
+            MemoryAddressPattern::CacheLineEdge => {
+                candidates.extend(scalar_boundary_base_candidates(domain, 64, rng));
+            }
+            MemoryAddressPattern::PageEdge => {
+                candidates.extend(scalar_boundary_base_candidates(domain, 4096, rng));
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!(
+                "configured address_patterns={patterns:?} have no legal base in {:#x}..={:#x} for offset {}, footprint {}, alignment {}",
+                domain.first_base,
+                domain.last_base,
+                domain.offset,
+                domain.footprint,
+                domain.alignment
+            ),
+        ));
+    }
+    Ok(candidates)
+}
+
+fn assign_scalar_memory_base_register<T, R>(
+    main_instruction: &mut T,
+    memory: &RuntimeMemoryOperand,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let runtime_register = memory
+        .base_register
+        .as_ref()
+        .map(|operand| operand.register)
+        .or_else(|| match memory.fixed_base {
+            Some(RuntimeMemoryBase::Register(register)) => Some(register),
+            Some(RuntimeMemoryBase::ProgramCounter) | None => None,
+        })
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "scalar memory sequence",
+                "memory instruction has no controllable integer base register",
+            )
+        })?;
+    if runtime_register.bank != RegisterBank::Integer {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!("memory base {runtime_register} is not an integer register"),
+        ));
+    }
+    if runtime_register.physical_number != 0 {
+        return IntegerRegister::new(runtime_register.physical_number).map_err(|error| {
+            RandomGenerationError::new(
+                "scalar memory sequence",
+                format!("invalid memory base register: {error}"),
+            )
+        });
+    }
+
+    let Some(operand_name) = memory.base_register_operand_name else {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            "fixed x0 memory base cannot be initialized to a safe address",
+        ));
+    };
+    let (minimum, maximum) = config
+        .memory_access_config
+        .memory_base_register_number_range;
+    let candidates = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "scalar memory sequence",
+            format!(
+                "memory base register range x{minimum}-x{maximum} contains no nonzero register for {operand_name}"
+            ),
+        ));
+    }
+    let number = candidates[rng.random_range(0..candidates.len())];
+    main_instruction
+        .set_memory_base_register(
+            memory.index,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "scalar memory sequence",
+                format!("failed to assign {operand_name}=x{number}: {error}"),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "scalar memory sequence",
+            format!("invalid rewritten memory base x{number}: {error}"),
+        )
+    })
+}
+
+fn append_scalar_memory_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let memories = main_instruction.memory_operands();
+    if memories.is_empty() {
+        return Ok(());
+    }
+    if memories
+        .iter()
+        .any(|memory| memory.access == RuntimeMemoryAccess::Vector)
+    {
+        if memories
+            .iter()
+            .any(|memory| memory.access != RuntimeMemoryAccess::Vector)
+        {
+            return Err(RandomGenerationError::new(
+                "scalar memory sequence",
+                "one instruction mixes scalar and vector memory operands",
+            ));
+        }
+        return Ok(());
+    }
+
+    for memory in memories {
+        let rd = assign_scalar_memory_base_register(main_instruction, &memory, rng, config)?;
+        let (footprint, alignment) = scalar_memory_footprint(memory.access, config)?;
+        let domain = scalar_memory_address_domain(
+            memory.offset_value.unwrap_or(0),
+            footprint,
+            alignment,
+            config,
+        )?;
+        let candidates = scalar_memory_base_candidates(domain, rng, config)?;
+        let index = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
+            if rng.random::<bool>() {
+                0
+            } else {
+                candidates.len() - 1
+            }
+        } else {
+            rng.random_range(0..candidates.len())
+        };
+        let address = XLenAddress::from_u64_for(config.isa_profile, candidates[index])?;
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd,
+            immediate: XLenImmediate::from_address(address),
+            purpose: LoadImmediatePurpose::BaseAddress,
+        }));
+    }
+    Ok(())
+}
+
 /// Build a typed instruction sequence by injecting any required pseudo instructions around
 /// the provided main instruction.
 pub fn build_instruction_sequence<T, R>(
@@ -172,25 +544,7 @@ where
     config.validate()?;
     let mut pre_instructions = Vec::new();
 
-    let memory_base_registers = main_instruction.sequence_memory_base_registers();
-    let vector_manages_memory_footprint = main_instruction
-        .sequence_vector_instruction_name()
-        .is_some()
-        && !memory_base_registers.is_empty();
-    if !vector_manages_memory_footprint {
-        for target_reg in memory_base_registers {
-            let address = XLenAddress::random_with_rng(rng, config)?;
-            let immediate = XLenImmediate::from_address(address);
-
-            if ValidatedValue::get(&target_reg) != 0 {
-                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-                    rd: target_reg,
-                    immediate,
-                    purpose: LoadImmediatePurpose::BaseAddress,
-                }));
-            }
-        }
-    }
+    append_scalar_memory_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     // Vector memory needs the complete active footprint, not merely one legal
     // scalar address, so its dedicated setup owns the base initialization.
@@ -3215,6 +3569,15 @@ pub struct RuntimeRegisterOperand {
     pub register: RuntimeRegister,
 }
 
+/// Runtime architectural footprint category for a memory operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuntimeMemoryAccess {
+    Fixed { bytes: u16 },
+    Vector,
+    CacheBlock,
+    Prefetch,
+}
+
 /// Runtime description of a memory operand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeMemoryOperand {
@@ -3224,6 +3587,7 @@ pub struct RuntimeMemoryOperand {
     pub fixed_base: Option<RuntimeMemoryBase>,
     pub offset_operand_name: Option<&'static str>,
     pub offset_value: Option<i64>,
+    pub access: RuntimeMemoryAccess,
 }
 
 impl RuntimeMemoryOperand {

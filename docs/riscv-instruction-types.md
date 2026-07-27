@@ -394,16 +394,23 @@ assert_eq!(end, 15);
 - `memory_base_address_range` 控制前置 `li x8, <addr>` 里的 `<addr>`
 - `memory_offset_immediate_range` 控制 `16`
 - `memory_base_register_number_range` 控制 `x8`
+- `address_patterns` 控制普通对齐、窗口两端、cache-line/page edge 等安全场景
+- `cache_block_size_bytes` 是 CBO 执行所需的显式平台属性
 
-这三个字段只处理访存专用语义，不负责目标寄存器 `x10`。
+这些字段只处理访存专用语义，不负责目标寄存器 `x10`。生成器同时验证 base、effective
+address 和完整最后字节都在窗口内；不会只检查 `li` 的值。
 
 ```rust
-use riscv_instruction_types::MemoryAccessConfig;
+use riscv_instruction_types::{MemoryAccessConfig, MemoryAddressPattern};
 
 let memory_access_config = MemoryAccessConfig {
     memory_base_address_range: (0x10000, 0x20000),     // 控制前置 `li x8, <addr>` 里的 `<addr>`
     memory_offset_immediate_range: (-512, 511),        // 控制 `lw x10, 16(x8)` 里的 `16`
     memory_base_register_number_range: (8, 15),        // 控制 `lw x10, 16(x8)` 里的 `x8`
+    address_patterns: vec![MemoryAddressPattern::AlignedInterior,
+                           MemoryAddressPattern::CacheLineEdge,
+                           MemoryAddressPattern::PageEdge],
+    cache_block_size_bytes: Some(64),
 };
 
 // 完整的 MemoryAccessConfig 结构
@@ -412,6 +419,8 @@ pub struct MemoryAccessConfig {
     pub memory_base_address_range: (u64, u64),          // 前置 `li x8, <addr>` 里 `<addr>` 的范围
     pub memory_offset_immediate_range: (i64, i64),      // `lw x10, 16(x8)` 里 `16` 的范围
     pub memory_base_register_number_range: (u8, u8),    // `lw x10, 16(x8)` 里 `x8` 的编号范围
+    pub address_patterns: Vec<MemoryAddressPattern>,
+    pub cache_block_size_bytes: Option<u32>,
 }
 
 // 注意：`memory_base_register_number_range` 用于访存基址寄存器包装类型，
@@ -1002,7 +1011,9 @@ assert_eq!(csr_selection_config, restored);
   "memory_access_config": {
     "memory_base_address_range": [65536, 131072],
     "memory_offset_immediate_range": [-512, 511],
-    "memory_base_register_number_range": [0, 31]
+    "memory_base_register_number_range": [0, 31],
+    "address_patterns": ["AlignedInterior", "CacheLineEdge", "PageEdge"],
+    "cache_block_size_bytes": 64
   },
   "register_operand_config": {
     "integer_register_number_range": [0, 31],

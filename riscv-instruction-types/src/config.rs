@@ -119,7 +119,23 @@ impl Default for RegisterOperandConfig {
 /// - before the `lw`, sequence generation may inject `li x8, <addr>` to make
 ///   the base register usable
 ///
-/// The three fields below map directly to those three concerns.
+/// The fields below map those operands to an executable-address contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MemoryAddressPattern {
+    /// Any naturally aligned effective address whose complete footprint fits.
+    AlignedInterior,
+    /// The first naturally aligned effective address in the configured window.
+    AlignedLowest,
+    /// The last naturally aligned effective address in the configured window.
+    AlignedHighest,
+    /// A naturally aligned access beginning at or ending immediately before a
+    /// 64-byte cache-line boundary, without leaving the configured window.
+    CacheLineEdge,
+    /// A naturally aligned access beginning at or ending immediately before a
+    /// 4-KiB page boundary, without leaving the configured window.
+    PageEdge,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryAccessConfig {
     /// Inclusive range of base address values that may be loaded into the
@@ -127,7 +143,9 @@ pub struct MemoryAccessConfig {
     ///
     /// Example: if the main instruction is `lw x10, 16(x8)`, sequence
     /// generation may inject `li x8, 0x8000_0040` first. This field controls
-    /// the allowed range for that injected address value.
+    /// the allowed range for that injected address value. Safe scalar setup
+    /// additionally requires the effective address and every byte in the
+    /// architectural footprint to remain inside the same inclusive range.
     pub memory_base_address_range: (u64, u64),
     /// Inclusive range of memory offset immediates used by memory-aware
     /// immediate operand types.
@@ -144,6 +162,16 @@ pub struct MemoryAccessConfig {
     /// in the `x8` position when the operand type is a memory-base register
     /// wrapper such as `BaseAddressRegister`.
     pub memory_base_register_number_range: (u8, u8),
+    /// Explicit safe-address strategies available to scalar, atomic, cache
+    /// block, and prefetch instructions. Empty is rejected at the point a
+    /// non-vector memory instruction is generated.
+    #[serde(default)]
+    pub address_patterns: Vec<MemoryAddressPattern>,
+    /// Concrete cache-block size used by CBO instructions. The ISA extension
+    /// does not by itself determine this platform property, so `None` is
+    /// rejected when a CBO instruction is generated.
+    #[serde(default)]
+    pub cache_block_size_bytes: Option<u32>,
 }
 
 /// Platform contract required to execute Zcmt table-jump instructions safely.
@@ -265,6 +293,8 @@ impl Default for MemoryAccessConfig {
             memory_base_address_range: (0x10000000, 0x20000000), // 默认内存地址范围
             memory_offset_immediate_range: (-1000, 1000),        // 默认访存偏移范围
             memory_base_register_number_range: (5, 7), // 默认聚焦 t0-t2 作为访存基址寄存器
+            address_patterns: Vec::new(),
+            cache_block_size_bytes: None,
         }
     }
 }
@@ -1001,6 +1031,13 @@ impl RandomConfig {
         if offset_min > offset_max {
             return Err(invalid_config(format!(
                 "memory_access_config.memory_offset_immediate_range must be ordered, got {offset_min}..={offset_max}"
+            )));
+        }
+        if let Some(bytes) = self.memory_access_config.cache_block_size_bytes
+            && (bytes < 4 || !bytes.is_power_of_two())
+        {
+            return Err(invalid_config(format!(
+                "memory_access_config.cache_block_size_bytes must be a power of two of at least 4, got {bytes}"
             )));
         }
 

@@ -736,6 +736,7 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: None,
+                access: riscv_instruction_schema::MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),
         };
@@ -780,6 +781,7 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: Some("imm".to_string()),
+                access: riscv_instruction_schema::MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),
         };

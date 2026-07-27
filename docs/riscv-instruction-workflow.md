@@ -238,6 +238,7 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
 
 - 指令总数：`1351`
 - 带 `memory_access` 的指令数：`568`
+- fixed/vector/cache-block/prefetch 分类：`251 / 310 / 4 / 3`
 - 扩展目录条目数：`166`
 
 ### 5.3 为什么要多一份 `memory_access`
@@ -247,6 +248,7 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
 - 识别哪个字段是基址寄存器。
 - 识别哪个字段是偏移量。
 - 知道基址是固定 `sp`，还是来自某个操作数字段。
+- 知道访问是固定 1/2/4/8/16-byte、向量动态 footprint、cache block，还是 prefetch hint。
 
 这层信息会被后续两部分直接消费：
 
@@ -254,7 +256,8 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
    - 访存基址寄存器会被映射到 `BaseAddressRegister` 或 `CompressedBaseAddressRegister`，从而改用 `MemoryAccessConfig` 的寄存器号约束。
    - 访存偏移立即数会被标记为 `memory-aware immediate`，从而改用 `MemoryAccessConfig.memory_offset_immediate_range`。
 2. 随机序列生成
-   - 当自动生成一条访存指令时，系统能知道应该为哪个寄存器先插入一条 `li` 伪指令，准备一个可用基址。
+   - 当自动生成一条访存指令时，系统能按 base、signed offset、访问宽度和自然对齐收窄完整
+     footprint，再为对应寄存器插入 `li`。空合法域直接报错。
 
 ### 5.4 这层元数据是怎么推断的
 
@@ -522,6 +525,10 @@ RiscvInstruction
   - 用于控制前置 `li x8, <addr>` 里的 `<addr>`
 - `memory_offset_immediate_range`
   - 用于控制 `16` 这个访存偏移立即数
+- `address_patterns`
+  - 显式选择普通对齐地址、窗口两端、cache-line edge 或 page edge
+- `cache_block_size_bytes`
+  - CBO 所需的平台 cache-block-size 合同；扩展名本身不会自动补出这个属性
 
 这里依赖的前提正是前面 `memory_access` 元数据的存在。
 

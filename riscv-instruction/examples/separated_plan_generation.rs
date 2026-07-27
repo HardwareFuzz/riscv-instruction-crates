@@ -13,6 +13,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_base_address_range: (0x8000_0000, 0x8000_0FFF),
             memory_offset_immediate_range: (-64, 64),
             memory_base_register_number_range: (8, 12),
+            address_patterns: vec![
+                riscv_instruction_types::MemoryAddressPattern::AlignedInterior,
+                riscv_instruction_types::MemoryAddressPattern::AlignedLowest,
+                riscv_instruction_types::MemoryAddressPattern::AlignedHighest,
+                riscv_instruction_types::MemoryAddressPattern::CacheLineEdge,
+                riscv_instruction_types::MemoryAddressPattern::PageEdge,
+            ],
+            cache_block_size_bytes: None,
         },
         edge_case_probability: 0.35,
         ..RandomConfig::default()

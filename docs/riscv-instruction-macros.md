@@ -641,6 +641,8 @@ pub struct MemoryAccessConfig {
     pub memory_base_address_range: (u64, u64),          // 前置 `li x8, <addr>` 里 `<addr>` 的范围
     pub memory_offset_immediate_range: (i64, i64),      // `lw x10, 16(x8)` 里 `16` 的范围
     pub memory_base_register_number_range: (u8, u8),    // `lw x10, 16(x8)` 里 `x8` 的编号范围
+    pub address_patterns: Vec<MemoryAddressPattern>,
+    pub cache_block_size_bytes: Option<u32>,
 }
 ```
 
