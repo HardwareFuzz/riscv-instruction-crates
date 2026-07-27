@@ -372,6 +372,7 @@ fn generate_random_impl(
                         rng: &mut R,
                         config: &#random_config_ident,
                     ) -> Result<Self::Output, #random_error_ident> {
+                        config.validate()?;
                         let variant_idx = rng.gen_range(0..#num_variants);
                         match variant_idx {
                             #match_arms
@@ -404,6 +405,7 @@ fn generate_random_impl(
                                 rng: &mut R,
                                 config: &#random_config_ident,
                             ) -> Result<Self::Output, #random_error_ident> {
+                                config.validate()?;
                                 Ok(Self {
                                     #(#field_initializers),*
                                 })
@@ -427,6 +429,7 @@ fn generate_random_impl(
                                 ) -> Result<Self::Output, #random_error_ident> {
                                     use rand::Rng;
 
+                                    config.validate()?;
                                     let (range_start, range_end) =
                                         <Self as #random_range_trait_ident<#inner_type>>::configured_random_range(config)?;
 
@@ -440,151 +443,53 @@ fn generate_random_impl(
                                         ));
                                     }
 
-                                    const MAX_ATTEMPTS: usize = 10000;
-                                    let mut last_error: Option<String> = None;
-                                    for _ in 0..MAX_ATTEMPTS {
-                                        let use_boundary_value =
-                                            ::riscv_instruction_types::should_prefer_edge_case(
-                                                rng,
-                                                config,
-                                                true,
-                                            );
-
-                                        let random_value = if use_boundary_value {
-                                            // Build the edge-case candidate set.
-                                            let mut boundary_candidates = Vec::new();
-
-                                            // Basic edge-case values.
-                                            boundary_candidates.push(Self::MIN);
-                                            boundary_candidates.push(Self::MAX);
-
-                                            // Add additional likely edge cases, using saturating ops to avoid overflow.
-                                            if let Ok(zero) = Self::new(0) {
-                                                boundary_candidates.push(0);
-                                            }
-                                            if let Ok(one) = Self::new(1) {
-                                                boundary_candidates.push(1);
-                                            }
-                                            if let Ok(two) = Self::new(2) {
-                                                boundary_candidates.push(2);
-                                            }
-                                            // Try adding `MAX - 1` and `MIN + 1`.
-                                            if Self::MAX > Self::MIN {
-                                                if let Ok(max_minus_one) = Self::new(Self::MAX.saturating_sub(1)) {
-                                                    boundary_candidates.push(Self::MAX.saturating_sub(1));
-                                                }
-                                                if let Ok(min_plus_one) = Self::new(Self::MIN.saturating_add(1)) {
-                                                    boundary_candidates.push(Self::MIN.saturating_add(1));
-                                                }
-                                            }
-
-                                            // Range boundary values.
-                                            boundary_candidates.push(range_start);
-                                            boundary_candidates.push(range_end);
-
-                                            // Range midpoint.
-                                            if range_end > range_start {
-                                                let mid = range_start + (range_end - range_start) / 2;
-                                                boundary_candidates.push(mid);
-                                            }
-
-                                            // Filter candidates: deduplicate, exclude forbidden values, and enforce constraints.
-                                            let mut valid_boundaries: Vec<_> = boundary_candidates
-                                                .into_iter()
-                                                .filter(|&v| v >= range_start && v <= range_end)
-                                                .filter(|&v| !Self::FORBIDDEN.contains(&v))
-                                                .collect();
-
-                                            // Deduplicate.
-                                            valid_boundaries.sort_unstable();
-                                            valid_boundaries.dedup();
-
-                                            // Randomly choose from the valid edge-case values.
-                                            if !valid_boundaries.is_empty() {
-                                                *valid_boundaries.get(rng.gen_range(0..valid_boundaries.len())).unwrap()
-                                            } else {
-                                                // Fall back to normal generation when no valid edge-case values remain.
-                                                if range_start == range_end {
-                                                    range_start
-                                                } else {
-                                                    rng.gen_range(range_start..=range_end)
-                                                }
-                                            }
-                                        } else if let Some(multiple) = Self::MULTIPLE_OF {
-                                            let min_multiple = if range_start >= 0 {
-                                                (range_start + multiple - 1) / multiple
-                                            } else {
-                                                range_start / multiple
-                                            };
-                                            let max_multiple = range_end / multiple;
-
-                                            if min_multiple <= max_multiple {
-                                                let multiple_factor = if min_multiple == max_multiple {
-                                                    min_multiple
-                                                } else {
-                                                    rng.gen_range(min_multiple..=max_multiple)
-                                                };
-                                                multiple_factor * multiple
-                                            } else {
-                                                if range_start == range_end {
-                                                    range_start
-                                                } else {
-                                                    rng.gen_range(range_start..=range_end)
-                                                }
-                                            }
-                                        } else if Self::ODD_ONLY {
-                                            // Generate an odd value.
-                                            // Ensure the starting value is odd.
-                                            let odd_start = if range_start % 2 == 0 {
-                                                range_start + 1
-                                            } else {
-                                                range_start
-                                            };
-
-                                            // Ensure the ending value is odd.
-                                            let odd_end = if range_end % 2 == 0 {
-                                                range_end - 1
-                                            } else {
-                                                range_end
-                                            };
-
-                                            if odd_start <= odd_end {
-                                                // Count the number of odd values.
-                                                let odd_count = (odd_end - odd_start) / 2 + 1;
-                                                let random_index = rng.gen_range(0..odd_count);
-                                                odd_start + random_index * 2
-                                            } else {
-                                                // Fall back to ranged generation when no valid odd values exist.
-                                                if range_start == range_end {
-                                                    range_start
-                                                } else {
-                                                    rng.gen_range(range_start..=range_end)
-                                                }
-                                            }
-                                        } else {
-                                            if range_start == range_end {
-                                                range_start
-                                            } else {
-                                                rng.gen_range(range_start..=range_end)
-                                            }
-                                        };
-
-                                        if Self::FORBIDDEN.contains(&random_value) {
-                                            continue;
-                                        }
-
-                                        match Self::new(random_value) {
-                                            Ok(instance) => return Ok(instance),
-                                            Err(err) => {
-                                                last_error = Some(err);
-                                            }
-                                        }
+                                    let valid_values = (range_start..=range_end)
+                                        .filter(|&value| !Self::FORBIDDEN.contains(&value))
+                                        .filter(|&value| !Self::ODD_ONLY || value % 2 != 0)
+                                        .filter(|&value| match Self::MULTIPLE_OF {
+                                            Some(multiple) if multiple == 0 => false,
+                                            Some(multiple) => value % multiple == 0,
+                                            None => true,
+                                        })
+                                        .filter(|&value| Self::new(value).is_ok())
+                                        .collect::<Vec<_>>();
+                                    if valid_values.is_empty() {
+                                        return Err(#random_error_ident::new(
+                                            stringify!(#name),
+                                            format!(
+                                                "configured range [{}, {}] contains no value satisfying the declared constraints",
+                                                range_start, range_end
+                                            ),
+                                        ));
                                     }
-                                    Err(#random_error_ident::exhausted(
-                                        stringify!(#name),
-                                        MAX_ATTEMPTS,
-                                        last_error,
-                                    ))
+
+                                    let use_boundary_value =
+                                        ::riscv_instruction_types::should_prefer_edge_case(
+                                            rng,
+                                            config,
+                                            true,
+                                        );
+                                    let random_value = if use_boundary_value {
+                                        let mut boundary_values = vec![
+                                            valid_values[0],
+                                            *valid_values.last().unwrap(),
+                                            valid_values[valid_values.len() / 2],
+                                        ];
+                                        for likely_edge in [0, 1, 2] {
+                                            if valid_values.binary_search(&likely_edge).is_ok() {
+                                                boundary_values.push(likely_edge);
+                                            }
+                                        }
+                                        boundary_values.sort_unstable();
+                                        boundary_values.dedup();
+                                        boundary_values[rng.gen_range(0..boundary_values.len())]
+                                    } else {
+                                        valid_values[rng.gen_range(0..valid_values.len())]
+                                    };
+
+                                    Self::new(random_value).map_err(|error| {
+                                        #random_error_ident::new(stringify!(#name), error)
+                                    })
                                 }
                             }
                         }
@@ -605,6 +510,7 @@ fn generate_random_impl(
                                     rng: &mut R,
                                     config: &#random_config_ident,
                                 ) -> Result<Self::Output, #random_error_ident> {
+                                    config.validate()?;
                                     Ok(Self(#(#field_initializers),*))
                                 }
                             }
@@ -619,8 +525,9 @@ fn generate_random_impl(
 
                             fn random_with_rng<R: rand::Rng>(
                                 _rng: &mut R,
-                                _config: &#random_config_ident,
+                                config: &#random_config_ident,
                             ) -> Result<Self::Output, #random_error_ident> {
+                                config.validate()?;
                                 Ok(Self)
                             }
                         }

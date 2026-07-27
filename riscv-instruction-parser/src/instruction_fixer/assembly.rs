@@ -383,72 +383,21 @@ fn generate_vector_vm_assembly_code(name: &str, operands_segment: &str) -> Strin
 
 /// Reconstruct compressed offsets whose textual form is not directly stored in
 /// the repaired syntax placeholder string.
-fn generate_compressed_offset_assembly_code(name: &str, operands_segment: &str) -> String {
-    let operands_without_braces = operands_segment.replace('{', "").replace('}', "");
-
-    let operands: Vec<&str> = operands_without_braces
-        .split(',')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-
+fn generate_compressed_offset_assembly_code(name: &str, _operands_segment: &str) -> String {
     match name {
-        "c.sh" => {
-            if operands.len() >= 3 {
-                let xs2 = operands[0];
-                let xs1 = operands[2];
-                let xs2_enc = format!("{xs2}_enc");
-                let xs1_enc = format!("{xs1}_enc");
-                format!(
-                    r#"{{
-    let {xs2_enc} = {xs2}.encode_asm();
-    let {xs1_enc} = {xs1}.encode_asm();
-    let offset = if *uimm {{
-        "2"
-    }} else {{
-        "0"
-    }};
-    format!("{name} {{{xs2_enc}}}, {{offset}}({{{xs1_enc}}})")
-}}"#
-                )
-            } else {
-                r#"{
+        "c.sh" => r#"{
     let xs2_enc = xs2.encode_asm();
     let xs1_enc = xs1.encode_asm();
-    format!("c.sh {xs2_enc}, 0({xs1_enc})")
+    format!("c.sh {xs2_enc}, {uimm}({xs1_enc})", uimm = uimm.get())
 }"#
-                .to_string()
-            }
-        }
-        "c.lh" | "c.lhu" => {
-            if operands.len() >= 3 {
-                let xd = operands[0];
-                let xs1 = operands[2];
-                let xd_enc = format!("{xd}_enc");
-                let xs1_enc = format!("{xs1}_enc");
-                format!(
-                    r#"{{
-    let {xd_enc} = {xd}.encode_asm();
-    let {xs1_enc} = {xs1}.encode_asm();
-    let offset = if *uimm {{
-        "2"
-    }} else {{
-        "0"
-    }};
-    format!("{name} {{{xd_enc}}}, {{offset}}({{{xs1_enc}}})")
-}}"#
-                )
-            } else {
-                let suffix = &name[2..]; // "lh" or "lhu"
-                format!(
-                    r#"{{
+        .to_string(),
+        "c.lh" | "c.lhu" => format!(
+            r#"{{
     let xd_enc = xd.encode_asm();
     let xs1_enc = xs1.encode_asm();
-    format!("c.{suffix} {{xd_enc}}, 0({{xs1_enc}})")
+    format!("{name} {{xd_enc}}, {{uimm}}({{xs1_enc}})", uimm = uimm.get())
 }}"#
-                )
-            }
-        }
+        ),
         _ => unreachable!(),
     }
 }

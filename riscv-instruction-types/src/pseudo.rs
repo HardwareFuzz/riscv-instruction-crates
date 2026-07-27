@@ -40,9 +40,22 @@ impl XLenImmediate {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self, RandomGenerationError> {
+        config.validate()?;
         match config.isa_profile.xlen {
-            XLen::X32 => Ok(Self::X32(rng.random::<i32>())),
-            XLen::X64 => Ok(Self::X64(rng.random::<i64>())),
+            XLen::X32 => Ok(Self::X32(sample_signed_value(
+                rng,
+                i64::from(i32::MIN),
+                i64::from(i32::MAX),
+                32,
+                config,
+            ) as i32)),
+            XLen::X64 => Ok(Self::X64(sample_signed_value(
+                rng,
+                i64::MIN,
+                i64::MAX,
+                64,
+                config,
+            ))),
         }
     }
 
@@ -111,6 +124,7 @@ impl XLenAddress {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self, RandomGenerationError> {
+        config.validate()?;
         let (min, max) = config.memory_access_config.memory_base_address_range;
         if min > max {
             return Err(RandomGenerationError::new(
@@ -261,6 +275,7 @@ impl Random for PseudoInstruction {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         let variant = rng.random_range(0..6);
         match variant {
             0 => Ok(PseudoInstruction::LoadAddress {

@@ -100,6 +100,7 @@ where
     E: ExtensionSequenceSource,
     R: rand::Rng,
 {
+    random_config.validate()?;
     let mut selected_extensions = plan
         .requests()
         .iter()

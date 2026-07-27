@@ -7534,11 +7534,7 @@
             "kind": "Unsigned"
           }
         },
-        "name": "uimm",
-        "restrictions": {
-          "multiple_of": 4096,
-          "odd_only": false
-        }
+        "name": "uimm"
       },
       {
         "bit_lengths": {
@@ -8435,11 +8431,7 @@
             "kind": "Unsigned"
           }
         },
-        "name": "uimm",
-        "restrictions": {
-          "multiple_of": 4096,
-          "odd_only": false
-        }
+        "name": "uimm"
       },
       {
         "bit_lengths": {
@@ -64124,7 +64116,7 @@
   },
   {
     "assembly_syntax": {
-      "RustCode": "{\n    let xd_enc = xd.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.lh {xd_enc}, 0({xs1_enc})\")\n}"
+      "RustCode": "{\n    let xd_enc = xd.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.lh {xd_enc}, {uimm}({xs1_enc})\", uimm = uimm.get())\n}"
     },
     "extension": "Zcb",
     "isa_bases": [
@@ -64132,7 +64124,8 @@
       "RV64"
     ],
     "memory_access": {
-      "base_register_operand": "xs1"
+      "base_register_operand": "xs1",
+      "offset_operand": "uimm"
     },
     "name": "c.lh",
     "operands": [
@@ -64180,7 +64173,7 @@
   },
   {
     "assembly_syntax": {
-      "RustCode": "{\n    let xd_enc = xd.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.lhu {xd_enc}, 0({xs1_enc})\")\n}"
+      "RustCode": "{\n    let xd_enc = xd.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.lhu {xd_enc}, {uimm}({xs1_enc})\", uimm = uimm.get())\n}"
     },
     "extension": "Zcb",
     "isa_bases": [
@@ -64188,7 +64181,8 @@
       "RV64"
     ],
     "memory_access": {
-      "base_register_operand": "xs1"
+      "base_register_operand": "xs1",
+      "offset_operand": "uimm"
     },
     "name": "c.lhu",
     "operands": [
@@ -64425,7 +64419,7 @@
   },
   {
     "assembly_syntax": {
-      "RustCode": "{\n    let xs2_enc = xs2.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.sh {xs2_enc}, 0({xs1_enc})\")\n}"
+      "RustCode": "{\n    let xs2_enc = xs2.encode_asm();\n    let xs1_enc = xs1.encode_asm();\n    format!(\"c.sh {xs2_enc}, {uimm}({xs1_enc})\", uimm = uimm.get())\n}"
     },
     "extension": "Zcb",
     "isa_bases": [
@@ -64433,7 +64427,8 @@
       "RV64"
     ],
     "memory_access": {
-      "base_register_operand": "xs1"
+      "base_register_operand": "xs1",
+      "offset_operand": "uimm"
     },
     "name": "c.sh",
     "operands": [
@@ -68827,11 +68822,7 @@
             "kind": "Unsigned"
           }
         },
-        "name": "uimm",
-        "restrictions": {
-          "multiple_of": 4096,
-          "odd_only": false
-        }
+        "name": "uimm"
       }
     ]
   },

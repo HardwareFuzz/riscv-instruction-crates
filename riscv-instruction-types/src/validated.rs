@@ -68,7 +68,9 @@ pub fn sample_signed_value<R: rand::Rng>(
         .filter(|v| *v >= min && *v <= max)
         .collect();
 
-    if bits > 0 && bits <= 63 {
+    if bits == 64 {
+        candidates.extend_from_slice(&[i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX]);
+    } else if bits > 0 && bits <= 63 {
         let high = (1i64 << (bits - 1)) - 1;
         let low = -(1i64 << (bits - 1));
         for &v in &[low, low + 1, high - 1, high] {
@@ -768,7 +770,314 @@ where
     Ok((min_val as u64, max_val as u64))
 }
 
-pub(crate) fn random_validated_signed_with_sampler<V, R, S>(
+fn signed_ceil_div(value: i64, divisor: i64) -> i64 {
+    let quotient = value.div_euclid(divisor);
+    quotient + i64::from(value.rem_euclid(divisor) != 0)
+}
+
+fn select_unexcluded_index<R: rand::Rng>(rng: &mut R, count: u64, excluded: &[u64]) -> Option<u64> {
+    let allowed_count = count.checked_sub(excluded.len() as u64)?;
+    if allowed_count == 0 {
+        return None;
+    }
+
+    let mut index = rng.random_range(0..allowed_count);
+    for &excluded_index in excluded {
+        if excluded_index <= index {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    Some(index)
+}
+
+fn constrained_signed_value<V, R>(
+    rng: &mut R,
+    config: &RandomConfig,
+    ty_name: &'static str,
+    min: i64,
+    max: i64,
+) -> Result<i32, RandomGenerationError>
+where
+    V: ValidatedValue<i32>,
+    R: rand::Rng,
+{
+    let (first, last, step) = match V::MULTIPLE_OF {
+        Some(multiple) => {
+            let multiple = i64::from(multiple);
+            if multiple <= 0 {
+                return Err(RandomGenerationError::new(
+                    ty_name,
+                    format!("MULTIPLE_OF must be positive, got {multiple}"),
+                ));
+            }
+            if V::ODD_ONLY && multiple % 2 == 0 {
+                return Err(RandomGenerationError::new(
+                    ty_name,
+                    format!(
+                        "range [{min}, {max}] has no odd value divisible by even multiple {multiple}"
+                    ),
+                ));
+            }
+
+            let mut first_factor = signed_ceil_div(min, multiple);
+            let mut last_factor = max.div_euclid(multiple);
+            let factor_step = if V::ODD_ONLY { 2 } else { 1 };
+            if V::ODD_ONLY {
+                if first_factor % 2 == 0 {
+                    first_factor += 1;
+                }
+                if last_factor % 2 == 0 {
+                    last_factor -= 1;
+                }
+            }
+            (
+                first_factor.saturating_mul(multiple),
+                last_factor.saturating_mul(multiple),
+                factor_step * multiple,
+            )
+        }
+        None if V::ODD_ONLY => {
+            let first = if min % 2 == 0 { min + 1 } else { min };
+            let last = if max % 2 == 0 { max - 1 } else { max };
+            (first, last, 2)
+        }
+        None => (min, max, 1),
+    };
+
+    if first > last {
+        return Err(RandomGenerationError::new(
+            ty_name,
+            format!(
+                "configured range [{min}, {max}] contains no value satisfying the declared constraints"
+            ),
+        ));
+    }
+    let count = u64::try_from((last - first) / step + 1).map_err(|_| {
+        RandomGenerationError::new(ty_name, "constrained signed domain size overflowed")
+    })?;
+    let mut excluded = V::FORBIDDEN
+        .iter()
+        .copied()
+        .map(i64::from)
+        .filter(|value| *value >= first && *value <= last && (*value - first) % step == 0)
+        .map(|value| ((value - first) / step) as u64)
+        .collect::<Vec<_>>();
+    excluded.sort_unstable();
+    excluded.dedup();
+
+    let value_at = |index: u64| first + i64::try_from(index).unwrap() * step;
+    let mut edge_values = Vec::new();
+    for index in [
+        0,
+        count.saturating_sub(1),
+        1.min(count.saturating_sub(1)),
+        count.saturating_sub(2),
+        count / 2,
+    ] {
+        if !excluded.contains(&index) {
+            edge_values.push(value_at(index));
+        }
+    }
+    for candidate in [
+        i64::from(i32::MIN),
+        -0x8001,
+        -0x8000,
+        -0x801,
+        -0x800,
+        -0x81,
+        -0x80,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        0x7f,
+        0x80,
+        0x7ff,
+        0x800,
+        0x7fff,
+        0x8000,
+        i64::from(i32::MAX),
+    ] {
+        if candidate >= first
+            && candidate <= last
+            && (candidate - first) % step == 0
+            && !V::FORBIDDEN.contains(&(candidate as i32))
+        {
+            edge_values.push(candidate);
+        }
+    }
+    edge_values.sort_unstable();
+    edge_values.dedup();
+
+    let selected = if should_prefer_edge_case(rng, config, !edge_values.is_empty()) {
+        *edge_values.choose(rng).expect("nonempty edge-value set")
+    } else {
+        let index = select_unexcluded_index(rng, count, &excluded).ok_or_else(|| {
+            RandomGenerationError::new(
+                ty_name,
+                format!(
+                    "configured range [{min}, {max}] contains no value after forbidden values are removed"
+                ),
+            )
+        })?;
+        value_at(index)
+    };
+    i32::try_from(selected).map_err(|_| {
+        RandomGenerationError::new(
+            ty_name,
+            format!("selected value {selected} does not fit the operand storage type"),
+        )
+    })
+}
+
+fn constrained_unsigned_value<V, R>(
+    rng: &mut R,
+    config: &RandomConfig,
+    ty_name: &'static str,
+    min: u64,
+    max: u64,
+) -> Result<u32, RandomGenerationError>
+where
+    V: ValidatedValue<u32>,
+    R: rand::Rng,
+{
+    let (first, last, step) = match V::MULTIPLE_OF {
+        Some(multiple) => {
+            let multiple = u64::from(multiple);
+            if multiple == 0 {
+                return Err(RandomGenerationError::new(
+                    ty_name,
+                    "MULTIPLE_OF must be positive, got 0",
+                ));
+            }
+            if V::ODD_ONLY && multiple % 2 == 0 {
+                return Err(RandomGenerationError::new(
+                    ty_name,
+                    format!(
+                        "range [{min}, {max}] has no odd value divisible by even multiple {multiple}"
+                    ),
+                ));
+            }
+
+            let mut first_factor = min / multiple + u64::from(min % multiple != 0);
+            let mut last_factor = max / multiple;
+            let factor_step = if V::ODD_ONLY { 2 } else { 1 };
+            if V::ODD_ONLY {
+                if first_factor % 2 == 0 {
+                    first_factor += 1;
+                }
+                if last_factor % 2 == 0 {
+                    last_factor = last_factor.saturating_sub(1);
+                }
+            }
+            (
+                first_factor.saturating_mul(multiple),
+                last_factor.saturating_mul(multiple),
+                factor_step * multiple,
+            )
+        }
+        None if V::ODD_ONLY => {
+            let first = if min % 2 == 0 { min + 1 } else { min };
+            let last = if max % 2 == 0 {
+                max.saturating_sub(1)
+            } else {
+                max
+            };
+            (first, last, 2)
+        }
+        None => (min, max, 1),
+    };
+
+    if first > last {
+        return Err(RandomGenerationError::new(
+            ty_name,
+            format!(
+                "configured range [{min}, {max}] contains no value satisfying the declared constraints"
+            ),
+        ));
+    }
+    let count = (last - first) / step + 1;
+    let mut excluded = V::FORBIDDEN
+        .iter()
+        .copied()
+        .map(u64::from)
+        .filter(|value| *value >= first && *value <= last && (*value - first) % step == 0)
+        .map(|value| (value - first) / step)
+        .collect::<Vec<_>>();
+    excluded.sort_unstable();
+    excluded.dedup();
+
+    let value_at = |index: u64| first + index * step;
+    let mut edge_values = Vec::new();
+    for index in [
+        0,
+        count.saturating_sub(1),
+        1.min(count.saturating_sub(1)),
+        count.saturating_sub(2),
+        count / 2,
+    ] {
+        if !excluded.contains(&index) {
+            edge_values.push(value_at(index));
+        }
+    }
+    for candidate in [
+        0,
+        1,
+        2,
+        3,
+        0x7f,
+        0x80,
+        0xff,
+        0x100,
+        0x7ff,
+        0x800,
+        0xfff,
+        0x1000,
+        0x7fff,
+        0x8000,
+        0xffff,
+        0x1_0000,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+    ] {
+        if candidate >= first
+            && candidate <= last
+            && (candidate - first) % step == 0
+            && !V::FORBIDDEN.contains(&(candidate as u32))
+        {
+            edge_values.push(candidate);
+        }
+    }
+    edge_values.sort_unstable();
+    edge_values.dedup();
+
+    let selected = if should_prefer_edge_case(rng, config, !edge_values.is_empty()) {
+        *edge_values.choose(rng).expect("nonempty edge-value set")
+    } else {
+        let index = select_unexcluded_index(rng, count, &excluded).ok_or_else(|| {
+            RandomGenerationError::new(
+                ty_name,
+                format!(
+                    "configured range [{min}, {max}] contains no value after forbidden values are removed"
+                ),
+            )
+        })?;
+        value_at(index)
+    };
+    u32::try_from(selected).map_err(|_| {
+        RandomGenerationError::new(
+            ty_name,
+            format!("selected value {selected} does not fit the operand storage type"),
+        )
+    })
+}
+
+#[doc(hidden)]
+pub fn random_validated_signed_with_sampler<V, R, S>(
     rng: &mut R,
     config: &RandomConfig,
     ty_name: &'static str,
@@ -780,6 +1089,7 @@ where
     R: rand::Rng,
     S: Fn(&mut R, i64, i64) -> i64,
 {
+    config.validate()?;
     let (min_val, max_val) = configured_signed_random_bounds::<V>(config)?;
     if min_val > max_val {
         return Err(RandomGenerationError::new(
@@ -788,32 +1098,12 @@ where
         ));
     }
 
-    const MAX_ATTEMPTS: usize = 10_000;
-    let mut last_error: Option<String> = None;
-    for _ in 0..MAX_ATTEMPTS {
-        let candidate = sampler(rng, min_val, max_val) as i32;
-        if V::FORBIDDEN.contains(&candidate) {
-            continue;
-        }
-        if V::ODD_ONLY && candidate % 2 == 0 {
-            continue;
-        }
-        if let Some(multiple) = V::MULTIPLE_OF {
-            if multiple != 0 && candidate % multiple != 0 {
-                continue;
-            }
-        }
-        match V::new(candidate) {
-            Ok(value) => return Ok(value),
-            Err(err) => last_error = Some(err.to_string()),
-        }
-    }
-
-    Err(RandomGenerationError::exhausted(
-        ty_name,
-        MAX_ATTEMPTS,
-        last_error,
-    ))
+    let candidate = if V::MULTIPLE_OF.is_some() || V::ODD_ONLY || !V::FORBIDDEN.is_empty() {
+        constrained_signed_value::<V, _>(rng, config, ty_name, min_val, max_val)?
+    } else {
+        sampler(rng, min_val, max_val) as i32
+    };
+    V::new(candidate).map_err(|error| RandomGenerationError::new(ty_name, error.to_string()))
 }
 
 pub(crate) fn mutate_validated_signed_with_sampler<V, R, S>(
@@ -857,7 +1147,8 @@ where
     false
 }
 
-pub(crate) fn random_validated_unsigned_with_sampler<V, R, S>(
+#[doc(hidden)]
+pub fn random_validated_unsigned_with_sampler<V, R, S>(
     rng: &mut R,
     config: &RandomConfig,
     ty_name: &'static str,
@@ -869,6 +1160,7 @@ where
     R: rand::Rng,
     S: Fn(&mut R, u64, u64) -> u64,
 {
+    config.validate()?;
     let (min_u, max_u) = configured_unsigned_random_bounds::<V>(config)?;
     if min_u > max_u {
         return Err(RandomGenerationError::new(
@@ -877,32 +1169,12 @@ where
         ));
     }
 
-    const MAX_ATTEMPTS: usize = 10_000;
-    let mut last_error: Option<String> = None;
-    for _ in 0..MAX_ATTEMPTS {
-        let candidate = sampler(rng, min_u, max_u) as u32;
-        if V::FORBIDDEN.contains(&candidate) {
-            continue;
-        }
-        if V::ODD_ONLY && candidate % 2 == 0 {
-            continue;
-        }
-        if let Some(multiple) = V::MULTIPLE_OF {
-            if multiple != 0 && candidate % multiple != 0 {
-                continue;
-            }
-        }
-        match V::new(candidate) {
-            Ok(value) => return Ok(value),
-            Err(err) => last_error = Some(err.to_string()),
-        }
-    }
-
-    Err(RandomGenerationError::exhausted(
-        ty_name,
-        MAX_ATTEMPTS,
-        last_error,
-    ))
+    let candidate = if V::MULTIPLE_OF.is_some() || V::ODD_ONLY || !V::FORBIDDEN.is_empty() {
+        constrained_unsigned_value::<V, _>(rng, config, ty_name, min_u, max_u)?
+    } else {
+        sampler(rng, min_u, max_u) as u32
+    };
+    V::new(candidate).map_err(|error| RandomGenerationError::new(ty_name, error.to_string()))
 }
 
 pub(crate) fn mutate_validated_unsigned_with_sampler<V, R, S>(

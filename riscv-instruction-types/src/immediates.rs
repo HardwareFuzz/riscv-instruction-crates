@@ -112,8 +112,9 @@ macro_rules! impl_fixed_i32_immediate {
 
             fn random_with_rng<R: rand::Rng>(
                 _rng: &mut R,
-                _config: &RandomConfig,
+                config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
+                config.validate()?;
                 random_validated_fixed_i32::<Self>($display_name, $fixed_value)
             }
         }
@@ -166,6 +167,7 @@ macro_rules! impl_fli_immediate_wrapper {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
+                config.validate()?;
                 if !config.supports_float_width($required_width) {
                     return Err(RandomGenerationError::new(
                         stringify!($type_name),
@@ -395,7 +397,13 @@ impl_non_memory_aware_validated_mutation!(CSRAddress, mutate_validated_u16);
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
 )]
-#[validated(min = "0", max = "7", name = "Rounding mode", skip_display)]
+#[validated(
+    min = "0",
+    max = "7",
+    forbidden = "5,6",
+    name = "Rounding mode",
+    skip_display
+)]
 pub struct RoundingMode(u8);
 
 impl_non_memory_aware_validated_mutation!(RoundingMode, mutate_validated_u8);
@@ -408,7 +416,7 @@ impl crate::AsmEncode for RoundingMode {
             2 => "rdn",
             3 => "rup",
             4 => "rmm",
-            5 | 6 | 7 => "dyn",
+            7 => "dyn",
             _ => unreachable!(),
         };
         mnemonic.to_string()
@@ -653,6 +661,7 @@ impl Random for FliConstant {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         Ok(random_fli_constant(rng, config))
     }
 }

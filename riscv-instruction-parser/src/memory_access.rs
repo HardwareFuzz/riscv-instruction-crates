@@ -71,6 +71,12 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
             }
         }
 
+        if matches!(inst.name.as_str(), "c.lh" | "c.lhu" | "c.sh")
+            && let Some(info) = mem_info.as_mut()
+        {
+            info.offset_operand = Some("uimm".to_string());
+        }
+
         if mem_info.is_some() {
             mem_instruction_count += 1;
         }

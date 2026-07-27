@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::RandomGenerationError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum XLen {
     X32,
@@ -822,4 +824,150 @@ impl RandomConfig {
             _ => false,
         }
     }
+
+    /// Validate configuration fields whose malformed values are independent of
+    /// the particular instruction selected for generation.
+    ///
+    /// Instruction-specific execution contracts (for example, whether vector
+    /// state is enabled at runtime) are intentionally checked only when such an
+    /// instruction is requested. Numeric probabilities, ranges, architectural
+    /// register numbers, and explicitly supplied vector dimensions are global
+    /// structural properties and are rejected here instead of being clamped or
+    /// silently interpreted by individual samplers.
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        validate_probability("edge_case_probability", self.edge_case_probability)?;
+        validate_probability(
+            "control_flow_execution_config.conditional_branch_taken_probability",
+            self.control_flow_execution_config
+                .conditional_branch_taken_probability,
+        )?;
+        validate_probability(
+            "vector_execution_config.tail_agnostic_probability",
+            self.vector_execution_config.tail_agnostic_probability,
+        )?;
+        validate_probability(
+            "vector_execution_config.mask_agnostic_probability",
+            self.vector_execution_config.mask_agnostic_probability,
+        )?;
+        validate_probability(
+            "vector_execution_config.masked_operation_probability",
+            self.vector_execution_config.masked_operation_probability,
+        )?;
+
+        validate_register_range(
+            "register_operand_config.integer_register_number_range",
+            self.register_operand_config.integer_register_number_range,
+        )?;
+        validate_register_range(
+            "register_operand_config.floating_point_register_number_range",
+            self.register_operand_config
+                .floating_point_register_number_range,
+        )?;
+        validate_register_range(
+            "register_operand_config.vector_register_number_range",
+            self.register_operand_config.vector_register_number_range,
+        )?;
+        validate_register_range(
+            "memory_access_config.memory_base_register_number_range",
+            self.memory_access_config.memory_base_register_number_range,
+        )?;
+        validate_register_range(
+            "csr_execution_config.scratch_register_number_range",
+            self.csr_execution_config.scratch_register_number_range,
+        )?;
+
+        let (address_min, address_max) = self.memory_access_config.memory_base_address_range;
+        if address_min > address_max {
+            return Err(invalid_config(format!(
+                "memory_access_config.memory_base_address_range must be ordered, got {address_min:#x}..={address_max:#x}"
+            )));
+        }
+        if self.is_rv32() && address_max > u64::from(u32::MAX) {
+            return Err(invalid_config(format!(
+                "memory_access_config.memory_base_address_range maximum {address_max:#x} exceeds RV32 address space"
+            )));
+        }
+
+        let (offset_min, offset_max) = self.memory_access_config.memory_offset_immediate_range;
+        if offset_min > offset_max {
+            return Err(invalid_config(format!(
+                "memory_access_config.memory_offset_immediate_range must be ordered, got {offset_min}..={offset_max}"
+            )));
+        }
+
+        let vector = &self.vector_execution_config;
+        let (active_min, active_max) = vector.active_element_count_range;
+        if active_min == 0 || active_min > active_max {
+            return Err(invalid_config(format!(
+                "vector_execution_config.active_element_count_range must satisfy 1 <= min <= max, got {active_min}..={active_max}"
+            )));
+        }
+        if vector.vlen_bits != 0 && (vector.vlen_bits < 32 || !vector.vlen_bits.is_power_of_two()) {
+            return Err(invalid_config(format!(
+                "vector_execution_config.vlen_bits must be zero (unconfigured) or a power of two of at least 32, got {}",
+                vector.vlen_bits
+            )));
+        }
+        if vector.elen_bits != 0 && !matches!(vector.elen_bits, 8 | 16 | 32 | 64) {
+            return Err(invalid_config(format!(
+                "vector_execution_config.elen_bits must be zero (unconfigured) or one of 8, 16, 32, or 64, got {}",
+                vector.elen_bits
+            )));
+        }
+        if vector.vlen_bits != 0
+            && vector.elen_bits != 0
+            && vector.vlen_bits < u32::from(vector.elen_bits)
+        {
+            return Err(invalid_config(format!(
+                "vector_execution_config.vlen_bits={} is smaller than elen_bits={}",
+                vector.vlen_bits, vector.elen_bits
+            )));
+        }
+        for &sew in &vector.sew_bits {
+            if !matches!(sew, 8 | 16 | 32 | 64) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.sew_bits contains unsupported SEW {sew}"
+                )));
+            }
+            if vector.elen_bits != 0 && sew > vector.elen_bits {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.sew_bits contains SEW {sew} larger than ELEN {}",
+                    vector.elen_bits
+                )));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn invalid_config(message: impl Into<String>) -> RandomGenerationError {
+    RandomGenerationError::new("RandomConfig", message)
+}
+
+fn validate_probability(field: &str, value: f64) -> Result<(), RandomGenerationError> {
+    if value.is_finite() && (0.0..=1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(invalid_config(format!(
+            "{field} must be finite and in [0, 1], got {value}"
+        )))
+    }
+}
+
+fn validate_register_range(
+    field: &str,
+    (start, end): (u8, u8),
+) -> Result<(), RandomGenerationError> {
+    if start > end {
+        return Err(invalid_config(format!(
+            "{field} must be ordered, got {start}..={end}"
+        )));
+    }
+    if end > 31 {
+        return Err(invalid_config(format!(
+            "{field} must stay within architectural register numbers 0..=31, got {start}..={end}"
+        )));
+    }
+    Ok(())
 }

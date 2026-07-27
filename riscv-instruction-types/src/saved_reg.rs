@@ -284,8 +284,9 @@ impl<const XLEN: u8> Random for SavedRegListWithStackAdj<XLEN> {
 
     fn random_with_rng<R: rand::Rng>(
         rng: &mut R,
-        _config: &RandomConfig,
+        config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         const TYPE_NAME: &str = stringify!(SavedRegListWithStackAdj);
 
         // Randomly choose the register count.
@@ -372,6 +373,7 @@ impl Random for NotEqualCompressedSavedIntegerRegisterPair {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         const TYPE_NAME: &str = stringify!(NotEqualCompressedSavedIntegerRegisterPair);
         const MAX_ATTEMPTS: usize = 256;
 

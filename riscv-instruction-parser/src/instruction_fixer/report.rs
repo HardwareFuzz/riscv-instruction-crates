@@ -453,6 +453,9 @@ fn repair_step_description(step: &str) -> &'static str {
         }
         "fix_missing_round_mode" => "当语义上仍存在 `rm` 时，把漏掉的 `rm` 重新插回打印语法。",
         "fix_prefetch_offset_alignment" => "补上 prefetch offset 缺失的对齐约束。",
+        "fix_upper_immediate_assembly_constraints" => {
+            "移除 U-type 文本立即数上误套用的左移对齐约束；GNU 汇编使用未左移的 20 位字段。"
+        }
         "fix_round_mode_removal" => "当指令使用固定或隐式舍入模式时，移除对外暴露的 `rm` 操作数。",
         "fix_sp_should_not_in_final_syntax_operands" => {
             "把硬编码的 `sp` 从最终语法操作数列表中移除，避免把它当成用户可提供操作数。"

@@ -257,6 +257,7 @@ impl Random for VectorTypeImmediate {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         let candidates = legal_candidates(config)?;
         let (sew, lmul) = if should_prefer_edge_case(rng, config, candidates.len() > 1) {
             if rng.random::<bool>() {

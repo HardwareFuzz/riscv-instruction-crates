@@ -139,7 +139,10 @@ impl CodeGenerator {
             return immediate_kind.runtime_base_type_name().to_string();
         }
 
-        if immediate_kind.supports_inline_boolean_value() && bit_length == 1 {
+        if immediate_kind.supports_inline_boolean_value()
+            && bit_length == 1
+            && !restriction.is_some_and(OperandRestriction::has_explicit_constraints)
+        {
             return "bool".to_string();
         }
 

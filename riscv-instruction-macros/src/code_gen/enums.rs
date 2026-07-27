@@ -408,6 +408,7 @@ impl CodeGenerator {
                         rng: &mut R,
                         config: &::riscv_instruction_types::RandomConfig,
                     ) -> Result<Self, ::riscv_instruction_types::RandomGenerationError> {
+                        config.validate()?;
                         match idx {
                             #(#random_at_index_arms,)*
                             _ => Err(::riscv_instruction_types::RandomGenerationError::new(
@@ -928,6 +929,7 @@ impl CodeGenerator {
                         rng: &mut R,
                         config: &RandomConfig,
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
+                        config.validate()?;
                         match self {
                             #(#rv32_match_arms),*
                         }
@@ -939,6 +941,7 @@ impl CodeGenerator {
                         rng: &mut R,
                         config: &RandomConfig,
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        config.validate()?;
                         match self {
                             #(#rv32_sequence_match_arms),*
                         }
@@ -959,6 +962,9 @@ impl CodeGenerator {
                         config: &RandomConfig,
                         samples_per_instruction: usize,
                     ) -> Vec<Result<InstructionSequence<RiscvInstruction>, RandomGenerationError>> {
+                        if let Err(error) = config.validate() {
+                            return vec![Err(error)];
+                        }
                         match self {
                             #(#rv32_all_sequences_arms),*
                         }
@@ -1090,6 +1096,7 @@ impl CodeGenerator {
                         rng: &mut R,
                         config: &RandomConfig,
                     ) -> Result<RiscvInstruction, RandomGenerationError> {
+                        config.validate()?;
                         match self {
                             #(#rv64_match_arms),*
                         }
@@ -1101,6 +1108,7 @@ impl CodeGenerator {
                         rng: &mut R,
                         config: &RandomConfig,
                     ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+                        config.validate()?;
                         match self {
                             #(#rv64_sequence_match_arms),*
                         }
@@ -1121,6 +1129,9 @@ impl CodeGenerator {
                         config: &RandomConfig,
                         samples_per_instruction: usize,
                     ) -> Vec<Result<InstructionSequence<RiscvInstruction>, RandomGenerationError>> {
+                        if let Err(error) = config.validate() {
+                            return vec![Err(error)];
+                        }
                         match self {
                             #(#rv64_all_sequences_arms),*
                         }

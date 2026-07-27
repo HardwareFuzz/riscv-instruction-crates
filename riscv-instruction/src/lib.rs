@@ -13,14 +13,16 @@ mod test {
     use crate::*;
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
+    use riscv_instruction_schema::{Instruction, OperandKind};
     use riscv_instruction_types::{
         AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext, IsaProfile,
         LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
-        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen, XLenImmediate,
+        build_instruction_sequence,
     };
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -76,6 +78,283 @@ mod test {
             floating_rounding_mode_valid: true,
         };
         config
+    }
+
+    #[test]
+    fn checked_in_catalog_operand_inventory_is_complete_and_typed() {
+        let catalog: Vec<Instruction> =
+            serde_json::from_str(include_str!("../../assets/riscv_instructions.json"))
+                .expect("checked-in instruction catalog must deserialize");
+
+        assert_eq!(catalog.len(), 1_351);
+        assert_eq!(
+            catalog
+                .iter()
+                .filter(|instruction| instruction.operands.is_empty())
+                .count(),
+            35
+        );
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|instruction| instruction.operands.len())
+                .max(),
+            Some(5)
+        );
+
+        let mut kind_counts = BTreeMap::<&'static str, usize>::new();
+        let mut one_bit_immediates = 0usize;
+        let mut one_bit_immediate_names = BTreeMap::<String, usize>::new();
+        let mut restricted_immediates = 0usize;
+        let mut total_operands = 0usize;
+        for instruction in &catalog {
+            assert!(
+                !instruction.isa_bases.is_empty(),
+                "{} has no ISA base",
+                instruction.name
+            );
+            for operand in &instruction.operands {
+                total_operands += 1;
+                for isa_base in &instruction.isa_bases {
+                    assert!(
+                        operand.bit_lengths.contains_key(isa_base),
+                        "{} operand {} has no {isa_base} bit width",
+                        instruction.name,
+                        operand.name
+                    );
+                }
+
+                let label = match operand.kind {
+                    OperandKind::Unknown => panic!(
+                        "{} operand {} was not assigned a runtime kind",
+                        instruction.name, operand.name
+                    ),
+                    OperandKind::Register(_) => "Register",
+                    OperandKind::Immediate(_) => {
+                        if operand.bit_lengths.values().all(|width| *width == 1) {
+                            one_bit_immediates += 1;
+                            *one_bit_immediate_names
+                                .entry(operand.name.clone())
+                                .or_default() += 1;
+                        }
+                        if operand
+                            .restrictions
+                            .as_ref()
+                            .is_some_and(|restriction| restriction.has_explicit_constraints())
+                            || operand.per_isa_restrictions.values().any(|restriction| {
+                                restriction
+                                    .as_ref()
+                                    .is_some_and(|value| value.has_explicit_constraints())
+                            })
+                        {
+                            restricted_immediates += 1;
+                        }
+                        "Immediate"
+                    }
+                    OperandKind::RoundMode => "RoundMode",
+                    OperandKind::Csr(_) => "Csr",
+                    OperandKind::SavedRegListWithStackAdj { .. } => "SavedRegListWithStackAdj",
+                    OperandKind::FliConstant => "FliConstant",
+                    OperandKind::FenceMode => "FenceMode",
+                    OperandKind::RegisterPair(_) => "RegisterPair",
+                };
+                *kind_counts.entry(label).or_default() += 1;
+            }
+        }
+
+        assert_eq!(total_operands, 4_193);
+        assert_eq!(one_bit_immediates, 593);
+        assert_eq!(
+            one_bit_immediate_names,
+            BTreeMap::from([
+                ("aq".to_string(), 2),
+                ("rl".to_string(), 2),
+                ("uimm".to_string(), 3),
+                ("vm".to_string(), 586),
+            ])
+        );
+        assert_eq!(restricted_immediates, 42);
+        assert_eq!(
+            kind_counts,
+            BTreeMap::from([
+                ("Csr", 6),
+                ("FenceMode", 2),
+                ("FliConstant", 4),
+                ("Immediate", 731),
+                ("Register", 3_366),
+                ("RegisterPair", 1),
+                ("RoundMode", 79),
+                ("SavedRegListWithStackAdj", 4),
+            ])
+        );
+    }
+
+    #[test]
+    fn every_catalog_immediate_restriction_shape_generates_in_forced_edge_mode() {
+        let config = RandomConfig {
+            edge_case_probability: 1.0,
+            ..RandomConfig::default()
+        };
+        let mut rng = StdRng::seed_from_u64(0x494d_4d45_4449_4154);
+
+        macro_rules! assert_generates {
+            ($operand_type:ty) => {
+                for _ in 0..64 {
+                    let value = <$operand_type as Random>::random_with_rng(&mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "forced-edge generation failed for {}: {error}",
+                                stringify!($operand_type)
+                            )
+                        });
+                    let raw = ValidatedValue::get(&value);
+                    assert!(
+                        <$operand_type>::new(raw).is_ok(),
+                        "{} generated an invalid value {raw}",
+                        stringify!($operand_type)
+                    );
+                }
+            };
+        }
+
+        assert_generates!(RestrictedImmediate6ForbiddenRange0To0<false>);
+        assert_generates!(RestrictedImmediate6Mul16ForbiddenRange0To0<false>);
+        assert_generates!(RestrictedImmediate6RangeNeg32To31ForbiddenRange0To0<false>);
+        assert_generates!(RestrictedImmediate7Mul32<false>);
+        assert_generates!(RestrictedShiftAmount5ForbiddenRange0To0<false>);
+        assert_generates!(RestrictedShiftAmount6ForbiddenRange0To0<false>);
+        assert_generates!(RestrictedUImmediate1Mul2<false>);
+        assert_generates!(RestrictedUImmediate4Range0To10<false>);
+        assert_generates!(RestrictedUImmediate5Mul4<false>);
+        assert_generates!(RestrictedUImmediate5Mul8<false>);
+        assert_generates!(RestrictedUImmediate6Mul4<false>);
+        assert_generates!(RestrictedUImmediate6Mul8<false>);
+        assert_generates!(RestrictedUImmediate8ForbiddenRange0To31<false>);
+        assert_generates!(RestrictedUImmediate8Mul4ForbiddenRange0To0<false>);
+
+        assert_eq!(
+            RestrictedImmediate6Mul16ForbiddenRange0To0::<false>::MIN,
+            -512
+        );
+        assert_eq!(
+            RestrictedImmediate6Mul16ForbiddenRange0To0::<false>::MAX,
+            496
+        );
+        assert_eq!(RestrictedImmediate7Mul32::<false>::MIN, -2048);
+        assert_eq!(RestrictedImmediate7Mul32::<false>::MAX, 2016);
+        assert_eq!(RestrictedUImmediate1Mul2::<false>::MIN, 0);
+        assert_eq!(RestrictedUImmediate1Mul2::<false>::MAX, 2);
+        assert_eq!(
+            RestrictedUImmediate8Mul4ForbiddenRange0To0::<false>::MAX,
+            1020
+        );
+
+        let scaled_halfword_offsets = (0..128)
+            .map(|_| {
+                <RestrictedUImmediate1Mul2<false> as Random>::random_with_rng(&mut rng, &config)
+                    .expect("scaled halfword offset must generate")
+                    .get()
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(scaled_halfword_offsets, HashSet::from([0, 2]));
+    }
+
+    #[test]
+    fn compressed_halfword_offsets_roundtrip_as_semantic_zero_or_two() {
+        for asm in [
+            "c.lh x8, 0(x9)",
+            "c.lh x8, 2(x9)",
+            "c.lhu x10, 2(x11)",
+            "c.sh x12, 2(x13)",
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(instruction.encode_asm(), asm);
+            let memory = instruction.memory_operands();
+            assert_eq!(memory.len(), 1, "{asm}");
+            let expected_offset = if asm.contains(", 2(") { 2 } else { 0 };
+            assert_eq!(memory[0].offset_value, Some(expected_offset), "{asm}");
+        }
+    }
+
+    #[test]
+    fn restricted_immediate_empty_domains_fail_without_retry_exhaustion() {
+        let mut rng = StdRng::seed_from_u64(0x454d_5054_595f_444f);
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (1, 1),
+                ..MemoryAccessConfig::default()
+            },
+            edge_case_probability: 1.0,
+            ..RandomConfig::default()
+        };
+        let error = <RestrictedUImmediate1Mul2<true> as Random>::random_with_rng(&mut rng, &config)
+            .expect_err("1 is not divisible by 2");
+        assert!(error.to_string().contains("contains no value"), "{error}");
+        assert!(!error.to_string().contains("exhausted"), "{error}");
+
+        let config = RandomConfig {
+            memory_access_config: MemoryAccessConfig {
+                memory_offset_immediate_range: (0, 31),
+                ..MemoryAccessConfig::default()
+            },
+            edge_case_probability: 1.0,
+            ..RandomConfig::default()
+        };
+        let error = <RestrictedUImmediate8ForbiddenRange0To31<true> as Random>::random_with_rng(
+            &mut rng, &config,
+        )
+        .expect_err("the configured domain contains only forbidden values");
+        assert!(error.to_string().contains("contains no value"), "{error}");
+        assert!(!error.to_string().contains("exhausted"), "{error}");
+    }
+
+    #[test]
+    fn restricted_register_domains_generate_exactly_or_return_a_direct_error() {
+        let config = RandomConfig {
+            edge_case_probability: 1.0,
+            ..RandomConfig::default()
+        };
+        let mut rng = StdRng::seed_from_u64(0x5245_4749_5354_4552);
+
+        macro_rules! assert_generates {
+            ($operand_type:ty) => {
+                for _ in 0..64 {
+                    <$operand_type as Random>::random_with_rng(&mut rng, &config).unwrap_or_else(
+                        |error| {
+                            panic!(
+                                "forced-edge generation failed for {}: {error}",
+                                stringify!($operand_type)
+                            )
+                        },
+                    );
+                }
+            };
+        }
+        assert_generates!(RestrictedIntegerRegisterXdForbidden0_2);
+        assert_generates!(RestrictedIntegerRegisterXdForbiddenRange0To0);
+        assert_generates!(RestrictedIntegerRegisterXs1ForbiddenRange0To0);
+        assert_generates!(RestrictedIntegerRegisterXs2ForbiddenRange0To0);
+        assert_generates!(RestrictedIntegerRegisterXdMul2);
+        assert_generates!(RestrictedIntegerRegisterXs2Mul2);
+        assert_generates!(RestrictedIntegerRegisterXdMul2Range0To30);
+        assert_generates!(RestrictedIntegerRegisterXs2Mul2Range0To30);
+
+        let invalid = RandomConfig {
+            register_operand_config: RegisterOperandConfig {
+                integer_register_number_range: (0, 0),
+                ..RegisterOperandConfig::default()
+            },
+            edge_case_probability: 1.0,
+            ..RandomConfig::default()
+        };
+        let error = <RestrictedIntegerRegisterXdForbiddenRange0To0 as Random>::random_with_rng(
+            &mut rng, &invalid,
+        )
+        .expect_err("x0 is forbidden and no other configured register is available");
+        assert!(error.to_string().contains("contains no value"), "{error}");
+        assert!(!error.to_string().contains("exhausted"), "{error}");
     }
 
     #[test]

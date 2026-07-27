@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-07-27 14:04:23
+**报告生成时间**: 2026-07-27 19:40:01
 
 ## 📊 概览统计
 
@@ -213,7 +213,7 @@
 | `addw` | RV64 | 3 | `addw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `and` | RV32/64 | 3 | `and {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `andi` | RV32/64 | 3 | `andi {xd}, {xs1}, {imm}` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `auipc` | RV32/64 | 2 | `auipc {xd}, {uimm}` | `uimm`, `xd` | `uimm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | `uimm`: 4096的倍数 |
+| `auipc` | RV32/64 | 2 | `auipc {xd}, {uimm}` | `uimm`, `xd` | `uimm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | 无 |
 | `beq` | RV32/64 | 3 | `beq {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
 | `bge` | RV32/64 | 3 | `bge {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
 | `bgeu` | RV32/64 | 3 | `bgeu {xs1}, {xs2}, . + {imm}` | `imm`, `xs2`, `xs1` | `imm`: RV32:12, RV64:12; `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `imm`: 2的倍数 |
@@ -231,7 +231,7 @@
 | `ld` | RV32/64 | 3 | `ld {xd}, {imm}({xs1})` | `imm`, `xd`, `xs1` | `imm`: RV32:12, RV64:12; `xd`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
 | `lh` | RV32/64 | 3 | `lh {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lhu` | RV32/64 | 3 | `lhu {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `lui` | RV32/64 | 2 | `lui {xd}, {uimm}` | `uimm`, `xd` | `uimm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | `uimm`: 4096的倍数 |
+| `lui` | RV32/64 | 2 | `lui {xd}, {uimm}` | `uimm`, `xd` | `uimm`: RV32:20, RV64:20; `xd`: RV32:5, RV64:5 | 无 |
 | `lw` | RV32/64 | 3 | `lw {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV32:12, RV64:12; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lwu` | RV64 | 3 | `lwu {xd}, {imm}({xs1})` | `imm`, `xs1`, `xd` | `imm`: RV64:12; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `or` | RV32/64 | 3 | `or {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
@@ -1161,7 +1161,7 @@
 
 | 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
 |----------|---------|-----------|----------|------------|-------------------|----------|
-| `lpad` | RV32/64 | 1 | `lpad {uimm}` | `uimm` | `uimm`: RV32:20, RV64:20 | `uimm`: 4096的倍数 |
+| `lpad` | RV32/64 | 1 | `lpad {uimm}` | `uimm` | `uimm`: RV32:20, RV64:20 | 无 |
 
 ---
 
@@ -2253,7 +2253,7 @@
 | `fs2` | 88 | Compressed floating point register, Floating point register | D, F, Q, ... (共8个) | RV32:3,5, RV64:3,5 | 无 |
 | `rm` | 79 | Round Mode | D, F, Q, ... (共7个) | RV32:3, RV64:3 | 无 |
 | `imm` | 66 | Linear Branch Immediate, Linear Compressed Branch Immediate, Linear JALR Immediate, Signed Immediate, Vector Signed Immediate | D, F, I, ... (共9个) | RV32:5,6,7,8,11,12,20, RV64:5,6,7,8,11,12,20 | 16的倍数, 禁止:0; 2的倍数; 32的倍数; 禁止:0; 范围[-32,31], 禁止:0 |
-| `uimm` | 51 | FLI Constant, Unsigned Immediate, Vector Unsigned Immediate | D, I, Q, ... (共15个) | RV32:1,2,5,6,8,20, RV64:1,2,5,6,8,20 | 2的倍数; 4096的倍数; 4的倍数; 4的倍数, 禁止:0; 8的倍数 |
+| `uimm` | 51 | FLI Constant, Unsigned Immediate, Vector Unsigned Immediate | D, I, Q, ... (共15个) | RV32:1,2,5,6,8,20, RV64:1,2,5,6,8,20 | 2的倍数; 4的倍数; 4的倍数, 禁止:0; 8的倍数 |
 | `fs3` | 16 | Floating point register | D, F, Q, ... (共4个) | RV32:5, RV64:5 | 无 |
 | `shamt` | 16 | Shift Amount Immediate | I, Zba, Zbb, ... (共5个) | RV32:5, RV64:5,6 | 禁止:0 |
 | `bs` | 6 | Unsigned Immediate | Zknd, Zkne, Zksed | RV32:2, RV64:2 | 无 |
@@ -2304,11 +2304,11 @@
 
 | 限制类型 | 使用次数 | 占受限操作数比例 |
 |----------|----------|------------------|
-| 倍数限制 | 54 | 74.0% |
-| 禁止值限制 | 20 | 27.4% |
-| 范围限制 | 18 | 24.7% |
+| 倍数限制 | 51 | 72.9% |
+| 禁止值限制 | 20 | 28.6% |
+| 范围限制 | 18 | 25.7% |
 
-**总操作数**: 4193 个，**受限操作数**: 73 个 (1.7%)
+**总操作数**: 4193 个，**受限操作数**: 70 个 (1.7%)
 
 ## 📏 按操作数数量分组统计
 

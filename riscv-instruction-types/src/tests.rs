@@ -32,7 +32,100 @@ fn edge_case_probability_has_consistent_boundary_semantics() {
     assert!(!should_prefer_edge_case(&mut rng, &config, false));
 
     config.edge_case_probability = f64::NAN;
-    assert!(!should_prefer_edge_case(&mut rng, &config, true));
+    let error = config
+        .validate()
+        .expect_err("NaN edge-case probability must be rejected at generation entrypoints");
+    assert_eq!(error.ty(), "RandomConfig");
+    assert!(error.to_string().contains("edge_case_probability"));
+    let generation_error = RoundingMode::random_with_rng(&mut rng, &config)
+        .expect_err("a public operand generator must propagate invalid configuration");
+    assert_eq!(generation_error.ty(), "RandomConfig");
+}
+
+#[test]
+fn random_config_rejects_invalid_global_probabilities_and_ranges() {
+    let mut config = RandomConfig::default();
+    config
+        .control_flow_execution_config
+        .conditional_branch_taken_probability = 1.01;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("conditional_branch_taken_probability")
+    );
+
+    let mut config = RandomConfig::default();
+    config.vector_execution_config.masked_operation_probability = f64::INFINITY;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("masked_operation_probability")
+    );
+
+    let mut config = RandomConfig::default();
+    config.register_operand_config.integer_register_number_range = (12, 11);
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("integer_register_number_range")
+    );
+
+    let mut config = RandomConfig::default();
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (0, 32);
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("memory_base_register_number_range")
+    );
+
+    let mut config = RandomConfig {
+        isa_profile: IsaProfile::rv32(),
+        ..RandomConfig::default()
+    };
+    config.memory_access_config.memory_base_address_range =
+        (u64::from(u32::MAX), u64::from(u32::MAX) + 1);
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds RV32 address space")
+    );
+
+    let mut config = RandomConfig::default();
+    config.vector_execution_config.active_element_count_range = (0, 1);
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("active_element_count_range")
+    );
+}
+
+#[test]
+fn rounding_mode_random_generation_excludes_reserved_encodings() {
+    let mut rng = rand::rng();
+    let config = RandomConfig {
+        edge_case_probability: 1.0,
+        ..RandomConfig::default()
+    };
+
+    for _ in 0..256 {
+        let rounding_mode = RoundingMode::random_with_rng(&mut rng, &config)
+            .expect("forced-edge rounding-mode generation must remain legal");
+        assert!([0, 1, 2, 3, 4, 7].contains(&rounding_mode.get()));
+    }
 }
 
 #[test]
@@ -94,6 +187,48 @@ fn scalar_float_and_vector_samplers_honor_forced_edge_mode() {
 }
 
 #[test]
+fn xlen_immediates_include_full_width_signed_edges() {
+    let mut rng = rand::rng();
+    let config = RandomConfig {
+        isa_profile: IsaProfile::rv64(),
+        edge_case_probability: 1.0,
+        ..RandomConfig::default()
+    };
+    let expected = [
+        i64::MIN,
+        i64::MIN + 1,
+        -0x8000_0000,
+        -0x8001,
+        -0x8000,
+        -0x801,
+        -0x800,
+        -0x81,
+        -0x80,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        0x7f,
+        0x80,
+        0x7ff,
+        0x800,
+        0x7fff,
+        0x8000,
+        0x7fff_ffff,
+        0x8000_0000,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    for _ in 0..256 {
+        let value = XLenImmediate::random_with_rng(&mut rng, &config)
+            .expect("RV64 forced-edge immediate generation must succeed")
+            .as_i64();
+        assert!(expected.contains(&value), "unexpected RV64 edge {value}");
+    }
+}
+
+#[test]
 fn address_generation_targets_alignment_and_page_boundaries_in_edge_mode() {
     let mut rng = rand::rng();
     let min = 0x1003;
@@ -139,8 +274,8 @@ fn integer_register_reports_configured_range_errors() {
 
     let err = IntegerRegister::random_with_rng(&mut rng, &config)
         .expect_err("expected configuration error");
-    assert_eq!(err.ty(), "IntegerRegister");
-    assert!(err.to_string().contains("invalid configured range"));
+    assert_eq!(err.ty(), "RandomConfig");
+    assert!(err.to_string().contains("must be ordered"));
 }
 
 #[test]
@@ -625,9 +760,29 @@ fn parse_asm_i64_literal_accepts_i64_min() {
 
 #[test]
 fn asm_operand_parsers_roundtrip_special_operands() {
-    let rounding_mode =
-        RoundingMode::decode_asm("dyn").expect("expected canonical rounding mode to parse");
-    assert_eq!(rounding_mode.encode_asm(), "dyn");
+    for (encoding, mnemonic) in [
+        (0, "rne"),
+        (1, "rtz"),
+        (2, "rdn"),
+        (3, "rup"),
+        (4, "rmm"),
+        (7, "dyn"),
+    ] {
+        let rounding_mode = RoundingMode::new(encoding)
+            .unwrap_or_else(|error| panic!("construct rounding mode {encoding}: {error}"));
+        assert_eq!(rounding_mode.encode_asm(), mnemonic);
+        assert_eq!(
+            RoundingMode::decode_asm(mnemonic)
+                .unwrap_or_else(|error| panic!("decode rounding mode {mnemonic}: {error}")),
+            rounding_mode
+        );
+    }
+    for reserved in [5, 6] {
+        assert!(
+            RoundingMode::new(reserved).is_err(),
+            "reserved rm encoding {reserved} must be rejected"
+        );
+    }
 
     let fence_mode = FenceMode::decode_asm("iorw").expect("expected canonical fence mode to parse");
     assert_eq!(fence_mode.encode_asm(), "iorw");
@@ -807,6 +962,11 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
         masked_operation_probability: 0.0,
         floating_rounding_mode_valid: true,
     };
+
+    let error = VectorTypeImmediate::random_with_rng(&mut rng, &config)
+        .expect_err("an explicitly configured unsupported SEW must be rejected");
+    assert!(error.to_string().contains("unsupported SEW 128"), "{error}");
+    config.vector_execution_config.sew_bits.pop();
 
     for _ in 0..2048 {
         let value = VectorTypeImmediate::random_with_rng(&mut rng, &config)

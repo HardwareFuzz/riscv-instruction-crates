@@ -163,6 +163,7 @@ where
         + AsmDecodeWithContext,
     R: rand::Rng,
 {
+    config.validate()?;
     let mut pre_instructions = Vec::new();
 
     append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;

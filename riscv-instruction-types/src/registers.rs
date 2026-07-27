@@ -313,6 +313,7 @@ impl<P: RegisterProfile> Random for Register<P> {
         rng: &mut R,
         config: &RandomConfig,
     ) -> Result<Self::Output, RandomGenerationError> {
+        config.validate()?;
         let available = Self::available_values(config)?;
 
         let choice = if should_prefer_edge_case(rng, config, true) {

@@ -120,6 +120,21 @@ mod tests {
             Some("uimm".to_string())
         );
 
+        for name in ["c.lh", "c.lhu", "c.sh"] {
+            let instruction = new_instructions
+                .iter()
+                .find(|instruction| instruction.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(
+                instruction
+                    .memory_access
+                    .as_ref()
+                    .and_then(|info| info.offset_operand.as_deref()),
+                Some("uimm"),
+                "{name} must expose its scaled 0/2 displacement"
+            );
+        }
+
         let amoswap_w_inst = new_instructions
             .iter()
             .find(|i| i.name == "amoswap.w")

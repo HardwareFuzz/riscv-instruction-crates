@@ -106,16 +106,21 @@ impl CodeGenerator {
         &self,
         kind: ImmediateKind,
         bit_length: u8,
+        restriction: &riscv_instruction_schema::OperandRestriction,
     ) -> (String, String) {
+        let scale = restriction.multiple_of.unwrap_or(1);
         if kind.is_unsigned() {
             (
                 "0".to_string(),
-                format!("((1u64 << {}) - 1) as u32", bit_length),
+                format!("(((1u64 << {}) - 1) * {}u64) as u32", bit_length, scale),
             )
         } else {
             (
-                format!("-(1i32 << ({} - 1))", bit_length),
-                format!("(1i32 << ({} - 1)) - 1", bit_length),
+                format!("((-(1i64 << ({} - 1))) * {}i64) as i32", bit_length, scale),
+                format!(
+                    "((((1i64 << ({} - 1)) - 1) * {}i64)) as i32",
+                    bit_length, scale
+                ),
             )
         }
     }
@@ -129,11 +134,21 @@ impl CodeGenerator {
         if kind.is_unsigned() {
             if let Some((min, max)) = restriction.min_max {
                 (quote! { #min as u64 }, quote! { #max as u64 })
+            } else if let Some(multiple) = restriction.multiple_of {
+                (
+                    quote! { 0u64 },
+                    quote! { ((1u64 << #bit_length) - 1) * #multiple },
+                )
             } else {
                 (quote! { 0u64 }, quote! { ((1u64 << #bit_length) - 1) })
             }
         } else if let Some((min, max)) = restriction.min_max {
             (quote! { #min as i64 }, quote! { #max as i64 })
+        } else if let Some(multiple) = restriction.multiple_of {
+            (
+                quote! { (-(1i64 << (#bit_length - 1))) * (#multiple as i64) },
+                quote! { ((1i64 << (#bit_length - 1)) - 1) * (#multiple as i64) },
+            )
         } else {
             (
                 quote! { (-(1i64 << (#bit_length - 1))) },
@@ -145,12 +160,11 @@ impl CodeGenerator {
     fn generate_unsigned_immediate_mutation_impl(
         &self,
         type_name: &syn::Ident,
-        sampler: &str,
-        base_min: &TokenStream,
-        base_max: &TokenStream,
-        bit_length: u8,
+        _sampler: &str,
+        _base_min: &TokenStream,
+        _base_max: &TokenStream,
+        _bit_length: u8,
     ) -> TokenStream {
-        let sampler = format_ident!("{}", sampler);
         quote! {
             impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
                 fn mutate_numeric_operands<R: rand::Rng>(
@@ -158,26 +172,12 @@ impl CodeGenerator {
                     rng: &mut R,
                     config: &RandomConfig,
                 ) -> bool {
-                    let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
-                    if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
-                        if cfg_min > min_val {
-                            min_val = cfg_min;
-                        }
-                        if cfg_max < max_val {
-                            max_val = cfg_max;
-                        }
-                    }
-                    if max_val < 0 {
+                    let Ok(next) = <Self as Random>::random_with_rng(rng, config) else {
                         return false;
-                    }
-                    let min_u = min_val.max(0) as u64;
-                    let max_u = max_val as u64;
-                    if min_u > max_u {
-                        return false;
-                    }
-                    let candidate = #sampler(rng, min_u, max_u, #bit_length, config);
-                    self.set(candidate as u32).is_ok()
+                    };
+                    let changed = *self != next;
+                    *self = next;
+                    changed
                 }
             }
         }
@@ -186,12 +186,11 @@ impl CodeGenerator {
     fn generate_signed_immediate_mutation_impl(
         &self,
         type_name: &syn::Ident,
-        sampler: &str,
-        base_min: &TokenStream,
-        base_max: &TokenStream,
-        bit_length: u8,
+        _sampler: &str,
+        _base_min: &TokenStream,
+        _base_max: &TokenStream,
+        _bit_length: u8,
     ) -> TokenStream {
-        let sampler = format_ident!("{}", sampler);
         quote! {
             impl<const MEM_AWARE: bool> NumericOperandMutation for #type_name<MEM_AWARE> {
                 fn mutate_numeric_operands<R: rand::Rng>(
@@ -199,18 +198,12 @@ impl CodeGenerator {
                     rng: &mut R,
                     config: &RandomConfig,
                 ) -> bool {
-                    let (mut min_val, mut max_val) = (#base_min, #base_max);
-                    if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
-                        if cfg_min > min_val {
-                            min_val = cfg_min;
-                        }
-                        if cfg_max < max_val {
-                            max_val = cfg_max;
-                        }
-                    }
-                    let candidate = #sampler(rng, min_val, max_val, #bit_length, config);
-                    self.set(candidate as i32).is_ok()
+                    let Ok(next) = <Self as Random>::random_with_rng(rng, config) else {
+                        return false;
+                    };
+                    let changed = *self != next;
+                    *self = next;
+                    changed
                 }
             }
         }
@@ -238,8 +231,8 @@ impl CodeGenerator {
         &self,
         type_name: &syn::Ident,
         sampler: &str,
-        base_min: &TokenStream,
-        base_max: &TokenStream,
+        _base_min: &TokenStream,
+        _base_max: &TokenStream,
         bit_length: u8,
     ) -> TokenStream {
         let sampler = format_ident!("{}", sampler);
@@ -251,57 +244,12 @@ impl CodeGenerator {
                     rng: &mut R,
                     config: &RandomConfig,
                 ) -> Result<Self::Output, RandomGenerationError> {
-                    let (mut min_val, mut max_val) = (#base_min as i64, #base_max as i64);
-                    if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
-                        if cfg_min > min_val {
-                            min_val = cfg_min;
-                        }
-                        if cfg_max < max_val {
-                            max_val = cfg_max;
-                        }
-                    }
-                    if max_val < 0 {
-                        return Err(RandomGenerationError::new(
-                            stringify!(#type_name),
-                            "configured max is negative",
-                        ));
-                    }
-                    let min_u = min_val.max(0) as u64;
-                    let max_u = max_val as u64;
-                    if min_u > max_u {
-                        return Err(RandomGenerationError::new(
-                            stringify!(#type_name),
-                            format!("invalid combined range [{}, {}]", min_u, max_u),
-                        ));
-                    }
-
-                    const MAX_ATTEMPTS: usize = 10000;
-                    let mut last_error: Option<String> = None;
-                    for _ in 0..MAX_ATTEMPTS {
-                        let candidate = #sampler(rng, min_u, max_u, #bit_length, config);
-                        if Self::FORBIDDEN.contains(&(candidate as u32)) {
-                            continue;
-                        }
-                        if Self::ODD_ONLY && candidate % 2 == 0 {
-                            continue;
-                        }
-                        if let Some(multiple) = Self::MULTIPLE_OF {
-                            if multiple != 0 && (candidate as u32) % multiple != 0 {
-                                continue;
-                            }
-                        }
-                        match Self::new(candidate as u32) {
-                            Ok(value) => return Ok(value),
-                            Err(err) => last_error = Some(err),
-                        }
-                    }
-
-                    Err(RandomGenerationError::exhausted(
+                    ::riscv_instruction_types::random_validated_unsigned_with_sampler::<Self, _, _>(
+                        rng,
+                        config,
                         stringify!(#type_name),
-                        MAX_ATTEMPTS,
-                        last_error,
-                    ))
+                        |rng, min, max| #sampler(rng, min, max, #bit_length, config),
+                    )
                 }
             }
         }
@@ -311,8 +259,8 @@ impl CodeGenerator {
         &self,
         type_name: &syn::Ident,
         sampler: &str,
-        base_min: &TokenStream,
-        base_max: &TokenStream,
+        _base_min: &TokenStream,
+        _base_max: &TokenStream,
         bit_length: u8,
     ) -> TokenStream {
         let sampler = format_ident!("{}", sampler);
@@ -324,49 +272,12 @@ impl CodeGenerator {
                     rng: &mut R,
                     config: &RandomConfig,
                 ) -> Result<Self::Output, RandomGenerationError> {
-                    let (mut min_val, mut max_val) = (#base_min, #base_max);
-                    if MEM_AWARE {
-                        let (cfg_min, cfg_max) = config.memory_access_config.memory_offset_immediate_range;
-                        if cfg_min > min_val {
-                            min_val = cfg_min;
-                        }
-                        if cfg_max < max_val {
-                            max_val = cfg_max;
-                        }
-                    }
-                    if min_val > max_val {
-                        return Err(RandomGenerationError::new(
-                            stringify!(#type_name),
-                            format!("invalid combined range [{}, {}]", min_val, max_val),
-                        ));
-                    }
-
-                    const MAX_ATTEMPTS: usize = 10000;
-                    let mut last_error: Option<String> = None;
-                    for _ in 0..MAX_ATTEMPTS {
-                        let candidate = #sampler(rng, min_val, max_val, #bit_length, config);
-                        if Self::FORBIDDEN.contains(&(candidate as i32)) {
-                            continue;
-                        }
-                        if Self::ODD_ONLY && candidate % 2 == 0 {
-                            continue;
-                        }
-                        if let Some(multiple) = Self::MULTIPLE_OF {
-                            if multiple != 0 && (candidate as i32) % multiple != 0 {
-                                continue;
-                            }
-                        }
-                        match Self::new(candidate as i32) {
-                            Ok(value) => return Ok(value),
-                            Err(err) => last_error = Some(err),
-                        }
-                    }
-
-                    Err(RandomGenerationError::exhausted(
+                    ::riscv_instruction_types::random_validated_signed_with_sampler::<Self, _, _>(
+                        rng,
+                        config,
                         stringify!(#type_name),
-                        MAX_ATTEMPTS,
-                        last_error,
-                    ))
+                        |rng, min, max| #sampler(rng, min, max, #bit_length, config),
+                    )
                 }
             }
         }
@@ -383,8 +294,9 @@ impl CodeGenerator {
 
                 fn random_with_rng<R: rand::Rng>(
                     _rng: &mut R,
-                    _config: &RandomConfig,
+                    config: &RandomConfig,
                 ) -> Result<Self::Output, RandomGenerationError> {
+                    config.validate()?;
                     #type_name::new(#value)
                         .map_err(|err| RandomGenerationError::new(stringify!(#type_name), err))
                 }
@@ -566,7 +478,7 @@ impl CodeGenerator {
         let (min_str, max_str) = if let Some((min, max)) = restriction.min_max {
             (min.to_string(), max.to_string())
         } else {
-            self.immediate_default_attr_bounds(immediate_kind, bit_length)
+            self.immediate_default_attr_bounds(immediate_kind, bit_length, restriction)
         };
 
         let mut attrs = vec![

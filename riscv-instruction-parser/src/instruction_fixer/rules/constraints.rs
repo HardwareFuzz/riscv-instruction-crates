@@ -105,6 +105,28 @@ pub(super) fn fix_prefetch_offset_alignment(instruction: &mut Instruction) {
     }
 }
 
+/// GNU assembly spells U-type immediates as the unshifted encoded field even
+/// though Unified DB's operation variable is shifted left by 12. The generic
+/// `left_shift -> multiple_of` conversion is therefore not a textual operand
+/// constraint for these instructions.
+pub(super) fn fix_upper_immediate_assembly_constraints(instruction: &mut Instruction) {
+    if !matches!(instruction.name.as_str(), "lui" | "auipc" | "lpad") {
+        return;
+    }
+
+    if let Some(operand) = instruction
+        .operands
+        .iter_mut()
+        .find(|operand| matches!(operand.name.as_str(), "imm" | "uimm"))
+        && let Some(restriction) = operand.restrictions.as_mut()
+    {
+        restriction.multiple_of = None;
+        if !restriction.has_explicit_constraints() {
+            operand.restrictions = None;
+        }
+    }
+}
+
 /// `c.ldsp`/`c.sdsp` xd/xs2 register pair alignment is RV32-only (Zilsd pair requirement).
 /// On RV64, any register is valid. Store the constraint in `per_isa_restrictions[RV32]` so the
 /// code-gen generates the correct field type per ISA base.

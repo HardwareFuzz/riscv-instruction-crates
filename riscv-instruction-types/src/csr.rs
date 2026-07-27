@@ -107,6 +107,7 @@ macro_rules! impl_filtered_csr_selector {
                 rng: &mut R,
                 config: &RandomConfig,
             ) -> Result<Self::Output, RandomGenerationError> {
+                config.validate()?;
                 validate_enabled_csr_domains(config, stringify!($type_name))?;
                 Self::random_enabled(rng, config).ok_or_else(|| {
                     RandomGenerationError::new(stringify!($type_name), $empty_message)

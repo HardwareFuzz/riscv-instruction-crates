@@ -517,6 +517,15 @@ impl Operand {
         self.runtime_immediate_kind(instruction)
             .is_some_and(ImmediateKind::supports_inline_boolean_value)
             && self.bit_lengths.values().all(|bit_length| *bit_length == 1)
+            && !self
+                .restrictions
+                .as_ref()
+                .is_some_and(OperandRestriction::has_explicit_constraints)
+            && !self.per_isa_restrictions.values().any(|restriction| {
+                restriction
+                    .as_ref()
+                    .is_some_and(OperandRestriction::has_explicit_constraints)
+            })
     }
 
     pub fn supports_numeric_mutation(&self, instruction: &Instruction) -> bool {
@@ -1068,8 +1077,8 @@ mod tests {
     use super::{
         AssemblySyntax, CsrSpec, ISABase, ISAExtension, ImmediateKind, ImmediateSpec, Instruction,
         InstructionCsrSemantics, InstructionSemantics, InstructionSequenceSemantics,
-        MemoryAddressInfo, Operand, OperandKind, OperandUsage, RegisterBank, RegisterEncoding,
-        RegisterRole, RegisterSpec,
+        MemoryAddressInfo, Operand, OperandKind, OperandRestriction, OperandUsage, RegisterBank,
+        RegisterEncoding, RegisterRole, RegisterSpec,
     };
     use std::collections::{BTreeMap, HashMap};
 
@@ -1297,6 +1306,15 @@ mod tests {
             Some(ImmediateKind::Unsigned)
         );
         assert!(operand.uses_inline_boolean_value(&instruction));
+        let mut scaled_operand = operand.clone();
+        scaled_operand.restrictions = Some(OperandRestriction {
+            multiple_of: Some(2),
+            ..OperandRestriction::default()
+        });
+        assert!(
+            !scaled_operand.uses_inline_boolean_value(&instruction),
+            "a scaled encoded bit must retain its semantic immediate value"
+        );
         assert_eq!(
             ImmediateKind::Unsigned.runtime_base_type_name(),
             "UImmediate"
