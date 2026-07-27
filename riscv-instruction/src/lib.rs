@@ -1189,34 +1189,40 @@ mod test {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
 
-        assert_eq!(pre[0], "csrrci x24, mstatus, 8");
-        assert_eq!(pre[1], "csrrs x25, sepc, x0");
-        assert_eq!(pre[2], "csrrs x26, mtvec, x0");
-        assert_eq!(pre[3], "csrrs x27, medeleg, x0");
-        assert!(pre[4].starts_with("lla x29, .Lriscv_sret_supervisor_"));
-        assert_eq!(pre[5], "csrrw x0, sepc, x29");
-        assert!(pre[6].starts_with("lla x30, .Lriscv_sret_trap_"));
-        assert_eq!(pre[7], "csrrw x0, mtvec, x30");
-        assert_eq!(pre[8], "csrrw x0, medeleg, x0");
-        assert_eq!(pre[9], "li x28, 256");
-        assert_eq!(pre[10], "csrrw x0, mstatus, x28");
+        assert_eq!(pre[0], "csrrci x20, mstatus, 8");
+        assert_eq!(pre[1], "csrrs x21, sepc, x0");
+        assert_eq!(pre[2], "csrrs x22, mtvec, x0");
+        assert_eq!(pre[3], "csrrs x23, medeleg, x0");
+        assert_eq!(pre[4], "csrrs x24, mepc, x0");
+        assert_eq!(pre[5], "csrrs x25, mcause, x0");
+        assert_eq!(pre[6], "csrrs x26, mtval, x0");
+        assert!(pre[7].starts_with("lla x28, .Lriscv_sret_supervisor_"));
+        assert_eq!(pre[8], "csrrw x0, sepc, x28");
+        assert!(pre[9].starts_with("lla x29, .Lriscv_sret_trap_"));
+        assert_eq!(pre[10], "csrrw x0, mtvec, x29");
+        assert_eq!(pre[11], "csrrw x0, medeleg, x0");
+        assert_eq!(pre[12], "li x27, 256");
+        assert_eq!(pre[13], "csrrw x0, mstatus, x27");
         assert_eq!(sequence.instruction.to_string(), "sret");
 
-        assert_eq!(post.len(), 14);
-        assert_eq!(pre[4].strip_prefix("lla x29, "), post[0].strip_suffix(':'));
+        assert_eq!(post.len(), 17);
+        assert_eq!(pre[7].strip_prefix("lla x28, "), post[0].strip_suffix(':'));
         assert_eq!(post[1], "ecall");
         assert_eq!(post[2], ".balign 4");
-        assert_eq!(pre[6].strip_prefix("lla x30, "), post[3].strip_suffix(':'));
-        assert!(post[4].starts_with("lla x29, .Lriscv_sret_resume_"));
-        assert_eq!(post[5], "csrrw x0, mepc, x29");
-        assert_eq!(post[6], "li x28, 6144");
-        assert_eq!(post[7], "csrrw x0, mstatus, x28");
+        assert_eq!(pre[9].strip_prefix("lla x29, "), post[3].strip_suffix(':'));
+        assert!(post[4].starts_with("lla x28, .Lriscv_sret_resume_"));
+        assert_eq!(post[5], "csrrw x0, mepc, x28");
+        assert_eq!(post[6], "li x27, 6144");
+        assert_eq!(post[7], "csrrw x0, mstatus, x27");
         assert_eq!(post[8], "mret");
-        assert_eq!(post[4].strip_prefix("lla x29, "), post[9].strip_suffix(':'));
-        assert_eq!(post[10], "csrrw x0, sepc, x25");
-        assert_eq!(post[11], "csrrw x0, medeleg, x27");
-        assert_eq!(post[12], "csrrw x0, mtvec, x26");
-        assert_eq!(post[13], "csrrw x0, mstatus, x24");
+        assert_eq!(post[4].strip_prefix("lla x28, "), post[9].strip_suffix(':'));
+        assert_eq!(post[10], "csrrw x0, mtval, x26");
+        assert_eq!(post[11], "csrrw x0, mcause, x25");
+        assert_eq!(post[12], "csrrw x0, mepc, x24");
+        assert_eq!(post[13], "csrrw x0, sepc, x21");
+        assert_eq!(post[14], "csrrw x0, medeleg, x23");
+        assert_eq!(post[15], "csrrw x0, mtvec, x22");
+        assert_eq!(post[16], "csrrw x0, mstatus, x20");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 

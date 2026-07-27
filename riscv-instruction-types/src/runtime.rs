@@ -434,19 +434,25 @@ where
             // throughout the capsule, and all replaced architectural state is restored before
             // generated code resumes.
             let saved_status =
-                IntegerRegister::new(24).expect("x24 is an architectural integer register");
+                IntegerRegister::new(20).expect("x20 is an architectural integer register");
             let saved_sepc =
-                IntegerRegister::new(25).expect("x25 is an architectural integer register");
+                IntegerRegister::new(21).expect("x21 is an architectural integer register");
             let saved_mtvec =
-                IntegerRegister::new(26).expect("x26 is an architectural integer register");
+                IntegerRegister::new(22).expect("x22 is an architectural integer register");
             let saved_medeleg =
-                IntegerRegister::new(27).expect("x27 is an architectural integer register");
+                IntegerRegister::new(23).expect("x23 is an architectural integer register");
+            let saved_mepc =
+                IntegerRegister::new(24).expect("x24 is an architectural integer register");
+            let saved_mcause =
+                IntegerRegister::new(25).expect("x25 is an architectural integer register");
+            let saved_mtval =
+                IntegerRegister::new(26).expect("x26 is an architectural integer register");
             let controlled_status =
-                IntegerRegister::new(28).expect("x28 is an architectural integer register");
+                IntegerRegister::new(27).expect("x27 is an architectural integer register");
             let address =
-                IntegerRegister::new(29).expect("x29 is an architectural integer register");
+                IntegerRegister::new(28).expect("x28 is an architectural integer register");
             let trap_address =
-                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+                IntegerRegister::new(29).expect("x29 is an architectural integer register");
             let suffix = rng.random::<u64>();
             let supervisor_label = format!(".Lriscv_sret_supervisor_{suffix:016x}");
             let trap_label = format!(".Lriscv_sret_trap_{suffix:016x}");
@@ -470,6 +476,18 @@ where
             pre_instructions.push(decode(&format!(
                 "csrrs {}, medeleg, x0",
                 saved_medeleg.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mepc, x0",
+                saved_mepc.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mcause, x0",
+                saved_mcause.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mtval, x0",
+                saved_mtval.encode_asm()
             ))?);
             pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
                 rd: address,
@@ -523,6 +541,9 @@ where
                 ))?,
                 decode("mret")?,
                 T::from(PseudoInstruction::Label { name: resume_label }),
+                decode(&format!("csrrw x0, mtval, {}", saved_mtval.encode_asm()))?,
+                decode(&format!("csrrw x0, mcause, {}", saved_mcause.encode_asm()))?,
+                decode(&format!("csrrw x0, mepc, {}", saved_mepc.encode_asm()))?,
                 decode(&format!("csrrw x0, sepc, {}", saved_sepc.encode_asm()))?,
                 decode(&format!(
                     "csrrw x0, medeleg, {}",
