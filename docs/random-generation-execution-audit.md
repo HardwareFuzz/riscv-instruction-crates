@@ -48,6 +48,14 @@
   同寄存器相等非零源、被除数小于除数、signed overflow、signed/unsigned extremes、交替位以及
   RV64 word 高 32 位噪声。12 个 RV32/RV64 指令变体共 82 个合法“变体 × 场景”组合逐一构造并
   往返；不兼容场景空域或缺少所需不同寄存器会返回错误，不扩大寄存器范围或换成普通随机值。
+- 14 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`：
+  `add/sub/addw/subw`、`slt/sltu`、`mul/mulh/mulhsu/mulhu/mulw`、`and/or/xor`。fuzz testcase
+  pipeline 可以显式生成 RAW、WAR、WAW 和 result-feedback 链；每条 edge 都记录前后 slot、物理
+  寄存器和 operand name，并在提交前从 typed instruction 重新验证。候选必须无 pre/post 胶囊、
+  无 memory operand 且只含 plain integer source/destination；依赖覆盖空域、双 hart 保护后容量不足、
+  `x0`-only 范围或 operand 重写失败都会返回错误，不会改写控制流/CSR/访存/向量/特权胶囊，也不会
+  回退成独立寄存器。RV32/RV64 的四种单-pattern workload 已用 Spike 检查目标 trace multiset、
+  无异常、continuation marker 与正常退出；这不是其余 catalog 指令的动态执行证明。
 - 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类。251 条固定宽度
   标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从 XLEN 或字符串后缀在运行时猜测。
 - 441 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
@@ -161,10 +169,12 @@
 
 - 通用 `DeriveRandom` 仍主要逐字段独立生成，不能表达所有 `rd != rs*`、允许/禁止 alias、
   register pair、group overlap 等跨操作数约束。
-- 还没有显式 RAW/WAR/WAW、producer/consumer、长依赖链、同寄存器 alias、结果反馈等序列策略。
+- 普通标量整数白名单已有显式 RAW/WAR/WAW/result-feedback 和 2..N 长依赖链；尚未扩展到浮点、
+  向量、memory dependency、CSR dependency、允许/禁止 alias 的全 catalog 精确分类。
 - LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
 - 除法/余数已经有零除数、溢出和宽度边界 relationship profile；加减进位/借位、边界比较、
-  multiply high-half、结果反馈等语义场景仍未建立同等级的可复现策略。
+  multiply high-half 等“指定数值并检查语义边界”的场景仍未建立同等级的可复现策略；当前
+  result-feedback 解决的是寄存器数据流，不等价于这些算术数值场景。
 
 ## 需要增加的显式策略
 
