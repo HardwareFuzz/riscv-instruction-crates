@@ -751,3 +751,68 @@ fn parse_asm_sign_extended_literal_supports_c_lui_display_form() {
         .expect("expected c.lui display literal to parse");
     assert_eq!(parsed, -1);
 }
+
+#[test]
+fn vector_type_immediate_rejects_reserved_encodings_and_round_trips_canonical_asm() {
+    for raw in [0b100, 0b100 << 3, 1 << 8] {
+        assert!(
+            VectorTypeImmediate::new(raw).is_err(),
+            "reserved vtypei {raw:#x} must be rejected"
+        );
+    }
+
+    let value = VectorTypeImmediate::from_fields(32, VectorLmul::Mf2, true, false)
+        .expect("e32,mf2,ta,mu is structurally legal");
+    assert_eq!(value.encode_asm(), "e32, mf2, ta, mu");
+    assert_eq!(
+        VectorTypeImmediate::decode_asm("e32,mf2,ta,mu").expect("canonical vtype must parse"),
+        value
+    );
+    assert_eq!(
+        VectorTypeImmediate::decode_asm(&value.get().to_string())
+            .expect("numeric assembly compatibility must remain available"),
+        value
+    );
+}
+
+#[test]
+fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig::default();
+    let error = VectorTypeImmediate::random_with_rng(&mut rng, &config)
+        .expect_err("the default config must not imply vector execution state");
+    assert!(error.to_string().contains("state_enabled"), "{error}");
+
+    config.vector_execution_config = VectorExecutionConfig {
+        state_enabled: true,
+        vlen_bits: 128,
+        elen_bits: 64,
+        sew_bits: vec![8, 16, 32, 64, 128],
+        lmul_values: vec![
+            VectorLmul::Mf8,
+            VectorLmul::Mf4,
+            VectorLmul::Mf2,
+            VectorLmul::M1,
+            VectorLmul::M2,
+            VectorLmul::M4,
+            VectorLmul::M8,
+        ],
+        active_element_count_range: (2, 2),
+        tail_agnostic_probability: 0.5,
+        mask_agnostic_probability: 0.5,
+        masked_operation_probability: 0.0,
+        floating_rounding_mode_valid: true,
+    };
+
+    for _ in 0..2048 {
+        let value = VectorTypeImmediate::random_with_rng(&mut rng, &config)
+            .expect("the explicit vector contract has legal candidates");
+        assert!(matches!(value.sew_bits(), 8 | 16 | 32 | 64));
+        assert!(value.sew_bits() <= config.vector_execution_config.elen_bits);
+        let (numerator, denominator) = value.lmul().ratio();
+        let vlmax = u64::from(config.vector_execution_config.vlen_bits) * u64::from(numerator)
+            / (u64::from(value.sew_bits()) * u64::from(denominator));
+        assert!(vlmax >= 2);
+        assert_ne!(value.vlmul_encoding(), 0b100);
+    }
+}

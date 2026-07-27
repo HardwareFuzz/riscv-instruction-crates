@@ -55,7 +55,192 @@ mod test {
         config.csr_execution_config.vector_state_enabled = true;
         config.csr_execution_config.linearize_writes = true;
         config.csr_execution_config.pmp_entries_unlocked = true;
+        config.vector_execution_config = riscv_instruction_types::VectorExecutionConfig {
+            state_enabled: true,
+            vlen_bits: 128,
+            elen_bits: 64,
+            sew_bits: vec![8, 16, 32, 64],
+            lmul_values: vec![
+                riscv_instruction_types::VectorLmul::Mf8,
+                riscv_instruction_types::VectorLmul::Mf4,
+                riscv_instruction_types::VectorLmul::Mf2,
+                riscv_instruction_types::VectorLmul::M1,
+                riscv_instruction_types::VectorLmul::M2,
+                riscv_instruction_types::VectorLmul::M4,
+                riscv_instruction_types::VectorLmul::M8,
+            ],
+            active_element_count_range: (1, 8),
+            tail_agnostic_probability: 0.5,
+            mask_agnostic_probability: 0.5,
+            masked_operation_probability: 0.0,
+            floating_rounding_mode_valid: true,
+        };
         config
+    }
+
+    #[test]
+    fn vsetvli_uses_a_structured_legal_vtype_operand() {
+        for (ctx, asm) in [
+            (IsaDecodeContext::RV32, "vsetvli x5, x6, e32, mf2, ta, mu"),
+            (IsaDecodeContext::RV64, "vsetivli x5, 7, e16, m2, tu, ma"),
+        ] {
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, ctx)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(instruction.encode_asm(), asm);
+        }
+    }
+
+    #[test]
+    fn vector_sequences_require_contract_and_allocate_disjoint_groups() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "vadd.vv v1, v2, v3, v0.t",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode vector add");
+        let mut rng = StdRng::seed_from_u64(0x5645_4354_4f52_4354);
+        let error =
+            build_instruction_sequence(instruction.clone(), &mut rng, &RandomConfig::default())
+                .expect_err("vector ISA selection must not imply runtime vector state");
+        assert!(error.to_string().contains("state_enabled"), "{error}");
+
+        let config = test_random_config();
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("explicit vector contract should build a legal sequence");
+        assert!(
+            sequence
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0,"))
+        );
+        assert!(!sequence.instruction.encode_asm().contains("v0.t"));
+        let operands = sequence
+            .instruction
+            .register_operands()
+            .into_iter()
+            .filter(|operand| operand.register.bank == RegisterBank::Vector)
+            .map(|operand| operand.register.physical_number)
+            .collect::<Vec<_>>();
+        assert_eq!(operands.len(), 3);
+        assert!(operands.iter().all(|number| *number != 0));
+        assert_eq!(operands.iter().copied().collect::<HashSet<_>>().len(), 3);
+    }
+
+    #[test]
+    fn masked_vector_sequences_initialize_v0_without_operand_aliases() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vector add");
+        let mut config = test_random_config();
+        config.vector_execution_config.masked_operation_probability = 1.0;
+        let mut rng = StdRng::seed_from_u64(0x4d41_534b_5f56_4543);
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("masked vector context should be constructible");
+
+        assert!(sequence.instruction.encode_asm().ends_with(", v0.t"));
+        assert!(
+            sequence
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm() == "vmv.v.i v0, -1")
+        );
+        assert!(
+            sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .filter(|operand| operand.register.bank == RegisterBank::Vector)
+                .all(|operand| operand.register.physical_number != 0)
+        );
+    }
+
+    #[test]
+    fn whole_and_indexed_segment_vector_groups_are_aligned_bounded_and_initialized() {
+        let mut rng = StdRng::seed_from_u64(0x4752_4f55_5053_5638);
+        let config = test_random_config();
+
+        let whole =
+            RiscvInstruction::decode_asm_with_context("vmv8r.v v1, v2", IsaDecodeContext::RV64)
+                .expect("decode whole-register move");
+        let whole = build_instruction_sequence(whole, &mut rng, &config)
+            .expect("whole-register groups should be allocated");
+        let whole_starts = whole
+            .instruction
+            .register_operands()
+            .into_iter()
+            .filter(|operand| operand.register.bank == RegisterBank::Vector)
+            .map(|operand| operand.register.physical_number)
+            .collect::<Vec<_>>();
+        assert_eq!(whole_starts.len(), 2);
+        assert!(whole_starts.iter().all(|start| start % 8 == 0));
+        assert!(whole_starts.iter().all(|start| *start <= 24));
+        assert_ne!(whole_starts[0], whole_starts[1]);
+
+        let indexed = RiscvInstruction::decode_asm_with_context(
+            "vluxseg8ei64.v v1, (x8), v2",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode indexed segment load");
+        let indexed = build_instruction_sequence(indexed, &mut rng, &config)
+            .expect("indexed segment groups and memory should be made safe");
+        let index_register = indexed
+            .instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| operand.name == "vs2")
+            .expect("indexed load exposes vs2")
+            .register;
+        assert!(indexed.pre_instructions.iter().any(|instruction| {
+            instruction.encode_asm() == format!("vmv.v.i {index_register}, 0")
+        }));
+        assert!(indexed.pre_instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    purpose: LoadImmediatePurpose::BaseAddress,
+                    ..
+                })
+            )
+        }));
+    }
+
+    #[test]
+    fn vsetvl_receives_distinct_runtime_avl_and_legal_vtype_registers() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vsetvl x5, x6, x6", IsaDecodeContext::RV64)
+                .expect("decode vsetvl");
+        let mut rng = StdRng::seed_from_u64(0x5653_4554_564c_4354);
+        let sequence = build_instruction_sequence(instruction, &mut rng, &test_random_config())
+            .expect("vsetvl context should be constructed");
+        let operands = sequence.instruction.register_operands();
+        let xs1 = operands
+            .iter()
+            .find(|operand| operand.name == "xs1")
+            .expect("xs1")
+            .register
+            .physical_number;
+        let xs2 = operands
+            .iter()
+            .find(|operand| operand.name == "xs2")
+            .expect("xs2")
+            .register
+            .physical_number;
+        assert_ne!(xs1, 0);
+        assert_ne!(xs2, 0);
+        assert_ne!(xs1, xs2);
+        assert!(sequence.pre_instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate { rd, .. })
+                    if rd.get() == xs1
+            )
+        }));
+        assert!(sequence.pre_instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate { rd, .. })
+                    if rd.get() == xs2
+            )
+        }));
     }
 
     fn rv32_test_random_config(extension: RV32Extensions) -> RandomConfig {

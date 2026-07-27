@@ -14,6 +14,7 @@ mod runtime;
 mod saved_reg;
 mod sequence;
 mod validated;
+mod vector;
 
 pub use asm::*;
 pub use config::*;
@@ -27,6 +28,7 @@ pub use runtime::*;
 pub use saved_reg::*;
 pub use sequence::*;
 pub use validated::*;
+pub use vector::*;
 
 #[cfg(test)]
 mod tests;

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AsmDecodeWithContext, AsmEncode, CsrSequenceOperand, FLen, InstructionSequence,
     IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue, XLen,
-    XLenAddress, XLenImmediate,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue,
+    VectorLmul, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
 };
 
 pub trait RandomInstructionSequence {
@@ -105,6 +105,20 @@ pub trait InstructionSequenceHints {
     fn sequence_touches_floating_point(&self) -> bool {
         false
     }
+
+    /// Canonical architectural mnemonic for an instruction whose legality
+    /// depends on vector state. VSET* instructions are included even though
+    /// they do not expose a vector-register operand.
+    fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Select masked (`vm=0`) or unmasked (`vm=1`) execution for instructions
+    /// that expose the encoded `vm` bit. Returns `None` for instructions with
+    /// an implicit/fixed mask behavior.
+    fn sequence_set_vector_masked(&mut self, _masked: bool) -> Option<bool> {
+        None
+    }
 }
 
 /// Access to pseudo-instruction state when a sequence is stored as a uniform instruction type.
@@ -138,6 +152,8 @@ where
     R: rand::Rng,
 {
     let mut pre_instructions = Vec::new();
+
+    append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     for target_reg in main_instruction.sequence_memory_base_registers() {
         let address = XLenAddress::random_with_rng(rng, config)?;
@@ -347,6 +363,674 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VectorSequenceContext {
+    vtype: VectorTypeImmediate,
+    vl: u32,
+}
+
+fn vector_probability<R: rand::Rng>(rng: &mut R, value: f64) -> bool {
+    if value <= 0.0 {
+        false
+    } else if value >= 1.0 {
+        true
+    } else {
+        rng.random_range(0.0..1.0) < value
+    }
+}
+
+fn vector_instruction_is_float(name: &str) -> bool {
+    name.starts_with("vf") && name != "vfirst.m"
+}
+
+fn vector_instruction_is_crypto(name: &str) -> bool {
+    ["vaes", "vclmul", "vghsh", "vgmul", "vsha2", "vsm3", "vsm4"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_context_for_instruction<R: rand::Rng>(
+    name: &str,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<VectorSequenceContext, RandomGenerationError> {
+    // Reuse VectorTypeImmediate's strict contract validation before applying
+    // the narrower per-instruction canonical context below.
+    let _ = VectorTypeImmediate::random_with_rng(rng, config)?;
+    let vector = &config.vector_execution_config;
+
+    let is_bfloat = name.contains("bf16");
+    let is_float = vector_instruction_is_float(name);
+    let is_crypto = vector_instruction_is_crypto(name);
+    if is_float && !vector.floating_rounding_mode_valid {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires vector_execution_config.floating_rounding_mode_valid=true so dynamic frm cannot contain a reserved encoding"
+            ),
+        ));
+    }
+
+    let (sew, lmul, fixed_vl) = if name.starts_with("vsm3") {
+        (32, VectorLmul::M2, Some(8))
+    } else if is_crypto && !name.starts_with("vclmul") {
+        (32, VectorLmul::M1, Some(4))
+    } else if name.starts_with("vclmul") {
+        (64, VectorLmul::M1, None)
+    } else if is_bfloat {
+        let lmul = match vector.elen_bits {
+            64 => VectorLmul::Mf4,
+            32 => VectorLmul::Mf2,
+            16 => VectorLmul::M1,
+            _ => {
+                return Err(RandomGenerationError::new(
+                    "vector instruction sequence",
+                    format!("{name} requires ELEN >= 16"),
+                ));
+            }
+        };
+        (16, lmul, None)
+    } else if is_float {
+        if vector.elen_bits < 32 {
+            return Err(RandomGenerationError::new(
+                "vector instruction sequence",
+                format!("{name} requires ELEN >= 32"),
+            ));
+        }
+        if vector.elen_bits < 64 && (name.starts_with("vfw") || name.starts_with("vfncvt")) {
+            return Err(RandomGenerationError::new(
+                "vector instruction sequence",
+                format!(
+                    "{name} needs a 64-bit wide vector operand under the canonical e32 context, but ELEN is {}",
+                    vector.elen_bits
+                ),
+            ));
+        }
+        (
+            32,
+            if vector.elen_bits == 64 {
+                VectorLmul::Mf2
+            } else {
+                VectorLmul::M1
+            },
+            None,
+        )
+    } else {
+        let lmul = match vector.elen_bits {
+            64 => VectorLmul::Mf8,
+            32 => VectorLmul::Mf4,
+            16 => VectorLmul::Mf2,
+            8 => VectorLmul::M1,
+            _ => unreachable!("VectorTypeImmediate validation restricts ELEN"),
+        };
+        (8, lmul, None)
+    };
+
+    if (name.contains("e64") || name.contains("ei64")) && vector.elen_bits < 64 {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} has a fixed 64-bit EEW but ELEN is {}",
+                vector.elen_bits
+            ),
+        ));
+    }
+    if is_crypto && vector.vlen_bits < 128 {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!("{name} requires VLEN >= 128, got {}", vector.vlen_bits),
+        ));
+    }
+    if !vector.sew_bits.contains(&sew) {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "canonical context for {name} requires SEW={sew}, which is absent from vector_execution_config.sew_bits={:?}",
+                vector.sew_bits
+            ),
+        ));
+    }
+    if !vector.lmul_values.contains(&lmul) {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "canonical context for {name} requires LMUL={}, which is absent from vector_execution_config.lmul_values={:?}",
+                lmul.mnemonic(),
+                vector.lmul_values
+            ),
+        ));
+    }
+
+    let vtype = VectorTypeImmediate::from_fields(
+        sew,
+        lmul,
+        vector_probability(rng, vector.tail_agnostic_probability),
+        vector_probability(rng, vector.mask_agnostic_probability),
+    )
+    .map_err(|error| RandomGenerationError::new("vector instruction sequence", error))?;
+    let (numerator, denominator) = lmul.ratio();
+    let vlmax = u64::from(vector.vlen_bits) * u64::from(numerator)
+        / (u64::from(sew) * u64::from(denominator));
+    let (configured_min, configured_max) = vector.active_element_count_range;
+    let allowed_max = u64::from(configured_max).min(vlmax).min(31);
+    let allowed_min = u64::from(configured_min);
+    if allowed_min > allowed_max {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} has no vsetivli-encodable VL in configured range {configured_min}..={configured_max}; VLMAX is {vlmax}"
+            ),
+        ));
+    }
+    let vl = if let Some(required) = fixed_vl {
+        if u64::from(required) < allowed_min || u64::from(required) > allowed_max {
+            return Err(RandomGenerationError::new(
+                "vector instruction sequence",
+                format!(
+                    "{name} requires VL={required} for its element-group contract, outside allowed {allowed_min}..={allowed_max}"
+                ),
+            ));
+        }
+        required
+    } else if allowed_min == allowed_max {
+        allowed_min as u32
+    } else if crate::should_prefer_edge_case(rng, config, true) {
+        if rng.random::<bool>() {
+            allowed_min as u32
+        } else {
+            allowed_max as u32
+        }
+    } else {
+        rng.random_range(allowed_min as u32..=allowed_max as u32)
+    };
+
+    Ok(VectorSequenceContext { vtype, vl })
+}
+
+fn decode_sequence_instruction<T>(
+    asm: &str,
+    config: &RandomConfig,
+) -> Result<T, RandomGenerationError>
+where
+    T: AsmDecodeWithContext,
+{
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    T::decode_asm_with_context(asm, ctx).map_err(|error| {
+        RandomGenerationError::new(
+            "vector instruction sequence",
+            format!("failed to build `{asm}`: {error}"),
+        )
+    })
+}
+
+fn vector_whole_register_count(name: &str) -> Option<u8> {
+    for prefix in ["vmv", "vl", "vs"] {
+        if let Some(rest) = name.strip_prefix(prefix)
+            && let Some(count) = rest.as_bytes().first().copied()
+            && matches!(count, b'1' | b'2' | b'4' | b'8')
+            && (rest.contains('r') || rest.contains("re"))
+        {
+            return Some(count - b'0');
+        }
+    }
+    None
+}
+
+fn vector_segment_field_count(name: &str) -> Option<u8> {
+    let rest = name.split_once("seg")?.1;
+    let value = rest.as_bytes().first().copied()?;
+    matches!(value, b'2'..=b'8').then_some(value - b'0')
+}
+
+fn allocate_vector_register_groups<T, R>(
+    main_instruction: &mut T,
+    name: &str,
+    context: VectorSequenceContext,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let (configured_min, configured_max) =
+        config.register_operand_config.vector_register_number_range;
+    if configured_min > configured_max || configured_max > 31 {
+        return Err(RandomGenerationError::new(
+            "vector register groups",
+            format!(
+                "invalid vector register range v{configured_min}-v{configured_max}; expected architectural v0-v31"
+            ),
+        ));
+    }
+    let (lmul_numerator, lmul_denominator) = context.vtype.lmul().ratio();
+    let base_group_size =
+        u8::try_from(u16::from(lmul_numerator).div_ceil(u16::from(lmul_denominator)))
+            .expect("LMUL physical group size fits u8")
+            .max(1);
+    let whole_count = vector_whole_register_count(name);
+    let segment_count = vector_segment_field_count(name);
+    let mut specs = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Vector)
+        .map(|operand| {
+            let (size, alignment) = if let Some(count) = whole_count {
+                (count, count)
+            } else if segment_count.is_some() && matches!(operand.name, "vd" | "vs3") {
+                (
+                    segment_count
+                        .expect("segment count checked")
+                        .checked_mul(base_group_size)
+                        .unwrap_or(u8::MAX),
+                    base_group_size,
+                )
+            } else {
+                (base_group_size, base_group_size)
+            };
+            (operand.name, size, alignment)
+        })
+        .collect::<Vec<_>>();
+    specs.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+
+    let mut occupied = [false; 32];
+    // v0 is reserved even for currently unmasked instructions. This keeps the
+    // allocation valid for implicit carry/mask users and lets masked strategy
+    // changes initialize v0 without rewriting every other operand.
+    occupied[0] = true;
+    let mut assignments = Vec::new();
+    for (operand_name, size, alignment) in specs {
+        if size == 0 || size > 8 {
+            return Err(RandomGenerationError::new(
+                "vector register groups",
+                format!("{name} operand {operand_name} requires invalid group size {size}"),
+            ));
+        }
+        let candidates = (configured_min.max(1)..=configured_max)
+            .filter(|start| *start % alignment == 0)
+            .filter(|start| {
+                start
+                    .checked_add(size - 1)
+                    .is_some_and(|end| end <= configured_max && end <= 31)
+            })
+            .filter(|start| {
+                (*start..=*start + size - 1).all(|number| !occupied[usize::from(number)])
+            })
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return Err(RandomGenerationError::new(
+                "vector register groups",
+                format!(
+                    "cannot allocate disjoint aligned {size}-register group for {name}.{operand_name} inside configured v{configured_min}-v{configured_max} while reserving v0"
+                ),
+            ));
+        }
+        let start = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
+            if rng.random::<bool>() {
+                candidates[0]
+            } else {
+                *candidates.last().expect("nonempty candidate list")
+            }
+        } else {
+            candidates[rng.random_range(0..candidates.len())]
+        };
+        for number in start..=start + size - 1 {
+            occupied[usize::from(number)] = true;
+        }
+        assignments.push((operand_name, start));
+    }
+
+    for (operand_name, number) in assignments {
+        main_instruction
+            .set_register_operand(
+                operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Vector,
+                    number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "vector register groups",
+                    format!("failed to assign {name}.{operand_name}=v{number}: {error}"),
+                )
+            })?;
+    }
+    Ok(())
+}
+
+fn vector_memory_is_indexed(name: &str) -> bool {
+    ["vlux", "vlox", "vsux", "vsox"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_memory_is_strided(name: &str) -> bool {
+    name.starts_with("vlsseg")
+        || name.starts_with("vssseg")
+        || (name.starts_with("vlse") && !name.starts_with("vlseg"))
+        || (name.starts_with("vsse") && !name.starts_with("vsseg"))
+}
+
+fn vector_memory_element_bits(name: &str, sew: u16) -> u16 {
+    if vector_memory_is_indexed(name) {
+        return sew;
+    }
+    for (index, byte) in name.as_bytes().iter().copied().enumerate() {
+        if byte != b'e' {
+            continue;
+        }
+        let digits = name[index + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>();
+        if let Ok(bits) = digits.parse::<u16>()
+            && matches!(bits, 8 | 16 | 32 | 64)
+        {
+            return bits;
+        }
+    }
+    sew
+}
+
+fn vector_memory_footprint(
+    name: &str,
+    context: VectorSequenceContext,
+    config: &RandomConfig,
+) -> Result<(u64, u64), RandomGenerationError> {
+    let whole_count = vector_whole_register_count(name);
+    if let Some(count) = whole_count {
+        let bytes = u64::from(config.vector_execution_config.vlen_bits / 8)
+            .checked_mul(u64::from(count))
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    "whole-register memory footprint overflowed",
+                )
+            })?;
+        return Ok((bytes, 8));
+    }
+    if matches!(name, "vlm.v" | "vsm.v") {
+        return Ok((u64::from(context.vl).div_ceil(8), 1));
+    }
+
+    let element_bits = vector_memory_element_bits(name, context.vtype.sew_bits());
+    let element_bytes = u64::from(element_bits / 8).max(1);
+    let fields = u64::from(vector_segment_field_count(name).unwrap_or(1));
+    let repeated = if vector_memory_is_indexed(name) || vector_memory_is_strided(name) {
+        1
+    } else {
+        u64::from(context.vl)
+    };
+    let bytes = fields
+        .checked_mul(element_bytes)
+        .and_then(|value| value.checked_mul(repeated))
+        .ok_or_else(|| {
+            RandomGenerationError::new("vector memory sequence", "memory footprint overflowed")
+        })?;
+    Ok((bytes.max(1), element_bytes.min(8)))
+}
+
+fn vector_safe_base_address<R: rand::Rng>(
+    footprint: u64,
+    alignment: u64,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<XLenAddress, RandomGenerationError> {
+    let (minimum, maximum) = config.memory_access_config.memory_base_address_range;
+    if minimum > maximum {
+        return Err(RandomGenerationError::new(
+            "vector memory sequence",
+            format!("invalid memory range {minimum:#x}..={maximum:#x}"),
+        ));
+    }
+    let last = maximum
+        .checked_sub(footprint.saturating_sub(1))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                format!(
+                    "memory range {minimum:#x}..={maximum:#x} is smaller than {footprint}-byte vector footprint"
+                ),
+            )
+        })?;
+    let first = minimum
+        .div_ceil(alignment)
+        .checked_mul(alignment)
+        .ok_or_else(|| {
+            RandomGenerationError::new("vector memory sequence", "aligned base overflowed")
+        })?;
+    let last = (last / alignment) * alignment;
+    if first > last {
+        return Err(RandomGenerationError::new(
+            "vector memory sequence",
+            format!(
+                "memory range {minimum:#x}..={maximum:#x} contains no {alignment}-byte aligned base for a {footprint}-byte vector footprint"
+            ),
+        ));
+    }
+    let slots = (last - first) / alignment;
+    let address = if crate::should_prefer_edge_case(rng, config, first != last) {
+        if rng.random::<bool>() { first } else { last }
+    } else {
+        first + rng.random_range(0..=slots) * alignment
+    };
+    XLenAddress::from_u64_for(config.isa_profile, address)
+}
+
+fn assign_nonzero_integer_operand<T, R>(
+    main_instruction: &mut T,
+    operand_name: &'static str,
+    excluded: &[u8],
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| !excluded.contains(number))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector configuration sequence",
+            format!(
+                "integer register range x{minimum}-x{maximum} contains no nonzero register for {operand_name} outside {excluded:?}"
+            ),
+        ));
+    }
+    let number = candidates[rng.random_range(0..candidates.len())];
+    main_instruction
+        .set_register_operand(
+            operand_name,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "vector configuration sequence",
+                format!("failed to assign {operand_name}=x{number}: {error}"),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "vector configuration sequence",
+            format!("invalid helper x{number}: {error}"),
+        )
+    })
+}
+
+fn append_vector_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: InstructionSequenceHints
+        + From<PseudoInstruction>
+        + RuntimeOperandAccess
+        + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(name) = main_instruction.sequence_vector_instruction_name() else {
+        return Ok(());
+    };
+    if !config.vector_execution_config.state_enabled {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires vector_execution_config.state_enabled=true; vector ISA selection alone is not a runtime state contract"
+            ),
+        ));
+    }
+
+    if name == "vsetivli" {
+        // Its structured VectorTypeImmediate field already validated the
+        // explicit VLEN/ELEN/SEW/LMUL contract during main-instruction randomization.
+        return Ok(());
+    }
+    if name == "vsetvli" {
+        let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: xs1,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 1),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        return Ok(());
+    }
+    if name == "vsetvl" {
+        let context = vector_context_for_instruction(name, rng, config)?;
+        let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
+        let xs2 = assign_nonzero_integer_operand(
+            main_instruction,
+            "xs2",
+            &[ValidatedValue::get(&xs1)],
+            rng,
+            config,
+        )?;
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: xs1,
+            immediate: XLenImmediate::from_unsigned_bits_for(
+                config.isa_profile,
+                u64::from(context.vl),
+            ),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: xs2,
+            immediate: XLenImmediate::from_unsigned_bits_for(
+                config.isa_profile,
+                u64::from(context.vtype.get()),
+            ),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        return Ok(());
+    }
+
+    let context = vector_context_for_instruction(name, rng, config)?;
+    allocate_vector_register_groups(main_instruction, name, context, rng, config)?;
+    let masked = vector_probability(
+        rng,
+        config.vector_execution_config.masked_operation_probability,
+    );
+    let mask_field_present = main_instruction
+        .sequence_set_vector_masked(masked)
+        .is_some();
+    pre_instructions.push(decode_sequence_instruction(
+        &format!(
+            "vsetivli x0, {}, {}",
+            context.vl,
+            context.vtype.encode_asm()
+        ),
+        config,
+    )?);
+    if masked && mask_field_present {
+        pre_instructions.push(decode_sequence_instruction("vmv.v.i v0, -1", config)?);
+    }
+
+    if vector_memory_is_indexed(name) {
+        let index = main_instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| operand.name == "vs2" && operand.register.bank == RegisterBank::Vector)
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    format!("indexed instruction {name} has no vector vs2 operand"),
+                )
+            })?;
+        pre_instructions.push(decode_sequence_instruction(
+            &format!("vmv.v.i {}, 0", index.register),
+            config,
+        )?);
+    }
+    if vector_memory_is_strided(name) {
+        let stride = main_instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| operand.name == "xs2" && operand.register.bank == RegisterBank::Integer)
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    format!("strided instruction {name} has no integer xs2 operand"),
+                )
+            })?;
+        if stride.register.physical_number != 0 {
+            let rd = IntegerRegister::new(stride.register.physical_number).map_err(|error| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    format!("invalid stride register: {error}"),
+                )
+            })?;
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd,
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0),
+                purpose: LoadImmediatePurpose::Generic,
+            }));
+        }
+    }
+
+    if !main_instruction.memory_operands().is_empty() {
+        let (footprint, alignment) = vector_memory_footprint(name, context, config)?;
+        let address = vector_safe_base_address(footprint, alignment, rng, config)?;
+        for memory in main_instruction.memory_operands() {
+            if let Some(base) = memory.base_register {
+                if base.register.bank != RegisterBank::Integer {
+                    return Err(RandomGenerationError::new(
+                        "vector memory sequence",
+                        format!("{name} has a non-integer memory base"),
+                    ));
+                }
+                let rd = IntegerRegister::new(base.register.physical_number).map_err(|error| {
+                    RandomGenerationError::new(
+                        "vector memory sequence",
+                        format!("invalid memory base register: {error}"),
+                    )
+                })?;
+                if ValidatedValue::get(&rd) != 0 {
+                    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate: XLenImmediate::from_address(address),
+                        purpose: LoadImmediatePurpose::BaseAddress,
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn append_csr_write_sequence_setup<T>(

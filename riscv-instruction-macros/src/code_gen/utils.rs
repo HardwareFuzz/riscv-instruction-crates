@@ -167,6 +167,10 @@ impl CodeGenerator {
         isa_base: &ISABase,
         instruction: &riscv_instruction_schema::Instruction,
     ) -> String {
+        if matches!(instruction.name.as_str(), "vsetivli" | "vsetvli") && operand.name == "vtypei" {
+            return "VectorTypeImmediate".to_string();
+        }
+
         let bit_length = operand.bit_length_for(*isa_base);
         let restrictions = operand.restrictions_for(*isa_base);
         let is_memory_aware = instruction.is_memory_offset_operand(&operand.name);

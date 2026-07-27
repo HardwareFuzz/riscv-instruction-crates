@@ -20,6 +20,8 @@ struct SequenceArgs {
     privileged_wait: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
+    vector_instruction: Option<String>,
+    vector_mask: Option<String>,
 }
 
 fn parse_string_literal_value(value: &syn::Expr, key: &str) -> syn::Result<String> {
@@ -225,6 +227,16 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
+                } else if name_value.path.is_ident("vector_instruction") {
+                    args.vector_instruction = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "vector_instruction",
+                    )?);
+                } else if name_value.path.is_ident("vector_mask") {
+                    args.vector_mask = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "vector_mask",
+                    )?);
                 }
             }
             _ => {}
@@ -745,6 +757,13 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let vector_mask_field_ident = match &sequence_args.vector_mask {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
 
             if sequence_args.stack_frame_operation.is_some()
                 != sequence_args.stack_frame_operand.is_some()
@@ -894,6 +913,19 @@ fn generate_sequence_hints_impl(
                 },
                 None => quote! { None },
             };
+            let vector_instruction_name_body = match sequence_args.vector_instruction.as_deref() {
+                Some(instruction_name) => quote! { Some(#instruction_name) },
+                None => quote! { None },
+            };
+            let set_vector_masked_body = match vector_mask_field_ident {
+                Some(field_ident) => quote! {
+                    let encoded_vm = !masked;
+                    let changed = self.#field_ident != encoded_vm;
+                    self.#field_ident = encoded_vm;
+                    Some(changed)
+                },
+                None => quote! { None },
+            };
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -937,6 +969,14 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_touches_floating_point(&self) -> bool {
                         #touches_floating_point
+                    }
+
+                    fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
+                        #vector_instruction_name_body
+                    }
+
+                    fn sequence_set_vector_masked(&mut self, masked: bool) -> Option<bool> {
+                        #set_vector_masked_body
                     }
                 }
             }
@@ -1060,6 +1100,28 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let vector_instruction_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_vector_instruction_name(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let set_vector_masked_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_set_vector_masked(inner, masked) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -1120,6 +1182,18 @@ fn generate_sequence_hints_impl(
                     fn sequence_touches_floating_point(&self) -> bool {
                         match self {
                             #(#floating_match_arms),*
+                        }
+                    }
+
+                    fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
+                        match self {
+                            #(#vector_instruction_match_arms),*
+                        }
+                    }
+
+                    fn sequence_set_vector_masked(&mut self, masked: bool) -> Option<bool> {
+                        match self {
+                            #(#set_vector_masked_match_arms),*
                         }
                     }
                 }
@@ -1200,6 +1274,8 @@ mod tests {
                 privileged_wait: None,
                 table_jump_index: None,
                 touches_floating_point: true,
+                vector_instruction: None,
+                vector_mask: None,
             }
         );
     }

@@ -134,6 +134,20 @@ impl CodeGenerator {
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
         }
+        if instruction.uses_vector_registers()
+            || matches!(instruction.name.as_str(), "vsetivli" | "vsetvl" | "vsetvli")
+        {
+            let instruction_name = instruction.name.as_str();
+            args.push(quote! { vector_instruction = #instruction_name });
+            if let Some(mask) = instruction
+                .operands
+                .iter()
+                .find(|operand| operand.name == "vm")
+            {
+                let mask_name = mask.name.as_str();
+                args.push(quote! { vector_mask = #mask_name });
+            }
+        }
 
         if args.is_empty() {
             None

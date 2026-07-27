@@ -497,6 +497,160 @@ impl Default for CsrExecutionConfig {
     }
 }
 
+/// Encodable vector register-group multiplier.
+///
+/// The enum deliberately excludes `VLMUL=0b100`, which is reserved by the
+/// ratified vector architecture. Fractional values use their architectural
+/// two's-complement encodings (`mf2=111`, `mf4=110`, `mf8=101`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorLmul {
+    Mf8,
+    Mf4,
+    Mf2,
+    M1,
+    M2,
+    M4,
+    M8,
+}
+
+impl VectorLmul {
+    pub const fn encoding(self) -> u8 {
+        match self {
+            Self::M1 => 0b000,
+            Self::M2 => 0b001,
+            Self::M4 => 0b010,
+            Self::M8 => 0b011,
+            Self::Mf8 => 0b101,
+            Self::Mf4 => 0b110,
+            Self::Mf2 => 0b111,
+        }
+    }
+
+    pub const fn ratio(self) -> (u16, u16) {
+        match self {
+            Self::Mf8 => (1, 8),
+            Self::Mf4 => (1, 4),
+            Self::Mf2 => (1, 2),
+            Self::M1 => (1, 1),
+            Self::M2 => (2, 1),
+            Self::M4 => (4, 1),
+            Self::M8 => (8, 1),
+        }
+    }
+
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Mf8 => "mf8",
+            Self::Mf4 => "mf4",
+            Self::Mf2 => "mf2",
+            Self::M1 => "m1",
+            Self::M2 => "m2",
+            Self::M4 => "m4",
+            Self::M8 => "m8",
+        }
+    }
+}
+
+/// Explicit execution-environment and strategy contract for vector instructions.
+///
+/// Merely selecting `V`, `Zve*`, `Zv*`, or `Zvl*` does not tell a standalone
+/// instruction generator the target's concrete VLEN/ELEN or which runtime
+/// vector state has been enabled. Empty lists and zero widths are therefore
+/// intentional defaults: requesting vector generation without filling this
+/// contract returns an error instead of silently choosing a different ISA.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VectorExecutionConfig {
+    /// `mstatus.VS` (or the current privilege level's equivalent state gate)
+    /// is not Off when generated vector instructions execute.
+    #[serde(default = "VectorExecutionConfig::default_state_enabled")]
+    pub state_enabled: bool,
+    /// Concrete architectural VLEN in bits.
+    #[serde(default = "VectorExecutionConfig::default_vlen_bits")]
+    pub vlen_bits: u32,
+    /// Maximum supported vector element width in bits.
+    #[serde(default = "VectorExecutionConfig::default_elen_bits")]
+    pub elen_bits: u16,
+    /// SEW values the caller permits sequence generation to select.
+    #[serde(default)]
+    pub sew_bits: Vec<u16>,
+    /// LMUL values the caller permits sequence generation to select.
+    #[serde(default)]
+    pub lmul_values: Vec<VectorLmul>,
+    /// Inclusive AVL/VL scenario range. Per-instruction legality may narrow it
+    /// further (for example vector crypto element-group multiples).
+    #[serde(default = "VectorExecutionConfig::default_active_element_count_range")]
+    pub active_element_count_range: (u32, u32),
+    /// Probability of selecting tail-agnostic (`ta`) instead of tail-undisturbed
+    /// (`tu`) when both are legal.
+    #[serde(default = "VectorExecutionConfig::default_tail_agnostic_probability")]
+    pub tail_agnostic_probability: f64,
+    /// Probability of selecting mask-agnostic (`ma`) instead of mask-undisturbed
+    /// (`mu`) when both are legal.
+    #[serde(default = "VectorExecutionConfig::default_mask_agnostic_probability")]
+    pub mask_agnostic_probability: f64,
+    /// Probability of using a masked form when an instruction exposes `vm`.
+    /// Register-group allocation must reserve and initialize `v0` before this
+    /// may be nonzero.
+    #[serde(default = "VectorExecutionConfig::default_masked_operation_probability")]
+    pub masked_operation_probability: f64,
+    /// The surrounding runtime guarantees that the dynamic floating-point
+    /// rounding mode (`frm`) contains a legal encoding before vector floating
+    /// instructions execute.
+    #[serde(default = "VectorExecutionConfig::default_floating_rounding_mode_valid")]
+    pub floating_rounding_mode_valid: bool,
+}
+
+impl VectorExecutionConfig {
+    const fn default_state_enabled() -> bool {
+        false
+    }
+
+    const fn default_vlen_bits() -> u32 {
+        0
+    }
+
+    const fn default_elen_bits() -> u16 {
+        0
+    }
+
+    const fn default_active_element_count_range() -> (u32, u32) {
+        (1, 1)
+    }
+
+    const fn default_tail_agnostic_probability() -> f64 {
+        0.0
+    }
+
+    const fn default_mask_agnostic_probability() -> f64 {
+        0.0
+    }
+
+    const fn default_masked_operation_probability() -> f64 {
+        0.0
+    }
+
+    const fn default_floating_rounding_mode_valid() -> bool {
+        false
+    }
+}
+
+impl Default for VectorExecutionConfig {
+    fn default() -> Self {
+        Self {
+            state_enabled: Self::default_state_enabled(),
+            vlen_bits: Self::default_vlen_bits(),
+            elen_bits: Self::default_elen_bits(),
+            sew_bits: Vec::new(),
+            lmul_values: Vec::new(),
+            active_element_count_range: Self::default_active_element_count_range(),
+            tail_agnostic_probability: Self::default_tail_agnostic_probability(),
+            mask_agnostic_probability: Self::default_mask_agnostic_probability(),
+            masked_operation_probability: Self::default_masked_operation_probability(),
+            floating_rounding_mode_valid: Self::default_floating_rounding_mode_valid(),
+        }
+    }
+}
+
 /// Top-level configuration threaded through random operand generation and
 /// random instruction-sequence generation.
 ///
@@ -558,6 +712,9 @@ pub struct RandomConfig {
     /// continues.
     #[serde(default)]
     pub csr_execution_config: CsrExecutionConfig,
+    /// Runtime capability and vtype/vl strategy for vector instructions.
+    #[serde(default)]
+    pub vector_execution_config: VectorExecutionConfig,
     /// Platform behavior needed by table-jump execution capsules.
     #[serde(default)]
     pub table_jump_config: TableJumpConfig,
@@ -588,6 +745,7 @@ impl Default for RandomConfig {
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
+            vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
             privileged_return_config: PrivilegedReturnConfig::default(),
             wait_config: WaitConfig::default(),
