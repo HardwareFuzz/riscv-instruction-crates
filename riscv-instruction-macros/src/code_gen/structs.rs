@@ -154,11 +154,28 @@ impl CodeGenerator {
         if let Some(operation) = integer_comparison {
             args.push(quote! { integer_comparison = #operation });
         }
+        let integer_multiply = match instruction.name.as_str() {
+            "mul" => Some("low"),
+            "mulh" => Some("signed_high"),
+            "mulhsu" => Some("signed_unsigned_high"),
+            "mulhu" => Some("unsigned_high"),
+            "mulw" => Some("low_word"),
+            _ => None,
+        };
+        if let Some(operation) = integer_multiply {
+            args.push(quote! { integer_multiply = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),
             "mul" | "mulh" | "mulhsu" | "mulhu" | "mulw" => Some("multiplication"),
             "and" | "or" | "xor" => Some("logical"),
+            "sll" | "srl" | "sra" | "sllw" | "srlw" | "sraw" => Some("shift"),
+            "add.uw" | "sh1add" | "sh1add.uw" | "sh2add" | "sh2add.uw" | "sh3add" | "sh3add.uw"
+            | "andn" | "orn" | "xnor" | "max" | "maxu" | "min" | "minu" | "rol" | "rolw"
+            | "ror" | "rorw" | "clmul" | "clmulh" | "clmulr" | "bclr" | "bext" | "binv"
+            | "bset" => Some("bit_manipulation"),
+            "czero.eqz" | "czero.nez" => Some("conditional"),
             _ => None,
         };
         if let Some(class) = scalar_integer_dependency {

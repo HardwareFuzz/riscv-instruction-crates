@@ -18,12 +18,12 @@ mod test {
         AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, InstructionSequenceHints,
         IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
         IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
-        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
-        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
-        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ScalarIntegerDependencyClass, ValidatedValue, XLen, XLenImmediate,
-        build_instruction_sequence,
+        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
+        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarIntegerDependencyClass,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -2884,6 +2884,39 @@ mod test {
                 "{context:?} {mnemonic}"
             );
         }
+
+        for (context, mnemonic, expected) in [
+            (IsaDecodeContext::RV32, "mul", IntegerMultiplyOperation::Low),
+            (
+                IsaDecodeContext::RV32,
+                "mulh",
+                IntegerMultiplyOperation::SignedHigh,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mulhsu",
+                IntegerMultiplyOperation::SignedUnsignedHigh,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mulhu",
+                IntegerMultiplyOperation::UnsignedHigh,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "mulw",
+                IntegerMultiplyOperation::LowWord,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_integer_multiply_operation(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+        }
     }
 
     #[test]
@@ -2958,6 +2991,171 @@ mod test {
                 IsaDecodeContext::RV32,
                 "xor",
                 ScalarIntegerDependencyClass::Logical,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sll",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "srl",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sra",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sllw",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "srlw",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sraw",
+                ScalarIntegerDependencyClass::Shift,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "add.uw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sh1add",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sh1add.uw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sh2add",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sh2add.uw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sh3add",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sh3add.uw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "andn",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "orn",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "xnor",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "max",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "maxu",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "min",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "minu",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "rol",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "rolw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "ror",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "rorw",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "clmul",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "clmulh",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "clmulr",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "bclr",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "bext",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "binv",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "bset",
+                ScalarIntegerDependencyClass::BitManipulation,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "czero.eqz",
+                ScalarIntegerDependencyClass::Conditional,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "czero.nez",
+                ScalarIntegerDependencyClass::Conditional,
             ),
         ] {
             let asm = format!("{mnemonic} x13, x14, x15");
@@ -3268,6 +3466,237 @@ mod test {
             }
         }
         assert_eq!(generated, 32);
+    }
+
+    fn multiply_result_bits(
+        lhs: u64,
+        rhs: u64,
+        width: u8,
+        operation: IntegerMultiplyOperation,
+    ) -> u64 {
+        let mask = if width == 64 {
+            u128::from(u64::MAX)
+        } else {
+            u128::from(u32::MAX)
+        };
+        let lhs = u128::from(lhs) & mask;
+        let rhs = u128::from(rhs) & mask;
+        let product_bits = match operation {
+            IntegerMultiplyOperation::Low | IntegerMultiplyOperation::LowWord => {
+                lhs.wrapping_mul(rhs)
+            }
+            IntegerMultiplyOperation::SignedHigh => {
+                (signed_value(lhs as u64, width) * signed_value(rhs as u64, width)) as u128
+            }
+            IntegerMultiplyOperation::SignedUnsignedHigh => {
+                (signed_value(lhs as u64, width) * rhs as i128) as u128
+            }
+            IntegerMultiplyOperation::UnsignedHigh => lhs * rhs,
+        };
+        let selected = match operation {
+            IntegerMultiplyOperation::Low | IntegerMultiplyOperation::LowWord => {
+                product_bits & mask
+            }
+            IntegerMultiplyOperation::SignedHigh
+            | IntegerMultiplyOperation::SignedUnsignedHigh
+            | IntegerMultiplyOperation::UnsignedHigh => (product_bits >> width) & mask,
+        };
+        selected as u64
+    }
+
+    #[test]
+    fn multiply_scenarios_construct_exact_low_and_high_half_cross_terms() {
+        let common = vec![
+            IntegerMultiplyScenario::ZeroProduct,
+            IntegerMultiplyScenario::OneIdentity,
+            IntegerMultiplyScenario::EqualNonzero,
+            IntegerMultiplyScenario::PowerOfTwoCrossTerm,
+            IntegerMultiplyScenario::AlternatingBits,
+        ];
+        let mut signed_high = common.clone();
+        signed_high.extend([
+            IntegerMultiplyScenario::SignedMinTimesNegativeOne,
+            IntegerMultiplyScenario::SignedMinSquared,
+        ]);
+        let mut signed_unsigned_high = common.clone();
+        signed_unsigned_high.push(IntegerMultiplyScenario::SignedNegativeTimesUnsignedMax);
+        let mut unsigned_high = common.clone();
+        unsigned_high.push(IntegerMultiplyScenario::UnsignedMaxSquared);
+        let mut low_word = common.clone();
+        low_word.push(IntegerMultiplyScenario::WordHighBitsNoise);
+        let cases = [
+            ("mul", IntegerMultiplyOperation::Low, common),
+            ("mulh", IntegerMultiplyOperation::SignedHigh, signed_high),
+            (
+                "mulhsu",
+                IntegerMultiplyOperation::SignedUnsignedHigh,
+                signed_unsigned_high,
+            ),
+            (
+                "mulhu",
+                IntegerMultiplyOperation::UnsignedHigh,
+                unsigned_high,
+            ),
+        ];
+
+        let mut rng = StdRng::seed_from_u64(0x4d55_4c48_414c_5645);
+        let mut generated = 0usize;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (mnemonic, operation, scenarios) in &cases {
+                for &scenario in scenarios {
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.scalar_integer_execution_config.multiply_scenarios = vec![scenario];
+                    config.register_operand_config.integer_register_number_range = (8, 12);
+                    let asm = format!("{mnemonic} x13, x14, x15");
+                    let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!("build {context:?} {mnemonic} {scenario:?}: {error}")
+                        });
+                    assert_eq!(
+                        sequence.instruction.sequence_integer_multiply_operation(),
+                        Some(*operation)
+                    );
+                    let (xs1_register, xs1) = directed_integer_source_bits(&sequence, "xs1");
+                    let (xs2_register, xs2) = directed_integer_source_bits(&sequence, "xs2");
+                    let width = profile.xlen_bits();
+                    let mask = if width == 64 {
+                        u64::MAX
+                    } else {
+                        u64::from(u32::MAX)
+                    };
+                    let sign_bit = 1u64 << (width - 1);
+                    let low_xs1 = xs1 & mask;
+                    let low_xs2 = xs2 & mask;
+                    let result = multiply_result_bits(low_xs1, low_xs2, width, *operation);
+                    match scenario {
+                        IntegerMultiplyScenario::ZeroProduct => {
+                            assert_eq!(low_xs1, 0);
+                            assert_eq!(result, 0);
+                        }
+                        IntegerMultiplyScenario::OneIdentity => assert_eq!(low_xs1, 1),
+                        IntegerMultiplyScenario::EqualNonzero => {
+                            assert_eq!((low_xs1, low_xs2), (3, 3));
+                            assert_eq!(xs1_register, xs2_register);
+                        }
+                        IntegerMultiplyScenario::PowerOfTwoCrossTerm => {
+                            assert_eq!((low_xs1, low_xs2), (sign_bit, 2));
+                            let expected = match operation {
+                                IntegerMultiplyOperation::Low => 0,
+                                IntegerMultiplyOperation::SignedHigh
+                                | IntegerMultiplyOperation::SignedUnsignedHigh => mask,
+                                IntegerMultiplyOperation::UnsignedHigh => 1,
+                                IntegerMultiplyOperation::LowWord => unreachable!(),
+                            };
+                            assert_eq!(result, expected);
+                        }
+                        IntegerMultiplyScenario::SignedMinTimesNegativeOne => {
+                            assert_eq!((low_xs1, low_xs2, result), (sign_bit, mask, 0));
+                        }
+                        IntegerMultiplyScenario::SignedMinSquared => {
+                            assert_eq!((low_xs1, low_xs2), (sign_bit, sign_bit));
+                            assert_eq!(result, 1u64 << (width - 2));
+                        }
+                        IntegerMultiplyScenario::SignedNegativeTimesUnsignedMax => {
+                            assert_eq!((low_xs1, low_xs2, result), (mask, mask, mask));
+                        }
+                        IntegerMultiplyScenario::UnsignedMaxSquared => {
+                            assert_eq!((low_xs1, low_xs2, result), (mask, mask, mask - 1));
+                        }
+                        IntegerMultiplyScenario::AlternatingBits => {
+                            assert_eq!(low_xs1, 0xaaaa_aaaa_aaaa_aaaau64 & mask);
+                            assert_eq!(low_xs2, 0x5555_5555_5555_5555u64 & mask);
+                        }
+                        IntegerMultiplyScenario::WordHighBitsNoise => unreachable!(),
+                    }
+                    if scenario != IntegerMultiplyScenario::EqualNonzero {
+                        assert_ne!(xs1_register, xs2_register);
+                    }
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    generated += 1;
+                }
+            }
+        }
+
+        for scenario in low_word {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::rv64();
+            config.scalar_integer_execution_config.multiply_scenarios = vec![scenario];
+            config.register_operand_config.integer_register_number_range = (8, 12);
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "mulw x13, x14, x15",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode MULW");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build MULW {scenario:?}: {error}"));
+            let (xs1_register, xs1) = directed_integer_source_bits(&sequence, "xs1");
+            let (xs2_register, xs2) = directed_integer_source_bits(&sequence, "xs2");
+            if scenario == IntegerMultiplyScenario::WordHighBitsNoise {
+                assert_eq!(xs1, 0xaaaa_aaaa_ffff_ffff);
+                assert_eq!(xs2, 0x5555_5555_0000_0002);
+                assert_eq!(
+                    multiply_result_bits(xs1, xs2, 32, IntegerMultiplyOperation::LowWord),
+                    u64::from(u32::MAX - 1)
+                );
+            }
+            if scenario == IntegerMultiplyScenario::EqualNonzero {
+                assert_eq!(xs1_register, xs2_register);
+            } else {
+                assert_ne!(xs1_register, xs2_register);
+            }
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+            generated += 1;
+        }
+        assert_eq!(generated, 54);
+    }
+
+    #[test]
+    fn multiply_scenarios_reject_incompatible_or_unsatisfiable_requests() {
+        let mut rng = StdRng::seed_from_u64(0x4d55_4c45_5252_4f52);
+        for (asm, scenario) in [
+            (
+                "mulhu x13, x14, x15",
+                IntegerMultiplyScenario::SignedMinSquared,
+            ),
+            (
+                "mulh x13, x14, x15",
+                IntegerMultiplyScenario::UnsignedMaxSquared,
+            ),
+            (
+                "mul x13, x14, x15",
+                IntegerMultiplyScenario::WordHighBitsNoise,
+            ),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.scalar_integer_execution_config.multiply_scenarios = vec![scenario];
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("incompatible multiply scenario must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("contains no scenario compatible")
+            );
+        }
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("mulh x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode MULH");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.multiply_scenarios =
+            vec![IntegerMultiplyScenario::EqualNonzero];
+        config.register_operand_config.integer_register_number_range = (0, 0);
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("equal nonzero multiply sources cannot use x0");
+        assert!(error.to_string().contains("cannot assign xs1=0x3"));
     }
 
     #[test]

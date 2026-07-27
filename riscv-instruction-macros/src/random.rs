@@ -23,6 +23,7 @@ struct SequenceArgs {
     integer_division: Option<String>,
     integer_add_sub: Option<String>,
     integer_comparison: Option<String>,
+    integer_multiply: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -281,17 +282,42 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_comparison = Some(operation);
+                } else if name_value.path.is_ident("integer_multiply") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "integer_multiply")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "low"
+                            | "signed_high"
+                            | "signed_unsigned_high"
+                            | "unsigned_high"
+                            | "low_word"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported integer multiply operation `{operation}`; expected `low`, `signed_high`, `signed_unsigned_high`, `unsigned_high`, or `low_word`"
+                            ),
+                        ));
+                    }
+                    args.integer_multiply = Some(operation);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
                     if !matches!(
                         class.as_str(),
-                        "arithmetic" | "comparison" | "multiplication" | "logical"
+                        "arithmetic"
+                            | "comparison"
+                            | "multiplication"
+                            | "logical"
+                            | "shift"
+                            | "bit_manipulation"
+                            | "conditional"
                     ) {
                         return Err(syn::Error::new(
                             name_value.value.span(),
                             format!(
-                                "unsupported scalar integer dependency class `{class}`; expected `arithmetic`, `comparison`, `multiplication`, or `logical`"
+                                "unsupported scalar integer dependency class `{class}`; expected `arithmetic`, `comparison`, `multiplication`, `logical`, `shift`, `bit_manipulation`, or `conditional`"
                             ),
                         ));
                     }
@@ -633,6 +659,8 @@ fn generate_sequence_hints_impl(
     let integer_add_sub_operation_ident = quote!(::riscv_instruction_types::IntegerAddSubOperation);
     let integer_comparison_operation_ident =
         quote!(::riscv_instruction_types::IntegerComparisonOperation);
+    let integer_multiply_operation_ident =
+        quote!(::riscv_instruction_types::IntegerMultiplyOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
 
@@ -652,6 +680,7 @@ fn generate_sequence_hints_impl(
                     fieldless_args.integer_division = None;
                     fieldless_args.integer_add_sub = None;
                     fieldless_args.integer_comparison = None;
+                    fieldless_args.integer_multiply = None;
                     fieldless_args.scalar_integer_dependency = None;
                     fieldless_args.touches_floating_point = false;
                     fieldless_args.vector_implicit_v0 = false;
@@ -723,6 +752,25 @@ fn generate_sequence_hints_impl(
                             unreachable!("integer comparison argument was validated while parsing")
                         }
                     };
+                    let integer_multiply_body = match sequence_args.integer_multiply.as_deref() {
+                        Some("low") => {
+                            quote! { Some(#integer_multiply_operation_ident::Low) }
+                        }
+                        Some("signed_high") => {
+                            quote! { Some(#integer_multiply_operation_ident::SignedHigh) }
+                        }
+                        Some("signed_unsigned_high") => {
+                            quote! { Some(#integer_multiply_operation_ident::SignedUnsignedHigh) }
+                        }
+                        Some("unsigned_high") => {
+                            quote! { Some(#integer_multiply_operation_ident::UnsignedHigh) }
+                        }
+                        Some("low_word") => {
+                            quote! { Some(#integer_multiply_operation_ident::LowWord) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!("integer multiply argument was validated while parsing"),
+                    };
                     let scalar_integer_dependency_body = match sequence_args
                         .scalar_integer_dependency
                         .as_deref()
@@ -738,6 +786,15 @@ fn generate_sequence_hints_impl(
                         }
                         Some("logical") => {
                             quote! { Some(#scalar_integer_dependency_class_ident::Logical) }
+                        }
+                        Some("shift") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Shift) }
+                        }
+                        Some("bit_manipulation") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::BitManipulation) }
+                        }
+                        Some("conditional") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Conditional) }
                         }
                         None => quote! { None },
                         _ => unreachable!(
@@ -772,6 +829,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_comparison_operation(&self) -> Option<#integer_comparison_operation_ident> {
                                 #integer_comparison_body
+                            }
+
+                            fn sequence_integer_multiply_operation(&self) -> Option<#integer_multiply_operation_ident> {
+                                #integer_multiply_body
                             }
 
                             fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1043,6 +1104,21 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("integer comparison argument was validated while parsing"),
             };
+            let integer_multiply_body = match sequence_args.integer_multiply.as_deref() {
+                Some("low") => quote! { Some(#integer_multiply_operation_ident::Low) },
+                Some("signed_high") => {
+                    quote! { Some(#integer_multiply_operation_ident::SignedHigh) }
+                }
+                Some("signed_unsigned_high") => {
+                    quote! { Some(#integer_multiply_operation_ident::SignedUnsignedHigh) }
+                }
+                Some("unsigned_high") => {
+                    quote! { Some(#integer_multiply_operation_ident::UnsignedHigh) }
+                }
+                Some("low_word") => quote! { Some(#integer_multiply_operation_ident::LowWord) },
+                None => quote! { None },
+                _ => unreachable!("integer multiply argument was validated while parsing"),
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1057,6 +1133,13 @@ fn generate_sequence_hints_impl(
                     quote! { Some(#scalar_integer_dependency_class_ident::Multiplication) }
                 }
                 Some("logical") => quote! { Some(#scalar_integer_dependency_class_ident::Logical) },
+                Some("shift") => quote! { Some(#scalar_integer_dependency_class_ident::Shift) },
+                Some("bit_manipulation") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::BitManipulation) }
+                }
+                Some("conditional") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::Conditional) }
+                }
                 None => quote! { None },
                 _ => unreachable!("scalar integer dependency argument was validated while parsing"),
             };
@@ -1131,6 +1214,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_comparison_operation(&self) -> Option<#integer_comparison_operation_ident> {
                         #integer_comparison_body
+                    }
+
+                    fn sequence_integer_multiply_operation(&self) -> Option<#integer_multiply_operation_ident> {
+                        #integer_multiply_body
                     }
 
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1261,6 +1348,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_comparison_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_multiply_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_multiply_operation(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -1423,6 +1521,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_multiply_operation(&self) -> Option<#integer_multiply_operation_ident> {
+                        match self {
+                            #(#integer_multiply_match_arms),*
+                        }
+                    }
+
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
                         match self {
                             #(#scalar_integer_dependency_match_arms),*
@@ -1535,6 +1639,7 @@ mod tests {
                 integer_division = "signed",
                 integer_add_sub = "add",
                 integer_comparison = "signed",
+                integer_multiply = "signed_high",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 vector_implicit_v0
@@ -1565,6 +1670,7 @@ mod tests {
                 integer_division: Some("signed".to_string()),
                 integer_add_sub: Some("add".to_string()),
                 integer_comparison: Some("signed".to_string()),
+                integer_multiply: Some("signed_high".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,

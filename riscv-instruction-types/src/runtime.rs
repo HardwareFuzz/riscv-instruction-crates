@@ -80,6 +80,30 @@ pub enum IntegerComparisonOperation {
     Unsigned,
 }
 
+/// Architectural multiplication result class and operand signedness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerMultiplyOperation {
+    Low,
+    SignedHigh,
+    SignedUnsignedHigh,
+    UnsignedHigh,
+    LowWord,
+}
+
+impl IntegerMultiplyOperation {
+    const fn is_word(self) -> bool {
+        matches!(self, Self::LowWord)
+    }
+
+    const fn operand_bits(self, config: &RandomConfig) -> u8 {
+        if self.is_word() {
+            32
+        } else {
+            config.xlen_bits()
+        }
+    }
+}
+
 /// Semantic class of a plain scalar integer instruction whose register operands may be safely
 /// rewritten by a cross-instruction dependency strategy.
 ///
@@ -92,6 +116,9 @@ pub enum ScalarIntegerDependencyClass {
     Comparison,
     Multiplication,
     Logical,
+    Shift,
+    BitManipulation,
+    Conditional,
 }
 
 impl IntegerDivisionOperation {
@@ -182,6 +209,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_comparison_operation(&self) -> Option<IntegerComparisonOperation> {
+        None
+    }
+
+    fn sequence_integer_multiply_operation(&self) -> Option<IntegerMultiplyOperation> {
         None
     }
 
@@ -898,6 +929,69 @@ fn comparison_scenario_operands(
     }
 }
 
+fn multiply_scenario_is_compatible(
+    scenario: crate::IntegerMultiplyScenario,
+    operation: IntegerMultiplyOperation,
+) -> bool {
+    use crate::IntegerMultiplyScenario;
+
+    match scenario {
+        IntegerMultiplyScenario::SignedMinTimesNegativeOne
+        | IntegerMultiplyScenario::SignedMinSquared => {
+            operation == IntegerMultiplyOperation::SignedHigh
+        }
+        IntegerMultiplyScenario::SignedNegativeTimesUnsignedMax => {
+            operation == IntegerMultiplyOperation::SignedUnsignedHigh
+        }
+        IntegerMultiplyScenario::UnsignedMaxSquared => {
+            operation == IntegerMultiplyOperation::UnsignedHigh
+        }
+        IntegerMultiplyScenario::WordHighBitsNoise => operation.is_word(),
+        IntegerMultiplyScenario::ZeroProduct
+        | IntegerMultiplyScenario::OneIdentity
+        | IntegerMultiplyScenario::EqualNonzero
+        | IntegerMultiplyScenario::PowerOfTwoCrossTerm
+        | IntegerMultiplyScenario::AlternatingBits => true,
+    }
+}
+
+fn multiply_scenario_operands(
+    scenario: crate::IntegerMultiplyScenario,
+    operation: IntegerMultiplyOperation,
+    config: &RandomConfig,
+) -> (u64, u64, bool) {
+    use crate::IntegerMultiplyScenario;
+
+    let width = operation.operand_bits(config);
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let signed_min = 1u64 << (width - 1);
+
+    if scenario == IntegerMultiplyScenario::WordHighBitsNoise {
+        return (0xaaaa_aaaa_ffff_ffff, 0x5555_5555_0000_0002, false);
+    }
+
+    match scenario {
+        IntegerMultiplyScenario::ZeroProduct => (0, 0xa5a5_5a5a_a5a5_5a5au64 & mask, false),
+        IntegerMultiplyScenario::OneIdentity => (1, 0xa5a5_5a5a_a5a5_5a5au64 & mask, false),
+        IntegerMultiplyScenario::EqualNonzero => (3, 3, true),
+        IntegerMultiplyScenario::PowerOfTwoCrossTerm => (signed_min, 2, false),
+        IntegerMultiplyScenario::SignedMinTimesNegativeOne => (signed_min, mask, false),
+        IntegerMultiplyScenario::SignedMinSquared => (signed_min, signed_min, false),
+        IntegerMultiplyScenario::SignedNegativeTimesUnsignedMax => (mask, mask, false),
+        IntegerMultiplyScenario::UnsignedMaxSquared => (mask, mask, false),
+        IntegerMultiplyScenario::AlternatingBits => (
+            0xaaaa_aaaa_aaaa_aaaau64 & mask,
+            0x5555_5555_5555_5555u64 & mask,
+            false,
+        ),
+        IntegerMultiplyScenario::WordHighBitsNoise => unreachable!(),
+    }
+}
+
 fn directed_integer_register_candidates(
     desired_bits: u64,
     excluded: &[u8],
@@ -1088,6 +1182,52 @@ where
     .map_err(|error| error.with_context(format!("operation={operation:?}")))
 }
 
+fn append_integer_multiply_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerMultiplyOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let configured = &config.scalar_integer_execution_config.multiply_scenarios;
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let compatible = configured
+        .iter()
+        .copied()
+        .filter(|scenario| multiply_scenario_is_compatible(*scenario, operation))
+        .collect::<Vec<_>>();
+    if compatible.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer multiply sequence",
+            format!(
+                "multiply_scenarios {configured:?} contains no scenario compatible with {operation:?}"
+            ),
+        ));
+    }
+    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let (lhs, rhs, alias_sources) = multiply_scenario_operands(scenario, operation, config);
+    append_directed_binary_integer_setup(
+        "integer multiply sequence",
+        pre_instructions,
+        main_instruction,
+        lhs,
+        rhs,
+        alias_sources,
+        scenario,
+        rng,
+        config,
+    )
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -1168,6 +1308,15 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_comparison_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_multiply_operation = main_instruction.sequence_integer_multiply_operation();
+    append_integer_multiply_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_multiply_operation,
         rng,
         config,
     )?;

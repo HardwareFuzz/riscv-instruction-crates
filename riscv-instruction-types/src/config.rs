@@ -608,6 +608,31 @@ pub enum IntegerComparisonScenario {
     AlternatingBits,
 }
 
+/// Directed operands for low-half, high-half, and RV64 word multiplication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerMultiplyScenario {
+    /// One zero source and one high-entropy source.
+    ZeroProduct,
+    /// Multiplication by one.
+    OneIdentity,
+    /// Equal nonzero operands deliberately alias one physical source register.
+    EqualNonzero,
+    /// `2^(N-1) * 2`, forcing information across the low/high-half boundary.
+    PowerOfTwoCrossTerm,
+    /// Signed `INT_MIN * -1`, whose full mathematical result is `2^(N-1)`.
+    SignedMinTimesNegativeOne,
+    /// Signed `INT_MIN * INT_MIN`, producing a single high-half bit.
+    SignedMinSquared,
+    /// Signed `-1` multiplied by unsigned `UINT_MAX` for MULHSU.
+    SignedNegativeTimesUnsignedMax,
+    /// Unsigned `UINT_MAX * UINT_MAX`, whose high half is `UINT_MAX - 1`.
+    UnsignedMaxSquared,
+    /// Alternating-bit sources for dense cross terms.
+    AlternatingBits,
+    /// RV64 MULW with unrelated upper halves that must not affect the low-word product.
+    WordHighBitsNoise,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -620,6 +645,8 @@ pub struct ScalarIntegerExecutionConfig {
     pub add_sub_scenarios: Vec<IntegerAddSubScenario>,
     #[serde(default)]
     pub comparison_scenarios: Vec<IntegerComparisonScenario>,
+    #[serde(default)]
+    pub multiply_scenarios: Vec<IntegerMultiplyScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
