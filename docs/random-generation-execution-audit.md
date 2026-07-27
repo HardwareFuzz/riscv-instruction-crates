@@ -81,6 +81,14 @@
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 浮点初始化对 FP32/FP64 原始编码包含 IEEE 边界类和 NaN payload 偏置。
+- catalog 中带 `rounding mode` 操作数的指令现在通过宏生成结构化 `rm` metadata。静态
+  `rne/rtz/rdn/rup/rmm` 不读取 `frm`；`rm=dyn` 则必须由调用者显式提供非空的
+  `FloatingPointExecutionConfig.dynamic_rounding_modes`，其中只允许不重复的 `0..=4`。
+  动态序列会用独占 CSR scratch register 保存 `frm`、写入选定的 concrete 模式、执行原始指令并
+  立即恢复。缺少模式集合、FS 关闭、保留/重复编码、scratch 空域或与普通整数操作数范围重叠都会
+  返回错误，不把 `dyn` 改成静态 `rm`。RV32/RV64 各 5 个 `FADD.S dyn` 场景已在 Spike 中逐一验证：
+  保存值和恢复后读回值等于执行前 `frm`，目标与唯一 marker 的 trace multiset 完整、无异常且正常退出。
+  这 10 个场景是动态舍入状态合同的证据，不是 79 个 rounding-mode 操作数实例的全量动态覆盖。
 - `TestCaseConfig.seed` 现在驱动同一条 `StdRng` 流完成内存窗口选择、目标指令、双 hart 耦合以及
   整数/浮点/向量/内存初始化；同一 seed 会重放完整的 typed hart program，不再只有目标指令可复现、
   初始化前缀却从 thread RNG 重新取值。单元回归覆盖双 hart FP/向量/整数/内存初始化，端到端回归覆盖
@@ -173,8 +181,8 @@
 ### 浮点
 
 - FP16、BF16、FP128 的寄存器初始化和 NaN-boxing 尚未完整建模。
-- `frm=dyn` 与保留 rounding-mode 编码需要显式合法上下文；当前独立字段生成不能证明每条动态
-  rounding 指令都不会因 `frm` 非法而 trap。
+- 显式 `rm=dyn` 的 scalar save/select/restore 合同已经建立；但隐式读取 `frm` 的向量浮点指令还没有
+  对应的逐指令 concrete-mode 保存恢复合同，不能把 scalar 证据外推到 vector FP。
 - signaling NaN、payload、subnormal、正负零、overflow/underflow 和 exception-flag 组合需要
   可配置的定向比例，而不仅是单个 raw-bit sampler。
 
