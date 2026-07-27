@@ -73,7 +73,7 @@ mod test {
         };
 
         let mut config = RandomConfig {
-            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F64)),
+            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F128)),
             memory_access_config,
             register_operand_config,
             ..RandomConfig::default()
@@ -1139,8 +1139,8 @@ mod test {
                 IsaDecodeContext::RV64,
                 IsaProfile::new(XLen::X64, Some(FLen::F128)),
                 "fcvt.s.bf16 f1, f2",
-                vec!["sh x29, 0(x28)"],
-                "flh f2, 0(x28)",
+                vec!["sw x29, 0(x28)"],
+                "flw f2, 0(x28)",
             ),
             (
                 IsaDecodeContext::RV64,
@@ -1186,6 +1186,14 @@ mod test {
                     .iter()
                     .any(|instruction| instruction == expected_load)
             );
+            if asm == "fcvt.s.bf16 f1, f2" {
+                assert!(
+                    rendered
+                        .iter()
+                        .any(|instruction| instruction == "li x29, 4294918016"),
+                    "BF16 must be boxed through the F-only SW/FLW path: {rendered:?}"
+                );
+            }
             assert_sequence_roundtrip_with_context(&sequence, context);
         }
 
@@ -1436,6 +1444,7 @@ mod test {
             vxsat_readback: usize,
             indexed_memory: usize,
             strided_memory: usize,
+            scalar_floating_sources: usize,
         }
         fn audit_vector_state(
             sequence: &InstructionSequence<RiscvInstruction>,
@@ -1497,6 +1506,35 @@ mod test {
                 .any(|instruction| instruction.encode_asm().contains(", vxsat, x0"))
             {
                 counts.vxsat_readback += 1;
+            }
+            for operand in sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .filter(|operand| {
+                    operand.register.bank == RegisterBank::FloatingPoint
+                        && operand.usage == RuntimeOperandUsage::Source
+                })
+            {
+                counts.scalar_floating_sources += 1;
+                let register = operand.register.physical_number;
+                let suffix = format!("f{register}, 0(x28)");
+                let matching_loads = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter(|instruction| {
+                        let asm = instruction.encode_asm();
+                        ["flh ", "flw ", "fld ", "flq "]
+                            .iter()
+                            .any(|prefix| asm.starts_with(prefix))
+                            && asm.ends_with(&suffix)
+                    })
+                    .count();
+                assert_eq!(
+                    matching_loads, 1,
+                    "{name} source operand {}=f{register} must have exactly one format-correct scratch load",
+                    operand.name
+                );
             }
         }
 
@@ -1601,6 +1639,7 @@ mod test {
         assert_eq!(state_counts.vxsat_readback, 36);
         assert_eq!(state_counts.indexed_memory, 256);
         assert_eq!(state_counts.strided_memory, 128);
+        assert_eq!(state_counts.scalar_floating_sources, 80);
     }
 
     #[test]
@@ -2103,6 +2142,197 @@ mod test {
     }
 
     #[test]
+    fn vector_scalar_floating_sources_follow_active_sew_and_box_bfloat_without_flh() {
+        let mut rng = StdRng::seed_from_u64(0x5646_5352_435f_5345);
+        for (sew, expected_store, expected_load) in [
+            (16, "sh x29, 0(x28)", "flh f3, 0(x28)"),
+            (32, "sw x29, 0(x28)", "flw f3, 0(x28)"),
+            (64, "sd x29, 0(x28)", "fld f3, 0(x28)"),
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F64));
+            config.vector_execution_config.sew_bits = vec![sew];
+            config.vector_execution_config.floating_sew_bits = vec![sew];
+            config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+            config.vector_execution_config.active_element_count_range = (1, 1);
+            config.vector_execution_config.masked_operation_probability = 0.0;
+            config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+            config.floating_point_execution_config.source_value_patterns =
+                vec![ScalarFloatingPointValuePattern::PositiveOne];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vfadd.vf v1, v2, f3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode VFADD.VF");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build VFADD.VF e{sew}: {error}"));
+            let rendered = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(
+                rendered
+                    .iter()
+                    .any(|instruction| instruction
+                        .starts_with(&format!("vsetivli x0, 1, e{sew}, m1"))),
+                "{rendered:?}"
+            );
+            assert!(
+                rendered
+                    .iter()
+                    .any(|instruction| instruction == expected_store)
+            );
+            assert!(
+                rendered
+                    .iter()
+                    .any(|instruction| instruction == expected_load)
+            );
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F32));
+        config.vector_execution_config.sew_bits = vec![16];
+        config.vector_execution_config.floating_sew_bits = vec![16];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (1, 1);
+        config.vector_execution_config.masked_operation_probability = 0.0;
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+        config.floating_point_execution_config.source_value_patterns =
+            vec![ScalarFloatingPointValuePattern::PositiveOne];
+        let bfloat = RiscvInstruction::decode_asm_with_context(
+            "vfwmaccbf16.vf v1, f3, v2",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode VFWMACCBF16.VF");
+        let sequence = build_instruction_sequence(bfloat, &mut rng, &config)
+            .expect("BF16 vector scalar source should require F but not FLH/Zfhmin");
+        let rendered = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|instruction| instruction == "sw x29, 0(x28)")
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|instruction| instruction == "flw f3, 0(x28)")
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|instruction| instruction == "li x29, 4294918016")
+        );
+        assert!(
+            !rendered
+                .iter()
+                .any(|instruction| instruction.starts_with("flh "))
+        );
+
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F32));
+        config.vector_execution_config.sew_bits = vec![8, 32];
+        config.vector_execution_config.floating_sew_bits = vec![32];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (1, 1);
+        config.vector_execution_config.masked_operation_probability = 0.0;
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+        config.floating_point_execution_config.source_value_patterns =
+            vec![ScalarFloatingPointValuePattern::PositiveOne];
+        let comparison = RiscvInstruction::decode_asm_with_context(
+            "vmfeq.vf v1, v2, f3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode VMFEQ.VF");
+        let sequence = build_instruction_sequence(comparison, &mut rng, &config)
+            .expect("VMF comparisons must use the floating SEW domain");
+        let rendered = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|instruction| instruction.starts_with("vsetivli x0, 1, e32, m1"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|instruction| instruction == "flw f3, 0(x28)")
+        );
+    }
+
+    #[test]
+    fn vector_scalar_floating_sources_reject_missing_state_patterns_and_flen() {
+        let instruction = || {
+            RiscvInstruction::decode_asm_with_context("vfadd.vf v1, v2, f3", IsaDecodeContext::RV64)
+                .expect("decode VFADD.VF")
+        };
+        let mut rng = StdRng::seed_from_u64(0x5646_5352_435f_4552);
+
+        let mut config = test_random_config();
+        config.csr_execution_config.floating_state_enabled = false;
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("vector state must not imply an enabled floating register file");
+        assert!(error.to_string().contains("floating_state_enabled=true"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_value_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = None;
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("a VectorSew source without patterns must fail");
+        assert!(error.to_string().contains("source_value_patterns"));
+
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F32));
+        config.vector_execution_config.sew_bits = vec![64];
+        config.vector_execution_config.floating_sew_bits = vec![64];
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("floating SEW wider than FLEN must not be accepted");
+        assert!(error.to_string().contains("wider than isa_profile FLEN"));
+
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F32));
+        config.vector_execution_config.sew_bits = vec![32];
+        config.vector_execution_config.floating_sew_bits = vec![32];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (1, 1);
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+        config
+            .floating_point_execution_config
+            .source_value_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = None;
+        let destination_only =
+            RiscvInstruction::decode_asm_with_context("vfmv.f.s f1, v2", IsaDecodeContext::RV64)
+                .expect("decode VFMV.F.S");
+        let sequence = build_instruction_sequence(destination_only, &mut rng, &config)
+            .expect("a destination-only f operand must not invent a source contract");
+        assert!(!sequence.pre_instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    purpose: LoadImmediatePurpose::FloatingPointSourceAddress,
+                    ..
+                })
+            )
+        }));
+    }
+
+    #[test]
     fn vector_restart_rounding_and_saturation_states_are_explicit_and_observable() {
         let mut rng = StdRng::seed_from_u64(0x5653_5441_5445_4353);
         let mut config = test_random_config();
@@ -2317,7 +2547,7 @@ mod test {
 
     fn rv32_test_random_config(extension: RV32Extensions) -> RandomConfig {
         RandomConfig {
-            isa_profile: IsaProfile::new(XLen::X32, Some(FLen::F64)),
+            isa_profile: IsaProfile::new(XLen::X32, Some(FLen::F128)),
             csr_selection_config: csr_config_from_rv32_extensions(&[extension]),
             ..test_random_config()
         }
@@ -2325,7 +2555,7 @@ mod test {
 
     fn rv64_test_random_config(extension: RV64Extensions) -> RandomConfig {
         RandomConfig {
-            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F64)),
+            isa_profile: IsaProfile::new(XLen::X64, Some(FLen::F128)),
             csr_selection_config: csr_config_from_rv64_extensions(&[extension]),
             ..test_random_config()
         }

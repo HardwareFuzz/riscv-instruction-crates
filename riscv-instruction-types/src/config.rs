@@ -736,15 +736,18 @@ pub struct FloatingPointExecutionConfig {
     /// instruction to a static rounding mode.
     #[serde(default)]
     pub dynamic_rounding_modes: Vec<u8>,
-    /// Raw-value classes used to initialize every fixed-format floating-point source operand.
-    /// Empty is an explicit opt-out and causes a sequence with such a source to fail.
+    /// Raw-value classes used to initialize fixed-format scalar sources and vector-scalar
+    /// `f` sources after their `VectorSew` format is resolved. Empty is an explicit opt-out and
+    /// causes a sequence with such a source to fail.
     #[serde(default)]
     pub source_value_patterns: Vec<ScalarFloatingPointValuePattern>,
     /// Inclusive 16-byte-or-larger memory window reserved for source construction.
     ///
     /// The generator writes raw integer chunks here and then uses FLH/FLW/FLD/FLQ so the
-    /// architectural load performs the correct NaN-boxing. This range must be 16-byte aligned,
-    /// disjoint from ordinary generated memory accesses, and paired with a nonempty pattern list.
+    /// architectural load performs the correct NaN-boxing. BF16 uses an explicitly boxed
+    /// 32-bit payload with SW/FLW, avoiding a false Zfhmin dependency. This range must be
+    /// 16-byte aligned, disjoint from ordinary generated memory accesses, and paired with a
+    /// nonempty pattern list.
     #[serde(default)]
     pub source_scratch_memory_address_range: Option<(u64, u64)>,
 }
