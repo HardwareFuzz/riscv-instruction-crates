@@ -311,7 +311,7 @@
         "RV32",
         "RV64"
       ],
-      "version": "1.0.0"
+      "version": "2.2.0"
     },
     {
       "extension_type": "privileged",
@@ -3967,7 +3967,7 @@
   ],
   "source": {
     "branch": "main",
-    "commit": "76686afd04c590a4431a2cbe11175f099997070a",
-    "repository": "https://github.com/riscv-software-src/riscv-unified-db.git"
+    "commit": "7d567238c8380fe4e6543abc7086b16459f38080",
+    "repository": "https://github.com/riscv/riscv-unified-db.git"
   }
 }

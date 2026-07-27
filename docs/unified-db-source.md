@@ -2,11 +2,11 @@
 
 本仓库当前生成资源固定使用以下上游版本：
 
-- 仓库：`https://github.com/riscv-software-src/riscv-unified-db.git`
+- 仓库：`https://github.com/riscv/riscv-unified-db.git`
 - 分支：`main`
-- commit：`76686afd04c590a4431a2cbe11175f099997070a`
-- 上游提交时间：`2026-07-26T18:14:55+00:00`
-- 上游提交标题：`fix(csr): correct wrong INH alias name in mhpmcounterN description (#2029)`
+- commit：`7d567238c8380fe4e6543abc7086b16459f38080`
+- 上游提交时间：`2026-07-27T05:13:47+00:00`
+- 上游提交标题：`docs(idl): correct PC references to $pc builtin in examples (#2030)`
 
 机器可读的同一份来源信息位于
 [`assets/riscv_extensions.json`](../assets/riscv_extensions.json) 的 `source` 字段中。

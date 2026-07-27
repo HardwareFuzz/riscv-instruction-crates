@@ -1,0 +1,134 @@
+# 随机生成与可执行上下文审计
+
+本文记录 `riscv-instruction-crates` 与 `riscv_fuzz_test` 的随机指令生成审计基线。
+它不是“未发现问题”的完成声明，而是把当前已证明的能力、已确认缺口和后续验收条件固定下来，
+避免用局部测试通过替代全量指令可执行性证明。
+
+## 数据基线
+
+- Unified DB：`https://github.com/riscv/riscv-unified-db.git`
+- 分支：`main`
+- commit：`7d567238c8380fe4e6543abc7086b16459f38080`
+- 指令记录：1351 条
+- 访存指令记录：568 条
+- 带向量寄存器或向量状态语义的指令：669 条
+- 带浮点寄存器或浮点状态语义的指令：214 条
+- 控制流语义记录：18 条
+- CSR 指令记录：6 条
+
+当前 1351 条指令共有以下结构化操作数：
+
+| 操作数类别 | 数量 |
+| --- | ---: |
+| 整数寄存器 | 1689 |
+| 浮点寄存器 | 396 |
+| 向量寄存器 | 1281 |
+| 无符号立即数 | 649 |
+| 有符号立即数 | 66 |
+| shift amount | 16 |
+| rounding mode | 79 |
+| CSR | 6 |
+| fence mode | 2 |
+| FLI 常量 | 4 |
+| register pair | 1 |
+| Zcmp register-list/stack-adjustment | 4 |
+
+这些数字来自 checked-in 的 `assets/riscv_instructions.json`，是后续覆盖率和完成度审计的分母。
+
+## 已经有明确模型和回归证据的部分
+
+- 标量立即数已经按有符号、无符号、shift、压缩、向量立即数等类型限制编码位宽，并有零、
+  正负一、边界、交替位等 edge-case 偏置。
+- 标量访存基址和偏移已结构化；基址寄存器在序列生成时会得到范围内地址，原子访存会按自然宽度对齐。
+- 直接分支、JAL/JALR、压缩跳转、Zcmp return、Zcmt table jump、MRET/SRET/MNRET/DRET、
+  WFI/WRS 已有局部 continuation 或受控特权态胶囊，不再依靠删除指令维持程序结束。
+- Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
+  缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
+- 浮点初始化对 FP32/FP64 原始编码包含 IEEE 边界类和 NaN payload 偏置。
+
+## 已确认但尚未全部修复的缺口
+
+### 向量状态和向量寄存器组
+
+这是当前最高风险区域。669 条向量指令目前不能仅凭“每个字段都在 0..31”证明合法：
+
+- `VectorRegister` 随机化只应用单寄存器编号范围，没有建模 LMUL/EMUL 对齐、寄存器组尾界、
+  widening/narrowing 的不同 EEW，也没有建模 segment 的 `NFIELDS × EMUL <= 8`。
+- `vd/vs1/vs2/vs3` 彼此独立生成，没有统一处理禁止重叠、只允许低端重叠、whole-register group
+  对齐，以及 indexed segment 的 data/index group 冲突。
+- `vm` 独立生成；masked destination 与 `v0` 的冲突、`v0` 作为显式 mask/carry 输入的别名关系没有建模。
+- `vtypei` 仍是普通 10/11-bit 无符号立即数，能够生成 reserved VSEW/VLMUL 和 reserved high bits；
+  `vsetvl` 的 `xs2` 也会收到与合法 vtype 无关的任意整数。
+- 普通向量指令没有逐条建立 `vtype/vl/vstart/vxrm/vxsat/frm` 上下文。
+- vector crypto 的 EGS/EGW、`vl` 倍数和最小 `VLEN × LMUL` 合同尚未接入。
+- 627 条指令当前由上游记录为 `Zvl32b`。`Zvl32b` 只是最小 VLEN property，不足以证明这些
+  整数、浮点、64-bit element 或 memory/vector-crypto 指令都存在；必须进一步拆到 Zve/V 能力模型。
+
+本轮已经修复向量初始化的两个确定性错误：
+
+- RV64 初始化曾写入 `VLMUL=0b100`，这是 reserved 编码，会设置 `vill`。
+- 初始化曾使用 `vsetvli x0,x0,...`，该形式保留原 `vl`；reset 后通常为零，导致随后全部
+  `vmv.v.x` 都成为 no-op。
+
+现在初始化在显式 vector-state 合同下设置 `mstatus.VS=Dirty`，使用合法 `e8,m1`，并通过
+`rd != x0, rs1 = x0` 请求 VLMAX。Spike RV32/RV64 回归证明初始化、`vmv.v.x`、`vadd.vv`、
+`vmv.x.s`、后续 marker 和正常退出路径能够执行且不产生异常。这个回归只证明该基础链，
+不能替代前述 669 条指令的逐类证明。
+
+### 地址和内存行为
+
+- 标量地址模型主要保证“落在配置范围”和基础对齐，尚未提供 cache-line/page 边界、地址回绕、
+  fault region、MMIO、同址/邻址 alias 等可配置策略。
+- 访存基址选择没有统一扣除完整访问 footprint；范围末端附近的宽访存仍可能越界。
+- 向量 unit/strided/indexed/segment/whole-register 访存没有根据 `vl`、EEW、EMUL、NFIELDS、
+  stride 或 index vector 计算可访问窗口。
+- 多 hart 当前有共享地址比例，但还缺 cache-line false sharing、reservation 干扰和精确冲突拓扑。
+
+### CSR、特权态和 Debug
+
+- 当前 CSR 值生成只覆盖部分已知 WARL mask；仍需逐 CSR 区分 WARL/WLRL/WPRI、可选 CSR
+  presence、stateen gate、counter delegation 和 mode-dependent 可见性。
+- Debug CSR 的普通 Debug Mode 执行仍未建立；DRET 的外部 Debug controller 合同不能替代它。
+- 有副作用或不可完全恢复的 CSR 需要单独策略，不能泛化为普通 save/write/restore。
+
+### 浮点
+
+- FP16、BF16、FP128 的寄存器初始化和 NaN-boxing 尚未完整建模。
+- `frm=dyn` 与保留 rounding-mode 编码需要显式合法上下文；当前独立字段生成不能证明每条动态
+  rounding 指令都不会因 `frm` 非法而 trap。
+- signaling NaN、payload、subnormal、正负零、overflow/underflow 和 exception-flag 组合需要
+  可配置的定向比例，而不仅是单个 raw-bit sampler。
+
+### 跨操作数与多指令关系
+
+- 通用 `DeriveRandom` 仍主要逐字段独立生成，不能表达所有 `rd != rs*`、允许/禁止 alias、
+  register pair、group overlap 等跨操作数约束。
+- 还没有显式 RAW/WAR/WAW、producer/consumer、长依赖链、同寄存器 alias、结果反馈等序列策略。
+- LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
+- 当前初始化通常随机化寄存器，但没有为除零、溢出、边界比较、carry/borrow 链等语义场景建立
+  可复现的 operand relationship profile。
+
+## 需要增加的显式策略
+
+后续配置必须由调用者显式选择，不能看到某个扩展后静默补齐依赖或执行合同：
+
+- vector execution contract：VLEN、ELEN、合法 SEW/LMUL 集合、VL 范围、mask/tail policy、
+  vstart 策略、register-group allocator 和 crypto EGS/EGW。
+- memory scenario：普通安全窗口、cache-line/page 边界、故意 fault、wraparound、alias、共享/竞争。
+- register relationship：独立、全 alias、部分 alias、RAW/WAR/WAW、特殊寄存器边界。
+- arithmetic scenario：零、单位元、最大/最小、进位链、除数零、商溢出、饱和和舍入边界。
+- exception policy：合法执行与故意异常必须分开标记；故意异常仍必须验证 trap handler 回到精确的
+  下一条逻辑指令，不能把任意异常当作“覆盖成功”。
+
+## 全局完成条件
+
+只有同时满足以下证据，才能宣称本次总体目标完成：
+
+1. 1351 条 checked-in 指令都被分类到一种明确的执行上下文策略，或者因调用者缺少明确合同而返回错误。
+2. 每个跨操作数约束和扩展依赖都有正例、缺依赖负例和冲突负例；生成器不做自动补全。
+3. 每类控制流指令的原始指令都出现在 trace 中，并能到达唯一后续 marker 和最终退出。
+4. 正常结束/退出的真实执行回归只使用 Spike，分别覆盖 RV32/RV64；其他 provider 不作为开发阶段
+   终止性证明的前置条件。
+5. 故意异常场景与合法无异常场景分开验证，且 trap resume PC 与逻辑序列一致。
+6. 两个 workspace 的全部静态、单元和生成测试通过；真实运行回归证明的是对应分类，不以少量 smoke
+   test 外推全部指令。
