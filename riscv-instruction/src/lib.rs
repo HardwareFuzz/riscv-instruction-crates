@@ -82,6 +82,16 @@ mod test {
             vxrm_values: vec![0, 1, 2, 3],
             vxsat_values: vec![false, true],
             append_vxsat_readback: true,
+            index_patterns: vec![
+                riscv_instruction_types::VectorIndexPattern::SingleElementZero,
+                riscv_instruction_types::VectorIndexPattern::ElementStride,
+                riscv_instruction_types::VectorIndexPattern::ReverseElementStride,
+            ],
+            stride_patterns: vec![
+                riscv_instruction_types::VectorStridePattern::SingleElementZero,
+                riscv_instruction_types::VectorStridePattern::PositiveElementStride,
+                riscv_instruction_types::VectorStridePattern::NegativeElementStride,
+            ],
             tail_agnostic_probability: 0.5,
             mask_agnostic_probability: 0.5,
             masked_operation_probability: 0.0,
@@ -570,6 +580,8 @@ mod test {
             vxrm: usize,
             vxsat: usize,
             vxsat_readback: usize,
+            indexed_memory: usize,
+            strided_memory: usize,
         }
         fn audit_vector_state(
             sequence: &InstructionSequence<RiscvInstruction>,
@@ -580,6 +592,19 @@ mod test {
                 .sequence_vector_instruction_name()
                 .expect("catalog vector variant must expose its mnemonic");
             let is_vset = matches!(name, "vsetivli" | "vsetvl" | "vsetvli");
+            if ["vlux", "vlox", "vsux", "vsox"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                counts.indexed_memory += 1;
+            }
+            if name.starts_with("vlsseg")
+                || name.starts_with("vssseg")
+                || (name.starts_with("vlse") && !name.starts_with("vlseg"))
+                || (name.starts_with("vsse") && !name.starts_with("vsseg"))
+            {
+                counts.strided_memory += 1;
+            }
             let vstart = sequence
                 .pre_instructions
                 .iter()
@@ -720,12 +745,18 @@ mod test {
         assert_eq!(state_counts.vxrm, 44);
         assert_eq!(state_counts.vxsat, 36);
         assert_eq!(state_counts.vxsat_readback, 36);
+        assert_eq!(state_counts.indexed_memory, 256);
+        assert_eq!(state_counts.strided_memory, 128);
     }
 
     #[test]
-    fn whole_and_indexed_segment_vector_groups_are_aligned_bounded_and_initialized() {
+    fn whole_and_single_element_vector_memory_groups_are_aligned_bounded_and_initialized() {
         let mut rng = StdRng::seed_from_u64(0x4752_4f55_5053_5638);
-        let config = test_random_config();
+        let mut config = test_random_config();
+        config.vector_execution_config.index_patterns =
+            vec![riscv_instruction_types::VectorIndexPattern::SingleElementZero];
+        config.vector_execution_config.stride_patterns =
+            vec![riscv_instruction_types::VectorStridePattern::SingleElementZero];
 
         let whole =
             RiscvInstruction::decode_asm_with_context("vmv8r.v v1, v2", IsaDecodeContext::RV64)
@@ -756,7 +787,7 @@ mod test {
                 .pre_instructions
                 .iter()
                 .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0, 1,")),
-            "zeroed indexed offsets require VL=1 to avoid accidental same-address aliases"
+            "the explicit single-element indexed strategy requires VL=1"
         );
         let index_register = indexed
             .instruction
@@ -790,8 +821,226 @@ mod test {
                 .pre_instructions
                 .iter()
                 .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0, 1,")),
-            "zero stride requires VL=1 to avoid accidental same-address aliases"
+            "the explicit single-element stride strategy requires VL=1"
         );
+    }
+
+    #[test]
+    fn indexed_vector_memory_builds_forward_and_reverse_scaled_offsets() {
+        fn base_address(sequence: &InstructionSequence<RiscvInstruction>) -> u64 {
+            sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate,
+                        purpose: LoadImmediatePurpose::BaseAddress,
+                        ..
+                    }) => Some(immediate.as_i64() as u64),
+                    _ => None,
+                })
+                .expect("vector memory sequence must initialize its base")
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x494e_4458_4f46_4653);
+        let mut config = test_random_config();
+        config.edge_case_probability = 0.0;
+        config.memory_access_config.memory_base_address_range = (0x8000_2000, 0x8000_200f);
+        config.vector_execution_config.sew_bits = vec![16];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (4, 4);
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+        config.vector_execution_config.tail_agnostic_probability = 0.0;
+        config.vector_execution_config.mask_agnostic_probability = 0.0;
+
+        for (pattern, reverse) in [
+            (
+                riscv_instruction_types::VectorIndexPattern::ElementStride,
+                false,
+            ),
+            (
+                riscv_instruction_types::VectorIndexPattern::ReverseElementStride,
+                true,
+            ),
+        ] {
+            config.vector_execution_config.index_patterns = vec![pattern];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vluxseg2ei16.v v1, (x8), v2",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode indexed segment load");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            let setup = sequence
+                .pre_instructions
+                .iter()
+                .map(AsmEncode::encode_asm)
+                .collect::<Vec<_>>();
+
+            assert_eq!(
+                setup
+                    .iter()
+                    .filter(|asm| asm.starts_with("vsetivli x0, 4, e16, m1"))
+                    .count(),
+                2,
+                "index initialization must switch to its EEW/EMUL VTYPE and restore the main VTYPE: {setup:?}"
+            );
+            assert!(setup.iter().any(|asm| asm.starts_with("vid.v v")));
+            assert_eq!(
+                setup.iter().any(|asm| asm.starts_with("vrsub.vx v")),
+                reverse,
+                "unexpected reverse-index setup: {setup:?}"
+            );
+            assert!(setup.iter().any(|asm| asm.starts_with("vmul.vx v")));
+            assert!(
+                sequence.pre_instructions.iter().any(|instruction| matches!(
+                    instruction,
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate,
+                        purpose: LoadImmediatePurpose::Generic,
+                        ..
+                    }) if immediate.as_i64() == 4
+                )),
+                "missing four-byte index scale: {setup:?}"
+            );
+            if reverse {
+                assert!(sequence.pre_instructions.iter().any(|instruction| matches!(
+                    instruction,
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate,
+                        purpose: LoadImmediatePurpose::Generic,
+                        ..
+                    }) if immediate.as_i64() == 3
+                )));
+            }
+            assert_eq!(base_address(&sequence), 0x8000_2000);
+        }
+    }
+
+    #[test]
+    fn strided_vector_memory_covers_positive_and_negative_signed_footprints() {
+        fn immediate_loads(
+            sequence: &InstructionSequence<RiscvInstruction>,
+        ) -> Vec<(u8, i64, LoadImmediatePurpose)> {
+            sequence
+                .pre_instructions
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate,
+                        purpose,
+                    }) => Some((ValidatedValue::get(rd), immediate.as_i64(), *purpose)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x5354_5244_5349_474e);
+        let mut config = test_random_config();
+        config.edge_case_probability = 0.0;
+        config.memory_access_config.memory_base_address_range = (0x8000_3000, 0x8000_300f);
+        config.vector_execution_config.sew_bits = vec![16];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (4, 4);
+        config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+
+        for (pattern, stride, base) in [
+            (
+                riscv_instruction_types::VectorStridePattern::PositiveElementStride,
+                4i64,
+                0x8000_3000i64,
+            ),
+            (
+                riscv_instruction_types::VectorStridePattern::NegativeElementStride,
+                -4i64,
+                0x8000_300ci64,
+            ),
+        ] {
+            config.vector_execution_config.stride_patterns = vec![pattern];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vssseg2e16.v v1, (x8), x9",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode strided segment store");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            let loads = immediate_loads(&sequence);
+            let stride_register = sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == "xs2")
+                .expect("strided instruction exposes xs2")
+                .register
+                .physical_number;
+            let base_register = sequence
+                .instruction
+                .sequence_memory_base_registers()
+                .into_iter()
+                .next()
+                .map(|register| ValidatedValue::get(&register))
+                .expect("strided instruction exposes its base");
+
+            assert_ne!(stride_register, base_register);
+            assert!(loads.contains(&(stride_register, stride, LoadImmediatePurpose::Generic)));
+            assert!(loads.contains(&(base_register, base, LoadImmediatePurpose::BaseAddress)));
+            let lowest = if stride < 0 { base - 12 } else { base };
+            let highest = if stride < 0 { base + 3 } else { base + 15 };
+            assert_eq!(lowest, 0x8000_3000i64);
+            assert_eq!(highest, 0x8000_300fi64);
+        }
+    }
+
+    #[test]
+    fn vector_memory_address_contracts_reject_empty_or_unrepresentable_domains() {
+        let mut rng = StdRng::seed_from_u64(0x4d45_4d5f_4552_5253);
+        let mut config = test_random_config();
+        config.vector_execution_config.index_patterns.clear();
+        let indexed = RiscvInstruction::decode_asm_with_context(
+            "vluxei8.v v1, (x8), v2",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode indexed load");
+        let error = build_instruction_sequence(indexed.clone(), &mut rng, &config)
+            .expect_err("missing indexed-offset contract must not imply zero");
+        assert!(error.to_string().contains("index_patterns"), "{error}");
+
+        config.vector_execution_config.index_patterns =
+            vec![riscv_instruction_types::VectorIndexPattern::ElementStride];
+        config.vector_execution_config.vlen_bits = 4096;
+        config.vector_execution_config.sew_bits = vec![64];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (5, 5);
+        let indexed_segment = RiscvInstruction::decode_asm_with_context(
+            "vluxseg8ei8.v v1, (x8), v2",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode narrow-index segment load");
+        let error = build_instruction_sequence(indexed_segment, &mut rng, &config)
+            .expect_err("offsets that exceed index EEW must not wrap");
+        assert!(error.to_string().contains("no legal configured"), "{error}");
+
+        let mut config = test_random_config();
+        config.vector_execution_config.stride_patterns.clear();
+        let strided = RiscvInstruction::decode_asm_with_context(
+            "vsse8.v v1, (x8), x9",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode strided store");
+        let error = build_instruction_sequence(strided.clone(), &mut rng, &config)
+            .expect_err("missing stride contract must not imply zero");
+        assert!(error.to_string().contains("stride_patterns"), "{error}");
+
+        config.vector_execution_config.stride_patterns =
+            vec![riscv_instruction_types::VectorStridePattern::PositiveElementStride];
+        config.register_operand_config.integer_register_number_range = (8, 8);
+        let error = build_instruction_sequence(strided, &mut rng, &config)
+            .expect_err("base and stride registers must not alias");
+        assert!(error.to_string().contains("no nonzero register"), "{error}");
     }
 
     #[test]

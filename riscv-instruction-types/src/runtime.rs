@@ -353,34 +353,6 @@ where
         pc_label = Some(label);
     }
 
-    if !pre_instructions.is_empty() {
-        let mut seen = ::std::collections::HashSet::new();
-        pre_instructions.retain(|instruction| match instruction.as_pseudo_instruction() {
-            Some(PseudoInstruction::LoadImmediate { rd, .. })
-            | Some(PseudoInstruction::LoadAddress { rd, .. })
-            | Some(PseudoInstruction::LoadLabelAddress { rd, .. })
-            | Some(PseudoInstruction::Move { rd, .. })
-            | Some(PseudoInstruction::ReadFflags { rd }) => seen.insert(ValidatedValue::get(rd)),
-            Some(
-                PseudoInstruction::Label { .. }
-                | PseudoInstruction::OptionPush
-                | PseudoInstruction::OptionPop
-                | PseudoInstruction::OptionRvc
-                | PseudoInstruction::OptionNoRvc
-                | PseudoInstruction::Align { .. }
-                | PseudoInstruction::ZeroFill { .. }
-                | PseudoInstruction::SymbolAddress { .. }
-                | PseudoInstruction::Nop
-                | PseudoInstruction::Jump { .. }
-                | PseudoInstruction::JumpRegister { .. }
-                | PseudoInstruction::Return
-                | PseudoInstruction::Call { .. }
-                | PseudoInstruction::Tail { .. },
-            ) => true,
-            None => true,
-        });
-    }
-
     let mut post_instructions = Vec::new();
 
     // A CSR restoration must be the first instruction after the generated CSR
@@ -480,19 +452,88 @@ fn vector_instruction_is_bfloat(name: &str) -> bool {
     name.contains("bf16")
 }
 
-fn vector_fixed_vl(name: &str) -> Option<u32> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VectorMemoryStrategy {
+    None,
+    Index(crate::VectorIndexPattern),
+    Stride(crate::VectorStridePattern),
+}
+
+fn select_vector_memory_strategy<R: rand::Rng>(
+    name: &str,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<VectorMemoryStrategy, RandomGenerationError> {
+    if vector_memory_is_indexed(name) {
+        let patterns = &config.vector_execution_config.index_patterns;
+        if patterns.is_empty() {
+            return Err(RandomGenerationError::new(
+                "vector memory sequence",
+                format!(
+                    "{name} requires vector_execution_config.index_patterns to explicitly describe indexed offsets"
+                ),
+            ));
+        }
+        return Ok(VectorMemoryStrategy::Index(
+            patterns[choose_vector_state_index(patterns.len(), rng, config)],
+        ));
+    }
+    if vector_memory_is_strided(name) {
+        let patterns = &config.vector_execution_config.stride_patterns;
+        if patterns.is_empty() {
+            return Err(RandomGenerationError::new(
+                "vector memory sequence",
+                format!(
+                    "{name} requires vector_execution_config.stride_patterns to explicitly describe byte strides"
+                ),
+            ));
+        }
+        return Ok(VectorMemoryStrategy::Stride(
+            patterns[choose_vector_state_index(patterns.len(), rng, config)],
+        ));
+    }
+    Ok(VectorMemoryStrategy::None)
+}
+
+fn vector_fixed_vl(name: &str, memory_strategy: VectorMemoryStrategy) -> Option<u32> {
     if name.starts_with("vsm3") {
         Some(8)
     } else if vector_instruction_is_crypto(name) && !name.starts_with("vclmul") {
         Some(4)
-    } else if vector_memory_is_indexed(name) || vector_memory_is_strided(name) {
-        // Indexed offsets and integer strides are deliberately initialized to
-        // zero by the safe capsule. VL=1 avoids accidental repeated stores to
-        // one address; alias stress needs a separate explicit strategy.
+    } else if matches!(
+        memory_strategy,
+        VectorMemoryStrategy::Index(crate::VectorIndexPattern::SingleElementZero)
+            | VectorMemoryStrategy::Stride(crate::VectorStridePattern::SingleElementZero)
+    ) {
         Some(1)
     } else {
         None
     }
+}
+
+fn vector_memory_maximum_vl(name: &str, sew: u16, memory_strategy: VectorMemoryStrategy) -> u64 {
+    if !matches!(
+        memory_strategy,
+        VectorMemoryStrategy::Index(
+            crate::VectorIndexPattern::ElementStride
+                | crate::VectorIndexPattern::ReverseElementStride
+        )
+    ) {
+        return u64::MAX;
+    }
+
+    let Some(index_eew) = vector_index_element_bits(name) else {
+        return 0;
+    };
+    let index_maximum = if index_eew == 64 {
+        u64::MAX
+    } else {
+        (1u64 << index_eew) - 1
+    };
+    let element_bytes = u64::from(sew.div_ceil(8)).max(1);
+    let fields = u64::from(vector_segment_field_count(name).unwrap_or(1));
+    let element_span = fields.saturating_mul(element_bytes);
+    (index_maximum / element_span.max(1)).saturating_add(1)
 }
 
 fn vector_candidate_sews<'a>(
@@ -548,6 +589,7 @@ fn vector_candidate_sews<'a>(
 fn vector_context_for_instruction<R: rand::Rng>(
     name: &str,
     vector_operand_names: &[&'static str],
+    memory_strategy: VectorMemoryStrategy,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<VectorSequenceContext, RandomGenerationError> {
@@ -589,7 +631,7 @@ fn vector_context_for_instruction<R: rand::Rng>(
         ));
     }
 
-    let fixed_vl = vector_fixed_vl(name);
+    let fixed_vl = vector_fixed_vl(name, memory_strategy);
     let (configured_min, configured_max) = vector.active_element_count_range;
     let register_range = config.register_operand_config.vector_register_number_range;
     let mut candidates = Vec::new();
@@ -641,7 +683,10 @@ fn vector_context_for_instruction<R: rand::Rng>(
             let vlmax = u64::from(vector.vlen_bits) * u64::from(numerator)
                 / (u64::from(sew) * u64::from(denominator));
             let allowed_min = u64::from(configured_min);
-            let allowed_max = u64::from(configured_max).min(vlmax).min(31);
+            let allowed_max = u64::from(configured_max)
+                .min(vlmax)
+                .min(31)
+                .min(vector_memory_maximum_vl(name, sew, memory_strategy));
             if allowed_min > allowed_max
                 || fixed_vl.is_some_and(|required| {
                     u64::from(required) < allowed_min || u64::from(required) > allowed_max
@@ -914,6 +959,19 @@ impl VectorEmul {
 
     fn segment_is_legal(self, fields: u8) -> bool {
         self.numerator.saturating_mul(u32::from(fields)) <= self.denominator.saturating_mul(8)
+    }
+
+    fn as_lmul(self) -> Option<VectorLmul> {
+        match (self.numerator, self.denominator) {
+            (1, 8) => Some(VectorLmul::Mf8),
+            (1, 4) => Some(VectorLmul::Mf4),
+            (1, 2) => Some(VectorLmul::Mf2),
+            (1, 1) => Some(VectorLmul::M1),
+            (2, 1) => Some(VectorLmul::M2),
+            (4, 1) => Some(VectorLmul::M4),
+            (8, 1) => Some(VectorLmul::M8),
+            _ => None,
+        }
     }
 }
 
@@ -1206,6 +1264,81 @@ fn vector_memory_element_bits(name: &str, sew: u16) -> u16 {
     sew
 }
 
+fn vector_memory_element_span(name: &str, context: VectorSequenceContext) -> u64 {
+    let element_bits = vector_memory_element_bits(name, context.vtype.sew_bits());
+    let element_bytes = u64::from(element_bits / 8).max(1);
+    let fields = u64::from(vector_segment_field_count(name).unwrap_or(1));
+    fields * element_bytes
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VectorMemoryOffsetPlan {
+    access_bytes: u64,
+    minimum_offset: i64,
+    maximum_offset: i64,
+    alignment: u64,
+}
+
+fn vector_memory_offset_plan(
+    name: &str,
+    context: VectorSequenceContext,
+    strategy: VectorMemoryStrategy,
+    config: &RandomConfig,
+) -> Result<VectorMemoryOffsetPlan, RandomGenerationError> {
+    if matches!(strategy, VectorMemoryStrategy::None) {
+        let (footprint, alignment) = vector_memory_footprint(name, context, config)?;
+        return Ok(VectorMemoryOffsetPlan {
+            access_bytes: footprint,
+            minimum_offset: 0,
+            maximum_offset: 0,
+            alignment,
+        });
+    }
+
+    let access_bytes = vector_memory_element_span(name, context);
+    let alignment = u64::from(
+        vector_memory_element_bits(name, context.vtype.sew_bits())
+            .div_ceil(8)
+            .min(8),
+    )
+    .max(1);
+    let repeated = u64::from(context.vl.saturating_sub(1));
+    let maximum_displacement = repeated.checked_mul(access_bytes).ok_or_else(|| {
+        RandomGenerationError::new(
+            "vector memory sequence",
+            format!("{name} address displacement overflowed"),
+        )
+    })?;
+    let maximum_displacement = i64::try_from(maximum_displacement).map_err(|_| {
+        RandomGenerationError::new(
+            "vector memory sequence",
+            format!("{name} address displacement exceeds i64"),
+        )
+    })?;
+
+    let (minimum_offset, maximum_offset) = match strategy {
+        VectorMemoryStrategy::Index(crate::VectorIndexPattern::SingleElementZero)
+        | VectorMemoryStrategy::Stride(crate::VectorStridePattern::SingleElementZero) => (0, 0),
+        VectorMemoryStrategy::Index(
+            crate::VectorIndexPattern::ElementStride
+            | crate::VectorIndexPattern::ReverseElementStride,
+        )
+        | VectorMemoryStrategy::Stride(crate::VectorStridePattern::PositiveElementStride) => {
+            (0, maximum_displacement)
+        }
+        VectorMemoryStrategy::Stride(crate::VectorStridePattern::NegativeElementStride) => {
+            (-maximum_displacement, 0)
+        }
+        VectorMemoryStrategy::None => unreachable!("handled above"),
+    };
+    Ok(VectorMemoryOffsetPlan {
+        access_bytes,
+        minimum_offset,
+        maximum_offset,
+        alignment,
+    })
+}
+
 fn vector_memory_footprint(
     name: &str,
     context: VectorSequenceContext,
@@ -1335,6 +1468,52 @@ fn vector_safe_base_address<R: rand::Rng>(
         first + rng.random_range(0..=slots) * alignment
     };
     XLenAddress::from_u64_for(config.isa_profile, address)
+}
+
+fn vector_safe_base_address_for_offsets<R: rand::Rng>(
+    plan: VectorMemoryOffsetPlan,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<XLenAddress, RandomGenerationError> {
+    let displacement_span = plan
+        .maximum_offset
+        .checked_sub(plan.minimum_offset)
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                "invalid signed vector memory displacement range",
+            )
+        })?;
+    let footprint = displacement_span
+        .checked_add(plan.access_bytes)
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                "vector memory footprint overflowed",
+            )
+        })?;
+    let lowest_address = vector_safe_base_address(footprint, plan.alignment, rng, config)?.as_u64();
+    let base = if plan.minimum_offset < 0 {
+        lowest_address
+            .checked_add(plan.minimum_offset.unsigned_abs())
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    "negative-stride base address overflowed",
+                )
+            })?
+    } else {
+        lowest_address
+            .checked_sub(plan.minimum_offset as u64)
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    "positive-offset base address underflowed",
+                )
+            })?
+    };
+    XLenAddress::from_u64_for(config.isa_profile, base)
 }
 
 fn assign_nonzero_integer_operand<T, R>(
@@ -1545,6 +1724,221 @@ where
     decode_sequence_instruction(&format!("csrrs x{number}, vxsat, x0"), config)
 }
 
+fn vector_setup_scratch_register<T>(
+    main_instruction: &T,
+    purpose: &str,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+{
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let number = (scratch_min..=scratch_max.min(31))
+        .find(|number| *number != 0 && !used.contains(number))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                format!(
+                    "CSR scratch register range x{scratch_min}-x{scratch_max} contains no nonzero register available for {purpose}"
+                ),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "vector memory sequence",
+            format!("invalid {purpose} scratch register x{number}: {error}"),
+        )
+    })
+}
+
+fn append_vector_index_setup<T>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    name: &str,
+    context: VectorSequenceContext,
+    pattern: crate::VectorIndexPattern,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess + AsmDecodeWithContext,
+{
+    let index = main_instruction
+        .register_operands()
+        .into_iter()
+        .find(|operand| operand.name == "vs2" && operand.register.bank == RegisterBank::Vector)
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                format!("indexed instruction {name} has no vector vs2 operand"),
+            )
+        })?;
+    let index_eew = vector_index_element_bits(name).ok_or_else(|| {
+        RandomGenerationError::new(
+            "vector memory sequence",
+            format!("indexed instruction {name} has no encoded index EEW"),
+        )
+    })?;
+    let index_lmul = VectorEmul::from_lmul(context.vtype.lmul())
+        .scaled(u32::from(index_eew), u32::from(context.vtype.sew_bits()))
+        .as_lmul()
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector memory sequence",
+                format!(
+                    "{name} has no encodable index LMUL for index EEW={index_eew}, SEW={}, LMUL={}",
+                    context.vtype.sew_bits(),
+                    context.vtype.lmul().mnemonic()
+                ),
+            )
+        })?;
+    let index_vtype = VectorTypeImmediate::from_fields(index_eew, index_lmul, false, false)
+        .map_err(|error| RandomGenerationError::new("vector memory sequence", error))?;
+    pre_instructions.push(decode_sequence_instruction(
+        &format!("vsetivli x0, {}, {}", context.vl, index_vtype.encode_asm()),
+        config,
+    )?);
+
+    match pattern {
+        crate::VectorIndexPattern::SingleElementZero => {
+            pre_instructions.push(decode_sequence_instruction(
+                &format!("vmv.v.i {}, 0", index.register),
+                config,
+            )?);
+        }
+        crate::VectorIndexPattern::ElementStride
+        | crate::VectorIndexPattern::ReverseElementStride => {
+            pre_instructions.push(decode_sequence_instruction(
+                &format!("vid.v {}", index.register),
+                config,
+            )?);
+            let scratch = vector_setup_scratch_register(main_instruction, "index setup", config)?;
+            if pattern == crate::VectorIndexPattern::ReverseElementStride {
+                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                    rd: scratch,
+                    immediate: XLenImmediate::from_unsigned_bits_for(
+                        config.isa_profile,
+                        u64::from(context.vl - 1),
+                    ),
+                    purpose: LoadImmediatePurpose::Generic,
+                }));
+                pre_instructions.push(decode_sequence_instruction(
+                    &format!(
+                        "vrsub.vx {}, {}, {}",
+                        index.register,
+                        index.register,
+                        scratch.encode_asm()
+                    ),
+                    config,
+                )?);
+            }
+            let element_span = vector_memory_element_span(name, context);
+            if element_span > 1 {
+                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                    rd: scratch,
+                    immediate: XLenImmediate::from_unsigned_bits_for(
+                        config.isa_profile,
+                        element_span,
+                    ),
+                    purpose: LoadImmediatePurpose::Generic,
+                }));
+                pre_instructions.push(decode_sequence_instruction(
+                    &format!(
+                        "vmul.vx {}, {}, {}",
+                        index.register,
+                        index.register,
+                        scratch.encode_asm()
+                    ),
+                    config,
+                )?);
+            }
+        }
+    }
+
+    pre_instructions.push(decode_sequence_instruction(
+        &format!(
+            "vsetivli x0, {}, {}",
+            context.vl,
+            context.vtype.encode_asm()
+        ),
+        config,
+    )?);
+    Ok(())
+}
+
+fn append_vector_stride_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    name: &str,
+    context: VectorSequenceContext,
+    pattern: crate::VectorStridePattern,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: InstructionSequenceHints + From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let element_span = i64::try_from(vector_memory_element_span(name, context))
+        .expect("vector element span fits i64");
+    let stride = match pattern {
+        crate::VectorStridePattern::SingleElementZero => 0,
+        crate::VectorStridePattern::PositiveElementStride => element_span,
+        crate::VectorStridePattern::NegativeElementStride => -element_span,
+    };
+    let excluded = main_instruction
+        .sequence_memory_base_registers()
+        .into_iter()
+        .map(|register| ValidatedValue::get(&register))
+        .collect::<Vec<_>>();
+    let rd = if stride == 0
+        && config
+            .register_operand_config
+            .integer_register_number_range
+            .0
+            == 0
+    {
+        main_instruction
+            .set_register_operand(
+                "xs2",
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: 0,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "vector memory sequence",
+                    format!("failed to assign {name}.xs2=x0: {error}"),
+                )
+            })?;
+        IntegerRegister::new(0).expect("x0 is valid")
+    } else {
+        assign_nonzero_integer_operand(main_instruction, "xs2", &excluded, rng, config)?
+    };
+    if ValidatedValue::get(&rd) != 0 {
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd,
+            immediate: XLenImmediate::from_i64_for(config.isa_profile, stride).map_err(
+                |error| {
+                    RandomGenerationError::new(
+                        "vector memory sequence",
+                        format!("{name} stride {stride} does not fit XLEN: {error}"),
+                    )
+                },
+            )?,
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+    Ok(())
+}
+
 fn append_vector_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -1585,7 +1979,8 @@ where
         return Ok(Vec::new());
     }
     if name == "vsetvl" {
-        let context = vector_context_for_instruction(name, &[], rng, config)?;
+        let context =
+            vector_context_for_instruction(name, &[], VectorMemoryStrategy::None, rng, config)?;
         let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
         let xs2 = assign_nonzero_integer_operand(
             main_instruction,
@@ -1619,7 +2014,9 @@ where
         .filter(|operand| operand.register.bank == RegisterBank::Vector)
         .map(|operand| operand.name)
         .collect::<Vec<_>>();
-    let context = vector_context_for_instruction(name, &vector_operand_names, rng, config)?;
+    let memory_strategy = select_vector_memory_strategy(name, rng, config)?;
+    let context =
+        vector_context_for_instruction(name, &vector_operand_names, memory_strategy, rng, config)?;
     allocate_vector_register_groups(main_instruction, name, context, rng, config)?;
     let masked = vector_probability(
         rng,
@@ -1629,59 +2026,41 @@ where
         .sequence_set_vector_masked(masked)
         .is_some();
     let uses_implicit_v0 = main_instruction.sequence_uses_implicit_vector_mask_register();
-    pre_instructions.push(decode_sequence_instruction(
-        &format!(
-            "vsetivli x0, {}, {}",
-            context.vl,
-            context.vtype.encode_asm()
-        ),
-        config,
-    )?);
+    match memory_strategy {
+        VectorMemoryStrategy::Index(pattern) => append_vector_index_setup(
+            pre_instructions,
+            main_instruction,
+            name,
+            context,
+            pattern,
+            config,
+        )?,
+        VectorMemoryStrategy::None | VectorMemoryStrategy::Stride(_) => {
+            pre_instructions.push(decode_sequence_instruction(
+                &format!(
+                    "vsetivli x0, {}, {}",
+                    context.vl,
+                    context.vtype.encode_asm()
+                ),
+                config,
+            )?);
+        }
+    }
     if (masked && mask_field_present) || uses_implicit_v0 {
         let initialization = vector_mask_initialization(name, rng, config)?;
         pre_instructions.push(decode_sequence_instruction(&initialization, config)?);
     }
 
-    if vector_memory_is_indexed(name) {
-        let index = main_instruction
-            .register_operands()
-            .into_iter()
-            .find(|operand| operand.name == "vs2" && operand.register.bank == RegisterBank::Vector)
-            .ok_or_else(|| {
-                RandomGenerationError::new(
-                    "vector memory sequence",
-                    format!("indexed instruction {name} has no vector vs2 operand"),
-                )
-            })?;
-        pre_instructions.push(decode_sequence_instruction(
-            &format!("vmv.v.i {}, 0", index.register),
+    if let VectorMemoryStrategy::Stride(pattern) = memory_strategy {
+        append_vector_stride_setup(
+            pre_instructions,
+            main_instruction,
+            name,
+            context,
+            pattern,
+            rng,
             config,
-        )?);
-    }
-    if vector_memory_is_strided(name) {
-        let stride = main_instruction
-            .register_operands()
-            .into_iter()
-            .find(|operand| operand.name == "xs2" && operand.register.bank == RegisterBank::Integer)
-            .ok_or_else(|| {
-                RandomGenerationError::new(
-                    "vector memory sequence",
-                    format!("strided instruction {name} has no integer xs2 operand"),
-                )
-            })?;
-        if stride.register.physical_number != 0 {
-            let rd = IntegerRegister::new(stride.register.physical_number).map_err(|error| {
-                RandomGenerationError::new(
-                    "vector memory sequence",
-                    format!("invalid stride register: {error}"),
-                )
-            })?;
-            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-                rd,
-                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0),
-                purpose: LoadImmediatePurpose::Generic,
-            }));
-        }
+        )?;
     }
 
     let mut vector_memory_bases = main_instruction.sequence_memory_base_registers();
@@ -1697,8 +2076,8 @@ where
         }
     }
     if !vector_memory_bases.is_empty() {
-        let (footprint, alignment) = vector_memory_footprint(name, context, config)?;
-        let address = vector_safe_base_address(footprint, alignment, rng, config)?;
+        let plan = vector_memory_offset_plan(name, context, memory_strategy, config)?;
+        let address = vector_safe_base_address_for_offsets(plan, rng, config)?;
         for rd in vector_memory_bases {
             if ValidatedValue::get(&rd) != 0 {
                 pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {

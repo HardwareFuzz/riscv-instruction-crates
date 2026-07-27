@@ -60,8 +60,14 @@
 - 1338 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
   指令（44 个双 XLEN 变体）显式选择 `vxrm=0..3`；18 条可能设置 VXSAT 的指令（36 个变体）
   显式初始化 sticky bit，并可立即读回到调用者预留的 CSR scratch register。
-- 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄；indexed/strided
-  安全策略把 index/stride 置零并限定 VL=1。edge 模式会在不越出配置窗口的前提下覆盖
+- 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄。128 条 indexed
+  catalog 记录（256 个双 XLEN 变体）显式选择单元素零 offset、正向 element-span offset 或反向
+  element-span offset；64 条 strided 记录（128 个双 XLEN 变体）显式选择单元素零 stride、正
+  element-span stride 或负 element-span stride。空策略集、index EEW 无法表示完整 offset 域、
+  base/stride register 无法避让、或 signed displacement footprint 放不进地址窗口都直接返回错误。
+- indexed helper 先按 `index EMUL = data LMUL × index EEW / SEW` 切换到精确 index VTYPE，生成
+  `vid.v`/reverse/scaled offsets，再恢复主指令 VTYPE；地址规划同时覆盖最低 signed displacement、
+  最高 displacement 和最后一个 segment field。edge 模式仍会在不越出配置窗口的前提下覆盖
   cache-line/page/large-page 的起点、终点和跨界访问。
 
 ## 已确认但尚未全部修复的缺口
@@ -80,6 +86,9 @@
   segment EMUL 的非法组合；现在逐候选计算并拒绝非法组。
 - 向量 footprint 地址曾可能被通用 scalar base 初始化覆盖；现在向量序列独占并最后确定
   footprint-safe base。
+- 序列收尾曾按目标寄存器全局删除后续 `li/la/mv`，即使中间真实指令已经读取过该寄存器；这会把
+  reverse-index 的第二次 scaling load 错删。现在保留有序 helper 写入，不再把跨真实读操作的
+  重复目标寄存器写入当成冗余初始化。
 - `vstart/vxrm/vxsat` 曾依赖 reset 或前一条指令遗留值；现在分别使用显式 restart、fixed-point
   rounding 和 sticky-saturation 合同。缺列表、reserved VXRM、VL=1 却只允许 nonzero vstart、
   或 reduction/crypto/prefix-scan 指令只配置 nonzero vstart 都会直接返回错误。
@@ -105,9 +114,9 @@
 - 标量地址 edge 模式已覆盖 cache-line/page/large-page 附近，但尚未把安全跨界、地址回绕、
   fault region、MMIO、同址/邻址 alias 分成独立可配置策略。
 - 访存基址选择没有统一扣除完整访问 footprint；范围末端附近的宽访存仍可能越界。
-- 向量 unit/segment/whole-register 已计算安全 footprint；当前 indexed/strided 采用 VL=1 且
-  index/stride=0 的保守策略。非零 index/stride、负 stride、重复地址和 fault-only-first
-  仍需要各自的显式窗口与 resume 合同。
+- 向量 unit/segment/whole-register/indexed/strided 已计算完整安全 footprint；indexed 已覆盖
+  正向和反向非零 offset，strided 已覆盖正负 stride。重复地址（除显式 VL=1 零模式）、稀疏/随机
+  offset、非 element-span stride 和 fault-only-first 仍需要各自的显式窗口与 resume 合同。
 - 多 hart 当前有共享地址比例，但还缺 cache-line false sharing、reservation 干扰和精确冲突拓扑。
 
 ### CSR、特权态和 Debug
@@ -139,7 +148,8 @@
 后续配置必须由调用者显式选择，不能看到某个扩展后静默补齐依赖或执行合同：
 
 - vector execution contract：VLEN、ELEN、合法 SEW/LMUL 集合、VL 范围、mask/tail policy、
-  vstart 策略、VXRM 值、VXSAT 初值/读回、register-group allocator 和 crypto EGS/EGW。
+  vstart 策略、VXRM 值、VXSAT 初值/读回、indexed offset pattern、strided signed pattern、
+  register-group allocator 和 crypto EGS/EGW。
 - memory scenario：普通安全窗口、cache-line/page 边界、故意 fault、wraparound、alias、共享/竞争。
 - register relationship：独立、全 alias、部分 alias、RAW/WAR/WAW、特殊寄存器边界。
 - arithmetic scenario：零、单位元、最大/最小、进位链、除数零、商溢出、饱和和舍入边界。

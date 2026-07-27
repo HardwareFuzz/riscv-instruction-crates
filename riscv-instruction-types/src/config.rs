@@ -619,6 +619,29 @@ pub enum VectorStartStrategy {
     LastActive,
 }
 
+/// Safe, deterministic index-vector patterns for indexed memory operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorIndexPattern {
+    /// One active element with offset zero. This preserves the former minimal
+    /// addressing capsule without treating it as an implicit fallback.
+    SingleElementZero,
+    /// Offsets `0, element_span, 2*element_span, ...`.
+    ElementStride,
+    /// The same offsets in reverse element order.
+    ReverseElementStride,
+}
+
+/// Safe, deterministic stride patterns for strided vector memory operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorStridePattern {
+    /// One active element with a zero byte stride.
+    SingleElementZero,
+    /// Positive stride equal to one complete element/segment span.
+    PositiveElementStride,
+    /// Negative stride equal to one complete element/segment span.
+    NegativeElementStride,
+}
+
 /// Explicit execution-environment and strategy contract for vector instructions.
 ///
 /// Merely selecting `V`, `Zve*`, `Zv*`, or `Zvl*` does not tell a standalone
@@ -672,6 +695,14 @@ pub struct VectorExecutionConfig {
     /// observable to differential execution.
     #[serde(default = "VectorExecutionConfig::default_append_vxsat_readback")]
     pub append_vxsat_readback: bool,
+    /// Address patterns available to indexed vector loads/stores. Empty is
+    /// rejected when an indexed instruction is generated.
+    #[serde(default)]
+    pub index_patterns: Vec<VectorIndexPattern>,
+    /// Address patterns available to strided vector loads/stores. Empty is
+    /// rejected when a strided instruction is generated.
+    #[serde(default)]
+    pub stride_patterns: Vec<VectorStridePattern>,
     /// Probability of selecting tail-agnostic (`ta`) instead of tail-undisturbed
     /// (`tu`) when both are legal.
     #[serde(default = "VectorExecutionConfig::default_tail_agnostic_probability")]
@@ -749,6 +780,8 @@ impl Default for VectorExecutionConfig {
             vxrm_values: Vec::new(),
             vxsat_values: Vec::new(),
             append_vxsat_readback: Self::default_append_vxsat_readback(),
+            index_patterns: Vec::new(),
+            stride_patterns: Vec::new(),
             tail_agnostic_probability: Self::default_tail_agnostic_probability(),
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),

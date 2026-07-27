@@ -999,6 +999,16 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
         vxrm_values: vec![0, 1, 2, 3],
         vxsat_values: vec![false, true],
         append_vxsat_readback: true,
+        index_patterns: vec![
+            VectorIndexPattern::SingleElementZero,
+            VectorIndexPattern::ElementStride,
+            VectorIndexPattern::ReverseElementStride,
+        ],
+        stride_patterns: vec![
+            VectorStridePattern::SingleElementZero,
+            VectorStridePattern::PositiveElementStride,
+            VectorStridePattern::NegativeElementStride,
+        ],
         tail_agnostic_probability: 0.5,
         mask_agnostic_probability: 0.5,
         masked_operation_probability: 0.0,
