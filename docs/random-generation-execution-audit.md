@@ -80,7 +80,21 @@
   WFI/WRS 已有局部 continuation 或受控特权态胶囊，不再依靠删除指令维持程序结束。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
-- 浮点初始化对 FP32/FP64 原始编码包含 IEEE 边界类和 NaN payload 偏置。
+- 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format
+  metadata：Binary16 85、BFloat16 3、Binary32 91、Binary64 92、Binary128 85、VectorSew 40。
+  转换指令分别保存 source/destination 格式，parser 无法分类任一浮点 operand 时直接失败。
+- fixed-format 标量浮点 source 支持 13 类显式 raw-bit pattern：正负零、正负一、正负无穷、最小/最大
+  subnormal、最小 normal、最大 finite、quiet/signaling NaN 和 RandomBits。pattern/scratch 缺失、
+  重复 pattern、FS 关闭、scratch 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory envelope
+  相交、或 scratch register 与普通 integer/memory-base range 冲突都会返回错误；
+  `patterns=[] + scratch=None` 是显式 opt-out，不会静默回退。
+- H/BF16/S/D/Q source 统一经 scratch store 和 `FLH/FLW/FLD/FLQ` 建立合法 NaN-box。RV32 D 使用
+  2 × `SW`，RV32 Q 使用 4 × `SW`，RV64 Q 使用 2 × `SD`，因此不假定 Zfa pair-move，也不把
+  FP128 截断为 u64。fuzz harness 以独立 pseudo address purpose 重定位 source scratch，并为双 hart
+  分配两个互不相交的 16-byte slice。RV32/RV64 的 H/S/D/Q/BF16 `PositiveOne` 代表路径已用 Spike
+  验证 source helper、原始目标、classification、continuation marker、无异常和正常退出；Q trace
+  register write 保留完整 128 bits。这 10 个“XLEN × 格式路径”场景不是 214 条指令或 396 个 operand
+  的全量动态证明。
 - catalog 中带 `rounding mode` 操作数的指令现在通过宏生成结构化 `rm` metadata。静态
   `rne/rtz/rdn/rup/rmm` 不读取 `frm`；`rm=dyn` 则必须由调用者显式提供非空的
   `FloatingPointExecutionConfig.dynamic_rounding_modes`，其中只允许不重复的 `0..=4`。
@@ -180,11 +194,14 @@
 
 ### 浮点
 
-- FP16、BF16、FP128 的寄存器初始化和 NaN-boxing 尚未完整建模。
+- H/BF16/S/D/Q fixed-format 标量 source 的合法 NaN-box 已建模；故意 invalid upper bits、canonical
+  NaN substitution，以及 VectorSew 标量 f-register source 按 active SEW 初始化仍未建模。
 - 显式 `rm=dyn` 的 scalar save/select/restore 合同已经建立；但隐式读取 `frm` 的向量浮点指令还没有
   对应的逐指令 concrete-mode 保存恢复合同，不能把 scalar 证据外推到 vector FP。
-- signaling NaN、payload、subnormal、正负零、overflow/underflow 和 exception-flag 组合需要
-  可配置的定向比例，而不仅是单个 raw-bit sampler。
+- 13 类 source raw-bit pattern 已可配置；但 signaling/quiet NaN payload 多样化比例、逐指令精确结果、
+  overflow/underflow/inexact/div-by-zero/invalid 与 `fflags` 组合仍未完成。
+- 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
+  BF16、S、D、Q 路径不能外推为全量覆盖。
 
 ### 跨操作数与多指令关系
 
