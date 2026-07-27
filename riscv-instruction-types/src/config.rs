@@ -183,10 +183,24 @@ pub struct PrivilegedReturnConfig {
     /// refuses to build these capsules unless the caller explicitly supplies this contract.
     #[serde(default = "PrivilegedReturnConfig::default_machine_mode_csr_access")]
     pub machine_mode_csr_access: bool,
+    /// Whether generated code may construct a software-defined RNMI return context by
+    /// reading/writing `mnstatus` and `mnepc` before executing MNRET.
+    ///
+    /// Smrnmi makes `mnstatus.MNPP` and `mnepc` software-writable, so a real external
+    /// RNMI is not required to exercise MNRET. The capsule deliberately preserves the
+    /// architectural sticky behavior of `mnstatus.NMIE`: if it was zero on entry, MNRET
+    /// sets it to one and software cannot restore zero. This contract must only be enabled
+    /// when the caller explicitly selected Smrnmi and Zicsr and execution begins in M-mode.
+    #[serde(default = "PrivilegedReturnConfig::default_software_constructed_rnmi_context")]
+    pub software_constructed_rnmi_context: bool,
 }
 
 impl PrivilegedReturnConfig {
     const fn default_machine_mode_csr_access() -> bool {
+        false
+    }
+
+    const fn default_software_constructed_rnmi_context() -> bool {
         false
     }
 }
@@ -195,6 +209,7 @@ impl Default for PrivilegedReturnConfig {
     fn default() -> Self {
         Self {
             machine_mode_csr_access: Self::default_machine_mode_csr_access(),
+            software_constructed_rnmi_context: Self::default_software_constructed_rnmi_context(),
         }
     }
 }

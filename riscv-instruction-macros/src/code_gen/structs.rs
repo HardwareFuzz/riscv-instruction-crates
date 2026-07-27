@@ -111,6 +111,7 @@ impl CodeGenerator {
         match instruction.name.as_str() {
             "mret" => args.push(quote! { privileged_return = "machine" }),
             "sret" => args.push(quote! { privileged_return = "supervisor" }),
+            "mnret" => args.push(quote! { privileged_return = "rnmi" }),
             _ => {}
         }
         if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {

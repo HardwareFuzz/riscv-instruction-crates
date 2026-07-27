@@ -44,6 +44,9 @@ mod test {
         };
         config.table_jump_config.jvt_writable = true;
         config.privileged_return_config.machine_mode_csr_access = true;
+        config
+            .privileged_return_config
+            .software_constructed_rnmi_context = true;
         config.wait_config.supervisor_tw_trap = true;
         config
     }
@@ -1166,6 +1169,76 @@ mod test {
             error
                 .to_string()
                 .contains("privileged_return_config.machine_mode_csr_access=true"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn mnret_sequence_constructs_an_m_mode_rnmi_return_and_preserves_sticky_nmie() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("mnret", IsaDecodeContext::RV64)
+                .expect("decode mnret");
+        let config = test_random_config();
+        let mut rng = StdRng::seed_from_u64(0x4d4e_5245_545f_4d4d);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe MNRET capsule");
+        let pre = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let post = sequence
+            .post_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+
+        assert_eq!(pre[0], "csrrs x28, mnstatus, x0");
+        assert_eq!(pre[1], "csrrs x29, mnepc, x0");
+        assert!(pre[2].starts_with("lla x30, .Lriscv_mnret_"));
+        assert_eq!(pre[3], "csrrw x0, mnepc, x30");
+        assert_eq!(pre[4], "li x27, 6144");
+        assert_eq!(pre[5], "csrrw x0, mnstatus, x27");
+        assert_eq!(sequence.instruction.to_string(), "mnret");
+        assert_eq!(post.len(), 3);
+        assert_eq!(pre[2].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
+        assert_eq!(post[1], "csrrw x0, mnepc, x29");
+        assert_eq!(post[2], "csrrw x0, mnstatus, x28");
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn mnret_sequence_roundtrips_on_rv32() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("mnret", IsaDecodeContext::RV32)
+                .expect("decode RV32 mnret");
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::rv32();
+        let mut rng = StdRng::seed_from_u64(0x4d4e_5245_545f_3332);
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build a safe RV32 MNRET capsule");
+
+        assert_eq!(sequence.instruction.to_string(), "mnret");
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV32);
+    }
+
+    #[test]
+    fn mnret_generation_requires_explicit_permission_to_construct_rnmi_state() {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("mnret", IsaDecodeContext::RV64)
+                .expect("decode mnret");
+        let mut config = RandomConfig::default();
+        config.privileged_return_config.machine_mode_csr_access = true;
+        let mut rng = StdRng::seed_from_u64(0x4d4e_5245_545f_4552);
+
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("unknown RNMI context must reject MNRET generation");
+        assert!(
+            error
+                .to_string()
+                .contains("privileged_return_config.software_constructed_rnmi_context=true"),
             "{error}"
         );
     }

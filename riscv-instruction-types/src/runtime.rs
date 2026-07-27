@@ -45,6 +45,7 @@ pub struct StackFrameSequenceSetup {
 pub enum PrivilegedReturnSequenceOperation {
     Machine,
     Supervisor,
+    ResumableNmi,
 }
 
 /// Potentially unbounded wait operation that needs a bounded execution capsule.
@@ -514,9 +515,26 @@ where
         return Ok((None, Vec::new()));
     };
     if !config.privileged_return_config.machine_mode_csr_access {
+        let instructions = match setup {
+            PrivilegedReturnSequenceOperation::Machine => "mret",
+            PrivilegedReturnSequenceOperation::Supervisor => "sret",
+            PrivilegedReturnSequenceOperation::ResumableNmi => "mnret",
+        };
         return Err(RandomGenerationError::new(
             "privileged return sequence",
-            "mret/sret require privileged_return_config.machine_mode_csr_access=true because their execution capsules begin in M-mode and use Zicsr trap-state accesses",
+            format!(
+                "{instructions} requires privileged_return_config.machine_mode_csr_access=true because its execution capsule begins in M-mode and uses Zicsr trap-state accesses"
+            ),
+        ));
+    }
+    if setup == PrivilegedReturnSequenceOperation::ResumableNmi
+        && !config
+            .privileged_return_config
+            .software_constructed_rnmi_context
+    {
+        return Err(RandomGenerationError::new(
+            "privileged return sequence",
+            "mnret requires privileged_return_config.software_constructed_rnmi_context=true because the caller must explicitly permit writes to the Smrnmi return-state CSRs and the sticky NMIE transition",
         ));
     }
 
@@ -575,6 +593,61 @@ where
             let post_instructions = vec![
                 decode(&format!("csrrw x0, mepc, {}", saved_epc.encode_asm()))?,
                 decode(&format!("csrrw x0, mstatus, {}", saved_status.encode_asm()))?,
+            ];
+            Ok((Some(label), post_instructions))
+        }
+        PrivilegedReturnSequenceOperation::ResumableNmi => {
+            // Smrnmi explicitly permits software to write MNPP and mnepc, and MNRET has no
+            // normative precondition that NMIE must already be zero. Construct an M-to-M
+            // return so the real instruction reaches a local continuation without requiring
+            // an externally injected RNMI. The wrapper restores mnepc and all restorable
+            // mnstatus fields. NMIE is intentionally different: MNRET sets this sticky bit,
+            // and a saved zero cannot be written back by software. Preserving that transition
+            // is part of exercising the architectural instruction rather than a wrapper leak.
+            let controlled_status =
+                IntegerRegister::new(27).expect("x27 is an architectural integer register");
+            let saved_status =
+                IntegerRegister::new(28).expect("x28 is an architectural integer register");
+            let saved_epc =
+                IntegerRegister::new(29).expect("x29 is an architectural integer register");
+            let target =
+                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let label = format!(".Lriscv_mnret_{:016x}", rng.random::<u64>());
+
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mnstatus, x0",
+                saved_status.encode_asm()
+            ))?);
+            pre_instructions.push(decode(&format!(
+                "csrrs {}, mnepc, x0",
+                saved_epc.encode_asm()
+            ))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                rd: target,
+                label: label.clone(),
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, mnepc, {}",
+                target.encode_asm()
+            ))?);
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: controlled_status,
+                // MNPP=M keeps the return in M-mode. Writing zero to NMIE preserves either
+                // incoming value because NMIE is write-one/sticky once set.
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x1800),
+                purpose: LoadImmediatePurpose::CsrValue,
+            }));
+            pre_instructions.push(decode(&format!(
+                "csrrw x0, mnstatus, {}",
+                controlled_status.encode_asm()
+            ))?);
+
+            let post_instructions = vec![
+                decode(&format!("csrrw x0, mnepc, {}", saved_epc.encode_asm()))?,
+                decode(&format!(
+                    "csrrw x0, mnstatus, {}",
+                    saved_status.encode_asm()
+                ))?,
             ];
             Ok((Some(label), post_instructions))
         }

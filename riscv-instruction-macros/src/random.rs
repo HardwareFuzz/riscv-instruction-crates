@@ -187,11 +187,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("privileged_return") {
                     let operation =
                         parse_string_literal_value(&name_value.value, "privileged_return")?;
-                    if !matches!(operation.as_str(), "machine" | "supervisor") {
+                    if !matches!(operation.as_str(), "machine" | "supervisor" | "rnmi") {
                         return Err(syn::Error::new(
                             name_value.value.span(),
                             format!(
-                                "unsupported privileged return `{operation}`; expected `machine` or `supervisor`"
+                                "unsupported privileged return `{operation}`; expected `machine`, `supervisor`, or `rnmi`"
                             ),
                         ));
                     }
@@ -651,6 +651,9 @@ fn generate_sequence_hints_impl(
                         Some("supervisor") => {
                             quote! { Some(#privileged_return_operation_ident::Supervisor) }
                         }
+                        Some("rnmi") => {
+                            quote! { Some(#privileged_return_operation_ident::ResumableNmi) }
+                        }
                         None => quote! { None },
                         _ => unreachable!("privileged return argument was validated while parsing"),
                     };
@@ -811,6 +814,9 @@ fn generate_sequence_hints_impl(
                 Some("machine") => quote! { Some(#privileged_return_operation_ident::Machine) },
                 Some("supervisor") => {
                     quote! { Some(#privileged_return_operation_ident::Supervisor) }
+                }
+                Some("rnmi") => {
+                    quote! { Some(#privileged_return_operation_ident::ResumableNmi) }
                 }
                 None => quote! { None },
                 _ => unreachable!("privileged return argument was validated while parsing"),
@@ -1147,6 +1153,23 @@ mod tests {
                 .privileged_return
                 .as_deref(),
             Some("supervisor")
+        );
+    }
+
+    #[test]
+    fn parse_sequence_args_accepts_rnmi_return_on_a_unit_struct() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(privileged_return = "rnmi")]
+            struct ResumableNmiReturn;
+        };
+
+        assert_eq!(
+            parse_sequence_args(&input)
+                .expect("RNMI return sequence args should parse")
+                .privileged_return
+                .as_deref(),
+            Some("rnmi")
         );
     }
 
