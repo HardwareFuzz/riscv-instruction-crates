@@ -78,6 +78,11 @@ nop                         # 强制为 32-bit fallthrough sentinel
 手工 decode 后再请求建立序列时，如果 direct control-flow immediate 仍是旧的 `. + 4` 或
 `. + 2`，生成器返回错误，而不是静默把它当成有效控制流覆盖。
 
+此外，catalog metadata 现在暴露每条真实指令的 16/32-bit 编码宽度。`riscv_fuzz_test` 的 request
+renderer 使用局部 `.option rvc/norvc` 保持 typed instruction 的实际 opcode 宽度，防止启用 C 后
+assembler 把标准 `ebreak/addi` 等静默替换为压缩 alias；pseudo/directive 仍服从 capsule 自己的
+assembler option 作用域。
+
 ## 条件分支结果策略
 
 `RandomConfig.control_flow_execution_config.conditional_branch_taken_probability` 显式控制
@@ -158,10 +163,11 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 - 条件分支目前只有 taken/not-taken 的确定性小值关系，还缺高熵边界关系 profile；
 - 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
 - link register 与 source/target register 的 alias 组合尚未形成显式策略矩阵；
-- 故意 instruction-address-misaligned/access/page fault 必须使用精确 resume contract，不能依赖
-  `mepc += 2` 猜测恢复；
-- illegal-instruction trap 在 `mtval=0` 时必须回退读取 faulting halfword 后再判断 16/32-bit；
-- trap handler 对通用寄存器、浮点/向量状态和嵌套 trap 的保存策略仍需单独审计；
+- `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
+  并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
+- instruction access/page fault 的 `mepc` 是不可取指目标，仍必须由生成端提供显式 resume
+  contract，不能依赖 `mepc += 2` 猜测恢复；
+- trap handler 对 execute-only text、浮点/向量状态和嵌套 trap 的保存策略仍需单独审计；
 - CLIC/AIA/Hypervisor/VS-level trap 和 delegation 路径尚无全量 capsule；
 - 需要把“合法无异常执行”和“故意异常后精确恢复”分成不同 scenario 与验收证据。
 
