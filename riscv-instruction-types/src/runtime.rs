@@ -413,7 +413,7 @@ fn vector_context_for_instruction<R: rand::Rng>(
         ));
     }
 
-    let (sew, lmul, fixed_vl) = if name.starts_with("vsm3") {
+    let (sew, lmul, mut fixed_vl) = if name.starts_with("vsm3") {
         (32, VectorLmul::M2, Some(8))
     } else if is_crypto && !name.starts_with("vclmul") {
         (32, VectorLmul::M1, Some(4))
@@ -467,6 +467,15 @@ fn vector_context_for_instruction<R: rand::Rng>(
         };
         (8, lmul, None)
     };
+
+    // The current safe capsule initializes indexed offsets and integer strides
+    // to zero. Keep VL at one so those deliberately bounded addresses cannot
+    // produce repeated writes to the same byte within one instruction. Such
+    // aliases are architecturally meaningful, but need a separate explicit
+    // aliasing strategy and trace contract rather than occurring accidentally.
+    if vector_memory_is_indexed(name) || vector_memory_is_strided(name) {
+        fixed_vl = Some(1);
+    }
 
     if (name.contains("e64") || name.contains("ei64")) && vector.elen_bits < 64 {
         return Err(RandomGenerationError::new(

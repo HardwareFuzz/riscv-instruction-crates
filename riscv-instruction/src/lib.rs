@@ -182,6 +182,13 @@ mod test {
         .expect("decode indexed segment load");
         let indexed = build_instruction_sequence(indexed, &mut rng, &config)
             .expect("indexed segment groups and memory should be made safe");
+        assert!(
+            indexed
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0, 1,")),
+            "zeroed indexed offsets require VL=1 to avoid accidental same-address aliases"
+        );
         let index_register = indexed
             .instruction
             .register_operands()
@@ -201,6 +208,21 @@ mod test {
                 })
             )
         }));
+
+        let strided = RiscvInstruction::decode_asm_with_context(
+            "vsse8.v v1, (x8), x9",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode strided store");
+        let strided = build_instruction_sequence(strided, &mut rng, &config)
+            .expect("strided vector memory should be made safe");
+        assert!(
+            strided
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0, 1,")),
+            "zero stride requires VL=1 to avoid accidental same-address aliases"
+        );
     }
 
     #[test]
