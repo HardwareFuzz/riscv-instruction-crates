@@ -48,6 +48,13 @@
   同寄存器相等非零源、被除数小于除数、signed overflow、signed/unsigned extremes、交替位以及
   RV64 word 高 32 位噪声。12 个 RV32/RV64 指令变体共 82 个合法“变体 × 场景”组合逐一构造并
   往返；不兼容场景空域或缺少所需不同寄存器会返回错误，不扩大寄存器范围或换成普通随机值。
+- `add/sub/addw/subw` 现在携带 add/sub/full-width/word 结构化 metadata，并有 9 种显式数值关系：
+  zero identity、同寄存器相等非零源、unsigned carry、unsigned borrow、无 carry/borrow、正/负
+  signed overflow、交替位以及 RV64 W 高 32 位噪声。`slt/sltu` 携带 signed/unsigned metadata，
+  8 种比较关系覆盖相等、低值升/降序、sign-bit 与零的双向比较、`INT_MAX/INT_MIN` 双向比较和交替位。
+  44 个 add/sub 与 32 个 comparison 合法实例逐一构造、检查精确源值与 alias 并往返；RV32 30 个、
+  RV64 46 个实例还逐一进入 Spike，原始指令与唯一 marker 的 trace multiset 数量完全匹配、无异常并
+  正常退出。carry-only 配 sub、borrow-only 配 add、word-only 配非 W 指令或寄存器空域会返回错误。
 - 14 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`：
   `add/sub/addw/subw`、`slt/sltu`、`mul/mulh/mulhsu/mulhu/mulw`、`and/or/xor`。fuzz testcase
   pipeline 可以显式生成 RAW、WAR、WAW 和 result-feedback 链；每条 edge 都记录前后 slot、物理
@@ -172,9 +179,9 @@
 - 普通标量整数白名单已有显式 RAW/WAR/WAW/result-feedback 和 2..N 长依赖链；尚未扩展到浮点、
   向量、memory dependency、CSR dependency、允许/禁止 alias 的全 catalog 精确分类。
 - LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
-- 除法/余数已经有零除数、溢出和宽度边界 relationship profile；加减进位/借位、边界比较、
-  multiply high-half 等“指定数值并检查语义边界”的场景仍未建立同等级的可复现策略；当前
-  result-feedback 解决的是寄存器数据流，不等价于这些算术数值场景。
+- 除法/余数、加减 carry/borrow/overflow 和 signed/unsigned 比较边界已有可复现 relationship
+  profile；multiply high-half 等“指定数值并检查语义边界”的场景仍未建立同等级策略。当前
+  result-feedback 解决的是寄存器数据流，不等价于尚缺的乘法高半结果场景。
 
 ## 需要增加的显式策略
 
