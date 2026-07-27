@@ -113,6 +113,9 @@ impl CodeGenerator {
             "sret" => args.push(quote! { privileged_return = "supervisor" }),
             _ => {}
         }
+        if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {
+            args.push(quote! { privileged_wait = "supervisor_timeout" });
+        }
         if matches!(instruction.name.as_str(), "cm.jt" | "cm.jalt") {
             let index = instruction
                 .operands

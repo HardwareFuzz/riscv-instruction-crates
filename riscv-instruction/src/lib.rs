@@ -44,6 +44,7 @@ mod test {
         };
         config.table_jump_config.jvt_writable = true;
         config.privileged_return_config.machine_mode_csr_access = true;
+        config.wait_config.supervisor_tw_trap = true;
         config
     }
 
@@ -1167,6 +1168,117 @@ mod test {
                 .contains("privileged_return_config.machine_mode_csr_access=true"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn unbounded_wait_generation_requires_an_explicit_forward_progress_strategy() {
+        let config = RandomConfig::default();
+        let mut rng = StdRng::seed_from_u64(0x5741_4954_434f_4e54);
+
+        for asm in ["wfi", "wrs.nto"] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("missing wait strategy must reject potentially unbounded generation");
+            assert!(
+                error
+                    .to_string()
+                    .contains("wait_config.supervisor_tw_trap=true"),
+                "{asm}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_wait_sequences_use_supervisor_tw_and_restore_machine_trap_state() {
+        let mut config = test_random_config();
+        config.wait_config.supervisor_tw_trap = true;
+        let mut rng = StdRng::seed_from_u64(0x5741_4954_5457_5452);
+
+        for asm in ["wfi", "wrs.nto"] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build bounded `{asm}` capsule: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+
+            assert_eq!(pre[0], "csrrci x20, mstatus, 8");
+            assert_eq!(pre[1], "csrrs x21, mtvec, x0");
+            assert_eq!(pre[2], "csrrs x22, medeleg, x0");
+            assert_eq!(pre[3], "csrrs x23, mepc, x0");
+            assert_eq!(pre[4], "csrrs x24, mcause, x0");
+            assert_eq!(pre[5], "csrrs x25, mtval, x0");
+            assert!(pre[6].starts_with("lla x27, .Lriscv_wait_supervisor_"));
+            assert_eq!(pre[7], "csrrw x0, mepc, x27");
+            assert!(pre[8].starts_with("lla x28, .Lriscv_wait_trap_"));
+            assert_eq!(pre[9], "csrrw x0, mtvec, x28");
+            assert_eq!(pre[10], "csrrw x0, medeleg, x0");
+            assert_eq!(pre[11], "li x26, 2099200");
+            assert_eq!(pre[12], "csrrw x0, mstatus, x26");
+            assert_eq!(pre[13], "mret");
+            assert_eq!(pre[6].strip_prefix("lla x27, "), pre[14].strip_suffix(':'));
+            assert_eq!(sequence.instruction.to_string(), asm);
+
+            assert_eq!(post.len(), 15);
+            assert_eq!(post[0], "ecall");
+            assert_eq!(post[1], ".balign 4");
+            assert_eq!(pre[8].strip_prefix("lla x28, "), post[2].strip_suffix(':'));
+            assert!(post[3].starts_with("lla x27, .Lriscv_wait_resume_"));
+            assert_eq!(post[4], "csrrw x0, mepc, x27");
+            assert_eq!(post[5], "li x26, 6144");
+            assert_eq!(post[6], "csrrw x0, mstatus, x26");
+            assert_eq!(post[7], "mret");
+            assert_eq!(post[3].strip_prefix("lla x27, "), post[8].strip_suffix(':'));
+            assert_eq!(post[9], "csrrw x0, mtval, x25");
+            assert_eq!(post[10], "csrrw x0, mcause, x24");
+            assert_eq!(post[11], "csrrw x0, mepc, x23");
+            assert_eq!(post[12], "csrrw x0, medeleg, x22");
+            assert_eq!(post[13], "csrrw x0, mtvec, x21");
+            assert_eq!(post[14], "csrrw x0, mstatus, x20");
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+    }
+
+    #[test]
+    fn bounded_wait_sequences_roundtrip_on_rv32() {
+        let mut config = test_random_config();
+        config.isa_profile = IsaProfile::rv32();
+        config.wait_config.supervisor_tw_trap = true;
+        let mut rng = StdRng::seed_from_u64(0x5741_4954_5256_3332);
+
+        for asm in ["wfi", "wrs.nto"] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV32)
+                    .unwrap_or_else(|error| panic!("decode RV32 `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build bounded RV32 `{asm}` capsule: {error}"));
+
+            assert_eq!(sequence.instruction.to_string(), asm);
+            assert!(
+                sequence
+                    .pre_instructions
+                    .iter()
+                    .any(|instruction| instruction.to_string() == "li x26, 2099200")
+            );
+            assert!(
+                sequence
+                    .post_instructions
+                    .iter()
+                    .any(|instruction| instruction.to_string() == "mret")
+            );
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV32);
+        }
     }
 
     #[test]

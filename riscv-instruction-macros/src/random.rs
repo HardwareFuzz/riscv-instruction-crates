@@ -16,6 +16,7 @@ struct SequenceArgs {
     stack_frame_operation: Option<String>,
     stack_frame_operand: Option<String>,
     privileged_return: Option<String>,
+    privileged_wait: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
 }
@@ -195,6 +196,18 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.privileged_return = Some(operation);
+                } else if name_value.path.is_ident("privileged_wait") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "privileged_wait")?;
+                    if operation != "supervisor_timeout" {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported privileged wait `{operation}`; expected `supervisor_timeout`"
+                            ),
+                        ));
+                    }
+                    args.privileged_wait = Some(operation);
                 } else if name_value.path.is_ident("table_jump_index") {
                     args.table_jump_index = Some(parse_string_literal_value(
                         &name_value.value,
@@ -606,6 +619,8 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::StackFrameSequenceOperation);
     let privileged_return_operation_ident =
         quote!(::riscv_instruction_types::PrivilegedReturnSequenceOperation);
+    let privileged_wait_operation_ident =
+        quote!(::riscv_instruction_types::PrivilegedWaitSequenceOperation);
 
     let sequence_args = match parse_sequence_args(input_ast) {
         Ok(args) => args,
@@ -619,6 +634,7 @@ fn generate_sequence_hints_impl(
                 Fields::Unnamed(_) | Fields::Unit => {
                     let mut fieldless_args = sequence_args.clone();
                     fieldless_args.privileged_return = None;
+                    fieldless_args.privileged_wait = None;
                     fieldless_args.touches_floating_point = false;
                     if fieldless_args != SequenceArgs::default() {
                         return syn::Error::new_spanned(
@@ -639,11 +655,22 @@ fn generate_sequence_hints_impl(
                         _ => unreachable!("privileged return argument was validated while parsing"),
                     };
                     let touches_floating_point = sequence_args.touches_floating_point;
+                    let privileged_wait_body = match sequence_args.privileged_wait.as_deref() {
+                        Some("supervisor_timeout") => {
+                            quote! { Some(#privileged_wait_operation_ident::SupervisorTimeoutTrap) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!("privileged wait argument was validated while parsing"),
+                    };
 
                     return quote! {
                         impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
                             fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                                 #privileged_return_body
+                            }
+
+                            fn sequence_privileged_wait_setup(&self) -> Option<#privileged_wait_operation_ident> {
+                                #privileged_wait_body
                             }
 
                             fn sequence_touches_floating_point(&self) -> bool {
@@ -788,6 +815,13 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("privileged return argument was validated while parsing"),
             };
+            let privileged_wait_body = match sequence_args.privileged_wait.as_deref() {
+                Some("supervisor_timeout") => {
+                    quote! { Some(#privileged_wait_operation_ident::SupervisorTimeoutTrap) }
+                }
+                None => quote! { None },
+                _ => unreachable!("privileged wait argument was validated while parsing"),
+            };
             let table_jump_index_body = match table_jump_index_field_ident {
                 Some(field_ident) => quote! {
                     Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u16)
@@ -821,6 +855,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                         #privileged_return_body
+                    }
+
+                    fn sequence_privileged_wait_setup(&self) -> Option<#privileged_wait_operation_ident> {
+                        #privileged_wait_body
                     }
 
                     fn sequence_table_jump_index(&self) -> Option<u16> {
@@ -919,6 +957,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let privileged_wait_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_privileged_wait_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let table_jump_index_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -966,6 +1015,12 @@ fn generate_sequence_hints_impl(
                     fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                         match self {
                             #(#privileged_return_match_arms),*
+                        }
+                    }
+
+                    fn sequence_privileged_wait_setup(&self) -> Option<#privileged_wait_operation_ident> {
+                        match self {
+                            #(#privileged_wait_match_arms),*
                         }
                     }
 
@@ -1054,6 +1109,7 @@ mod tests {
                 stack_frame_operation: None,
                 stack_frame_operand: None,
                 privileged_return: None,
+                privileged_wait: None,
                 table_jump_index: None,
                 touches_floating_point: true,
             }
@@ -1091,6 +1147,23 @@ mod tests {
                 .privileged_return
                 .as_deref(),
             Some("supervisor")
+        );
+    }
+
+    #[test]
+    fn parse_sequence_args_accepts_supervisor_timeout_wait_on_a_unit_struct() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(privileged_wait = "supervisor_timeout")]
+            struct SupervisorWait;
+        };
+
+        assert_eq!(
+            parse_sequence_args(&input)
+                .expect("supervisor wait sequence args should parse")
+                .privileged_wait
+                .as_deref(),
+            Some("supervisor_timeout")
         );
     }
 

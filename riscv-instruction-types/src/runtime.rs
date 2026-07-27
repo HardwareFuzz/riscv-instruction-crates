@@ -47,6 +47,12 @@ pub enum PrivilegedReturnSequenceOperation {
     Supervisor,
 }
 
+/// Potentially unbounded wait operation that needs a bounded execution capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivilegedWaitSequenceOperation {
+    SupervisorTimeoutTrap,
+}
+
 /// Structured sequence-generation metadata for generated instructions and wrappers.
 pub trait InstructionSequenceHints {
     fn sequence_memory_base_registers(&self) -> Vec<IntegerRegister> {
@@ -72,6 +78,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_privileged_return_setup(&self) -> Option<PrivilegedReturnSequenceOperation> {
+        None
+    }
+
+    fn sequence_privileged_wait_setup(&self) -> Option<PrivilegedWaitSequenceOperation> {
         None
     }
 
@@ -182,6 +192,18 @@ where
         }
         pc_label = privileged_return_label;
     }
+    let (used_privileged_wait, mut privileged_wait_post) = append_privileged_wait_sequence_setup(
+        &mut pre_instructions,
+        main_instruction.sequence_privileged_wait_setup(),
+        rng,
+        config,
+    )?;
+    if used_privileged_wait && pc_label.is_some() {
+        return Err(RandomGenerationError::new(
+            "privileged wait sequence",
+            "one instruction cannot use a privileged wait capsule and another continuation capsule",
+        ));
+    }
 
     if stack_frame_setup
         .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
@@ -253,6 +275,7 @@ where
     }
     post_instructions.append(&mut privileged_return_post);
     post_instructions.append(&mut table_jump_post);
+    post_instructions.append(&mut privileged_wait_post);
 
     if config.append_fflags_readback
         && config.isa_profile.supports_flen(FLen::F32)
@@ -269,6 +292,135 @@ where
     };
     sequence.validate_for_profile(config.isa_profile)?;
     Ok(sequence)
+}
+
+fn append_privileged_wait_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    setup: Option<PrivilegedWaitSequenceOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(bool, Vec<T>), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(PrivilegedWaitSequenceOperation::SupervisorTimeoutTrap) = setup else {
+        return Ok((false, Vec::new()));
+    };
+    if !config.wait_config.supervisor_tw_trap {
+        return Err(RandomGenerationError::new(
+            "privileged wait sequence",
+            "wfi/wrs.nto require wait_config.supervisor_tw_trap=true because an M-mode wait has no architectural forward-progress bound",
+        ));
+    }
+
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "privileged wait sequence",
+                format!("failed to build `{asm}`: {error}"),
+            )
+        })
+    };
+
+    let saved_status = IntegerRegister::new(20).expect("x20 is an architectural integer register");
+    let saved_mtvec = IntegerRegister::new(21).expect("x21 is an architectural integer register");
+    let saved_medeleg = IntegerRegister::new(22).expect("x22 is an architectural integer register");
+    let saved_mepc = IntegerRegister::new(23).expect("x23 is an architectural integer register");
+    let saved_mcause = IntegerRegister::new(24).expect("x24 is an architectural integer register");
+    let saved_mtval = IntegerRegister::new(25).expect("x25 is an architectural integer register");
+    let controlled_status =
+        IntegerRegister::new(26).expect("x26 is an architectural integer register");
+    let wait_address = IntegerRegister::new(27).expect("x27 is an architectural integer register");
+    let trap_address = IntegerRegister::new(28).expect("x28 is an architectural integer register");
+    let suffix = rng.random::<u64>();
+    let wait_label = format!(".Lriscv_wait_supervisor_{suffix:016x}");
+    let trap_label = format!(".Lriscv_wait_trap_{suffix:016x}");
+    let resume_label = format!(".Lriscv_wait_resume_{suffix:016x}");
+
+    // Atomically save mstatus and close MIE before replacing trap state.
+    pre_instructions.push(decode(&format!(
+        "csrrci {}, mstatus, 8",
+        saved_status.encode_asm()
+    ))?);
+    for (csr, saved) in [
+        ("mtvec", saved_mtvec),
+        ("medeleg", saved_medeleg),
+        ("mepc", saved_mepc),
+        ("mcause", saved_mcause),
+        ("mtval", saved_mtval),
+    ] {
+        pre_instructions.push(decode(&format!("csrrs {}, {csr}, x0", saved.encode_asm()))?);
+    }
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: wait_address,
+        label: wait_label.clone(),
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mepc, {}",
+        wait_address.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: trap_address,
+        label: trap_label.clone(),
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mtvec, {}",
+        trap_address.encode_asm()
+    ))?);
+    pre_instructions.push(decode("csrrw x0, medeleg, x0")?);
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: controlled_status,
+        // TW=1, MPP=S and all interrupt-enable bits clear. MRET enters S-mode at the
+        // real wait instruction. TW then gives the wait an architectural time bound.
+        immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x20_0800),
+        purpose: LoadImmediatePurpose::CsrValue,
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mstatus, {}",
+        controlled_status.encode_asm()
+    ))?);
+    pre_instructions.push(decode("mret")?);
+    pre_instructions.push(T::from(PseudoInstruction::Label { name: wait_label }));
+
+    let post_instructions = vec![
+        // A conforming implementation may resume a wait for another permitted reason
+        // before the TW timeout. ECALL handles that path; the timeout trap enters the
+        // same private M-mode handler directly.
+        decode("ecall")?,
+        T::from(PseudoInstruction::Align { bytes: 4 }),
+        T::from(PseudoInstruction::Label { name: trap_label }),
+        T::from(PseudoInstruction::LoadLabelAddress {
+            rd: wait_address,
+            label: resume_label.clone(),
+        }),
+        decode(&format!("csrrw x0, mepc, {}", wait_address.encode_asm()))?,
+        T::from(PseudoInstruction::LoadImmediate {
+            rd: controlled_status,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, 0x1800),
+            purpose: LoadImmediatePurpose::CsrValue,
+        }),
+        decode(&format!(
+            "csrrw x0, mstatus, {}",
+            controlled_status.encode_asm()
+        ))?,
+        decode("mret")?,
+        T::from(PseudoInstruction::Label { name: resume_label }),
+        decode(&format!("csrrw x0, mtval, {}", saved_mtval.encode_asm()))?,
+        decode(&format!("csrrw x0, mcause, {}", saved_mcause.encode_asm()))?,
+        decode(&format!("csrrw x0, mepc, {}", saved_mepc.encode_asm()))?,
+        decode(&format!(
+            "csrrw x0, medeleg, {}",
+            saved_medeleg.encode_asm()
+        ))?,
+        decode(&format!("csrrw x0, mtvec, {}", saved_mtvec.encode_asm()))?,
+        decode(&format!("csrrw x0, mstatus, {}", saved_status.encode_asm()))?,
+    ];
+    Ok((true, post_instructions))
 }
 
 fn append_table_jump_sequence_setup<T, R>(

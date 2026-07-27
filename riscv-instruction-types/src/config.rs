@@ -199,6 +199,34 @@ impl Default for PrivilegedReturnConfig {
     }
 }
 
+/// Execution-environment contract for instructions that may otherwise wait forever.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WaitConfig {
+    /// Permit WFI and WRS.NTO capsules to enter S-mode with `mstatus.TW=1`.
+    ///
+    /// Under the privileged architecture, WFI and WRS.NTO executed below M-mode with
+    /// TW set must either complete for an allowed reason or raise an Illegal Instruction
+    /// exception after an implementation-specific bounded interval. Enabling this contract
+    /// asserts that generated code begins in M-mode and that Sm, S, U, and Zicsr are all
+    /// explicitly available. It is a runtime strategy, not an implied ISA dependency.
+    #[serde(default = "WaitConfig::default_supervisor_tw_trap")]
+    pub supervisor_tw_trap: bool,
+}
+
+impl WaitConfig {
+    const fn default_supervisor_tw_trap() -> bool {
+        false
+    }
+}
+
+impl Default for WaitConfig {
+    fn default() -> Self {
+        Self {
+            supervisor_tw_trap: Self::default_supervisor_tw_trap(),
+        }
+    }
+}
+
 impl Default for MemoryAccessConfig {
     fn default() -> Self {
         Self {
@@ -393,6 +421,9 @@ pub struct RandomConfig {
     /// Execution context and auxiliary ISA support needed by MRET/SRET capsules.
     #[serde(default)]
     pub privileged_return_config: PrivilegedReturnConfig,
+    /// Explicit forward-progress strategy for potentially unbounded wait instructions.
+    #[serde(default)]
+    pub wait_config: WaitConfig,
     /// Probability that eligible operand samplers prefer edge-case values
     /// instead of ordinary in-range values.
     ///
@@ -415,6 +446,7 @@ impl Default for RandomConfig {
             csr_selection_config: CsrSelectionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
             privileged_return_config: PrivilegedReturnConfig::default(),
+            wait_config: WaitConfig::default(),
             edge_case_probability: 0.2, // 默认20%概率偏向边界/特殊值
         }
     }
