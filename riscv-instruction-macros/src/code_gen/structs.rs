@@ -136,6 +136,16 @@ impl CodeGenerator {
         if let Some(operation) = integer_division {
             args.push(quote! { integer_division = #operation });
         }
+        let scalar_integer_dependency = match instruction.name.as_str() {
+            "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
+            "slt" | "sltu" => Some("comparison"),
+            "mul" | "mulh" | "mulhsu" | "mulhu" | "mulw" => Some("multiplication"),
+            "and" | "or" | "xor" => Some("logical"),
+            _ => None,
+        };
+        if let Some(class) = scalar_integer_dependency {
+            args.push(quote! { scalar_integer_dependency = #class });
+        }
         if matches!(instruction.name.as_str(), "cm.jt" | "cm.jalt") {
             let index = instruction
                 .operands

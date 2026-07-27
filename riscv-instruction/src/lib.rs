@@ -20,8 +20,8 @@ mod test {
         LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
         Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
         RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ValidatedValue, XLen, XLenImmediate,
-        build_instruction_sequence,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarIntegerDependencyClass,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -2809,6 +2809,125 @@ mod test {
                 instruction.sequence_integer_division_operation(),
                 Some(expected),
                 "{context:?} {mnemonic}"
+            );
+        }
+    }
+
+    #[test]
+    fn scalar_dependency_catalog_allowlist_exposes_only_reviewed_plain_operations() {
+        for (context, mnemonic, expected) in [
+            (
+                IsaDecodeContext::RV32,
+                "add",
+                ScalarIntegerDependencyClass::Arithmetic,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sub",
+                ScalarIntegerDependencyClass::Arithmetic,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "addw",
+                ScalarIntegerDependencyClass::Arithmetic,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "subw",
+                ScalarIntegerDependencyClass::Arithmetic,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "slt",
+                ScalarIntegerDependencyClass::Comparison,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sltu",
+                ScalarIntegerDependencyClass::Comparison,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mul",
+                ScalarIntegerDependencyClass::Multiplication,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mulh",
+                ScalarIntegerDependencyClass::Multiplication,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mulhsu",
+                ScalarIntegerDependencyClass::Multiplication,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "mulhu",
+                ScalarIntegerDependencyClass::Multiplication,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "mulw",
+                ScalarIntegerDependencyClass::Multiplication,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "and",
+                ScalarIntegerDependencyClass::Logical,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "or",
+                ScalarIntegerDependencyClass::Logical,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "xor",
+                ScalarIntegerDependencyClass::Logical,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_scalar_integer_dependency_class(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+            assert!(instruction.memory_operands().is_empty());
+            let operands = instruction.register_operands();
+            assert_eq!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Destination)
+                    .count(),
+                1,
+                "{context:?} {mnemonic}"
+            );
+            assert!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Source)
+                    .count()
+                    >= 2,
+                "{context:?} {mnemonic}"
+            );
+        }
+
+        for (context, asm) in [
+            (IsaDecodeContext::RV64, "addi x13, x14, 1"),
+            (IsaDecodeContext::RV64, "div x13, x14, x15"),
+            (IsaDecodeContext::RV64, "lw x13, 0(x14)"),
+            (IsaDecodeContext::RV64, "beq x13, x14, . + 8"),
+            (IsaDecodeContext::RV64, "csrrw x13, mstatus, x14"),
+        ] {
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_scalar_integer_dependency_class(),
+                None,
+                "non-allowlisted instruction unexpectedly became dependency-safe: {asm}"
             );
         }
     }

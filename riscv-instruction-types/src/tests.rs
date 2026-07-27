@@ -43,6 +43,62 @@ fn edge_case_probability_has_consistent_boundary_semantics() {
 }
 
 #[test]
+fn register_dependency_config_requires_an_explicit_enabled_or_disabled_state() {
+    let mut config = RandomConfig::default();
+    config
+        .validate()
+        .expect("default dependency strategy is off");
+
+    config.register_dependency_config = RegisterDependencyConfig {
+        patterns: vec![RegisterDependencyPattern::Raw],
+        chain_ratio: 0.5,
+        chain_length_range: (2, 8),
+    };
+    config
+        .validate()
+        .expect("complete dependency strategy is valid");
+
+    config.register_dependency_config.patterns.clear();
+    let error = config
+        .validate()
+        .expect_err("nonzero dependency ratio needs a pattern");
+    assert!(error.to_string().contains("patterns is empty"));
+
+    config.register_dependency_config = RegisterDependencyConfig {
+        patterns: vec![RegisterDependencyPattern::Raw],
+        chain_ratio: 0.0,
+        chain_length_range: (2, 8),
+    };
+    let error = config
+        .validate()
+        .expect_err("a configured pattern needs a nonzero ratio");
+    assert!(error.to_string().contains("patterns is nonempty"));
+
+    config.register_dependency_config = RegisterDependencyConfig {
+        patterns: vec![
+            RegisterDependencyPattern::Raw,
+            RegisterDependencyPattern::Raw,
+        ],
+        chain_ratio: 0.5,
+        chain_length_range: (2, 8),
+    };
+    let error = config
+        .validate()
+        .expect_err("duplicate dependency patterns are ambiguous weighting");
+    assert!(error.to_string().contains("duplicate entry Raw"));
+
+    config.register_dependency_config = RegisterDependencyConfig {
+        patterns: vec![RegisterDependencyPattern::Waw],
+        chain_ratio: 0.5,
+        chain_length_range: (1, 8),
+    };
+    let error = config
+        .validate()
+        .expect_err("one instruction cannot form a dependency");
+    assert!(error.to_string().contains("2 <= min <= max"));
+}
+
+#[test]
 fn random_config_rejects_invalid_global_probabilities_and_ranges() {
     let mut config = RandomConfig::default();
     config

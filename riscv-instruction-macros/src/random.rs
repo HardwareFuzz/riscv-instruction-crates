@@ -21,6 +21,7 @@ struct SequenceArgs {
     privileged_return: Option<String>,
     privileged_wait: Option<String>,
     integer_division: Option<String>,
+    scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
     vector_instruction: Option<String>,
@@ -251,6 +252,21 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_division = Some(operation);
+                } else if name_value.path.is_ident("scalar_integer_dependency") {
+                    let class =
+                        parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
+                    if !matches!(
+                        class.as_str(),
+                        "arithmetic" | "comparison" | "multiplication" | "logical"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported scalar integer dependency class `{class}`; expected `arithmetic`, `comparison`, `multiplication`, or `logical`"
+                            ),
+                        ));
+                    }
+                    args.scalar_integer_dependency = Some(class);
                 } else if name_value.path.is_ident("table_jump_index") {
                     args.table_jump_index = Some(parse_string_literal_value(
                         &name_value.value,
@@ -585,6 +601,8 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::PrivilegedWaitSequenceOperation);
     let integer_division_operation_ident =
         quote!(::riscv_instruction_types::IntegerDivisionOperation);
+    let scalar_integer_dependency_class_ident =
+        quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
 
     let sequence_args = match parse_sequence_args(input_ast) {
         Ok(args) => args,
@@ -600,6 +618,7 @@ fn generate_sequence_hints_impl(
                     fieldless_args.privileged_return = None;
                     fieldless_args.privileged_wait = None;
                     fieldless_args.integer_division = None;
+                    fieldless_args.scalar_integer_dependency = None;
                     fieldless_args.touches_floating_point = false;
                     fieldless_args.vector_implicit_v0 = false;
                     if fieldless_args != SequenceArgs::default() {
@@ -643,6 +662,27 @@ fn generate_sequence_hints_impl(
                         None => quote! { None },
                         _ => unreachable!("integer division argument was validated while parsing"),
                     };
+                    let scalar_integer_dependency_body = match sequence_args
+                        .scalar_integer_dependency
+                        .as_deref()
+                    {
+                        Some("arithmetic") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Arithmetic) }
+                        }
+                        Some("comparison") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Comparison) }
+                        }
+                        Some("multiplication") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Multiplication) }
+                        }
+                        Some("logical") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Logical) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!(
+                            "scalar integer dependency argument was validated while parsing"
+                        ),
+                    };
                     let privileged_wait_body = match sequence_args.privileged_wait.as_deref() {
                         Some("supervisor_timeout") => {
                             quote! { Some(#privileged_wait_operation_ident::SupervisorTimeoutTrap) }
@@ -663,6 +703,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_division_operation(&self) -> Option<#integer_division_operation_ident> {
                                 #integer_division_body
+                            }
+
+                            fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
+                                #scalar_integer_dependency_body
                             }
 
                             fn sequence_touches_floating_point(&self) -> bool {
@@ -914,6 +958,23 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("integer division argument was validated while parsing"),
             };
+            let scalar_integer_dependency_body = match sequence_args
+                .scalar_integer_dependency
+                .as_deref()
+            {
+                Some("arithmetic") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::Arithmetic) }
+                }
+                Some("comparison") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::Comparison) }
+                }
+                Some("multiplication") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::Multiplication) }
+                }
+                Some("logical") => quote! { Some(#scalar_integer_dependency_class_ident::Logical) },
+                None => quote! { None },
+                _ => unreachable!("scalar integer dependency argument was validated while parsing"),
+            };
             let table_jump_index_body = match table_jump_index_field_ident {
                 Some(field_ident) => quote! {
                     Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u16)
@@ -977,6 +1038,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_division_operation(&self) -> Option<#integer_division_operation_ident> {
                         #integer_division_body
+                    }
+
+                    fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
+                        #scalar_integer_dependency_body
                     }
 
                     fn sequence_table_jump_index(&self) -> Option<u16> {
@@ -1081,6 +1146,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_division_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let scalar_integer_dependency_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_scalar_integer_dependency_class(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -1220,6 +1296,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
+                        match self {
+                            #(#scalar_integer_dependency_match_arms),*
+                        }
+                    }
+
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         match self {
                             #(#stack_frame_match_arms),*
@@ -1324,6 +1406,7 @@ mod tests {
                 direct_control_flow = "beq",
                 direct_control_flow_immediate = "imm",
                 integer_division = "signed",
+                scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 vector_implicit_v0
             )]
@@ -1351,6 +1434,7 @@ mod tests {
                 privileged_return: None,
                 privileged_wait: None,
                 integer_division: Some("signed".to_string()),
+                scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,
                 vector_instruction: None,

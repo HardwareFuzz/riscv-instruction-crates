@@ -574,6 +574,64 @@ pub struct ScalarIntegerExecutionConfig {
     pub division_scenarios: Vec<IntegerDivisionScenario>,
 }
 
+/// A true register dependency enforced between adjacent generated scalar instructions.
+///
+/// The names describe the architectural access order of the two instructions. They are not
+/// probabilities or hints: when a dependency-chain strategy selects one of these patterns, the
+/// generator must rewrite operands so the relation is present in the resulting instruction
+/// stream, or return an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegisterDependencyPattern {
+    /// The earlier instruction writes the register read by the later instruction.
+    Raw,
+    /// The earlier instruction reads the register written by the later instruction.
+    War,
+    /// Both instructions write the same register.
+    Waw,
+    /// The later instruction both reads and overwrites the earlier result.
+    ResultFeedback,
+}
+
+/// Cross-instruction dependency-chain strategy for plain scalar integer operations.
+///
+/// An empty `patterns` list together with `chain_ratio = 0` is the explicit opt-out. Supplying
+/// only one half of that disabled state is rejected: a nonzero ratio without a pattern has no
+/// legal domain, while patterns with a zero ratio would claim a strategy that can never run.
+/// Chain construction is deliberately handled after individual instruction capsules have been
+/// generated, and may only use instructions carrying explicit dependency-safe metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterDependencyConfig {
+    /// Dependency relations from which each constructed chain may choose.
+    #[serde(default)]
+    pub patterns: Vec<RegisterDependencyPattern>,
+    /// Target fraction of eligible instruction slots assigned to dependency chains.
+    #[serde(default)]
+    pub chain_ratio: f64,
+    /// Inclusive number of instructions in one dependency chain.
+    #[serde(default = "RegisterDependencyConfig::default_chain_length_range")]
+    pub chain_length_range: (usize, usize),
+}
+
+impl RegisterDependencyConfig {
+    const fn default_chain_length_range() -> (usize, usize) {
+        (2, 2)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        !self.patterns.is_empty() && self.chain_ratio > 0.0
+    }
+}
+
+impl Default for RegisterDependencyConfig {
+    fn default() -> Self {
+        Self {
+            patterns: Vec::new(),
+            chain_ratio: 0.0,
+            chain_length_range: Self::default_chain_length_range(),
+        }
+    }
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -930,6 +988,9 @@ pub struct RandomConfig {
     /// Directed cross-operand relationships for scalar integer instructions.
     #[serde(default)]
     pub scalar_integer_execution_config: ScalarIntegerExecutionConfig,
+    /// Directed cross-instruction RAW/WAR/WAW/result-feedback chains.
+    #[serde(default)]
+    pub register_dependency_config: RegisterDependencyConfig,
     /// Local redirection and conditional-outcome strategy for PC-changing
     /// instructions that can be made finite without an external platform
     /// contract.
@@ -969,6 +1030,7 @@ impl Default for RandomConfig {
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
             scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
+            register_dependency_config: RegisterDependencyConfig::default(),
             control_flow_execution_config: ControlFlowExecutionConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
@@ -1029,6 +1091,41 @@ impl RandomConfig {
             self.control_flow_execution_config
                 .conditional_branch_taken_probability,
         )?;
+        validate_probability(
+            "register_dependency_config.chain_ratio",
+            self.register_dependency_config.chain_ratio,
+        )?;
+        let dependency = &self.register_dependency_config;
+        let (chain_min, chain_max) = dependency.chain_length_range;
+        if chain_min < 2 || chain_min > chain_max {
+            return Err(invalid_config(format!(
+                "register_dependency_config.chain_length_range must satisfy 2 <= min <= max, got {chain_min}..={chain_max}"
+            )));
+        }
+        match (
+            dependency.patterns.is_empty(),
+            dependency.chain_ratio == 0.0,
+        ) {
+            (true, true) | (false, false) => {}
+            (true, false) => {
+                return Err(invalid_config(
+                    "register_dependency_config.patterns is empty while chain_ratio is nonzero; use patterns=[] and chain_ratio=0 to opt out",
+                ));
+            }
+            (false, true) => {
+                return Err(invalid_config(
+                    "register_dependency_config.patterns is nonempty while chain_ratio is zero; use patterns=[] and chain_ratio=0 to opt out",
+                ));
+            }
+        }
+        let mut unique_dependency_patterns = std::collections::HashSet::new();
+        for pattern in &dependency.patterns {
+            if !unique_dependency_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "register_dependency_config.patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
         validate_probability(
             "vector_execution_config.tail_agnostic_probability",
             self.vector_execution_config.tail_agnostic_probability,

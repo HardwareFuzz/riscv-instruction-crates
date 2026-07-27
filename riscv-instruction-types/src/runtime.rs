@@ -46,6 +46,20 @@ pub enum IntegerDivisionOperation {
     UnsignedWord,
 }
 
+/// Semantic class of a plain scalar integer instruction whose register operands may be safely
+/// rewritten by a cross-instruction dependency strategy.
+///
+/// This is an explicit allow-list emitted from the instruction catalog. Instructions with
+/// memory, CSR, control-flow, privileged, vector, or exact setup/restore contracts deliberately
+/// return no class even if they happen to expose source and destination registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarIntegerDependencyClass {
+    Arithmetic,
+    Comparison,
+    Multiplication,
+    Logical,
+}
+
 impl IntegerDivisionOperation {
     const fn is_signed(self) -> bool {
         matches!(self, Self::Signed | Self::SignedWord)
@@ -126,6 +140,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_division_operation(&self) -> Option<IntegerDivisionOperation> {
+        None
+    }
+
+    fn sequence_scalar_integer_dependency_class(&self) -> Option<ScalarIntegerDependencyClass> {
         None
     }
 
