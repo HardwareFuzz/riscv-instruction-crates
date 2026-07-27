@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AsmDecodeWithContext, AsmEncode, CsrSequenceOperand, FLen, InstructionSequence,
     IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle, ValidatedValue,
-    VectorLmul, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
+    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorTypeImmediate, XLen,
+    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
 };
 
 pub trait RandomInstructionSequence {
@@ -1389,6 +1390,190 @@ where
     Ok(vec![decode(&format!("csrrw x0, frm, x{scratch_number}"))?])
 }
 
+fn append_fixed_scalar_floating_source_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: AsmDecodeWithContext
+        + From<PseudoInstruction>
+        + InstructionSequenceHints
+        + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    if main_instruction
+        .sequence_vector_instruction_name()
+        .is_some()
+    {
+        // Vector-scalar f-register operands are interpreted through the selected vector SEW and
+        // remain owned by the vector execution capsule.
+        return Ok(());
+    }
+
+    let formats = main_instruction
+        .sequence_floating_point_operand_formats()
+        .iter()
+        .map(|hint| (hint.operand_name, hint.format))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut sources = std::collections::BTreeMap::<u8, ScalarFloatingPointFormat>::new();
+    for operand in main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| {
+            operand.register.bank == RegisterBank::FloatingPoint
+                && operand.usage == RuntimeOperandUsage::Source
+        })
+    {
+        let format = formats.get(operand.name).ok_or_else(|| {
+            RandomGenerationError::new(
+                "scalar floating-point source sequence",
+                format!(
+                    "floating-point source operand `{}` has no catalog format metadata",
+                    operand.name
+                ),
+            )
+        })?;
+        let FloatingPointOperandFormat::Fixed(format) = format else {
+            return Err(RandomGenerationError::new(
+                "scalar floating-point source sequence",
+                format!(
+                    "non-vector source operand `{}` unexpectedly has a VectorSew format",
+                    operand.name
+                ),
+            ));
+        };
+        if let Some(previous) = sources.insert(operand.register.physical_number, *format)
+            && previous != *format
+        {
+            return Err(RandomGenerationError::new(
+                "scalar floating-point source sequence",
+                format!(
+                    "physical f{} is shared by incompatible source formats {previous:?} and {format:?}",
+                    operand.register.physical_number
+                ),
+            ));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(());
+    }
+    if !config.csr_execution_config.floating_state_enabled {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point source sequence",
+            "fixed-format floating-point sources require csr_execution_config.floating_state_enabled=true",
+        ));
+    }
+
+    let floating = &config.floating_point_execution_config;
+    if floating.source_value_patterns.is_empty() {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point source sequence",
+            "fixed-format floating-point sources require a nonempty floating_point_execution_config.source_value_patterns contract",
+        ));
+    }
+    let (scratch_address, _) = floating
+        .source_scratch_memory_address_range
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "scalar floating-point source sequence",
+                "fixed-format floating-point sources require floating_point_execution_config.source_scratch_memory_address_range",
+            )
+        })?;
+
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    let (memory_min, memory_max) = config
+        .memory_access_config
+        .memory_base_register_number_range;
+    if (scratch_min <= operand_max && operand_min <= scratch_max)
+        || (scratch_min <= memory_max && memory_min <= scratch_max)
+    {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point source sequence",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from ordinary integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max}"
+            ),
+        ));
+    }
+    let used_integer_registers = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let scratch_registers = (scratch_min..=scratch_max.min(31))
+        .filter(|number| *number != 0 && !used_integer_registers.contains(number))
+        .take(2)
+        .collect::<Vec<_>>();
+    if scratch_registers.len() != 2 {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point source sequence",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} does not provide two nonzero registers outside the target's integer operands"
+            ),
+        ));
+    }
+    let base_register = scratch_registers[0];
+    let value_register = scratch_registers[1];
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "scalar floating-point source sequence",
+                format!("failed to build source helper `{asm}`: {error}"),
+            )
+        })
+    };
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: IntegerRegister::new(base_register).expect("validated nonzero scratch register"),
+        immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, scratch_address),
+        purpose: LoadImmediatePurpose::FloatingPointSourceAddress,
+    }));
+
+    for (floating_register, format) in sources {
+        let pattern: ScalarFloatingPointValuePattern = floating.source_value_patterns
+            [rng.random_range(0..floating.source_value_patterns.len())];
+        let bits = sample_scalar_floating_point_bits(rng, format, pattern);
+        let (chunk_bits, store, chunk_count, load) = match (config.isa_profile.xlen, format) {
+            (_, ScalarFloatingPointFormat::Binary16 | ScalarFloatingPointFormat::BFloat16) => {
+                (16u32, "sh", 1u32, "flh")
+            }
+            (_, ScalarFloatingPointFormat::Binary32) => (32, "sw", 1, "flw"),
+            (XLen::X32, ScalarFloatingPointFormat::Binary64) => (32, "sw", 2, "fld"),
+            (XLen::X64, ScalarFloatingPointFormat::Binary64) => (64, "sd", 1, "fld"),
+            (XLen::X32, ScalarFloatingPointFormat::Binary128) => (32, "sw", 4, "flq"),
+            (XLen::X64, ScalarFloatingPointFormat::Binary128) => (64, "sd", 2, "flq"),
+        };
+        let chunk_mask = if chunk_bits == 64 {
+            u128::from(u64::MAX)
+        } else {
+            (1u128 << chunk_bits) - 1
+        };
+        for chunk_index in 0..chunk_count {
+            let chunk = ((bits >> (chunk_index * chunk_bits)) & chunk_mask) as u64;
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: IntegerRegister::new(value_register)
+                    .expect("validated nonzero scratch register"),
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, chunk),
+                purpose: LoadImmediatePurpose::Generic,
+            }));
+            let byte_offset = chunk_index * (chunk_bits / 8);
+            pre_instructions.push(decode(&format!(
+                "{store} x{value_register}, {byte_offset}(x{base_register})"
+            ))?);
+        }
+        pre_instructions.push(decode(&format!(
+            "{load} f{floating_register}, 0(x{base_register})"
+        ))?);
+    }
+    Ok(())
+}
+
 /// Build a typed instruction sequence by injecting any required pseudo instructions around
 /// the provided main instruction.
 pub fn build_instruction_sequence<T, R>(
@@ -1439,6 +1624,13 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_division_operation,
+        rng,
+        config,
+    )?;
+
+    append_fixed_scalar_floating_source_setup(
+        &mut pre_instructions,
+        &main_instruction,
         rng,
         config,
     )?;

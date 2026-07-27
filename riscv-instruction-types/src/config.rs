@@ -707,6 +707,24 @@ impl Default for RegisterDependencyConfig {
     }
 }
 
+/// Directed raw-value class for one validly NaN-boxed scalar floating-point source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarFloatingPointValuePattern {
+    PositiveZero,
+    NegativeZero,
+    PositiveOne,
+    NegativeOne,
+    PositiveInfinity,
+    NegativeInfinity,
+    MinSubnormal,
+    MaxSubnormal,
+    MinNormal,
+    MaxFinite,
+    QuietNan,
+    SignalingNan,
+    RandomBits,
+}
+
 /// Runtime strategy for scalar floating-point instruction state that is not encoded directly in
 /// the instruction word.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -718,6 +736,17 @@ pub struct FloatingPointExecutionConfig {
     /// instruction to a static rounding mode.
     #[serde(default)]
     pub dynamic_rounding_modes: Vec<u8>,
+    /// Raw-value classes used to initialize every fixed-format floating-point source operand.
+    /// Empty is an explicit opt-out and causes a sequence with such a source to fail.
+    #[serde(default)]
+    pub source_value_patterns: Vec<ScalarFloatingPointValuePattern>,
+    /// Inclusive 16-byte-or-larger memory window reserved for source construction.
+    ///
+    /// The generator writes raw integer chunks here and then uses FLH/FLW/FLD/FLQ so the
+    /// architectural load performs the correct NaN-boxing. This range must be 16-byte aligned,
+    /// disjoint from ordinary generated memory accesses, and paired with a nonempty pattern list.
+    #[serde(default)]
+    pub source_scratch_memory_address_range: Option<(u64, u64)>,
 }
 
 /// Operand-outcome strategy for conditional control-flow instructions.
@@ -1228,6 +1257,62 @@ impl RandomConfig {
             if !unique_dynamic_rounding_modes.insert(frm) {
                 return Err(invalid_config(format!(
                     "floating_point_execution_config.dynamic_rounding_modes contains duplicate frm encoding {frm}"
+                )));
+            }
+        }
+        let floating = &self.floating_point_execution_config;
+        match (
+            floating.source_value_patterns.is_empty(),
+            floating.source_scratch_memory_address_range,
+        ) {
+            (true, None) | (false, Some(_)) => {}
+            (true, Some(_)) => {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_scratch_memory_address_range is configured while source_value_patterns is empty; use both empty/None to opt out",
+                ));
+            }
+            (false, None) => {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_value_patterns is nonempty but source_scratch_memory_address_range is missing",
+                ));
+            }
+        }
+        let mut unique_source_patterns = std::collections::HashSet::new();
+        for pattern in &floating.source_value_patterns {
+            if !unique_source_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_value_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        if let Some((scratch_min, scratch_max)) = floating.source_scratch_memory_address_range {
+            let scratch_bytes = scratch_max
+                .checked_sub(scratch_min)
+                .and_then(|difference| difference.checked_add(1));
+            if scratch_bytes.is_none_or(|bytes| bytes < 16) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_scratch_memory_address_range must provide at least 16 ordered bytes, got {scratch_min:#x}..={scratch_max:#x}"
+                )));
+            }
+            if !scratch_min.is_multiple_of(16) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_scratch_memory_address_range must start on a 16-byte boundary, got {scratch_min:#x}"
+                )));
+            }
+            if self.is_rv32() && scratch_max > u64::from(u32::MAX) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_scratch_memory_address_range maximum {scratch_max:#x} exceeds RV32 address space"
+                )));
+            }
+            let (ordinary_min, ordinary_max) = self.memory_access_config.memory_base_address_range;
+            let (offset_min, offset_max) = self.memory_access_config.memory_offset_immediate_range;
+            let ordinary_touched_min = i128::from(ordinary_min) + i128::from(offset_min);
+            let ordinary_touched_max = i128::from(ordinary_max) + i128::from(offset_max) + 15;
+            if i128::from(scratch_min) <= ordinary_touched_max
+                && ordinary_touched_min <= i128::from(scratch_max)
+            {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_scratch_memory_address_range {scratch_min:#x}..={scratch_max:#x} overlaps ordinary memory access envelope {ordinary_touched_min:#x}..={ordinary_touched_max:#x} derived from bases {ordinary_min:#x}..={ordinary_max:#x}, offsets {offset_min}..={offset_max}, and maximum 16-byte footprint"
                 )));
             }
         }

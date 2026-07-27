@@ -18,22 +18,40 @@ mod test {
         RegisterBank as SchemaRegisterBank,
     };
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointExecutionConfig,
-        FloatingPointOperandFormat, FloatingPointOperandFormatHint, InstructionSequence,
-        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
-        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
-        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
-        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
-        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
-        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ScalarFloatingPointFormat, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointOperandFormat,
+        FloatingPointOperandFormatHint, InstructionSequence, InstructionSequenceHints,
+        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
+        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
+        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
+        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointFormat,
+        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
         XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex, OnceLock};
+
+    fn all_scalar_floating_source_patterns() -> Vec<ScalarFloatingPointValuePattern> {
+        vec![
+            ScalarFloatingPointValuePattern::PositiveZero,
+            ScalarFloatingPointValuePattern::NegativeZero,
+            ScalarFloatingPointValuePattern::PositiveOne,
+            ScalarFloatingPointValuePattern::NegativeOne,
+            ScalarFloatingPointValuePattern::PositiveInfinity,
+            ScalarFloatingPointValuePattern::NegativeInfinity,
+            ScalarFloatingPointValuePattern::MinSubnormal,
+            ScalarFloatingPointValuePattern::MaxSubnormal,
+            ScalarFloatingPointValuePattern::MinNormal,
+            ScalarFloatingPointValuePattern::MaxFinite,
+            ScalarFloatingPointValuePattern::QuietNan,
+            ScalarFloatingPointValuePattern::SignalingNan,
+            ScalarFloatingPointValuePattern::RandomBits,
+        ]
+    }
 
     fn test_random_config() -> RandomConfig {
         let memory_access_config = MemoryAccessConfig {
@@ -76,6 +94,11 @@ mod test {
         config
             .floating_point_execution_config
             .dynamic_rounding_modes = vec![0, 1, 2, 3, 4];
+        config.floating_point_execution_config.source_value_patterns =
+            all_scalar_floating_source_patterns();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = Some((0x3000, 0x300f));
         config.vector_execution_config = riscv_instruction_types::VectorExecutionConfig {
             state_enabled: true,
             vlen_bits: 128,
@@ -864,9 +887,9 @@ mod test {
         for frm in 0..=4 {
             let mut config = test_random_config();
             config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F64));
-            config.floating_point_execution_config = FloatingPointExecutionConfig {
-                dynamic_rounding_modes: vec![frm],
-            };
+            config
+                .floating_point_execution_config
+                .dynamic_rounding_modes = vec![frm];
             let instruction = RiscvInstruction::decode_asm_with_context(
                 "fadd.s f1, f2, f3, dyn",
                 IsaDecodeContext::RV64,
@@ -886,12 +909,27 @@ mod test {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
             assert_eq!(
-                pre,
-                vec![
+                &pre[pre.len() - 2..],
+                &[
                     "csrrs x28, frm, x0".to_string(),
                     format!("csrrwi x0, frm, {frm}"),
                 ]
             );
+            assert!(
+                pre.iter()
+                    .any(|instruction| instruction == "flw f2, 0(x28)")
+            );
+            assert!(
+                pre.iter()
+                    .any(|instruction| instruction == "flw f3, 0(x28)")
+            );
+            assert!(matches!(
+                sequence.pre_instructions.first(),
+                Some(RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    purpose: LoadImmediatePurpose::FloatingPointSourceAddress,
+                    ..
+                }))
+            ));
             assert_eq!(post, vec!["csrrw x0, frm, x28".to_string()]);
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }
@@ -912,7 +950,12 @@ mod test {
             .clear();
         let sequence = build_instruction_sequence(static_instruction, &mut rng, &config)
             .expect("static rm does not need a dynamic frm contract");
-        assert!(sequence.pre_instructions.is_empty());
+        assert!(
+            sequence
+                .pre_instructions
+                .iter()
+                .all(|instruction| !instruction.to_string().contains("frm"))
+        );
         assert!(sequence.post_instructions.is_empty());
 
         let no_rm =
@@ -926,10 +969,10 @@ mod test {
         let mut rng = StdRng::seed_from_u64(0x4652_4d5f_4552_524f);
         let dynamic = || {
             RiscvInstruction::decode_asm_with_context(
-                "fadd.s f1, f2, f3, dyn",
+                "fcvt.s.w f1, x13, dyn",
                 IsaDecodeContext::RV64,
             )
-            .expect("decode dynamic FADD.S")
+            .expect("decode dynamic FCVT.S.W")
         };
 
         let mut config = test_random_config();
@@ -973,6 +1016,260 @@ mod test {
             .validate()
             .expect_err("duplicate frm encodings must not silently add selection weight");
         assert!(error.to_string().contains("duplicate frm encoding 0"));
+    }
+
+    #[test]
+    fn scalar_floating_bit_sampler_covers_h_bf16_s_d_and_q_without_truncation() {
+        let mut rng = StdRng::seed_from_u64(0x4650_5f42_4954_5331);
+        for (format, width, exponent_bits, fraction_bits, positive_one) in [
+            (
+                ScalarFloatingPointFormat::Binary16,
+                16u32,
+                5u32,
+                10u32,
+                0x3c00u128,
+            ),
+            (ScalarFloatingPointFormat::BFloat16, 16, 8, 7, 0x3f80),
+            (ScalarFloatingPointFormat::Binary32, 32, 8, 23, 0x3f80_0000),
+            (
+                ScalarFloatingPointFormat::Binary64,
+                64,
+                11,
+                52,
+                0x3ff0_0000_0000_0000,
+            ),
+            (
+                ScalarFloatingPointFormat::Binary128,
+                128,
+                15,
+                112,
+                0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            ),
+        ] {
+            assert_eq!(
+                riscv_instruction_types::sample_scalar_floating_point_bits(
+                    &mut rng,
+                    format,
+                    ScalarFloatingPointValuePattern::PositiveOne,
+                ),
+                positive_one
+            );
+            let exponent_ones = (1u128 << exponent_bits) - 1;
+            let exponent_mask = exponent_ones << fraction_bits;
+            let fraction_mask = (1u128 << fraction_bits) - 1;
+            let quiet_bit = 1u128 << (fraction_bits - 1);
+            let quiet = riscv_instruction_types::sample_scalar_floating_point_bits(
+                &mut rng,
+                format,
+                ScalarFloatingPointValuePattern::QuietNan,
+            );
+            assert_eq!(quiet & exponent_mask, exponent_mask);
+            assert_ne!(quiet & quiet_bit, 0);
+            assert_ne!(quiet & fraction_mask, 0);
+            let signaling = riscv_instruction_types::sample_scalar_floating_point_bits(
+                &mut rng,
+                format,
+                ScalarFloatingPointValuePattern::SignalingNan,
+            );
+            assert_eq!(signaling & exponent_mask, exponent_mask);
+            assert_eq!(signaling & quiet_bit, 0);
+            assert_ne!(signaling & fraction_mask, 0);
+            let random = riscv_instruction_types::sample_scalar_floating_point_bits(
+                &mut rng,
+                format,
+                ScalarFloatingPointValuePattern::RandomBits,
+            );
+            if width < 128 {
+                assert_eq!(random >> width, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_floating_sources_use_format_specific_scratch_load_capsules() {
+        for (context, profile, asm, expected_stores, expected_load) in [
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F128)),
+                "fsqrt.h f1, f2, rne",
+                vec!["sh x29, 0(x28)"],
+                "flh f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F128)),
+                "fsqrt.s f1, f2, rne",
+                vec!["sw x29, 0(x28)"],
+                "flw f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F128)),
+                "fsqrt.d f1, f2, rne",
+                vec!["sw x29, 0(x28)", "sw x29, 4(x28)"],
+                "fld f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F128)),
+                "fsqrt.q f1, f2, rne",
+                vec![
+                    "sw x29, 0(x28)",
+                    "sw x29, 4(x28)",
+                    "sw x29, 8(x28)",
+                    "sw x29, 12(x28)",
+                ],
+                "flq f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fsqrt.d f1, f2, rne",
+                vec!["sd x29, 0(x28)"],
+                "fld f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fsqrt.q f1, f2, rne",
+                vec!["sd x29, 0(x28)", "sd x29, 8(x28)"],
+                "flq f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fcvt.s.bf16 f1, f2",
+                vec!["sh x29, 0(x28)"],
+                "flh f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fcvt.d.s f1, f2",
+                vec!["sw x29, 0(x28)"],
+                "flw f2, 0(x28)",
+            ),
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = profile;
+            config.floating_point_execution_config.source_value_patterns =
+                vec![ScalarFloatingPointValuePattern::PositiveOne];
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut rng = StdRng::seed_from_u64(0x4650_5f53_5243_4531);
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+            assert!(matches!(
+                sequence.pre_instructions.first(),
+                Some(RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    purpose: LoadImmediatePurpose::FloatingPointSourceAddress,
+                    ..
+                }))
+            ));
+            let rendered = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let stores = rendered
+                .iter()
+                .filter(|instruction| {
+                    instruction.starts_with("sh ")
+                        || instruction.starts_with("sw ")
+                        || instruction.starts_with("sd ")
+                })
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            assert_eq!(stores, expected_stores, "{asm}");
+            assert!(
+                rendered
+                    .iter()
+                    .any(|instruction| instruction == expected_load)
+            );
+            assert_sequence_roundtrip_with_context(&sequence, context);
+        }
+
+        let mut config = test_random_config();
+        config.floating_point_execution_config.source_value_patterns =
+            vec![ScalarFloatingPointValuePattern::PositiveOne];
+        let aliased = RiscvInstruction::decode_asm_with_context(
+            "fadd.s f1, f2, f2, rne",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode aliased FADD.S");
+        let mut rng = StdRng::seed_from_u64(0x4650_5f41_4c49_4153);
+        let sequence = build_instruction_sequence(aliased, &mut rng, &config)
+            .expect("one physical source register should be initialized once");
+        assert_eq!(
+            sequence
+                .pre_instructions
+                .iter()
+                .filter(|instruction| instruction.to_string() == "flw f2, 0(x28)")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn scalar_floating_sources_reject_missing_or_overlapping_contracts() {
+        let instruction = || {
+            RiscvInstruction::decode_asm_with_context(
+                "fadd.s f1, f2, f3, rne",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode FADD.S")
+        };
+        let mut rng = StdRng::seed_from_u64(0x4650_5f53_5243_4552);
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_value_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = None;
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("a source without a value-pattern contract must fail");
+        assert!(error.to_string().contains("source_value_patterns"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = None;
+        let error = config
+            .validate()
+            .expect_err("patterns without scratch memory must fail configuration validation");
+        assert!(
+            error
+                .to_string()
+                .contains("scratch_memory_address_range is missing")
+        );
+
+        let mut config = test_random_config();
+        config.floating_point_execution_config.source_value_patterns = vec![
+            ScalarFloatingPointValuePattern::PositiveZero,
+            ScalarFloatingPointValuePattern::PositiveZero,
+        ];
+        let error = config
+            .validate()
+            .expect_err("duplicate patterns must not silently change selection weight");
+        assert!(error.to_string().contains("duplicate entry PositiveZero"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_scratch_memory_address_range = Some((0x1000_0000, 0x1000_000f));
+        let error = config
+            .validate()
+            .expect_err("source scratch and ordinary memory ranges must be disjoint");
+        assert!(error.to_string().contains("overlaps ordinary"));
+
+        let mut config = test_random_config();
+        config.csr_execution_config.floating_state_enabled = false;
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("FS-off source construction must fail");
+        assert!(error.to_string().contains("floating_state_enabled=true"));
     }
 
     #[test]

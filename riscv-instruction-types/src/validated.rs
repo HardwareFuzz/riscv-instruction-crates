@@ -1,6 +1,9 @@
 use rand::seq::IndexedRandom as _;
 
-use crate::{NumericOperandMutation, RandomConfig, RandomGenerationError};
+use crate::{
+    NumericOperandMutation, RandomConfig, RandomGenerationError, ScalarFloatingPointFormat,
+    ScalarFloatingPointValuePattern,
+};
 
 impl NumericOperandMutation for bool {
     fn mutate_numeric_operands<R: rand::Rng>(
@@ -395,6 +398,56 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
     }
 
     rng.random::<u64>()
+}
+
+/// Sample one exact raw value for a fixed scalar floating-point format.
+///
+/// Unlike `sample_float_bits`, this API covers H, BF16, S, D, and Q and returns `u128` so Q values
+/// are never truncated. NaN-box bits are deliberately not included here: FLH/FLW/FLD/FLQ source
+/// construction applies architectural boxing when the raw value enters the register file.
+pub fn sample_scalar_floating_point_bits<R: rand::Rng>(
+    rng: &mut R,
+    format: ScalarFloatingPointFormat,
+    pattern: ScalarFloatingPointValuePattern,
+) -> u128 {
+    let (width, exponent_bits, fraction_bits) = match format {
+        ScalarFloatingPointFormat::Binary16 => (16u32, 5u32, 10u32),
+        ScalarFloatingPointFormat::BFloat16 => (16, 8, 7),
+        ScalarFloatingPointFormat::Binary32 => (32, 8, 23),
+        ScalarFloatingPointFormat::Binary64 => (64, 11, 52),
+        ScalarFloatingPointFormat::Binary128 => (128, 15, 112),
+    };
+    let width_mask = if width == 128 {
+        u128::MAX
+    } else {
+        (1u128 << width) - 1
+    };
+    let sign = 1u128 << (width - 1);
+    let exponent_ones = (1u128 << exponent_bits) - 1;
+    let exponent_mask = exponent_ones << fraction_bits;
+    let fraction_mask = (1u128 << fraction_bits) - 1;
+    let exponent_bias = (1u128 << (exponent_bits - 1)) - 1;
+    let positive_one = exponent_bias << fraction_bits;
+    let positive_infinity = exponent_mask;
+    let quiet_bit = 1u128 << (fraction_bits - 1);
+
+    match pattern {
+        ScalarFloatingPointValuePattern::PositiveZero => 0,
+        ScalarFloatingPointValuePattern::NegativeZero => sign,
+        ScalarFloatingPointValuePattern::PositiveOne => positive_one,
+        ScalarFloatingPointValuePattern::NegativeOne => sign | positive_one,
+        ScalarFloatingPointValuePattern::PositiveInfinity => positive_infinity,
+        ScalarFloatingPointValuePattern::NegativeInfinity => sign | positive_infinity,
+        ScalarFloatingPointValuePattern::MinSubnormal => 1,
+        ScalarFloatingPointValuePattern::MaxSubnormal => fraction_mask,
+        ScalarFloatingPointValuePattern::MinNormal => 1u128 << fraction_bits,
+        ScalarFloatingPointValuePattern::MaxFinite => {
+            ((exponent_ones - 1) << fraction_bits) | fraction_mask
+        }
+        ScalarFloatingPointValuePattern::QuietNan => exponent_mask | quiet_bit | 1,
+        ScalarFloatingPointValuePattern::SignalingNan => exponent_mask | 1,
+        ScalarFloatingPointValuePattern::RandomBits => rng.random::<u128>() & width_mask,
+    }
 }
 
 pub fn sample_vector_pattern<R: rand::Rng>(

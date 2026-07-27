@@ -209,6 +209,10 @@ pub struct PseudoRequirements {
 pub enum LoadImmediatePurpose {
     /// Prepare a base address register used by a subsequent memory access.
     BaseAddress,
+    /// Prepare the private scratch address used to construct a fixed-format floating-point
+    /// source. Harnesses may relocate this purpose per hart independently of target-memory
+    /// sharing decisions.
+    FloatingPointSourceAddress,
     /// Seed the source register value consumed by a CSR write instruction.
     CsrValue,
     /// Generic/unspecified `li` usage.
