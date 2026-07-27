@@ -16,12 +16,14 @@ mod test {
     use riscv_instruction_schema::{Instruction, OperandKind};
     use riscv_instruction_types::{
         AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, InstructionSequenceHints,
-        IntegerDivisionOperation, IntegerDivisionScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
+        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
+        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarIntegerDependencyClass, ValidatedValue, XLen, XLenImmediate,
+        build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -2704,7 +2706,7 @@ mod test {
         }
     }
 
-    fn division_source_bits(
+    fn directed_integer_source_bits(
         sequence: &InstructionSequence<RiscvInstruction>,
         operand_name: &str,
     ) -> (u8, u64) {
@@ -2713,7 +2715,7 @@ mod test {
             .register_operands()
             .into_iter()
             .find(|operand| operand.name == operand_name)
-            .unwrap_or_else(|| panic!("missing division operand {operand_name}"))
+            .unwrap_or_else(|| panic!("missing directed integer operand {operand_name}"))
             .register
             .physical_number;
         if register == 0 {
@@ -2734,7 +2736,9 @@ mod test {
                 }),
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("missing division setup for {operand_name}=x{register}"));
+            .unwrap_or_else(|| {
+                panic!("missing directed integer setup for {operand_name}=x{register}")
+            });
         (register, bits)
     }
 
@@ -2807,6 +2811,75 @@ mod test {
                 .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
             assert_eq!(
                 instruction.sequence_integer_division_operation(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+        }
+    }
+
+    #[test]
+    fn add_sub_and_comparison_catalog_records_expose_exact_operation_hints() {
+        for (context, mnemonic, expected) in [
+            (IsaDecodeContext::RV32, "add", IntegerAddSubOperation::Add),
+            (
+                IsaDecodeContext::RV32,
+                "sub",
+                IntegerAddSubOperation::Subtract,
+            ),
+            (IsaDecodeContext::RV64, "add", IntegerAddSubOperation::Add),
+            (
+                IsaDecodeContext::RV64,
+                "sub",
+                IntegerAddSubOperation::Subtract,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "addw",
+                IntegerAddSubOperation::AddWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "subw",
+                IntegerAddSubOperation::SubtractWord,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_integer_add_sub_operation(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+        }
+
+        for (context, mnemonic, expected) in [
+            (
+                IsaDecodeContext::RV32,
+                "slt",
+                IntegerComparisonOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sltu",
+                IntegerComparisonOperation::Unsigned,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "slt",
+                IntegerComparisonOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sltu",
+                IntegerComparisonOperation::Unsigned,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_integer_comparison_operation(),
                 Some(expected),
                 "{context:?} {mnemonic}"
             );
@@ -2932,6 +3005,316 @@ mod test {
         }
     }
 
+    fn add_sub_operation_is_add(operation: IntegerAddSubOperation) -> bool {
+        matches!(
+            operation,
+            IntegerAddSubOperation::Add | IntegerAddSubOperation::AddWord
+        )
+    }
+
+    fn add_sub_operation_is_word(operation: IntegerAddSubOperation) -> bool {
+        matches!(
+            operation,
+            IntegerAddSubOperation::AddWord | IntegerAddSubOperation::SubtractWord
+        )
+    }
+
+    #[test]
+    fn add_sub_scenarios_construct_exact_carry_borrow_and_overflow_boundaries() {
+        let common = vec![
+            IntegerAddSubScenario::ZeroIdentity,
+            IntegerAddSubScenario::EqualNonzero,
+            IntegerAddSubScenario::NoCarryOrBorrow,
+            IntegerAddSubScenario::SignedPositiveOverflow,
+            IntegerAddSubScenario::SignedNegativeOverflow,
+            IntegerAddSubScenario::AlternatingBits,
+        ];
+        let mut add_scenarios = common.clone();
+        add_scenarios.push(IntegerAddSubScenario::UnsignedCarryOut);
+        let mut subtract_scenarios = common;
+        subtract_scenarios.push(IntegerAddSubScenario::UnsignedBorrow);
+        let mut add_word_scenarios = add_scenarios.clone();
+        add_word_scenarios.push(IntegerAddSubScenario::WordHighBitsNoise);
+        let mut subtract_word_scenarios = subtract_scenarios.clone();
+        subtract_word_scenarios.push(IntegerAddSubScenario::WordHighBitsNoise);
+
+        let cases = vec![
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                "add",
+                IntegerAddSubOperation::Add,
+                add_scenarios.clone(),
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                "sub",
+                IntegerAddSubOperation::Subtract,
+                subtract_scenarios.clone(),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "add",
+                IntegerAddSubOperation::Add,
+                add_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "sub",
+                IntegerAddSubOperation::Subtract,
+                subtract_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "addw",
+                IntegerAddSubOperation::AddWord,
+                add_word_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "subw",
+                IntegerAddSubOperation::SubtractWord,
+                subtract_word_scenarios,
+            ),
+        ];
+
+        let mut rng = StdRng::seed_from_u64(0x4144_4453_5542_4342);
+        let mut generated = 0usize;
+        for (context, profile, mnemonic, operation, scenarios) in cases {
+            for scenario in scenarios {
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.scalar_integer_execution_config.add_sub_scenarios = vec![scenario];
+                config.register_operand_config.integer_register_number_range = (8, 12);
+                let asm = format!("{mnemonic} x13, x14, x15");
+                let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                    .unwrap_or_else(|error| {
+                        panic!("build {context:?} {mnemonic} {scenario:?}: {error}")
+                    });
+                assert_eq!(
+                    sequence.instruction.sequence_integer_add_sub_operation(),
+                    Some(operation)
+                );
+                let (xs1_register, xs1) = directed_integer_source_bits(&sequence, "xs1");
+                let (xs2_register, xs2) = directed_integer_source_bits(&sequence, "xs2");
+                let width = if add_sub_operation_is_word(operation) {
+                    32
+                } else {
+                    profile.xlen_bits()
+                };
+                let mask = if width == 64 {
+                    u64::MAX
+                } else {
+                    u64::from(u32::MAX)
+                };
+                let sign_bit = 1u64 << (width - 1);
+                let signed_max = sign_bit - 1;
+                let low_xs1 = xs1 & mask;
+                let low_xs2 = xs2 & mask;
+                let result = if add_sub_operation_is_add(operation) {
+                    low_xs1.wrapping_add(low_xs2) & mask
+                } else {
+                    low_xs1.wrapping_sub(low_xs2) & mask
+                };
+                match scenario {
+                    IntegerAddSubScenario::ZeroIdentity => {
+                        assert_eq!(low_xs2, 0);
+                        assert_ne!(low_xs1, 0);
+                        assert_eq!(result, low_xs1);
+                    }
+                    IntegerAddSubScenario::EqualNonzero => {
+                        assert_eq!((low_xs1, low_xs2), (3, 3));
+                        assert_eq!(xs1_register, xs2_register);
+                    }
+                    IntegerAddSubScenario::UnsignedCarryOut => {
+                        assert_eq!((low_xs1, low_xs2, result), (mask, 1, 0));
+                    }
+                    IntegerAddSubScenario::UnsignedBorrow => {
+                        assert_eq!((low_xs1, low_xs2, result), (0, 1, mask));
+                    }
+                    IntegerAddSubScenario::NoCarryOrBorrow => {
+                        if add_sub_operation_is_add(operation) {
+                            assert_eq!((low_xs1, low_xs2, result), (mask - 1, 1, mask));
+                        } else {
+                            assert_eq!((low_xs1, low_xs2, result), (mask, 1, mask - 1));
+                        }
+                    }
+                    IntegerAddSubScenario::SignedPositiveOverflow => {
+                        assert_eq!(low_xs1, signed_max);
+                        assert_eq!(result, sign_bit);
+                    }
+                    IntegerAddSubScenario::SignedNegativeOverflow => {
+                        assert_eq!(low_xs1, sign_bit);
+                        assert_eq!(result, signed_max);
+                    }
+                    IntegerAddSubScenario::AlternatingBits => {
+                        assert_eq!(low_xs1, 0xaaaa_aaaa_aaaa_aaaau64 & mask);
+                        assert_eq!(low_xs2, 0x5555_5555_5555_5555u64 & mask);
+                    }
+                    IntegerAddSubScenario::WordHighBitsNoise => {
+                        assert_eq!(xs2, 0x5555_5555_0000_0001);
+                        if add_sub_operation_is_add(operation) {
+                            assert_eq!(xs1, 0xaaaa_aaaa_ffff_ffff);
+                            assert_eq!(result, 0);
+                        } else {
+                            assert_eq!(xs1, 0xaaaa_aaaa_0000_0000);
+                            assert_eq!(result, mask);
+                        }
+                    }
+                }
+                if scenario != IntegerAddSubScenario::EqualNonzero {
+                    assert_ne!(xs1_register, xs2_register);
+                }
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                generated += 1;
+            }
+        }
+        assert_eq!(generated, 44);
+    }
+
+    fn signed_value(bits: u64, width: u8) -> i128 {
+        if width == 32 {
+            i128::from(bits as u32 as i32)
+        } else {
+            i128::from(bits as i64)
+        }
+    }
+
+    #[test]
+    fn comparison_scenarios_cross_signed_unsigned_high_bit_boundaries() {
+        let scenarios = [
+            IntegerComparisonScenario::EqualNonzero,
+            IntegerComparisonScenario::LowAscending,
+            IntegerComparisonScenario::LowDescending,
+            IntegerComparisonScenario::SignBitVsZero,
+            IntegerComparisonScenario::ZeroVsSignBit,
+            IntegerComparisonScenario::SignedMaxVsSignedMin,
+            IntegerComparisonScenario::SignedMinVsSignedMax,
+            IntegerComparisonScenario::AlternatingBits,
+        ];
+        let mut rng = StdRng::seed_from_u64(0x534c_5455_424f_554e);
+        let mut generated = 0usize;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (mnemonic, operation) in [
+                ("slt", IntegerComparisonOperation::Signed),
+                ("sltu", IntegerComparisonOperation::Unsigned),
+            ] {
+                for &scenario in &scenarios {
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.scalar_integer_execution_config.comparison_scenarios = vec![scenario];
+                    config.register_operand_config.integer_register_number_range = (8, 12);
+                    let asm = format!("{mnemonic} x13, x14, x15");
+                    let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!("build {context:?} {mnemonic} {scenario:?}: {error}")
+                        });
+                    assert_eq!(
+                        sequence.instruction.sequence_integer_comparison_operation(),
+                        Some(operation)
+                    );
+                    let (xs1_register, xs1) = directed_integer_source_bits(&sequence, "xs1");
+                    let (xs2_register, xs2) = directed_integer_source_bits(&sequence, "xs2");
+                    let width = profile.xlen_bits();
+                    let mask = if width == 64 {
+                        u64::MAX
+                    } else {
+                        u64::from(u32::MAX)
+                    };
+                    let lhs = xs1 & mask;
+                    let rhs = xs2 & mask;
+                    let actual = match operation {
+                        IntegerComparisonOperation::Signed => {
+                            signed_value(lhs, width) < signed_value(rhs, width)
+                        }
+                        IntegerComparisonOperation::Unsigned => lhs < rhs,
+                    };
+                    let expected = match scenario {
+                        IntegerComparisonScenario::EqualNonzero => false,
+                        IntegerComparisonScenario::LowAscending => true,
+                        IntegerComparisonScenario::LowDescending => false,
+                        IntegerComparisonScenario::SignBitVsZero
+                        | IntegerComparisonScenario::SignedMinVsSignedMax
+                        | IntegerComparisonScenario::AlternatingBits => {
+                            operation == IntegerComparisonOperation::Signed
+                        }
+                        IntegerComparisonScenario::ZeroVsSignBit
+                        | IntegerComparisonScenario::SignedMaxVsSignedMin => {
+                            operation == IntegerComparisonOperation::Unsigned
+                        }
+                    };
+                    assert_eq!(actual, expected, "{context:?} {mnemonic} {scenario:?}");
+                    if scenario == IntegerComparisonScenario::EqualNonzero {
+                        assert_eq!((lhs, rhs), (3, 3));
+                        assert_eq!(xs1_register, xs2_register);
+                    } else {
+                        assert_ne!(xs1_register, xs2_register);
+                    }
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    generated += 1;
+                }
+            }
+        }
+        assert_eq!(generated, 32);
+    }
+
+    #[test]
+    fn add_sub_and_comparison_scenarios_reject_empty_legal_domains() {
+        let mut rng = StdRng::seed_from_u64(0x4342_434d_5045_5252);
+        for (asm, scenario) in [
+            ("add x13, x14, x15", IntegerAddSubScenario::UnsignedBorrow),
+            ("sub x13, x14, x15", IntegerAddSubScenario::UnsignedCarryOut),
+            (
+                "add x13, x14, x15",
+                IntegerAddSubScenario::WordHighBitsNoise,
+            ),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.scalar_integer_execution_config.add_sub_scenarios = vec![scenario];
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("incompatible add/sub scenario must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("contains no scenario compatible")
+            );
+        }
+
+        let comparison =
+            RiscvInstruction::decode_asm_with_context("slt x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode SLT");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.comparison_scenarios =
+            vec![IntegerComparisonScenario::EqualNonzero];
+        config.register_operand_config.integer_register_number_range = (0, 0);
+        let error = build_instruction_sequence(comparison, &mut rng, &config)
+            .expect_err("nonzero equal sources cannot be placed in x0");
+        assert!(error.to_string().contains("cannot assign xs1=0x3"));
+
+        let add =
+            RiscvInstruction::decode_asm_with_context("add x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode ADD");
+        let config = RandomConfig::default();
+        let sequence = build_instruction_sequence(add, &mut rng, &config)
+            .expect("empty directed lists are an explicit opt-out");
+        assert!(sequence.pre_instructions.is_empty());
+    }
+
     #[test]
     fn division_scenarios_construct_exact_cross_operand_relationships() {
         let signed_scenarios = vec![
@@ -3018,8 +3401,8 @@ mod test {
                         sequence.instruction.sequence_integer_division_operation(),
                         Some(operation)
                     );
-                    let (xs1_register, xs1) = division_source_bits(&sequence, "xs1");
-                    let (xs2_register, xs2) = division_source_bits(&sequence, "xs2");
+                    let (xs1_register, xs1) = directed_integer_source_bits(&sequence, "xs1");
+                    let (xs2_register, xs2) = directed_integer_source_bits(&sequence, "xs2");
                     let width = if profile.xlen == XLen::X32
                         || matches!(
                             operation,

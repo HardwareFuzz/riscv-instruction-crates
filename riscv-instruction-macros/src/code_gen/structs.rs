@@ -136,6 +136,24 @@ impl CodeGenerator {
         if let Some(operation) = integer_division {
             args.push(quote! { integer_division = #operation });
         }
+        let integer_add_sub = match instruction.name.as_str() {
+            "add" => Some("add"),
+            "sub" => Some("subtract"),
+            "addw" => Some("add_word"),
+            "subw" => Some("subtract_word"),
+            _ => None,
+        };
+        if let Some(operation) = integer_add_sub {
+            args.push(quote! { integer_add_sub = #operation });
+        }
+        let integer_comparison = match instruction.name.as_str() {
+            "slt" => Some("signed"),
+            "sltu" => Some("unsigned"),
+            _ => None,
+        };
+        if let Some(operation) = integer_comparison {
+            args.push(quote! { integer_comparison = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),

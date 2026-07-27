@@ -564,6 +564,50 @@ pub enum IntegerDivisionScenario {
     WordHighBitsNoise,
 }
 
+/// Directed operand relationships for scalar integer add/subtract instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerAddSubScenario {
+    /// `value op 0`, exercising the additive/subtractive identity.
+    ZeroIdentity,
+    /// Both sources use one physical register containing the same nonzero value.
+    EqualNonzero,
+    /// `UINT_MAX + 1`, producing an unsigned carry out and a wrapped zero result.
+    UnsignedCarryOut,
+    /// `0 - 1`, producing an unsigned borrow and a wrapped maximum result.
+    UnsignedBorrow,
+    /// A near-boundary operation that produces neither carry nor borrow.
+    NoCarryOrBorrow,
+    /// Positive signed overflow (`INT_MAX + 1` or `INT_MAX - (-1)`).
+    SignedPositiveOverflow,
+    /// Negative signed overflow (`INT_MIN + (-1)` or `INT_MIN - 1`).
+    SignedNegativeOverflow,
+    /// Alternating-bit sources whose sum is all ones.
+    AlternatingBits,
+    /// RV64 W operation with unrelated upper halves that must not affect the low-word result.
+    WordHighBitsNoise,
+}
+
+/// Directed operand relationships for scalar signed/unsigned less-than instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerComparisonScenario {
+    /// Equal nonzero operands deliberately alias one physical source register.
+    EqualNonzero,
+    /// `0 < 1`, true under both signed and unsigned interpretations.
+    LowAscending,
+    /// `1 < 0`, false under both signed and unsigned interpretations.
+    LowDescending,
+    /// `INT_MIN < 0`: true signed, false unsigned.
+    SignBitVsZero,
+    /// `0 < INT_MIN`: false signed, true unsigned.
+    ZeroVsSignBit,
+    /// `INT_MAX < INT_MIN`: false signed, true unsigned.
+    SignedMaxVsSignedMin,
+    /// `INT_MIN < INT_MAX`: true signed, false unsigned.
+    SignedMinVsSignedMax,
+    /// Alternating high-bit-set versus high-bit-clear sources.
+    AlternatingBits,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -572,6 +616,10 @@ pub enum IntegerDivisionScenario {
 pub struct ScalarIntegerExecutionConfig {
     #[serde(default)]
     pub division_scenarios: Vec<IntegerDivisionScenario>,
+    #[serde(default)]
+    pub add_sub_scenarios: Vec<IntegerAddSubScenario>,
+    #[serde(default)]
+    pub comparison_scenarios: Vec<IntegerComparisonScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.

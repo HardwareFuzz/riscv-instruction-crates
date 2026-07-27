@@ -46,6 +46,40 @@ pub enum IntegerDivisionOperation {
     UnsignedWord,
 }
 
+/// Operation and architectural input width for scalar integer add/subtract instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerAddSubOperation {
+    Add,
+    Subtract,
+    AddWord,
+    SubtractWord,
+}
+
+impl IntegerAddSubOperation {
+    const fn is_add(self) -> bool {
+        matches!(self, Self::Add | Self::AddWord)
+    }
+
+    const fn is_word(self) -> bool {
+        matches!(self, Self::AddWord | Self::SubtractWord)
+    }
+
+    const fn operand_bits(self, config: &RandomConfig) -> u8 {
+        if self.is_word() {
+            32
+        } else {
+            config.xlen_bits()
+        }
+    }
+}
+
+/// Signedness class for scalar integer less-than instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerComparisonOperation {
+    Signed,
+    Unsigned,
+}
+
 /// Semantic class of a plain scalar integer instruction whose register operands may be safely
 /// rewritten by a cross-instruction dependency strategy.
 ///
@@ -140,6 +174,14 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_division_operation(&self) -> Option<IntegerDivisionOperation> {
+        None
+    }
+
+    fn sequence_integer_add_sub_operation(&self) -> Option<IntegerAddSubOperation> {
+        None
+    }
+
+    fn sequence_integer_comparison_operation(&self) -> Option<IntegerComparisonOperation> {
         None
     }
 
@@ -758,7 +800,105 @@ fn division_scenario_operands(
     )
 }
 
-fn division_register_candidates(
+fn add_sub_scenario_is_compatible(
+    scenario: crate::IntegerAddSubScenario,
+    operation: IntegerAddSubOperation,
+) -> bool {
+    use crate::IntegerAddSubScenario;
+
+    match scenario {
+        IntegerAddSubScenario::UnsignedCarryOut => operation.is_add(),
+        IntegerAddSubScenario::UnsignedBorrow => !operation.is_add(),
+        IntegerAddSubScenario::WordHighBitsNoise => operation.is_word(),
+        IntegerAddSubScenario::ZeroIdentity
+        | IntegerAddSubScenario::EqualNonzero
+        | IntegerAddSubScenario::NoCarryOrBorrow
+        | IntegerAddSubScenario::SignedPositiveOverflow
+        | IntegerAddSubScenario::SignedNegativeOverflow
+        | IntegerAddSubScenario::AlternatingBits => true,
+    }
+}
+
+fn add_sub_scenario_operands(
+    scenario: crate::IntegerAddSubScenario,
+    operation: IntegerAddSubOperation,
+    config: &RandomConfig,
+) -> (u64, u64, bool) {
+    use crate::IntegerAddSubScenario;
+
+    let width = operation.operand_bits(config);
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let signed_min = 1u64 << (width - 1);
+    let signed_max = signed_min - 1;
+
+    if scenario == IntegerAddSubScenario::WordHighBitsNoise {
+        return if operation.is_add() {
+            (0xaaaa_aaaa_ffff_ffff, 0x5555_5555_0000_0001, false)
+        } else {
+            (0xaaaa_aaaa_0000_0000, 0x5555_5555_0000_0001, false)
+        };
+    }
+
+    let (lhs, rhs, alias_sources) = match scenario {
+        IntegerAddSubScenario::ZeroIdentity => (0xa5a5_5a5a_a5a5_5a5au64 & mask, 0, false),
+        IntegerAddSubScenario::EqualNonzero => (3, 3, true),
+        IntegerAddSubScenario::UnsignedCarryOut => (mask, 1, false),
+        IntegerAddSubScenario::UnsignedBorrow => (0, 1, false),
+        IntegerAddSubScenario::NoCarryOrBorrow if operation.is_add() => (mask - 1, 1, false),
+        IntegerAddSubScenario::NoCarryOrBorrow => (mask, 1, false),
+        IntegerAddSubScenario::SignedPositiveOverflow if operation.is_add() => {
+            (signed_max, 1, false)
+        }
+        IntegerAddSubScenario::SignedPositiveOverflow => (signed_max, mask, false),
+        IntegerAddSubScenario::SignedNegativeOverflow if operation.is_add() => {
+            (signed_min, mask, false)
+        }
+        IntegerAddSubScenario::SignedNegativeOverflow => (signed_min, 1, false),
+        IntegerAddSubScenario::AlternatingBits => (
+            0xaaaa_aaaa_aaaa_aaaau64 & mask,
+            0x5555_5555_5555_5555u64 & mask,
+            false,
+        ),
+        IntegerAddSubScenario::WordHighBitsNoise => unreachable!(),
+    };
+    (lhs, rhs, alias_sources)
+}
+
+fn comparison_scenario_operands(
+    scenario: crate::IntegerComparisonScenario,
+    config: &RandomConfig,
+) -> (u64, u64, bool) {
+    use crate::IntegerComparisonScenario;
+
+    let width = config.xlen_bits();
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let signed_min = 1u64 << (width - 1);
+    let signed_max = signed_min - 1;
+    match scenario {
+        IntegerComparisonScenario::EqualNonzero => (3, 3, true),
+        IntegerComparisonScenario::LowAscending => (0, 1, false),
+        IntegerComparisonScenario::LowDescending => (1, 0, false),
+        IntegerComparisonScenario::SignBitVsZero => (signed_min, 0, false),
+        IntegerComparisonScenario::ZeroVsSignBit => (0, signed_min, false),
+        IntegerComparisonScenario::SignedMaxVsSignedMin => (signed_max, signed_min, false),
+        IntegerComparisonScenario::SignedMinVsSignedMax => (signed_min, signed_max, false),
+        IntegerComparisonScenario::AlternatingBits => (
+            0xaaaa_aaaa_aaaa_aaaau64 & mask,
+            0x5555_5555_5555_5555u64 & mask,
+            false,
+        ),
+    }
+}
+
+fn directed_integer_register_candidates(
     desired_bits: u64,
     excluded: &[u8],
     config: &RandomConfig,
@@ -769,25 +909,183 @@ fn division_register_candidates(
         .collect()
 }
 
-fn choose_division_source_register<R: rand::Rng>(
+fn choose_directed_integer_source_register<R: rand::Rng, S: fmt::Debug>(
+    sequence_type: &'static str,
     operand_name: &str,
     desired_bits: u64,
     excluded: &[u8],
-    scenario: crate::IntegerDivisionScenario,
+    scenario: S,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<u8, RandomGenerationError> {
-    let candidates = division_register_candidates(desired_bits, excluded, config);
+    let candidates = directed_integer_register_candidates(desired_bits, excluded, config);
     if candidates.is_empty() {
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         return Err(RandomGenerationError::new(
-            "integer division sequence",
+            sequence_type,
             format!(
                 "{scenario:?} cannot assign {operand_name}={desired_bits:#x} from integer register range x{minimum}..=x{maximum} outside {excluded:?}"
             ),
         ));
     }
     Ok(candidates[rng.random_range(0..candidates.len())])
+}
+
+fn append_directed_binary_integer_setup<T, R, S>(
+    sequence_type: &'static str,
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    lhs: u64,
+    rhs: u64,
+    alias_sources: bool,
+    scenario: S,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+    S: Copy + fmt::Debug,
+{
+    let xs1 = choose_directed_integer_source_register(
+        sequence_type,
+        "xs1",
+        lhs,
+        &[],
+        scenario,
+        rng,
+        config,
+    )?;
+    let xs2 = if alias_sources {
+        xs1
+    } else {
+        choose_directed_integer_source_register(
+            sequence_type,
+            "xs2",
+            rhs,
+            &[xs1],
+            scenario,
+            rng,
+            config,
+        )?
+    };
+    for (operand_name, register_number) in [("xs1", xs1), ("xs2", xs2)] {
+        main_instruction
+            .set_register_operand(
+                operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: register_number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    sequence_type,
+                    format!("failed to assign {operand_name}=x{register_number}: {error}"),
+                )
+            })?;
+    }
+
+    let profile = config.isa_profile;
+    let mut initialized = Vec::new();
+    for (register_number, value) in [(xs1, lhs), (xs2, rhs)] {
+        if register_number == 0 || initialized.contains(&register_number) {
+            continue;
+        }
+        initialized.push(register_number);
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(register_number).map_err(|error| {
+                RandomGenerationError::new(
+                    sequence_type,
+                    format!("invalid source register x{register_number}: {error}"),
+                )
+            })?,
+            immediate: XLenImmediate::from_unsigned_bits_for(profile, value),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+    Ok(())
+}
+
+fn append_integer_add_sub_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerAddSubOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let configured = &config.scalar_integer_execution_config.add_sub_scenarios;
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let compatible = configured
+        .iter()
+        .copied()
+        .filter(|scenario| add_sub_scenario_is_compatible(*scenario, operation))
+        .collect::<Vec<_>>();
+    if compatible.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer add/sub sequence",
+            format!(
+                "add_sub_scenarios {configured:?} contains no scenario compatible with {operation:?}"
+            ),
+        ));
+    }
+    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let (lhs, rhs, alias_sources) = add_sub_scenario_operands(scenario, operation, config);
+    append_directed_binary_integer_setup(
+        "integer add/sub sequence",
+        pre_instructions,
+        main_instruction,
+        lhs,
+        rhs,
+        alias_sources,
+        scenario,
+        rng,
+        config,
+    )
+}
+
+fn append_integer_comparison_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerComparisonOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let configured = &config.scalar_integer_execution_config.comparison_scenarios;
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let scenario = configured[rng.random_range(0..configured.len())];
+    let (lhs, rhs, alias_sources) = comparison_scenario_operands(scenario, config);
+    append_directed_binary_integer_setup(
+        "integer comparison sequence",
+        pre_instructions,
+        main_instruction,
+        lhs,
+        rhs,
+        alias_sources,
+        scenario,
+        rng,
+        config,
+    )
+    .map_err(|error| error.with_context(format!("operation={operation:?}")))
 }
 
 fn append_integer_division_sequence_setup<T, R>(
@@ -825,49 +1123,17 @@ where
     let (dividend, divisor, alias_sources) =
         division_scenario_operands(scenario, operation, config);
 
-    let xs1 = choose_division_source_register("xs1", dividend, &[], scenario, rng, config)?;
-    let xs2 = if alias_sources {
-        xs1
-    } else {
-        choose_division_source_register("xs2", divisor, &[xs1], scenario, rng, config)?
-    };
-    for (operand_name, register_number) in [("xs1", xs1), ("xs2", xs2)] {
-        main_instruction
-            .set_register_operand(
-                operand_name,
-                RuntimeRegisterAssignment {
-                    bank: RegisterBank::Integer,
-                    number: register_number,
-                    numbering: RegisterNumbering::Physical,
-                },
-            )
-            .map_err(|error| {
-                RandomGenerationError::new(
-                    "integer division sequence",
-                    format!("failed to assign {operand_name}=x{register_number}: {error}"),
-                )
-            })?;
-    }
-
-    let profile = config.isa_profile;
-    let mut initialized = Vec::new();
-    for (register_number, value) in [(xs1, dividend), (xs2, divisor)] {
-        if register_number == 0 || initialized.contains(&register_number) {
-            continue;
-        }
-        initialized.push(register_number);
-        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-            rd: IntegerRegister::new(register_number).map_err(|error| {
-                RandomGenerationError::new(
-                    "integer division sequence",
-                    format!("invalid source register x{register_number}: {error}"),
-                )
-            })?,
-            immediate: XLenImmediate::from_unsigned_bits_for(profile, value),
-            purpose: LoadImmediatePurpose::Generic,
-        }));
-    }
-    Ok(())
+    append_directed_binary_integer_setup(
+        "integer division sequence",
+        pre_instructions,
+        main_instruction,
+        dividend,
+        divisor,
+        alias_sources,
+        scenario,
+        rng,
+        config,
+    )
 }
 
 /// Build a typed instruction sequence by injecting any required pseudo instructions around
@@ -887,6 +1153,24 @@ where
 {
     config.validate()?;
     let mut pre_instructions = Vec::new();
+
+    let integer_add_sub_operation = main_instruction.sequence_integer_add_sub_operation();
+    append_integer_add_sub_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_add_sub_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_comparison_operation = main_instruction.sequence_integer_comparison_operation();
+    append_integer_comparison_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_comparison_operation,
+        rng,
+        config,
+    )?;
 
     let integer_division_operation = main_instruction.sequence_integer_division_operation();
     append_integer_division_sequence_setup(
