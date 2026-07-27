@@ -479,6 +479,44 @@ mod test {
             assert_scalar_memory_sequence_is_safe(&ld, &config);
             config.memory_access_config.memory_base_address_range = (0x1000, 0x10ff);
         }
+
+        for (pattern, boundary) in [
+            (
+                riscv_instruction_types::MemoryAddressPattern::CacheLineSplit,
+                Some(64u64),
+            ),
+            (
+                riscv_instruction_types::MemoryAddressPattern::PageSplit,
+                Some(4096u64),
+            ),
+            (
+                riscv_instruction_types::MemoryAddressPattern::MisalignedInterior,
+                None,
+            ),
+        ] {
+            config.memory_access_config.memory_base_address_range = if boundary == Some(4096) {
+                (0x0ff0, 0x1010)
+            } else {
+                (0x1000, 0x10ff)
+            };
+            config.memory_access_config.address_patterns = vec![pattern];
+            let lw =
+                RiscvInstruction::decode_asm_with_context("lw x13, 0(x8)", IsaDecodeContext::RV64)
+                    .expect("decode deliberately misaligned word load");
+            let lw = build_instruction_sequence(lw, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            let effective = scalar_base_load(&lw, 8);
+            assert!(!effective.is_multiple_of(4), "{pattern:?}: {lw:#?}");
+            let end = effective + 3;
+            let (minimum, maximum) = config.memory_access_config.memory_base_address_range;
+            assert!(
+                effective >= minimum && end <= maximum,
+                "{pattern:?}: {lw:#?}"
+            );
+            if let Some(boundary) = boundary {
+                assert_ne!(effective / boundary, end / boundary, "{pattern:?}: {lw:#?}");
+            }
+        }
     }
 
     #[test]

@@ -134,6 +134,13 @@ pub enum MemoryAddressPattern {
     /// A naturally aligned access beginning at or ending immediately before a
     /// 4-KiB page boundary, without leaving the configured window.
     PageEdge,
+    /// A deliberately non-naturally-aligned effective address whose complete
+    /// footprint remains in the configured window.
+    MisalignedInterior,
+    /// A deliberately misaligned access split across a 64-byte cache line.
+    CacheLineSplit,
+    /// A deliberately misaligned access split across a 4-KiB page boundary.
+    PageSplit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

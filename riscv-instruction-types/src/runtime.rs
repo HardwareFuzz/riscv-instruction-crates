@@ -175,10 +175,31 @@ impl ScalarMemoryAddressDomain {
     }
 
     fn contains_base(self, base: u64) -> bool {
-        base >= self.first_base
-            && base <= self.last_base
-            && scalar_effective_address(base, self.offset)
-                .is_some_and(|effective| effective.is_multiple_of(self.alignment))
+        base >= self.first_base && base <= self.last_base
+    }
+
+    fn aligned_base_bounds(self) -> Option<(u64, u64)> {
+        let alignment = i128::from(self.alignment);
+        let offset = i128::from(self.offset);
+        let first_effective_unaligned = i128::from(self.first_effective());
+        let first_remainder = first_effective_unaligned.rem_euclid(alignment);
+        let first_effective = if first_remainder == 0 {
+            first_effective_unaligned
+        } else {
+            first_effective_unaligned + alignment - first_remainder
+        };
+        let last_effective_unaligned = i128::from(self.last_effective());
+        let last_effective =
+            last_effective_unaligned - last_effective_unaligned.rem_euclid(alignment);
+        let first_base = first_effective - offset;
+        let last_base = last_effective - offset;
+        if first_base > last_base {
+            return None;
+        }
+        Some((
+            u64::try_from(first_base).ok()?,
+            u64::try_from(last_base).ok()?,
+        ))
     }
 }
 
@@ -235,7 +256,6 @@ fn scalar_memory_address_domain(
     let maximum = i128::from(maximum);
     let offset = i128::from(offset);
     let footprint_tail = i128::from(footprint.saturating_sub(1));
-    let alignment_i128 = i128::from(alignment);
 
     // Both the injected base value and the complete effective access must
     // remain in the caller-provided inclusive window. Arithmetic is performed
@@ -251,31 +271,10 @@ fn scalar_memory_address_domain(
         ));
     }
 
-    let first_effective_unaligned = base_minimum + offset;
-    let first_remainder = first_effective_unaligned.rem_euclid(alignment_i128);
-    let first_effective = if first_remainder == 0 {
-        first_effective_unaligned
-    } else {
-        first_effective_unaligned + alignment_i128 - first_remainder
-    };
-    let first_base = first_effective - offset;
-    let last_effective_unaligned = base_maximum + offset;
-    let last_effective =
-        last_effective_unaligned - last_effective_unaligned.rem_euclid(alignment_i128);
-    let last_base = last_effective - offset;
-    if first_base > last_base {
-        return Err(RandomGenerationError::new(
-            "scalar memory sequence",
-            format!(
-                "memory range {minimum:#x}..={maximum:#x} has no naturally aligned base for offset {offset}, footprint {footprint}, alignment {alignment}"
-            ),
-        ));
-    }
-
-    let first_base = u64::try_from(first_base).map_err(|_| {
+    let first_base = u64::try_from(base_minimum).map_err(|_| {
         RandomGenerationError::new("scalar memory sequence", "first scalar base exceeds u64")
     })?;
-    let last_base = u64::try_from(last_base).map_err(|_| {
+    let last_base = u64::try_from(base_maximum).map_err(|_| {
         RandomGenerationError::new("scalar memory sequence", "last scalar base exceeds u64")
     })?;
     Ok(ScalarMemoryAddressDomain {
@@ -292,8 +291,15 @@ fn scalar_boundary_base_candidates<R: rand::Rng>(
     boundary_size: u64,
     rng: &mut R,
 ) -> Vec<u64> {
-    let effective_minimum = domain.first_effective();
-    let effective_maximum = domain.last_effective();
+    let Some((first_base, last_base)) = domain.aligned_base_bounds() else {
+        return Vec::new();
+    };
+    let Some(effective_minimum) = scalar_effective_address(first_base, domain.offset) else {
+        return Vec::new();
+    };
+    let Some(effective_maximum) = scalar_effective_address(last_base, domain.offset) else {
+        return Vec::new();
+    };
     let touched_maximum = effective_maximum.saturating_add(domain.footprint.saturating_sub(1));
     let first_boundary = effective_minimum
         .div_ceil(boundary_size)
@@ -334,8 +340,84 @@ fn scalar_boundary_base_candidates<R: rand::Rng>(
     bases
 }
 
+fn scalar_misaligned_base_candidate<R: rand::Rng>(
+    domain: ScalarMemoryAddressDomain,
+    rng: &mut R,
+) -> Option<u64> {
+    if domain.alignment <= 1 {
+        return None;
+    }
+    let slots = domain.last_base.checked_sub(domain.first_base)?;
+    let mut base = domain.first_base.checked_add(rng.random_range(0..=slots))?;
+    if scalar_effective_address(base, domain.offset)?.is_multiple_of(domain.alignment) {
+        if base < domain.last_base {
+            base += 1;
+        } else if base > domain.first_base {
+            base -= 1;
+        } else {
+            return None;
+        }
+    }
+    (!scalar_effective_address(base, domain.offset)?.is_multiple_of(domain.alignment))
+        .then_some(base)
+}
+
+fn scalar_split_base_candidates<R: rand::Rng>(
+    domain: ScalarMemoryAddressDomain,
+    boundary_size: u64,
+    rng: &mut R,
+) -> Vec<u64> {
+    if domain.alignment <= 1 || domain.footprint <= 1 {
+        return Vec::new();
+    }
+    let effective_minimum = domain.first_effective();
+    let effective_maximum = domain.last_effective();
+    let touched_maximum = effective_maximum.saturating_add(domain.footprint.saturating_sub(1));
+    let first_boundary = effective_minimum
+        .div_ceil(boundary_size)
+        .saturating_mul(boundary_size);
+    let last_boundary = (touched_maximum / boundary_size).saturating_mul(boundary_size);
+    if first_boundary > touched_maximum || first_boundary > last_boundary {
+        return Vec::new();
+    }
+    let boundary_slots = (last_boundary - first_boundary) / boundary_size;
+    let random_boundary = first_boundary.saturating_add(
+        rng.random_range(0..=boundary_slots)
+            .saturating_mul(boundary_size),
+    );
+    let random_prefix = rng.random_range(1..domain.footprint);
+    let mut bases = Vec::new();
+    for boundary in [first_boundary, last_boundary, random_boundary] {
+        for bytes_before_boundary in [1, domain.footprint - 1, random_prefix] {
+            let Some(effective) = boundary.checked_sub(bytes_before_boundary) else {
+                continue;
+            };
+            if effective < effective_minimum
+                || effective > effective_maximum
+                || effective.is_multiple_of(domain.alignment)
+            {
+                continue;
+            }
+            let base = if domain.offset >= 0 {
+                effective.checked_sub(domain.offset as u64)
+            } else {
+                effective.checked_add(domain.offset.unsigned_abs())
+            };
+            if let Some(base) = base
+                && domain.contains_base(base)
+            {
+                bases.push(base);
+            }
+        }
+    }
+    bases.sort_unstable();
+    bases.dedup();
+    bases
+}
+
 fn scalar_memory_base_candidates<R: rand::Rng>(
     domain: ScalarMemoryAddressDomain,
+    allow_misaligned: bool,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<Vec<u64>, RandomGenerationError> {
@@ -352,19 +434,44 @@ fn scalar_memory_base_candidates<R: rand::Rng>(
     for pattern in patterns {
         match pattern {
             MemoryAddressPattern::AlignedInterior => {
-                let slots = (domain.last_base - domain.first_base) / domain.alignment;
-                candidates.push(
-                    domain.first_base
-                        + rng.random_range(0..=slots).saturating_mul(domain.alignment),
-                );
+                if let Some((first, last)) = domain.aligned_base_bounds() {
+                    let slots = (last - first) / domain.alignment;
+                    candidates
+                        .push(first + rng.random_range(0..=slots).saturating_mul(domain.alignment));
+                }
             }
-            MemoryAddressPattern::AlignedLowest => candidates.push(domain.first_base),
-            MemoryAddressPattern::AlignedHighest => candidates.push(domain.last_base),
+            MemoryAddressPattern::AlignedLowest => {
+                if let Some((first, _)) = domain.aligned_base_bounds() {
+                    candidates.push(first);
+                }
+            }
+            MemoryAddressPattern::AlignedHighest => {
+                if let Some((_, last)) = domain.aligned_base_bounds() {
+                    candidates.push(last);
+                }
+            }
             MemoryAddressPattern::CacheLineEdge => {
                 candidates.extend(scalar_boundary_base_candidates(domain, 64, rng));
             }
             MemoryAddressPattern::PageEdge => {
                 candidates.extend(scalar_boundary_base_candidates(domain, 4096, rng));
+            }
+            MemoryAddressPattern::MisalignedInterior => {
+                if allow_misaligned
+                    && let Some(base) = scalar_misaligned_base_candidate(domain, rng)
+                {
+                    candidates.push(base);
+                }
+            }
+            MemoryAddressPattern::CacheLineSplit => {
+                if allow_misaligned {
+                    candidates.extend(scalar_split_base_candidates(domain, 64, rng));
+                }
+            }
+            MemoryAddressPattern::PageSplit => {
+                if allow_misaligned {
+                    candidates.extend(scalar_split_base_candidates(domain, 4096, rng));
+                }
             }
         }
     }
@@ -506,7 +613,11 @@ where
             alignment,
             config,
         )?;
-        let candidates = scalar_memory_base_candidates(domain, rng, config)?;
+        let allow_misaligned = matches!(
+            memory.access,
+            RuntimeMemoryAccess::Fixed { bytes } if bytes > 1
+        );
+        let candidates = scalar_memory_base_candidates(domain, allow_misaligned, rng, config)?;
         let index = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
             if rng.random::<bool>() {
                 0

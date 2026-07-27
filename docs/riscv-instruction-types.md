@@ -394,7 +394,8 @@ assert_eq!(end, 15);
 - `memory_base_address_range` 控制前置 `li x8, <addr>` 里的 `<addr>`
 - `memory_offset_immediate_range` 控制 `16`
 - `memory_base_register_number_range` 控制 `x8`
-- `address_patterns` 控制普通对齐、窗口两端、cache-line/page edge 等安全场景
+- `address_patterns` 显式区分普通对齐、窗口两端、cache-line/page edge，以及 deliberate
+  misaligned/cache-line/page split 场景
 - `cache_block_size_bytes` 是 CBO 执行所需的显式平台属性
 
 这些字段只处理访存专用语义，不负责目标寄存器 `x10`。生成器同时验证 base、effective
@@ -409,7 +410,10 @@ let memory_access_config = MemoryAccessConfig {
     memory_base_register_number_range: (8, 15),        // 控制 `lw x10, 16(x8)` 里的 `x8`
     address_patterns: vec![MemoryAddressPattern::AlignedInterior,
                            MemoryAddressPattern::CacheLineEdge,
-                           MemoryAddressPattern::PageEdge],
+                           MemoryAddressPattern::PageEdge,
+                           MemoryAddressPattern::MisalignedInterior,
+                           MemoryAddressPattern::CacheLineSplit,
+                           MemoryAddressPattern::PageSplit],
     cache_block_size_bytes: Some(64),
 };
 
