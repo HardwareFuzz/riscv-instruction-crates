@@ -24,6 +24,7 @@ struct SequenceArgs {
     touches_floating_point: bool,
     vector_instruction: Option<String>,
     vector_mask: Option<String>,
+    vector_implicit_v0: bool,
 }
 
 fn parse_string_literal_value(value: &syn::Expr, key: &str) -> syn::Result<String> {
@@ -145,6 +146,9 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
         match meta {
             Meta::Path(path) if path.is_ident("touches_floating_point") => {
                 args.touches_floating_point = true;
+            }
+            Meta::Path(path) if path.is_ident("vector_implicit_v0") => {
+                args.vector_implicit_v0 = true;
             }
             Meta::NameValue(name_value) => {
                 if name_value.path.is_ident("memory_base") {
@@ -578,6 +582,7 @@ fn generate_sequence_hints_impl(
                     fieldless_args.privileged_return = None;
                     fieldless_args.privileged_wait = None;
                     fieldless_args.touches_floating_point = false;
+                    fieldless_args.vector_implicit_v0 = false;
                     if fieldless_args != SequenceArgs::default() {
                         return syn::Error::new_spanned(
                             name,
@@ -877,6 +882,7 @@ fn generate_sequence_hints_impl(
                 },
                 None => quote! { None },
             };
+            let uses_implicit_vector_mask_register = sequence_args.vector_implicit_v0;
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -932,6 +938,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_set_vector_masked(&mut self, masked: bool) -> Option<bool> {
                         #set_vector_masked_body
+                    }
+
+                    fn sequence_uses_implicit_vector_mask_register(&self) -> bool {
+                        #uses_implicit_vector_mask_register
                     }
                 }
             }
@@ -1088,6 +1098,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let implicit_vector_mask_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_uses_implicit_vector_mask_register(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => false },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => false },
+                    Fields::Unit => quote! { Self::#variant_ident => false },
+                }
+            });
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -1168,6 +1189,12 @@ fn generate_sequence_hints_impl(
                             #(#set_vector_masked_match_arms),*
                         }
                     }
+
+                    fn sequence_uses_implicit_vector_mask_register(&self) -> bool {
+                        match self {
+                            #(#implicit_vector_mask_match_arms),*
+                        }
+                    }
                 }
             }
         }
@@ -1224,7 +1251,8 @@ mod tests {
                 pc_relative = "xs1",
                 direct_control_flow = "beq",
                 direct_control_flow_immediate = "imm",
-                touches_floating_point = true
+                touches_floating_point = true,
+                vector_implicit_v0
             )]
             struct Example {
                 xs1: IntegerRegister,
@@ -1253,6 +1281,7 @@ mod tests {
                 touches_floating_point: true,
                 vector_instruction: None,
                 vector_mask: None,
+                vector_implicit_v0: true,
             }
         );
     }

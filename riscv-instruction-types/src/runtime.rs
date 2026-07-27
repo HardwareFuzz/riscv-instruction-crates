@@ -131,6 +131,12 @@ pub trait InstructionSequenceHints {
     fn sequence_set_vector_masked(&mut self, _masked: bool) -> Option<bool> {
         None
     }
+
+    /// Whether the instruction always reads architectural `v0` even though it
+    /// has no encoded `vm` field (for example `vadc.*` or `vmerge.*`).
+    fn sequence_uses_implicit_vector_mask_register(&self) -> bool {
+        false
+    }
 }
 
 /// Access to pseudo-instruction state when a sequence is stored as a uniform instruction type.
@@ -166,20 +172,29 @@ where
     config.validate()?;
     let mut pre_instructions = Vec::new();
 
-    append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
+    let memory_base_registers = main_instruction.sequence_memory_base_registers();
+    let vector_manages_memory_footprint = main_instruction
+        .sequence_vector_instruction_name()
+        .is_some()
+        && !memory_base_registers.is_empty();
+    if !vector_manages_memory_footprint {
+        for target_reg in memory_base_registers {
+            let address = XLenAddress::random_with_rng(rng, config)?;
+            let immediate = XLenImmediate::from_address(address);
 
-    for target_reg in main_instruction.sequence_memory_base_registers() {
-        let address = XLenAddress::random_with_rng(rng, config)?;
-        let immediate = XLenImmediate::from_address(address);
-
-        if ValidatedValue::get(&target_reg) != 0 {
-            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-                rd: target_reg,
-                immediate,
-                purpose: LoadImmediatePurpose::BaseAddress,
-            }));
+            if ValidatedValue::get(&target_reg) != 0 {
+                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                    rd: target_reg,
+                    immediate,
+                    purpose: LoadImmediatePurpose::BaseAddress,
+                }));
+            }
         }
     }
+
+    // Vector memory needs the complete active footprint, not merely one legal
+    // scalar address, so its dedicated setup owns the base initialization.
+    append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
     if let Some(csr_setup) = csr_write_setup
@@ -419,6 +434,33 @@ fn vector_probability<R: rand::Rng>(rng: &mut R, value: f64) -> bool {
     }
 }
 
+fn vector_mask_initialization<R: rand::Rng>(
+    name: &str,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<String, RandomGenerationError> {
+    let patterns = &config.vector_execution_config.mask_patterns;
+    if patterns.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} reads v0 but vector_execution_config.mask_patterns is empty; provide at least one explicit mask initialization strategy"
+            ),
+        ));
+    }
+
+    let index = if crate::should_prefer_edge_case(rng, config, patterns.len() > 1) {
+        if rng.random::<bool>() {
+            0
+        } else {
+            patterns.len() - 1
+        }
+    } else {
+        rng.random_range(0..patterns.len())
+    };
+    Ok(format!("vmv.v.i v0, {}", patterns[index].vmv_immediate()))
+}
+
 fn vector_instruction_is_float(name: &str) -> bool {
     name.starts_with("vf") && name != "vfirst.m"
 }
@@ -429,19 +471,88 @@ fn vector_instruction_is_crypto(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
+fn vector_instruction_is_bfloat(name: &str) -> bool {
+    name.contains("bf16")
+}
+
+fn vector_fixed_vl(name: &str) -> Option<u32> {
+    if name.starts_with("vsm3") {
+        Some(8)
+    } else if vector_instruction_is_crypto(name) && !name.starts_with("vclmul") {
+        Some(4)
+    } else if vector_memory_is_indexed(name) || vector_memory_is_strided(name) {
+        // Indexed offsets and integer strides are deliberately initialized to
+        // zero by the safe capsule. VL=1 avoids accidental repeated stores to
+        // one address; alias stress needs a separate explicit strategy.
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn vector_candidate_sews<'a>(
+    name: &str,
+    config: &'a RandomConfig,
+) -> Result<&'a [u16], RandomGenerationError> {
+    let vector = &config.vector_execution_config;
+    if vector_instruction_is_bfloat(name) {
+        if vector.sew_bits.contains(&16) {
+            return Ok(std::slice::from_ref(
+                vector
+                    .sew_bits
+                    .iter()
+                    .find(|&&sew| sew == 16)
+                    .expect("SEW=16 was checked"),
+            ));
+        }
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires SEW=16, absent from vector_execution_config.sew_bits={:?}",
+                vector.sew_bits
+            ),
+        ));
+    }
+    if vector_instruction_is_crypto(name) {
+        let required = if name.starts_with("vclmul") { 64 } else { 32 };
+        if let Some(sew) = vector.sew_bits.iter().find(|&&sew| sew == required) {
+            return Ok(std::slice::from_ref(sew));
+        }
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires SEW={required}, absent from vector_execution_config.sew_bits={:?}",
+                vector.sew_bits
+            ),
+        ));
+    }
+    if vector_instruction_is_float(name) {
+        if vector.floating_sew_bits.is_empty() {
+            return Err(RandomGenerationError::new(
+                "vector instruction sequence",
+                format!(
+                    "{name} requires vector_execution_config.floating_sew_bits to explicitly describe supported vector floating widths"
+                ),
+            ));
+        }
+        return Ok(&vector.floating_sew_bits);
+    }
+    Ok(&vector.sew_bits)
+}
+
 fn vector_context_for_instruction<R: rand::Rng>(
     name: &str,
+    vector_operand_names: &[&'static str],
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<VectorSequenceContext, RandomGenerationError> {
-    // Reuse VectorTypeImmediate's strict contract validation before applying
-    // the narrower per-instruction canonical context below.
+    // Reuse VectorTypeImmediate's strict execution-contract validation, then
+    // select only contexts that satisfy this instruction's EEW/EMUL and
+    // register-group contract.
     let _ = VectorTypeImmediate::random_with_rng(rng, config)?;
     let vector = &config.vector_execution_config;
 
-    let is_bfloat = name.contains("bf16");
     let is_float = vector_instruction_is_float(name);
-    let is_crypto = vector_instruction_is_crypto(name);
     if is_float && !vector.floating_rounding_mode_valid {
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
@@ -451,104 +562,118 @@ fn vector_context_for_instruction<R: rand::Rng>(
         ));
     }
 
-    let (sew, lmul, mut fixed_vl) = if name.starts_with("vsm3") {
-        (32, VectorLmul::M2, Some(8))
-    } else if is_crypto && !name.starts_with("vclmul") {
-        (32, VectorLmul::M1, Some(4))
-    } else if name.starts_with("vclmul") {
-        (64, VectorLmul::M1, None)
-    } else if is_bfloat {
-        let lmul = match vector.elen_bits {
-            64 => VectorLmul::Mf4,
-            32 => VectorLmul::Mf2,
-            16 => VectorLmul::M1,
-            _ => {
-                return Err(RandomGenerationError::new(
-                    "vector instruction sequence",
-                    format!("{name} requires ELEN >= 16"),
-                ));
-            }
-        };
-        (16, lmul, None)
-    } else if is_float {
-        if vector.elen_bits < 32 {
-            return Err(RandomGenerationError::new(
-                "vector instruction sequence",
-                format!("{name} requires ELEN >= 32"),
-            ));
-        }
-        if vector.elen_bits < 64 && (name.starts_with("vfw") || name.starts_with("vfncvt")) {
-            return Err(RandomGenerationError::new(
-                "vector instruction sequence",
-                format!(
-                    "{name} needs a 64-bit wide vector operand under the canonical e32 context, but ELEN is {}",
-                    vector.elen_bits
-                ),
-            ));
-        }
-        (
-            32,
-            if vector.elen_bits == 64 {
-                VectorLmul::Mf2
-            } else {
-                VectorLmul::M1
-            },
-            None,
-        )
-    } else {
-        let lmul = match vector.elen_bits {
-            64 => VectorLmul::Mf8,
-            32 => VectorLmul::Mf4,
-            16 => VectorLmul::Mf2,
-            8 => VectorLmul::M1,
-            _ => unreachable!("VectorTypeImmediate validation restricts ELEN"),
-        };
-        (8, lmul, None)
-    };
-
-    // The current safe capsule initializes indexed offsets and integer strides
-    // to zero. Keep VL at one so those deliberately bounded addresses cannot
-    // produce repeated writes to the same byte within one instruction. Such
-    // aliases are architecturally meaningful, but need a separate explicit
-    // aliasing strategy and trace contract rather than occurring accidentally.
-    if vector_memory_is_indexed(name) || vector_memory_is_strided(name) {
-        fixed_vl = Some(1);
-    }
-
-    if (name.contains("e64") || name.contains("ei64")) && vector.elen_bits < 64 {
+    if vector_memory_fixed_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
+        || vector_whole_register_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
+    {
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
             format!(
-                "{name} has a fixed 64-bit EEW but ELEN is {}",
+                "{name} has a fixed EEW wider than ELEN {}",
                 vector.elen_bits
             ),
         ));
     }
-    if is_crypto && vector.vlen_bits < 128 {
-        return Err(RandomGenerationError::new(
-            "vector instruction sequence",
-            format!("{name} requires VLEN >= 128, got {}", vector.vlen_bits),
-        ));
-    }
-    if !vector.sew_bits.contains(&sew) {
+    let minimum_crypto_vlen = if name.starts_with("vclmul") { 64 } else { 128 };
+    if vector_instruction_is_crypto(name) && vector.vlen_bits < minimum_crypto_vlen {
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
             format!(
-                "canonical context for {name} requires SEW={sew}, which is absent from vector_execution_config.sew_bits={:?}",
-                vector.sew_bits
+                "{name} requires VLEN >= {minimum_crypto_vlen}, got {}",
+                vector.vlen_bits
             ),
         ));
     }
-    if !vector.lmul_values.contains(&lmul) {
+
+    let fixed_vl = vector_fixed_vl(name);
+    let (configured_min, configured_max) = vector.active_element_count_range;
+    let register_range = config.register_operand_config.vector_register_number_range;
+    let mut candidates = Vec::new();
+    for &sew in vector_candidate_sews(name, config)? {
+        if vector_instruction_has_wide_operands(name)
+            && sew
+                .checked_mul(2)
+                .is_none_or(|wide| wide > vector.elen_bits)
+        {
+            continue;
+        }
+        if vector_instruction_is_float(name)
+            && !vector_instruction_is_bfloat(name)
+            && vector_instruction_has_wide_operands(name)
+            && !vector.floating_sew_bits.contains(&(sew * 2))
+        {
+            continue;
+        }
+        if vector_extension_source_factor(name).is_some_and(|factor| sew < u16::from(factor) * 8) {
+            continue;
+        }
+
+        for &lmul in &vector.lmul_values {
+            let (numerator, denominator) = lmul.ratio();
+            if u64::from(sew) * u64::from(denominator)
+                > u64::from(vector.elen_bits) * u64::from(numerator)
+            {
+                continue;
+            }
+            if name.starts_with("vsm3")
+                && u64::from(vector.vlen_bits) * u64::from(numerator) < 256 * u64::from(denominator)
+            {
+                continue;
+            }
+            if vector_instruction_is_crypto(name)
+                && !name.starts_with("vclmul")
+                && u64::from(vector.vlen_bits) * u64::from(numerator) < 128 * u64::from(denominator)
+            {
+                continue;
+            }
+            let Some(specs) = vector_operand_group_specs(name, vector_operand_names, sew, lmul)
+            else {
+                continue;
+            };
+            if !vector_group_layout_possible(&specs, register_range) {
+                continue;
+            }
+
+            let vlmax = u64::from(vector.vlen_bits) * u64::from(numerator)
+                / (u64::from(sew) * u64::from(denominator));
+            let allowed_min = u64::from(configured_min);
+            let allowed_max = u64::from(configured_max).min(vlmax).min(31);
+            if allowed_min > allowed_max
+                || fixed_vl.is_some_and(|required| {
+                    u64::from(required) < allowed_min || u64::from(required) > allowed_max
+                })
+            {
+                continue;
+            }
+            candidates.push((sew, lmul, allowed_min as u32, allowed_max as u32));
+        }
+    }
+
+    if candidates.is_empty() {
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
             format!(
-                "canonical context for {name} requires LMUL={}, which is absent from vector_execution_config.lmul_values={:?}",
-                lmul.mnemonic(),
-                vector.lmul_values
+                "{name} has no legal configured SEW/LMUL/VL and disjoint EEW/EMUL register-group layout; sew_bits={:?}, floating_sew_bits={:?}, lmul_values={:?}, VL={}..={}, vector_registers=v{}..v{}",
+                vector.sew_bits,
+                vector.floating_sew_bits,
+                vector.lmul_values,
+                configured_min,
+                configured_max,
+                register_range.0,
+                register_range.1,
             ),
         ));
     }
+
+    let candidate_index = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
+        if rng.random::<bool>() {
+            0
+        } else {
+            candidates.len() - 1
+        }
+    } else {
+        rng.random_range(0..candidates.len())
+    };
+    let (sew, lmul, allowed_min, allowed_max) = candidates[candidate_index];
 
     let vtype = VectorTypeImmediate::from_fields(
         sew,
@@ -557,40 +682,18 @@ fn vector_context_for_instruction<R: rand::Rng>(
         vector_probability(rng, vector.mask_agnostic_probability),
     )
     .map_err(|error| RandomGenerationError::new("vector instruction sequence", error))?;
-    let (numerator, denominator) = lmul.ratio();
-    let vlmax = u64::from(vector.vlen_bits) * u64::from(numerator)
-        / (u64::from(sew) * u64::from(denominator));
-    let (configured_min, configured_max) = vector.active_element_count_range;
-    let allowed_max = u64::from(configured_max).min(vlmax).min(31);
-    let allowed_min = u64::from(configured_min);
-    if allowed_min > allowed_max {
-        return Err(RandomGenerationError::new(
-            "vector instruction sequence",
-            format!(
-                "{name} has no vsetivli-encodable VL in configured range {configured_min}..={configured_max}; VLMAX is {vlmax}"
-            ),
-        ));
-    }
     let vl = if let Some(required) = fixed_vl {
-        if u64::from(required) < allowed_min || u64::from(required) > allowed_max {
-            return Err(RandomGenerationError::new(
-                "vector instruction sequence",
-                format!(
-                    "{name} requires VL={required} for its element-group contract, outside allowed {allowed_min}..={allowed_max}"
-                ),
-            ));
-        }
         required
     } else if allowed_min == allowed_max {
-        allowed_min as u32
+        allowed_min
     } else if crate::should_prefer_edge_case(rng, config, true) {
         if rng.random::<bool>() {
-            allowed_min as u32
+            allowed_min
         } else {
-            allowed_max as u32
+            allowed_max
         }
     } else {
-        rng.random_range(allowed_min as u32..=allowed_max as u32)
+        rng.random_range(allowed_min..=allowed_max)
     };
 
     Ok(VectorSequenceContext { vtype, vl })
@@ -634,6 +737,330 @@ fn vector_segment_field_count(name: &str) -> Option<u8> {
     matches!(value, b'2'..=b'8').then_some(value - b'0')
 }
 
+fn vector_encoded_element_bits(name: &str) -> Option<u16> {
+    for (index, byte) in name.as_bytes().iter().copied().enumerate() {
+        if byte != b'e' {
+            continue;
+        }
+        let digits = name[index + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>();
+        if let Ok(bits) = digits.parse::<u16>()
+            && matches!(bits, 8 | 16 | 32 | 64)
+        {
+            return Some(bits);
+        }
+    }
+    None
+}
+
+fn vector_whole_register_element_bits(name: &str) -> Option<u16> {
+    (name.starts_with("vl") && vector_whole_register_count(name).is_some())
+        .then(|| vector_encoded_element_bits(name))
+        .flatten()
+}
+
+fn vector_memory_fixed_element_bits(name: &str) -> Option<u16> {
+    if vector_memory_is_indexed(name) || vector_whole_register_count(name).is_some() {
+        return None;
+    }
+    let looks_like_memory = name.starts_with("vle")
+        || name.starts_with("vse")
+        || name.starts_with("vlse")
+        || name.starts_with("vsse")
+        || name.starts_with("vlseg")
+        || name.starts_with("vsseg")
+        || name.starts_with("vlsseg")
+        || name.starts_with("vssseg");
+    looks_like_memory
+        .then(|| vector_encoded_element_bits(name))
+        .flatten()
+}
+
+fn vector_index_element_bits(name: &str) -> Option<u16> {
+    let (_, suffix) = name.rsplit_once("ei")?;
+    let digits = suffix
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    digits
+        .parse::<u16>()
+        .ok()
+        .filter(|bits| matches!(bits, 8 | 16 | 32 | 64))
+}
+
+fn vector_extension_source_factor(name: &str) -> Option<u8> {
+    [2u8, 4, 8]
+        .into_iter()
+        .find(|factor| name.ends_with(&format!(".vf{factor}")))
+}
+
+fn vector_instruction_is_reduction(name: &str) -> bool {
+    ["vred", "vfred", "vwred", "vfwred"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_instruction_is_widening(name: &str) -> bool {
+    (name.starts_with("vw") && !name.starts_with("vwred"))
+        || (name.starts_with("vfw") && !name.starts_with("vfwred"))
+}
+
+fn vector_instruction_is_narrowing(name: &str) -> bool {
+    ["vnclip", "vnclipu", "vnsra", "vnsrl", "vfncvt"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn vector_instruction_has_wide_operands(name: &str) -> bool {
+    vector_instruction_is_widening(name)
+        || vector_instruction_is_narrowing(name)
+        || name.starts_with("vwred")
+        || name.starts_with("vfwred")
+}
+
+fn vector_operand_is_mask_register(name: &str, operand_name: &str) -> bool {
+    if name.ends_with(".mm") {
+        return true;
+    }
+    if matches!(name, "vcpop.m" | "vfirst.m") {
+        return operand_name == "vs2";
+    }
+    if matches!(name, "vmsbf.m" | "vmsif.m" | "vmsof.m") {
+        return matches!(operand_name, "vs2" | "vd");
+    }
+    if name == "viota.m" {
+        return operand_name == "vs2";
+    }
+    if name == "vcompress.vm" {
+        return operand_name == "vs1";
+    }
+    let mask_destination = [
+        "vmadc", "vmsbc", "vmseq", "vmsne", "vmslt", "vmsle", "vmsgt", "vmfeq", "vmfne", "vmflt",
+        "vmfle", "vmfgt", "vmfge",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix));
+    mask_destination && operand_name == "vd"
+}
+
+fn vector_operand_is_scalar_register(name: &str, operand_name: &str) -> bool {
+    (vector_instruction_is_reduction(name) && matches!(operand_name, "vd" | "vs1"))
+        || (matches!(name, "vmv.x.s" | "vfmv.f.s") && operand_name == "vs2")
+        || (matches!(name, "vmv.s.x" | "vfmv.s.f") && operand_name == "vd")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VectorEmul {
+    numerator: u32,
+    denominator: u32,
+}
+
+impl VectorEmul {
+    fn new(mut numerator: u32, mut denominator: u32) -> Self {
+        let mut left = numerator;
+        let mut right = denominator;
+        while right != 0 {
+            let remainder = left % right;
+            left = right;
+            right = remainder;
+        }
+        let divisor = left.max(1);
+        numerator /= divisor;
+        denominator /= divisor;
+        Self {
+            numerator,
+            denominator,
+        }
+    }
+
+    fn from_lmul(lmul: VectorLmul) -> Self {
+        let (numerator, denominator) = lmul.ratio();
+        Self::new(u32::from(numerator), u32::from(denominator))
+    }
+
+    fn scaled(self, numerator: u32, denominator: u32) -> Self {
+        Self::new(
+            self.numerator.saturating_mul(numerator),
+            self.denominator.saturating_mul(denominator),
+        )
+    }
+
+    fn is_architecturally_legal(self) -> bool {
+        self.numerator.saturating_mul(8) >= self.denominator
+            && self.numerator <= self.denominator.saturating_mul(8)
+    }
+
+    fn physical_register_count(self) -> Option<u8> {
+        self.is_architecturally_legal()
+            .then(|| self.numerator.div_ceil(self.denominator).max(1))
+            .and_then(|count| u8::try_from(count).ok())
+    }
+
+    fn alignment(self) -> Option<u8> {
+        let count = self.physical_register_count()?;
+        Some(if self.numerator >= self.denominator {
+            count
+        } else {
+            1
+        })
+    }
+
+    fn segment_is_legal(self, fields: u8) -> bool {
+        self.numerator.saturating_mul(u32::from(fields)) <= self.denominator.saturating_mul(8)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VectorOperandGroupSpec {
+    operand_name: &'static str,
+    size: u8,
+    alignment: u8,
+}
+
+fn vector_data_operand_emul(
+    name: &str,
+    operand_name: &str,
+    sew: u16,
+    lmul: VectorLmul,
+) -> Option<VectorEmul> {
+    let base = VectorEmul::from_lmul(lmul);
+    if vector_memory_is_indexed(name) && operand_name == "vs2" {
+        let index_eew = vector_index_element_bits(name)?;
+        return Some(base.scaled(u32::from(index_eew), u32::from(sew)));
+    }
+    if vector_memory_is_indexed(name) {
+        return Some(base);
+    }
+    if let Some(eew) = vector_memory_fixed_element_bits(name) {
+        return Some(base.scaled(u32::from(eew), u32::from(sew)));
+    }
+    if name == "vrgatherei16.vv" && operand_name == "vs1" {
+        return Some(base.scaled(16, u32::from(sew)));
+    }
+    if vector_extension_source_factor(name).is_some_and(|_| operand_name == "vs2") {
+        return Some(base.scaled(
+            1,
+            u32::from(vector_extension_source_factor(name).expect("factor was checked")),
+        ));
+    }
+    if vector_instruction_is_narrowing(name) && operand_name == "vs2" {
+        return Some(base.scaled(2, 1));
+    }
+    if vector_instruction_is_widening(name) {
+        if operand_name == "vd" {
+            return Some(base.scaled(2, 1));
+        }
+        let form = name.split_once('.').map(|(_, form)| form).unwrap_or("");
+        if operand_name == "vs2" && form.starts_with('w') {
+            return Some(base.scaled(2, 1));
+        }
+    }
+    Some(base)
+}
+
+fn vector_operand_group_specs(
+    name: &str,
+    operand_names: &[&'static str],
+    sew: u16,
+    lmul: VectorLmul,
+) -> Option<Vec<VectorOperandGroupSpec>> {
+    let whole_count = vector_whole_register_count(name);
+    let segment_count = vector_segment_field_count(name);
+    let mut specs = Vec::with_capacity(operand_names.len());
+    for &operand_name in operand_names {
+        let (size, alignment) = if let Some(count) = whole_count {
+            (count, count)
+        } else if matches!(name, "vlm.v" | "vsm.v")
+            || vector_operand_is_mask_register(name, operand_name)
+            || vector_operand_is_scalar_register(name, operand_name)
+        {
+            (1, 1)
+        } else {
+            let emul = vector_data_operand_emul(name, operand_name, sew, lmul)?;
+            let fields = if segment_count.is_some() && matches!(operand_name, "vd" | "vs3") {
+                segment_count.expect("segment count was checked")
+            } else {
+                1
+            };
+            if !emul.segment_is_legal(fields) {
+                return None;
+            }
+            let size = emul.physical_register_count()?.checked_mul(fields)?;
+            (size, emul.alignment()?)
+        };
+        if size == 0 || size > 8 || alignment == 0 || alignment > 8 {
+            return None;
+        }
+        specs.push(VectorOperandGroupSpec {
+            operand_name,
+            size,
+            alignment,
+        });
+    }
+    specs.sort_by(|left, right| {
+        right
+            .size
+            .cmp(&left.size)
+            .then_with(|| right.alignment.cmp(&left.alignment))
+            .then_with(|| left.operand_name.cmp(right.operand_name))
+    });
+    Some(specs)
+}
+
+fn vector_group_candidates(
+    spec: VectorOperandGroupSpec,
+    occupied: &[bool; 32],
+    (configured_min, configured_max): (u8, u8),
+) -> Vec<u8> {
+    (configured_min.max(1)..=configured_max.min(31))
+        .filter(|start| *start % spec.alignment == 0)
+        .filter(|start| {
+            start
+                .checked_add(spec.size - 1)
+                .is_some_and(|end| end <= configured_max && end <= 31)
+        })
+        .filter(|start| {
+            (*start..=*start + spec.size - 1).all(|number| !occupied[usize::from(number)])
+        })
+        .collect()
+}
+
+fn mark_vector_group(occupied: &mut [bool; 32], spec: VectorOperandGroupSpec, start: u8) {
+    for number in start..=start + spec.size - 1 {
+        occupied[usize::from(number)] = true;
+    }
+}
+
+fn vector_group_layout_possible_from(
+    specs: &[VectorOperandGroupSpec],
+    index: usize,
+    occupied: [bool; 32],
+    register_range: (u8, u8),
+) -> bool {
+    if index == specs.len() {
+        return true;
+    }
+    for start in vector_group_candidates(specs[index], &occupied, register_range) {
+        let mut next = occupied;
+        mark_vector_group(&mut next, specs[index], start);
+        if vector_group_layout_possible_from(specs, index + 1, next, register_range) {
+            return true;
+        }
+    }
+    false
+}
+
+fn vector_group_layout_possible(
+    specs: &[VectorOperandGroupSpec],
+    register_range: (u8, u8),
+) -> bool {
+    let mut occupied = [false; 32];
+    occupied[0] = true;
+    vector_group_layout_possible_from(specs, 0, occupied, register_range)
+}
+
 fn allocate_vector_register_groups<T, R>(
     main_instruction: &mut T,
     name: &str,
@@ -655,35 +1082,28 @@ where
             ),
         ));
     }
-    let (lmul_numerator, lmul_denominator) = context.vtype.lmul().ratio();
-    let base_group_size =
-        u8::try_from(u16::from(lmul_numerator).div_ceil(u16::from(lmul_denominator)))
-            .expect("LMUL physical group size fits u8")
-            .max(1);
-    let whole_count = vector_whole_register_count(name);
-    let segment_count = vector_segment_field_count(name);
-    let mut specs = main_instruction
+    let operand_names = main_instruction
         .register_operands()
         .into_iter()
         .filter(|operand| operand.register.bank == RegisterBank::Vector)
-        .map(|operand| {
-            let (size, alignment) = if let Some(count) = whole_count {
-                (count, count)
-            } else if segment_count.is_some() && matches!(operand.name, "vd" | "vs3") {
-                (
-                    segment_count
-                        .expect("segment count checked")
-                        .checked_mul(base_group_size)
-                        .unwrap_or(u8::MAX),
-                    base_group_size,
-                )
-            } else {
-                (base_group_size, base_group_size)
-            };
-            (operand.name, size, alignment)
-        })
+        .map(|operand| operand.name)
         .collect::<Vec<_>>();
-    specs.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+    let specs = vector_operand_group_specs(
+        name,
+        &operand_names,
+        context.vtype.sew_bits(),
+        context.vtype.lmul(),
+    )
+    .ok_or_else(|| {
+        RandomGenerationError::new(
+            "vector register groups",
+            format!(
+                "{name} has an illegal EEW/EMUL group under SEW={} and LMUL={}",
+                context.vtype.sew_bits(),
+                context.vtype.lmul().mnemonic()
+            ),
+        )
+    })?;
 
     let mut occupied = [false; 32];
     // v0 is reserved even for currently unmasked instructions. This keeps the
@@ -691,29 +1111,26 @@ where
     // changes initialize v0 without rewriting every other operand.
     occupied[0] = true;
     let mut assignments = Vec::new();
-    for (operand_name, size, alignment) in specs {
-        if size == 0 || size > 8 {
-            return Err(RandomGenerationError::new(
-                "vector register groups",
-                format!("{name} operand {operand_name} requires invalid group size {size}"),
-            ));
-        }
-        let candidates = (configured_min.max(1)..=configured_max)
-            .filter(|start| *start % alignment == 0)
+    for (index, &spec) in specs.iter().enumerate() {
+        let candidates = vector_group_candidates(spec, &occupied, (configured_min, configured_max))
+            .into_iter()
             .filter(|start| {
-                start
-                    .checked_add(size - 1)
-                    .is_some_and(|end| end <= configured_max && end <= 31)
-            })
-            .filter(|start| {
-                (*start..=*start + size - 1).all(|number| !occupied[usize::from(number)])
+                let mut next = occupied;
+                mark_vector_group(&mut next, spec, *start);
+                vector_group_layout_possible_from(
+                    &specs,
+                    index + 1,
+                    next,
+                    (configured_min, configured_max),
+                )
             })
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return Err(RandomGenerationError::new(
                 "vector register groups",
                 format!(
-                    "cannot allocate disjoint aligned {size}-register group for {name}.{operand_name} inside configured v{configured_min}-v{configured_max} while reserving v0"
+                    "cannot allocate disjoint aligned {}-register EEW/EMUL group for {name}.{} inside configured v{configured_min}-v{configured_max} while reserving v0",
+                    spec.size, spec.operand_name
                 ),
             ));
         }
@@ -726,10 +1143,8 @@ where
         } else {
             candidates[rng.random_range(0..candidates.len())]
         };
-        for number in start..=start + size - 1 {
-            occupied[usize::from(number)] = true;
-        }
-        assignments.push((operand_name, start));
+        mark_vector_group(&mut occupied, spec, start);
+        assignments.push((spec.operand_name, start));
     }
 
     for (operand_name, number) in assignments {
@@ -864,7 +1279,53 @@ fn vector_safe_base_address<R: rand::Rng>(
     }
     let slots = (last - first) / alignment;
     let address = if crate::should_prefer_edge_case(rng, config, first != last) {
-        if rng.random::<bool>() { first } else { last }
+        let mut candidates = vec![first, last];
+        let search_last = last.saturating_add(footprint.saturating_sub(1));
+        for boundary_size in [64u64, 4096, 2 * 1024 * 1024] {
+            let first_boundary = first.div_ceil(boundary_size).saturating_mul(boundary_size);
+            let last_boundary = (search_last / boundary_size).saturating_mul(boundary_size);
+            if first_boundary > search_last
+                || last_boundary < first
+                || first_boundary > last_boundary
+            {
+                continue;
+            }
+            let boundary_slots = (last_boundary - first_boundary) / boundary_size;
+            let random_boundary = first_boundary.saturating_add(
+                rng.random_range(0..=boundary_slots)
+                    .saturating_mul(boundary_size),
+            );
+            for boundary in [first_boundary, last_boundary, random_boundary] {
+                let mut raw_candidates = vec![boundary];
+                if let Some(value) = boundary.checked_sub(footprint) {
+                    // The final byte is immediately before the boundary.
+                    raw_candidates.push(value);
+                }
+                if footprint > alignment
+                    && let Some(value) = boundary.checked_sub(alignment)
+                {
+                    // The footprint crosses the boundary while remaining in
+                    // the caller-provided mapped range.
+                    raw_candidates.push(value);
+                }
+                if let Some(value) = boundary.checked_add(alignment) {
+                    raw_candidates.push(value);
+                }
+                for raw in raw_candidates {
+                    for aligned in [
+                        (raw / alignment).saturating_mul(alignment),
+                        raw.div_ceil(alignment).saturating_mul(alignment),
+                    ] {
+                        if aligned >= first && aligned <= last {
+                            candidates.push(aligned);
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates[rng.random_range(0..candidates.len())]
     } else {
         first + rng.random_range(0..=slots) * alignment
     };
@@ -958,7 +1419,7 @@ where
         return Ok(());
     }
     if name == "vsetvl" {
-        let context = vector_context_for_instruction(name, rng, config)?;
+        let context = vector_context_for_instruction(name, &[], rng, config)?;
         let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
         let xs2 = assign_nonzero_integer_operand(
             main_instruction,
@@ -986,7 +1447,13 @@ where
         return Ok(());
     }
 
-    let context = vector_context_for_instruction(name, rng, config)?;
+    let vector_operand_names = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Vector)
+        .map(|operand| operand.name)
+        .collect::<Vec<_>>();
+    let context = vector_context_for_instruction(name, &vector_operand_names, rng, config)?;
     allocate_vector_register_groups(main_instruction, name, context, rng, config)?;
     let masked = vector_probability(
         rng,
@@ -995,6 +1462,7 @@ where
     let mask_field_present = main_instruction
         .sequence_set_vector_masked(masked)
         .is_some();
+    let uses_implicit_v0 = main_instruction.sequence_uses_implicit_vector_mask_register();
     pre_instructions.push(decode_sequence_instruction(
         &format!(
             "vsetivli x0, {}, {}",
@@ -1003,8 +1471,9 @@ where
         ),
         config,
     )?);
-    if masked && mask_field_present {
-        pre_instructions.push(decode_sequence_instruction("vmv.v.i v0, -1", config)?);
+    if (masked && mask_field_present) || uses_implicit_v0 {
+        let initialization = vector_mask_initialization(name, rng, config)?;
+        pre_instructions.push(decode_sequence_instruction(&initialization, config)?);
     }
 
     if vector_memory_is_indexed(name) {
@@ -1049,30 +1518,28 @@ where
         }
     }
 
-    if !main_instruction.memory_operands().is_empty() {
+    let mut vector_memory_bases = main_instruction.sequence_memory_base_registers();
+    for memory in main_instruction.memory_operands() {
+        if let Some(base) = memory.base_register
+            && base.register.bank == RegisterBank::Integer
+            && let Ok(register) = IntegerRegister::new(base.register.physical_number)
+            && !vector_memory_bases
+                .iter()
+                .any(|existing| ValidatedValue::get(existing) == ValidatedValue::get(&register))
+        {
+            vector_memory_bases.push(register);
+        }
+    }
+    if !vector_memory_bases.is_empty() {
         let (footprint, alignment) = vector_memory_footprint(name, context, config)?;
         let address = vector_safe_base_address(footprint, alignment, rng, config)?;
-        for memory in main_instruction.memory_operands() {
-            if let Some(base) = memory.base_register {
-                if base.register.bank != RegisterBank::Integer {
-                    return Err(RandomGenerationError::new(
-                        "vector memory sequence",
-                        format!("{name} has a non-integer memory base"),
-                    ));
-                }
-                let rd = IntegerRegister::new(base.register.physical_number).map_err(|error| {
-                    RandomGenerationError::new(
-                        "vector memory sequence",
-                        format!("invalid memory base register: {error}"),
-                    )
-                })?;
-                if ValidatedValue::get(&rd) != 0 {
-                    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-                        rd,
-                        immediate: XLenImmediate::from_address(address),
-                        purpose: LoadImmediatePurpose::BaseAddress,
-                    }));
-                }
+        for rd in vector_memory_bases {
+            if ValidatedValue::get(&rd) != 0 {
+                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                    rd,
+                    immediate: XLenImmediate::from_address(address),
+                    purpose: LoadImmediatePurpose::BaseAddress,
+                }));
             }
         }
     }

@@ -111,6 +111,28 @@ fn random_config_rejects_invalid_global_probabilities_and_ranges() {
             .to_string()
             .contains("active_element_count_range")
     );
+
+    let mut config = RandomConfig::default();
+    config.vector_execution_config.sew_bits = vec![8];
+    config.vector_execution_config.floating_sew_bits = vec![8];
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported floating SEW 8")
+    );
+
+    let mut config = RandomConfig::default();
+    config.vector_execution_config.sew_bits = vec![8, 16];
+    config.vector_execution_config.floating_sew_bits = vec![32];
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("absent from sew_bits")
+    );
 }
 
 #[test]
@@ -947,6 +969,7 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
         vlen_bits: 128,
         elen_bits: 64,
         sew_bits: vec![8, 16, 32, 64, 128],
+        floating_sew_bits: vec![32, 64],
         lmul_values: vec![
             VectorLmul::Mf8,
             VectorLmul::Mf4,
@@ -960,6 +983,12 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
         tail_agnostic_probability: 0.5,
         mask_agnostic_probability: 0.5,
         masked_operation_probability: 0.0,
+        mask_patterns: vec![
+            VectorMaskPattern::AllActive,
+            VectorMaskPattern::AllInactive,
+            VectorMaskPattern::SparseAlternating,
+            VectorMaskPattern::DenseAlternating,
+        ],
         floating_rounding_mode_valid: true,
     };
 

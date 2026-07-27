@@ -144,6 +144,9 @@ impl CodeGenerator {
         {
             let instruction_name = instruction.name.as_str();
             args.push(quote! { vector_instruction = #instruction_name });
+            if instruction.uses_implicit_vector_mask_register() {
+                args.push(quote! { vector_implicit_v0 });
+            }
             if let Some(mask) = instruction
                 .operands
                 .iter()

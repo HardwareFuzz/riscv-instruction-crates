@@ -45,43 +45,62 @@
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 浮点初始化对 FP32/FP64 原始编码包含 IEEE 边界类和 NaN payload 偏置。
+- `vtypei` 使用拒绝 reserved VSEW/VLMUL/high bits 的结构化类型；向量执行合同显式声明
+  VLEN、ELEN、整数 SEW、浮点 SEW、LMUL、VL 范围和 tail/mask policy。
+- 向量上下文会在调用者给出的集合内筛选，而不是固定到单一 canonical 组合；空合法域返回错误，
+  不修改 SEW/LMUL/VL，也不补扩展。
+- 向量寄存器分配已经按逐操作数 EEW/EMUL 处理普通、widening、narrowing、mask、reduction、
+  indexed/fixed-EEW memory、segment 和 whole-register 组；检查 `[1/8,8]`、对齐、尾界、
+  `NFIELDS × EMUL <= 8` 和 disjoint layout，并永久避让 `v0`。
+- 586 条带 `vm` 的 catalog 记录会明确选择 masked/unmasked。masked 以及 14 条固定读取 `v0`
+  的 carry/merge 指令必须从显式 `mask_patterns` 初始化 `v0`；空 pattern 集返回错误。
+- checked-in 回归逐一生成 1344 个 RV32/RV64 向量变体（669 条向量寄存器/状态记录加 3 条
+  vset 指令的双 XLEN 展开），其中 1172 个 `vm` 变体逐一证明 `v0.t`、mask 初始化和 `v0`
+  operand 避让，不是随机抽样。
+- 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄；indexed/strided
+  安全策略把 index/stride 置零并限定 VL=1。edge 模式会在不越出配置窗口的前提下覆盖
+  cache-line/page/large-page 的起点、终点和跨界访问。
 
 ## 已确认但尚未全部修复的缺口
 
 ### 向量状态和向量寄存器组
 
-这是当前最高风险区域。669 条向量指令目前不能仅凭“每个字段都在 0..31”证明合法：
-
-- `VectorRegister` 随机化只应用单寄存器编号范围，没有建模 LMUL/EMUL 对齐、寄存器组尾界、
-  widening/narrowing 的不同 EEW，也没有建模 segment 的 `NFIELDS × EMUL <= 8`。
-- `vd/vs1/vs2/vs3` 彼此独立生成，没有统一处理禁止重叠、只允许低端重叠、whole-register group
-  对齐，以及 indexed segment 的 data/index group 冲突。
-- `vm` 独立生成；masked destination 与 `v0` 的冲突、`v0` 作为显式 mask/carry 输入的别名关系没有建模。
-- `vtypei` 仍是普通 10/11-bit 无符号立即数，能够生成 reserved VSEW/VLMUL 和 reserved high bits；
-  `vsetvl` 的 `xs2` 也会收到与合法 vtype 无关的任意整数。
-- 普通向量指令没有逐条建立 `vtype/vl/vstart/vxrm/vxsat/frm` 上下文。
-- vector crypto 的 EGS/EGW、`vl` 倍数和最小 `VLEN × LMUL` 合同尚未接入。
-- 627 条指令当前由上游记录为 `Zvl32b`。`Zvl32b` 只是最小 VLEN property，不足以证明这些
-  整数、浮点、64-bit element 或 memory/vector-crypto 指令都存在；必须进一步拆到 Zve/V 能力模型。
-
-本轮已经修复向量初始化的两个确定性错误：
+本轮已经修复向量初始化和逐指令上下文中的确定性错误：
 
 - RV64 初始化曾写入 `VLMUL=0b100`，这是 reserved 编码，会设置 `vill`。
 - 初始化曾使用 `vsetvli x0,x0,...`，该形式保留原 `vl`；reset 后通常为零，导致随后全部
   `vmv.v.x` 都成为 no-op。
+- masked 指令曾始终写 `v0=-1`，因此 masked 路径实际上等同 unmasked；现在可显式选择
+  all-active、all-inactive、sparse alternating 和 dense alternating。
+- 固定读取 `v0`、但没有 `vm` 字段的 carry/borrow/merge 指令曾完全不初始化 mask。
+- 普通指令曾固定到 e8 fractional LMUL，掩盖 widening/narrowing、fixed EEW、index EEW 和
+  segment EMUL 的非法组合；现在逐候选计算并拒绝非法组。
+- 向量 footprint 地址曾可能被通用 scalar base 初始化覆盖；现在向量序列独占并最后确定
+  footprint-safe base。
 
 现在初始化在显式 vector-state 合同下设置 `mstatus.VS=Dirty`，使用合法 `e8,m1`，并通过
 `rd != x0, rs1 = x0` 请求 VLMAX。Spike RV32/RV64 回归证明初始化、`vmv.v.x`、`vadd.vv`、
 `vmv.x.s`、后续 marker 和正常退出路径能够执行且不产生异常。这个回归只证明该基础链，
-不能替代前述 669 条指令的逐类证明。
+不能把 1344 个变体的静态 sequence 构造证明外推成 1344 个变体都已经在 Spike 动态执行。
+
+向量侧剩余缺口：
+
+- 当前先采用完全 disjoint 的保守布局；还没有把 ISA 允许的同组 alias、低端/高端 overlap、
+  RAW/WAR/WAW 与 ISA 禁止的 partial overlap 分成显式可选策略。
+- `vstart`、`vxrm`、`vxsat` 的逐场景初始化/读回尚未完成；crypto EGS/EGW 已有安全的固定
+  VL 和最小 group-bit 约束，但还没有覆盖所有 SHA-256/SHA-512 双宽组合。
+- 627 条指令当前由上游记录为 `Zvl32b`。`Zvl32b` 只是最小 VLEN property，不足以证明这些
+  整数、浮点、64-bit element 或 memory/vector-crypto 指令都存在；必须继续区分 instruction
+  ownership、最低 capability extension 与 software profile。
 
 ### 地址和内存行为
 
-- 标量地址模型主要保证“落在配置范围”和基础对齐，尚未提供 cache-line/page 边界、地址回绕、
-  fault region、MMIO、同址/邻址 alias 等可配置策略。
+- 标量地址 edge 模式已覆盖 cache-line/page/large-page 附近，但尚未把安全跨界、地址回绕、
+  fault region、MMIO、同址/邻址 alias 分成独立可配置策略。
 - 访存基址选择没有统一扣除完整访问 footprint；范围末端附近的宽访存仍可能越界。
-- 向量 unit/strided/indexed/segment/whole-register 访存没有根据 `vl`、EEW、EMUL、NFIELDS、
-  stride 或 index vector 计算可访问窗口。
+- 向量 unit/segment/whole-register 已计算安全 footprint；当前 indexed/strided 采用 VL=1 且
+  index/stride=0 的保守策略。非零 index/stride、负 stride、重复地址和 fault-only-first
+  仍需要各自的显式窗口与 resume 合同。
 - 多 hart 当前有共享地址比例，但还缺 cache-line false sharing、reservation 干扰和精确冲突拓扑。
 
 ### CSR、特权态和 Debug

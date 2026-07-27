@@ -582,6 +582,30 @@ impl VectorLmul {
     }
 }
 
+/// Initialization pattern for architectural vector mask register `v0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorMaskPattern {
+    /// Every active element executes.
+    AllActive,
+    /// No active element executes.
+    AllInactive,
+    /// Repeated positive immediate `10`, producing sparse alternating runs.
+    SparseAlternating,
+    /// Repeated negative immediate `-6`, producing dense alternating runs.
+    DenseAlternating,
+}
+
+impl VectorMaskPattern {
+    pub const fn vmv_immediate(self) -> i8 {
+        match self {
+            Self::AllActive => -1,
+            Self::AllInactive => 0,
+            Self::SparseAlternating => 10,
+            Self::DenseAlternating => -6,
+        }
+    }
+}
+
 /// Explicit execution-environment and strategy contract for vector instructions.
 ///
 /// Merely selecting `V`, `Zve*`, `Zv*`, or `Zvl*` does not tell a standalone
@@ -604,6 +628,11 @@ pub struct VectorExecutionConfig {
     /// SEW values the caller permits sequence generation to select.
     #[serde(default)]
     pub sew_bits: Vec<u16>,
+    /// IEEE floating-point SEW values that the selected vector extensions and
+    /// runtime floating state actually support. This is separate from
+    /// `sew_bits`: ELEN alone does not imply Zvfh, F, or D vector operations.
+    #[serde(default)]
+    pub floating_sew_bits: Vec<u16>,
     /// LMUL values the caller permits sequence generation to select.
     #[serde(default)]
     pub lmul_values: Vec<VectorLmul>,
@@ -624,6 +653,11 @@ pub struct VectorExecutionConfig {
     /// may be nonzero.
     #[serde(default = "VectorExecutionConfig::default_masked_operation_probability")]
     pub masked_operation_probability: f64,
+    /// Explicit patterns available whenever an instruction reads `v0` as a
+    /// mask or carry input. An empty list is rejected at the point such an
+    /// instruction is generated; it is never replaced with an implicit mask.
+    #[serde(default)]
+    pub mask_patterns: Vec<VectorMaskPattern>,
     /// The surrounding runtime guarantees that the dynamic floating-point
     /// rounding mode (`frm`) contains a legal encoding before vector floating
     /// instructions execute.
@@ -672,11 +706,13 @@ impl Default for VectorExecutionConfig {
             vlen_bits: Self::default_vlen_bits(),
             elen_bits: Self::default_elen_bits(),
             sew_bits: Vec::new(),
+            floating_sew_bits: Vec::new(),
             lmul_values: Vec::new(),
             active_element_count_range: Self::default_active_element_count_range(),
             tail_agnostic_probability: Self::default_tail_agnostic_probability(),
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),
+            mask_patterns: Vec::new(),
             floating_rounding_mode_valid: Self::default_floating_rounding_mode_valid(),
         }
     }
@@ -932,6 +968,24 @@ impl RandomConfig {
             if vector.elen_bits != 0 && sew > vector.elen_bits {
                 return Err(invalid_config(format!(
                     "vector_execution_config.sew_bits contains SEW {sew} larger than ELEN {}",
+                    vector.elen_bits
+                )));
+            }
+        }
+        for &sew in &vector.floating_sew_bits {
+            if !matches!(sew, 16 | 32 | 64) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.floating_sew_bits contains unsupported floating SEW {sew}"
+                )));
+            }
+            if !vector.sew_bits.contains(&sew) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.floating_sew_bits contains SEW {sew} absent from sew_bits"
+                )));
+            }
+            if vector.elen_bits != 0 && sew > vector.elen_bits {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.floating_sew_bits contains SEW {sew} larger than ELEN {}",
                     vector.elen_bits
                 )));
             }

@@ -858,6 +858,28 @@ impl Instruction {
             )
         })
     }
+
+    /// Whether the assembly form reads the architectural `v0` mask register
+    /// without exposing an encoded `vm` operand.
+    ///
+    /// Carry/borrow and merge instructions spell the fixed `v0` operand in
+    /// their format string. This is distinct from the runtime `vm` suffix:
+    /// `vm=0` renders `v0.t`, while `vm=1` omits the suffix entirely.
+    pub fn uses_implicit_vector_mask_register(&self) -> bool {
+        if !self.uses_vector_registers() || self.operands.iter().any(|operand| operand.name == "vm")
+        {
+            return false;
+        }
+
+        let AssemblySyntax::Format(pattern) = &self.assembly_syntax else {
+            return false;
+        };
+        pattern
+            .split(|character: char| {
+                !(character.is_ascii_alphanumeric() || character == '_' || character == '.')
+            })
+            .any(|token| matches!(token, "v0" | "v0.t"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

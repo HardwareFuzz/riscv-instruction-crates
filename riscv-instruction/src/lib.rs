@@ -62,6 +62,7 @@ mod test {
             vlen_bits: 128,
             elen_bits: 64,
             sew_bits: vec![8, 16, 32, 64],
+            floating_sew_bits: vec![32, 64],
             lmul_values: vec![
                 riscv_instruction_types::VectorLmul::Mf8,
                 riscv_instruction_types::VectorLmul::Mf4,
@@ -75,6 +76,12 @@ mod test {
             tail_agnostic_probability: 0.5,
             mask_agnostic_probability: 0.5,
             masked_operation_probability: 0.0,
+            mask_patterns: vec![
+                riscv_instruction_types::VectorMaskPattern::AllActive,
+                riscv_instruction_types::VectorMaskPattern::AllInactive,
+                riscv_instruction_types::VectorMaskPattern::SparseAlternating,
+                riscv_instruction_types::VectorMaskPattern::DenseAlternating,
+            ],
             floating_rounding_mode_valid: true,
         };
         config
@@ -174,6 +181,41 @@ mod test {
             ])
         );
         assert_eq!(restricted_immediates, 42);
+        let implicit_v0_instructions = catalog
+            .iter()
+            .filter(|instruction| instruction.uses_implicit_vector_mask_register())
+            .map(|instruction| instruction.name.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            implicit_v0_instructions,
+            HashSet::from([
+                "vadc.vim",
+                "vadc.vvm",
+                "vadc.vxm",
+                "vfmerge.vfm",
+                "vmadc.vim",
+                "vmadc.vvm",
+                "vmadc.vxm",
+                "vmerge.vim",
+                "vmerge.vvm",
+                "vmerge.vxm",
+                "vmsbc.vvm",
+                "vmsbc.vxm",
+                "vsbc.vvm",
+                "vsbc.vxm",
+            ])
+        );
+        assert!(
+            catalog
+                .iter()
+                .filter(|instruction| {
+                    instruction
+                        .operands
+                        .iter()
+                        .any(|operand| operand.name == "vm")
+                })
+                .all(|instruction| !instruction.uses_implicit_vector_mask_register())
+        );
         assert_eq!(
             kind_counts,
             BTreeMap::from([
@@ -411,6 +453,8 @@ mod test {
                 .expect("decode vector add");
         let mut config = test_random_config();
         config.vector_execution_config.masked_operation_probability = 1.0;
+        config.vector_execution_config.mask_patterns =
+            vec![riscv_instruction_types::VectorMaskPattern::AllActive];
         let mut rng = StdRng::seed_from_u64(0x4d41_534b_5f56_4543);
         let sequence = build_instruction_sequence(instruction, &mut rng, &config)
             .expect("masked vector context should be constructible");
@@ -430,6 +474,179 @@ mod test {
                 .filter(|operand| operand.register.bank == RegisterBank::Vector)
                 .all(|operand| operand.register.physical_number != 0)
         );
+    }
+
+    #[test]
+    fn vector_mask_patterns_are_explicit_and_implicit_v0_is_always_initialized() {
+        let mut rng = StdRng::seed_from_u64(0x4d41_534b_5f50_4154);
+        let mut config = test_random_config();
+        config.vector_execution_config.masked_operation_probability = 1.0;
+
+        for (pattern, expected) in [
+            (
+                riscv_instruction_types::VectorMaskPattern::AllActive,
+                "vmv.v.i v0, -1",
+            ),
+            (
+                riscv_instruction_types::VectorMaskPattern::AllInactive,
+                "vmv.v.i v0, 0",
+            ),
+            (
+                riscv_instruction_types::VectorMaskPattern::SparseAlternating,
+                "vmv.v.i v0, 10",
+            ),
+            (
+                riscv_instruction_types::VectorMaskPattern::DenseAlternating,
+                "vmv.v.i v0, -6",
+            ),
+        ] {
+            config.vector_execution_config.mask_patterns = vec![pattern];
+            let masked = RiscvInstruction::decode_asm_with_context(
+                "vadd.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode masked vector add");
+            let sequence = build_instruction_sequence(masked, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            assert!(sequence.instruction.encode_asm().ends_with(", v0.t"));
+            assert!(
+                sequence
+                    .pre_instructions
+                    .iter()
+                    .any(|instruction| instruction.encode_asm() == expected),
+                "missing `{expected}` for {pattern:?}"
+            );
+        }
+
+        config.vector_execution_config.masked_operation_probability = 0.0;
+        config.vector_execution_config.mask_patterns.clear();
+        let carry = RiscvInstruction::decode_asm_with_context(
+            "vadc.vvm v1, v2, v3, v0",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode implicit-v0 carry instruction");
+        assert!(carry.sequence_uses_implicit_vector_mask_register());
+        let error = build_instruction_sequence(carry.clone(), &mut rng, &config)
+            .expect_err("implicit v0 without an explicit pattern must be rejected");
+        assert!(
+            error.to_string().contains("mask_patterns is empty"),
+            "{error}"
+        );
+
+        config.vector_execution_config.mask_patterns =
+            vec![riscv_instruction_types::VectorMaskPattern::AllInactive];
+        let sequence = build_instruction_sequence(carry, &mut rng, &config)
+            .expect("implicit-v0 instruction should receive its explicit mask context");
+        assert_eq!(
+            sequence.instruction.encode_asm().split_whitespace().last(),
+            Some("v0")
+        );
+        assert!(
+            sequence
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.encode_asm() == "vmv.v.i v0, 0")
+        );
+    }
+
+    #[test]
+    fn every_catalog_vector_variant_builds_a_legal_sequence_and_every_vm_is_initialized() {
+        const VECTOR_OWNERS: [&str; 11] = [
+            "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks", "Zvksed",
+            "Zvksh", "Zvl32b",
+        ];
+        let mut rng = StdRng::seed_from_u64(0x564d_5f43_4154_414c);
+        let mut vector_variants = 0usize;
+        let mut masked_variants = 0usize;
+
+        for extension in all::<RV32Extensions>()
+            .filter(|extension| VECTOR_OWNERS.contains(&extension.to_string().as_str()))
+        {
+            let mut config = rv32_test_random_config(extension);
+            config.vector_execution_config.masked_operation_probability = 1.0;
+            config.vector_execution_config.mask_patterns =
+                vec![riscv_instruction_types::VectorMaskPattern::SparseAlternating];
+            for result in extension.all_instruction_sequences_for_test(&mut rng, &config, 1) {
+                let mut sequence = result.unwrap_or_else(|error| {
+                    panic!("masked RV32 {extension} sequence failed: {error}")
+                });
+                assert!(
+                    sequence
+                        .instruction
+                        .sequence_vector_instruction_name()
+                        .is_some()
+                );
+                vector_variants += 1;
+                if sequence
+                    .instruction
+                    .sequence_set_vector_masked(true)
+                    .is_some()
+                {
+                    masked_variants += 1;
+                    assert!(sequence.instruction.encode_asm().ends_with(", v0.t"));
+                    assert!(
+                        sequence
+                            .pre_instructions
+                            .iter()
+                            .any(|instruction| { instruction.encode_asm() == "vmv.v.i v0, 10" })
+                    );
+                    assert!(
+                        sequence
+                            .instruction
+                            .register_operands()
+                            .into_iter()
+                            .filter(|operand| operand.register.bank == RegisterBank::Vector)
+                            .all(|operand| operand.register.physical_number != 0)
+                    );
+                }
+            }
+        }
+
+        for extension in all::<RV64Extensions>()
+            .filter(|extension| VECTOR_OWNERS.contains(&extension.to_string().as_str()))
+        {
+            let mut config = rv64_test_random_config(extension);
+            config.vector_execution_config.masked_operation_probability = 1.0;
+            config.vector_execution_config.mask_patterns =
+                vec![riscv_instruction_types::VectorMaskPattern::SparseAlternating];
+            for result in extension.all_instruction_sequences_for_test(&mut rng, &config, 1) {
+                let mut sequence = result.unwrap_or_else(|error| {
+                    panic!("masked RV64 {extension} sequence failed: {error}")
+                });
+                assert!(
+                    sequence
+                        .instruction
+                        .sequence_vector_instruction_name()
+                        .is_some()
+                );
+                vector_variants += 1;
+                if sequence
+                    .instruction
+                    .sequence_set_vector_masked(true)
+                    .is_some()
+                {
+                    masked_variants += 1;
+                    assert!(sequence.instruction.encode_asm().ends_with(", v0.t"));
+                    assert!(
+                        sequence
+                            .pre_instructions
+                            .iter()
+                            .any(|instruction| { instruction.encode_asm() == "vmv.v.i v0, 10" })
+                    );
+                    assert!(
+                        sequence
+                            .instruction
+                            .register_operands()
+                            .into_iter()
+                            .filter(|operand| operand.register.bank == RegisterBank::Vector)
+                            .all(|operand| operand.register.physical_number != 0)
+                    );
+                }
+            }
+        }
+
+        assert_eq!(vector_variants, 1_344);
+        assert_eq!(masked_variants, 1_172);
     }
 
     #[test]
@@ -502,6 +719,273 @@ mod test {
                 .any(|instruction| instruction.encode_asm().starts_with("vsetivli x0, 1,")),
             "zero stride requires VL=1 to avoid accidental same-address aliases"
         );
+    }
+
+    #[test]
+    fn integer_vector_contexts_use_every_explicitly_legal_sew_lmul_pair() {
+        let mut rng = StdRng::seed_from_u64(0x5345_575f_4c4d_554c);
+        for sew in [8u16, 16, 32, 64] {
+            for lmul in [
+                riscv_instruction_types::VectorLmul::Mf8,
+                riscv_instruction_types::VectorLmul::Mf4,
+                riscv_instruction_types::VectorLmul::Mf2,
+                riscv_instruction_types::VectorLmul::M1,
+                riscv_instruction_types::VectorLmul::M2,
+                riscv_instruction_types::VectorLmul::M4,
+                riscv_instruction_types::VectorLmul::M8,
+            ] {
+                let mut config = test_random_config();
+                config.vector_execution_config.sew_bits = vec![sew];
+                config.vector_execution_config.floating_sew_bits.clear();
+                config.vector_execution_config.lmul_values = vec![lmul];
+                config.vector_execution_config.active_element_count_range = (1, 1);
+                let instruction = RiscvInstruction::decode_asm_with_context(
+                    "vadd.vv v1, v2, v3",
+                    IsaDecodeContext::RV64,
+                )
+                .expect("decode vector add");
+                let result = build_instruction_sequence(instruction, &mut rng, &config);
+                let (numerator, denominator) = lmul.ratio();
+                let vlmax =
+                    128u64 * u64::from(numerator) / (u64::from(sew) * u64::from(denominator));
+                let sew_fits_lmul_elen =
+                    u64::from(sew) * u64::from(denominator) <= 64 * u64::from(numerator);
+                if vlmax == 0 || !sew_fits_lmul_elen {
+                    result.expect_err("reserved VTYPE contexts must be rejected");
+                } else {
+                    let sequence = result.unwrap_or_else(|error| {
+                        panic!("e{sew},{} should be legal: {error}", lmul.mnemonic())
+                    });
+                    let expected = format!("vsetivli x0, 1, e{sew}, {}", lmul.mnemonic());
+                    assert!(
+                        sequence
+                            .pre_instructions
+                            .iter()
+                            .any(|instruction| instruction.encode_asm().starts_with(&expected))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vector_eew_emul_shapes_cover_widen_narrow_mask_index_segment_and_extension_sources() {
+        fn build_with_context(
+            asm: &str,
+            sew: u16,
+            lmul: riscv_instruction_types::VectorLmul,
+            rng: &mut StdRng,
+        ) -> InstructionSequence<RiscvInstruction> {
+            let mut config = test_random_config();
+            config.vector_execution_config.sew_bits = vec![sew];
+            config.vector_execution_config.floating_sew_bits.clear();
+            config.vector_execution_config.lmul_values = vec![lmul];
+            config.vector_execution_config.active_element_count_range = (1, 1);
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            build_instruction_sequence(instruction, rng, &config).unwrap_or_else(|error| {
+                panic!("build `{asm}` at e{sew},{}: {error}", lmul.mnemonic())
+            })
+        }
+
+        fn start(sequence: &InstructionSequence<RiscvInstruction>, operand_name: &str) -> u8 {
+            sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == operand_name)
+                .unwrap_or_else(|| panic!("missing vector operand {operand_name}"))
+                .register
+                .physical_number
+        }
+
+        fn assert_disjoint(groups: &[(u8, u8)]) {
+            let mut occupied = HashSet::new();
+            for &(group_start, size) in groups {
+                for number in group_start..group_start + size {
+                    assert!(
+                        occupied.insert(number),
+                        "overlapping vector register v{number}"
+                    );
+                }
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x4545_575f_454d_554c);
+
+        let widening = build_with_context("vwadd.vv v1, v2, v3", 32, VectorLmul::M4, &mut rng);
+        let widening_groups = [
+            (start(&widening, "vd"), 8),
+            (start(&widening, "vs2"), 4),
+            (start(&widening, "vs1"), 4),
+        ];
+        assert_eq!(widening_groups[0].0 % 8, 0);
+        assert_eq!(widening_groups[1].0 % 4, 0);
+        assert_eq!(widening_groups[2].0 % 4, 0);
+        assert_disjoint(&widening_groups);
+
+        let narrowing = build_with_context("vnsrl.wv v1, v2, v3", 32, VectorLmul::M4, &mut rng);
+        let narrowing_groups = [
+            (start(&narrowing, "vs2"), 8),
+            (start(&narrowing, "vd"), 4),
+            (start(&narrowing, "vs1"), 4),
+        ];
+        assert_eq!(narrowing_groups[0].0 % 8, 0);
+        assert_disjoint(&narrowing_groups);
+
+        let mask_result = build_with_context("vmseq.vv v1, v2, v3", 8, VectorLmul::M8, &mut rng);
+        let mask_groups = [
+            (start(&mask_result, "vd"), 1),
+            (start(&mask_result, "vs2"), 8),
+            (start(&mask_result, "vs1"), 8),
+        ];
+        assert_eq!(mask_groups[1].0 % 8, 0);
+        assert_eq!(mask_groups[2].0 % 8, 0);
+        assert_disjoint(&mask_groups);
+
+        let indexed = build_with_context("vluxei64.v v1, (x8), v2", 8, VectorLmul::M1, &mut rng);
+        assert_eq!(start(&indexed, "vs2") % 8, 0);
+        assert_disjoint(&[(start(&indexed, "vs2"), 8), (start(&indexed, "vd"), 1)]);
+
+        let fixed_eew = build_with_context("vle64.v v1, (x8)", 8, VectorLmul::M1, &mut rng);
+        assert_eq!(start(&fixed_eew, "vd") % 8, 0);
+
+        let segment = build_with_context("vlseg8e8.v v1, (x8)", 64, VectorLmul::M1, &mut rng);
+        assert!(start(&segment, "vd") <= 24);
+
+        let extension = build_with_context("vsext.vf8 v1, v2", 64, VectorLmul::M8, &mut rng);
+        assert_eq!(start(&extension, "vd") % 8, 0);
+        assert_disjoint(&[(start(&extension, "vd"), 8), (start(&extension, "vs2"), 1)]);
+
+        for (asm, sew, lmul) in [
+            ("vlseg8e64.v v1, (x8)", 8, VectorLmul::M2),
+            ("vsext.vf8 v1, v2", 32, VectorLmul::M1),
+        ] {
+            let mut config = test_random_config();
+            config.vector_execution_config.sew_bits = vec![sew];
+            config.vector_execution_config.floating_sew_bits.clear();
+            config.vector_execution_config.lmul_values = vec![lmul];
+            config.vector_execution_config.active_element_count_range = (1, 1);
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("illegal EEW/EMUL context must not be widened or auto-corrected");
+            assert!(error.to_string().contains("no legal configured"), "{error}");
+        }
+    }
+
+    #[test]
+    fn vector_floating_widths_are_an_explicit_capability_not_inferred_from_elen() {
+        let mut rng = StdRng::seed_from_u64(0x464c_4f41_545f_5345);
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "vfadd.vv v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode vector floating add");
+
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![64];
+        config.vector_execution_config.floating_sew_bits = vec![64];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M2];
+        config.vector_execution_config.active_element_count_range = (1, 1);
+        let sequence = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+            .expect("explicit FP64 vector capability should permit e64");
+        assert!(sequence.pre_instructions.iter().any(|instruction| {
+            instruction
+                .encode_asm()
+                .starts_with("vsetivli x0, 1, e64, m2")
+        }));
+
+        config.vector_execution_config.floating_sew_bits.clear();
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("ELEN=64 alone must not imply vector FP64 support");
+        assert!(error.to_string().contains("floating_sew_bits"), "{error}");
+
+        let widening = RiscvInstruction::decode_asm_with_context(
+            "vfwadd.vv v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode widening vector floating add");
+        config.vector_execution_config.sew_bits = vec![32];
+        config.vector_execution_config.floating_sew_bits = vec![32];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        let error = build_instruction_sequence(widening.clone(), &mut rng, &config)
+            .expect_err("widening FP32 to FP64 requires both widths explicitly");
+        assert!(error.to_string().contains("no legal configured"), "{error}");
+
+        config.vector_execution_config.sew_bits = vec![32, 64];
+        config.vector_execution_config.floating_sew_bits = vec![32, 64];
+        let sequence = build_instruction_sequence(widening, &mut rng, &config)
+            .expect("explicit FP32 and FP64 support should permit widening");
+        assert!(sequence.pre_instructions.iter().any(|instruction| {
+            instruction
+                .encode_asm()
+                .starts_with("vsetivli x0, 1, e32, m1")
+        }));
+    }
+
+    #[test]
+    fn vector_memory_final_base_covers_cache_and_page_boundaries_without_overrun() {
+        let mut rng = StdRng::seed_from_u64(0x5645_435f_424f_554e);
+        let mut config = test_random_config();
+        config.edge_case_probability = 1.0;
+        config.memory_access_config.memory_base_address_range = (0x8000_2000, 0x8000_3fff);
+        config.vector_execution_config.sew_bits = vec![8];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (8, 8);
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vle8.v v1, (x8)", IsaDecodeContext::RV64)
+                .expect("decode unit-stride vector load");
+
+        let mut saw_cache_boundary = false;
+        let mut saw_page_boundary = false;
+        for _ in 0..512 {
+            let sequence = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+                .expect("bounded vector load should always receive a safe base");
+            let base_loads = sequence
+                .pre_instructions
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate,
+                        purpose: LoadImmediatePurpose::BaseAddress,
+                        ..
+                    }) => Some(immediate.as_i64() as u64),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                !base_loads.is_empty(),
+                "footprint-aware vector setup must initialize the memory base"
+            );
+            assert_eq!(
+                base_loads.len(),
+                1,
+                "vector memory setup must own the base instead of being overwritten by generic setup"
+            );
+            let base = *base_loads
+                .last()
+                .expect("vector setup must write the final base address");
+            assert!(
+                (0x8000_2000..=0x8000_3ff8).contains(&base),
+                "unexpected final vector base {base:#x}; loads={base_loads:#x?}"
+            );
+            let last_byte = base + 7;
+            assert!(last_byte <= 0x8000_3fff);
+
+            saw_cache_boundary |=
+                base / 64 != last_byte / 64 || base % 64 == 0 || last_byte % 64 == 63;
+            saw_page_boundary |=
+                base / 4096 != last_byte / 4096 || base % 4096 == 0 || last_byte % 4096 == 4095;
+        }
+        assert!(
+            saw_cache_boundary,
+            "no cache-line boundary case was generated"
+        );
+        assert!(saw_page_boundary, "no page boundary case was generated");
     }
 
     #[test]
