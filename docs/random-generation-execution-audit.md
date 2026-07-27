@@ -55,6 +55,11 @@
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 浮点初始化对 FP32/FP64 原始编码包含 IEEE 边界类和 NaN payload 偏置。
+- `TestCaseConfig.seed` 现在驱动同一条 `StdRng` 流完成内存窗口选择、目标指令、双 hart 耦合以及
+  整数/浮点/向量/内存初始化；同一 seed 会重放完整的 typed hart program，不再只有目标指令可复现、
+  初始化前缀却从 thread RNG 重新取值。单元回归覆盖双 hart FP/向量/整数/内存初始化，端到端回归覆盖
+  完整 testcase；相邻不同 seed 还必须产生不同程序。RV32/RV64 的 seeded I+Zicsr program 还会
+  各生成 32 条目标序列，用 Spike 验证尾部唯一 marker 和正常退出。
 - `vtypei` 使用拒绝 reserved VSEW/VLMUL/high bits 的结构化类型；向量执行合同显式声明
   VLEN、ELEN、整数 SEW、浮点 SEW、LMUL、VL 范围和 tail/mask policy。
 - 向量上下文会在调用者给出的集合内筛选，而不是固定到单一 canonical 组合；空合法域返回错误，
