@@ -206,6 +206,14 @@ pub enum LoadImmediatePurpose {
 pub enum PseudoInstruction {
     /// Label definition - label:
     Label { name: String },
+    /// Save the current GNU assembler option state.
+    OptionPush,
+    /// Restore the most recently saved GNU assembler option state.
+    OptionPop,
+    /// Enable compressed-instruction assembly for the following source.
+    OptionRvc,
+    /// Disable compressed-instruction assembly for the following source.
+    OptionNoRvc,
     /// GNU assembler byte-alignment directive used by embedded control-flow tables.
     Align { bytes: u32 },
     /// GNU assembler zero-fill directive used to position a selected table entry.
@@ -286,6 +294,10 @@ impl AsmEncode for PseudoInstruction {
     fn encode_asm(&self) -> String {
         match self {
             PseudoInstruction::Label { name } => format!("{}:", name),
+            PseudoInstruction::OptionPush => ".option push".to_string(),
+            PseudoInstruction::OptionPop => ".option pop".to_string(),
+            PseudoInstruction::OptionRvc => ".option rvc".to_string(),
+            PseudoInstruction::OptionNoRvc => ".option norvc".to_string(),
             PseudoInstruction::Align { bytes } => format!(".balign {bytes}"),
             PseudoInstruction::ZeroFill { bytes } => format!(".zero {bytes}"),
             PseudoInstruction::SymbolAddress { symbol, xlen } => match xlen {
@@ -348,6 +360,10 @@ impl RuntimeOperandAccess for PseudoInstruction {
                 register: runtime_register(*rs),
             }],
             Self::Label { .. }
+            | Self::OptionPush
+            | Self::OptionPop
+            | Self::OptionRvc
+            | Self::OptionNoRvc
             | Self::Align { .. }
             | Self::ZeroFill { .. }
             | Self::SymbolAddress { .. }
@@ -503,6 +519,17 @@ fn parse_known_pseudo_instruction(
         return Ok(Some(PseudoInstruction::Label {
             name: trimmed[..trimmed.len() - 1].to_string(),
         }));
+    }
+
+    let assembler_option = match trimmed {
+        ".option push" => Some(PseudoInstruction::OptionPush),
+        ".option pop" => Some(PseudoInstruction::OptionPop),
+        ".option rvc" => Some(PseudoInstruction::OptionRvc),
+        ".option norvc" => Some(PseudoInstruction::OptionNoRvc),
+        _ => None,
+    };
+    if assembler_option.is_some() {
+        return Ok(assembler_option);
     }
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", ".balign {bytes}", trimmed) {

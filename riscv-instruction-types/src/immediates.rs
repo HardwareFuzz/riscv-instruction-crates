@@ -301,7 +301,9 @@ impl_unsigned_sampled_immediate!(
     |rng, min, max, config| sample_compressed_unsigned_immediate(rng, min, max, BITS, config)
 );
 
-/// Fixed immediate for linearized branch/jump (PC-relative, 32-bit)
+/// Fixed immediate for a bounded nontrivial branch/jump capsule (PC-relative,
+/// 32-bit). The target is eight bytes ahead: one 32-bit fallthrough sentinel
+/// is skipped when the redirect is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
@@ -312,9 +314,11 @@ pub struct LinearBranchImmediate<const BITS: u8, const MEM_AWARE: bool = false>(
 
 impl_mem_aware_immediate!(LinearBranchImmediate);
 
-impl_fixed_i32_immediate!(LinearBranchImmediate, stringify!(LinearBranchImmediate), 4);
+impl_fixed_i32_immediate!(LinearBranchImmediate, stringify!(LinearBranchImmediate), 8);
 
-/// Fixed immediate for linearized compressed branch/jump (PC-relative, 16-bit)
+/// Fixed immediate for a bounded nontrivial compressed branch/jump capsule.
+/// A 16-bit control-flow instruction followed by a forced 32-bit fallthrough
+/// sentinel reaches the continuation six bytes ahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
@@ -328,7 +332,7 @@ impl_mem_aware_immediate!(LinearCompressedBranchImmediate);
 impl_fixed_i32_immediate!(
     LinearCompressedBranchImmediate,
     stringify!(LinearCompressedBranchImmediate),
-    2
+    6
 );
 
 /// Fixed immediate for linearized JALR (rs1 + imm, imm = 0)

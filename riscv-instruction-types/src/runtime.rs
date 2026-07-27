@@ -29,6 +29,14 @@ pub struct CsrWriteSequenceSetup {
     pub write_source_is_zero: bool,
 }
 
+/// A direct PC-relative control-flow instruction whose target is represented
+/// by an encoded immediate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectControlFlowSequenceSetup {
+    pub mnemonic: &'static str,
+    pub offset: i32,
+}
+
 /// Architectural action performed by a Zcmp stack-frame instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StackFrameSequenceOperation {
@@ -83,6 +91,10 @@ pub trait InstructionSequenceHints {
     /// Name of the mutable register operand used as an indirect control-flow
     /// target. Fixed architectural target registers return `None`.
     fn sequence_pc_relative_register_operand_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn sequence_direct_control_flow_setup(&self) -> Option<DirectControlFlowSequenceSetup> {
         None
     }
 
@@ -270,6 +282,20 @@ where
             "one instruction cannot use a privileged wait capsule and another continuation capsule",
         ));
     }
+    let direct_control_flow_setup = main_instruction.sequence_direct_control_flow_setup();
+    let mut direct_control_flow_post = append_direct_control_flow_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        direct_control_flow_setup,
+        rng,
+        config,
+    )?;
+    if !direct_control_flow_post.is_empty() && (pc_label.is_some() || used_privileged_wait) {
+        return Err(RandomGenerationError::new(
+            "direct control-flow sequence",
+            "one instruction cannot use both a direct redirection capsule and another continuation capsule",
+        ));
+    }
 
     if stack_frame_setup
         .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
@@ -320,6 +346,10 @@ where
             | Some(PseudoInstruction::ReadFflags { rd }) => seen.insert(ValidatedValue::get(rd)),
             Some(
                 PseudoInstruction::Label { .. }
+                | PseudoInstruction::OptionPush
+                | PseudoInstruction::OptionPop
+                | PseudoInstruction::OptionRvc
+                | PseudoInstruction::OptionNoRvc
                 | PseudoInstruction::Align { .. }
                 | PseudoInstruction::ZeroFill { .. }
                 | PseudoInstruction::SymbolAddress { .. }
@@ -341,7 +371,14 @@ where
     // mstatus/mie/PMP/translation configuration.
     post_instructions.append(&mut csr_write_post);
 
+    post_instructions.append(&mut direct_control_flow_post);
+
     if let Some(label) = pc_label {
+        // Every indirect/return/table continuation skips a real fallthrough
+        // instruction. This exercises an actual PC redirect while both the
+        // correct target and an erroneous fallthrough still converge on the
+        // following logical sequence.
+        post_instructions.push(T::from(PseudoInstruction::Nop));
         post_instructions.push(T::from(PseudoInstruction::Label { name: label }));
     }
     post_instructions.append(&mut privileged_return_post);
@@ -1040,6 +1077,160 @@ where
     }
 
     Ok(())
+}
+
+fn assign_direct_control_flow_register<T>(
+    main_instruction: &mut T,
+    operand_name: &'static str,
+    number: u8,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+{
+    main_instruction
+        .set_register_operand(
+            operand_name,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!("failed to assign {operand_name}=x{number}: {error}"),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!("invalid branch source x{number}: {error}"),
+        )
+    })
+}
+
+fn append_direct_control_flow_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    setup: Option<DirectControlFlowSequenceSetup>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(setup) = setup else {
+        return Ok(Vec::new());
+    };
+    let compressed = matches!(setup.mnemonic, "c.beqz" | "c.bnez" | "c.j" | "c.jal");
+    let conditional = matches!(
+        setup.mnemonic,
+        "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu" | "c.beqz" | "c.bnez"
+    );
+    if !conditional && !matches!(setup.mnemonic, "jal" | "c.j" | "c.jal") {
+        return Err(RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!(
+                "unsupported direct control-flow mnemonic {}",
+                setup.mnemonic
+            ),
+        ));
+    }
+
+    let expected_offset = if compressed { 6 } else { 8 };
+    if setup.offset != expected_offset {
+        return Err(RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!(
+                "{} must use local fallthrough-sentinel offset {expected_offset}, got {}",
+                setup.mnemonic, setup.offset
+            ),
+        ));
+    }
+
+    if conditional {
+        let probability = config
+            .control_flow_execution_config
+            .conditional_branch_taken_probability;
+        if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "control_flow_execution_config.conditional_branch_taken_probability must be finite and in [0, 1], got {probability}"
+                ),
+            ));
+        }
+        let taken = if probability <= 0.0 {
+            false
+        } else if probability >= 1.0 {
+            true
+        } else {
+            rng.random_range(0.0..1.0) < probability
+        };
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        let mut candidates = (minimum.max(1)..=maximum.min(31))
+            .filter(|number| !compressed || (8..=15).contains(number))
+            .collect::<Vec<_>>();
+        let required = if compressed { 1 } else { 2 };
+        if candidates.len() < required {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} needs {required} writable branch source register(s), but configured x{minimum}-x{maximum} provides {}",
+                    setup.mnemonic,
+                    candidates.len()
+                ),
+            ));
+        }
+        let first_index = rng.random_range(0..candidates.len());
+        let first_number = candidates.swap_remove(first_index);
+        let first = assign_direct_control_flow_register(main_instruction, "xs1", first_number)?;
+
+        let values = match setup.mnemonic {
+            "c.beqz" => (if taken { 0 } else { 1 }, None),
+            "c.bnez" => (if taken { 1 } else { 0 }, None),
+            "beq" => (if taken { -1 } else { 0 }, Some(if taken { -1 } else { 1 })),
+            "bne" => (if taken { 0 } else { -1 }, Some(if taken { 1 } else { -1 })),
+            "blt" => (if taken { -1 } else { 1 }, Some(if taken { 1 } else { -1 })),
+            "bge" => (if taken { 1 } else { -1 }, Some(if taken { -1 } else { 1 })),
+            "bltu" => (if taken { 0 } else { 1 }, Some(if taken { 1 } else { 0 })),
+            "bgeu" => (if taken { 1 } else { 0 }, Some(if taken { 0 } else { 1 })),
+            _ => unreachable!("conditional mnemonic was matched above"),
+        };
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: first,
+            immediate: XLenImmediate::from_i64_for(config.isa_profile, values.0)
+                .expect("small branch operand fits XLEN"),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        if let Some(second_value) = values.1 {
+            let second_number = candidates[rng.random_range(0..candidates.len())];
+            let second =
+                assign_direct_control_flow_register(main_instruction, "xs2", second_number)?;
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: second,
+                immediate: XLenImmediate::from_i64_for(config.isa_profile, second_value)
+                    .expect("small branch operand fits XLEN"),
+                purpose: LoadImmediatePurpose::Generic,
+            }));
+        }
+    }
+
+    pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+    pre_instructions.push(T::from(if compressed {
+        PseudoInstruction::OptionRvc
+    } else {
+        PseudoInstruction::OptionNoRvc
+    }));
+    let mut post_instructions = Vec::new();
+    if compressed {
+        post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+    }
+    post_instructions.push(T::from(PseudoInstruction::Nop));
+    post_instructions.push(T::from(PseudoInstruction::OptionPop));
+    Ok(post_instructions)
 }
 
 fn append_csr_write_sequence_setup<T>(

@@ -84,6 +84,11 @@ impl CodeGenerator {
         if let Some(pc_relative_fixed) = instruction.pc_relative_target_fixed_register() {
             args.push(quote! { pc_relative_fixed = #pc_relative_fixed });
         }
+        if let Some(target_immediate) = instruction.pc_relative_target_immediate_name() {
+            let instruction_name = instruction.name.as_str();
+            args.push(quote! { direct_control_flow = #instruction_name });
+            args.push(quote! { direct_control_flow_immediate = #target_immediate });
+        }
         if matches!(
             instruction.name.as_str(),
             "cm.push" | "cm.pop" | "cm.popret" | "cm.popretz"

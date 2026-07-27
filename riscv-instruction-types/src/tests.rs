@@ -1,7 +1,7 @@
 use crate::*;
 
 #[test]
-fn control_flow_immediates_randomize_to_linear_continuations() {
+fn control_flow_immediates_randomize_to_bounded_nontrivial_redirects() {
     let mut rng = rand::rng();
     let config = RandomConfig::default();
 
@@ -12,8 +12,8 @@ fn control_flow_immediates_randomize_to_linear_continuations() {
     let jalr = LinearJalrImmediate::<12>::random_with_rng(&mut rng, &config)
         .expect("jalr zero offset must be representable");
 
-    assert_eq!(branch.get(), 4);
-    assert_eq!(compressed.get(), 2);
+    assert_eq!(branch.get(), 8);
+    assert_eq!(compressed.get(), 6);
     assert_eq!(jalr.get(), 0);
 }
 
@@ -285,6 +285,10 @@ fn pseudo_instruction_parses_canonical_asm() {
     assert_eq!(label.encode_asm(), ".Lloop:");
 
     for (asm, expected) in [
+        (".option push", PseudoInstruction::OptionPush),
+        (".option pop", PseudoInstruction::OptionPop),
+        (".option rvc", PseudoInstruction::OptionRvc),
+        (".option norvc", PseudoInstruction::OptionNoRvc),
         (".balign 64", PseudoInstruction::Align { bytes: 64 }),
         (".zero 248", PseudoInstruction::ZeroFill { bytes: 248 }),
         (

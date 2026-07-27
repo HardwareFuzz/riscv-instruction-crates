@@ -14,6 +14,8 @@ struct SequenceArgs {
     csr_immediate: Option<String>,
     pc_relative: Option<String>,
     pc_relative_fixed: Option<u8>,
+    direct_control_flow: Option<String>,
+    direct_control_flow_immediate: Option<String>,
     stack_frame_operation: Option<String>,
     stack_frame_operand: Option<String>,
     privileged_return: Option<String>,
@@ -175,6 +177,16 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         parse_string_literal_value(&name_value.value, "pc_relative_fixed")?;
                     args.pc_relative_fixed =
                         parse_fixed_register_number(&raw_value, name_value.value.span())?;
+                } else if name_value.path.is_ident("direct_control_flow") {
+                    args.direct_control_flow = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "direct_control_flow",
+                    )?);
+                } else if name_value.path.is_ident("direct_control_flow_immediate") {
+                    args.direct_control_flow_immediate = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "direct_control_flow_immediate",
+                    )?);
                 } else if name_value.path.is_ident("stack_frame_operation") {
                     let operation =
                         parse_string_literal_value(&name_value.value, "stack_frame_operation")?;
@@ -635,6 +647,8 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::SequenceIntegerRegisterOperand);
     let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
     let csr_setup_ident = quote!(::riscv_instruction_types::CsrWriteSequenceSetup);
+    let direct_control_flow_setup_ident =
+        quote!(::riscv_instruction_types::DirectControlFlowSequenceSetup);
     let stack_frame_setup_ident = quote!(::riscv_instruction_types::StackFrameSequenceSetup);
     let stack_frame_operation_ident =
         quote!(::riscv_instruction_types::StackFrameSequenceOperation);
@@ -743,6 +757,14 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let direct_control_flow_immediate_field_ident =
+                match &sequence_args.direct_control_flow_immediate {
+                    Some(field_name) => match find_named_field(fields_named, field_name) {
+                        Ok(field) => field.ident.clone(),
+                        Err(err) => return err.to_compile_error(),
+                    },
+                    None => None,
+                };
             let stack_frame_field_ident = match &sequence_args.stack_frame_operand {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -771,6 +793,15 @@ fn generate_sequence_hints_impl(
                 return syn::Error::new_spanned(
                     name,
                     "`stack_frame_operation` and `stack_frame_operand` must be specified together",
+                )
+                .to_compile_error();
+            }
+            if sequence_args.direct_control_flow.is_some()
+                != sequence_args.direct_control_flow_immediate.is_some()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`direct_control_flow` and `direct_control_flow_immediate` must be specified together",
                 )
                 .to_compile_error();
             }
@@ -857,6 +888,19 @@ fn generate_sequence_hints_impl(
             let pc_relative_operand_name_body = match &sequence_args.pc_relative {
                 Some(field_name) => quote! { Some(#field_name) },
                 None => quote! { None },
+            };
+            let direct_control_flow_setup_body = match (
+                sequence_args.direct_control_flow.as_deref(),
+                direct_control_flow_immediate_field_ident,
+            ) {
+                (Some(mnemonic), Some(field_ident)) => quote! {
+                    Some(#direct_control_flow_setup_ident {
+                        mnemonic: #mnemonic,
+                        offset: ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident),
+                    })
+                },
+                (None, None) => quote! { None },
+                _ => unreachable!("direct control-flow sequence arguments were validated together"),
             };
             let stack_frame_setup_body = match (
                 sequence_args.stack_frame_operation.as_deref(),
@@ -951,6 +995,10 @@ fn generate_sequence_hints_impl(
                         #pc_relative_operand_name_body
                     }
 
+                    fn sequence_direct_control_flow_setup(&self) -> Option<#direct_control_flow_setup_ident> {
+                        #direct_control_flow_setup_body
+                    }
+
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         #stack_frame_setup_body
                     }
@@ -1039,6 +1087,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_pc_relative_register_operand_name(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let direct_control_flow_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_direct_control_flow_setup(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -1155,6 +1214,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_direct_control_flow_setup(&self) -> Option<#direct_control_flow_setup_ident> {
+                        match self {
+                            #(#direct_control_flow_match_arms),*
+                        }
+                    }
+
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         match self {
                             #(#stack_frame_match_arms),*
@@ -1250,11 +1315,14 @@ mod tests {
                 csr = "csr",
                 csr_source = "xs1",
                 pc_relative = "xs1",
+                direct_control_flow = "beq",
+                direct_control_flow_immediate = "imm",
                 touches_floating_point = true
             )]
             struct Example {
                 xs1: IntegerRegister,
                 csr: WritableCsr,
+                imm: LinearBranchImmediate<12>,
             }
         };
 
@@ -1268,6 +1336,8 @@ mod tests {
                 csr_immediate: None,
                 pc_relative: Some("xs1".to_string()),
                 pc_relative_fixed: None,
+                direct_control_flow: Some("beq".to_string()),
+                direct_control_flow_immediate: Some("imm".to_string()),
                 stack_frame_operation: None,
                 stack_frame_operand: None,
                 privileged_return: None,

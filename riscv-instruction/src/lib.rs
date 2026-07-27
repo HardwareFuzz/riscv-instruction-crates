@@ -1209,6 +1209,192 @@ mod test {
     }
 
     #[test]
+    fn direct_branch_capsules_construct_taken_and_not_taken_redirects() {
+        fn source_value(
+            sequence: &InstructionSequence<RiscvInstruction>,
+            operand_name: &str,
+        ) -> i64 {
+            let register = sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == operand_name)
+                .unwrap_or_else(|| panic!("missing {operand_name}"))
+                .register
+                .physical_number;
+            sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate,
+                        ..
+                    }) if rd.get() == register => Some(immediate.as_i64()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing initialization for {operand_name}=x{register}"))
+        }
+
+        for taken in [false, true] {
+            let mut config = test_random_config();
+            config
+                .control_flow_execution_config
+                .conditional_branch_taken_probability = if taken { 1.0 } else { 0.0 };
+            let mut rng = StdRng::seed_from_u64(0x4252_414e_4348_0000 | u64::from(taken));
+            for mnemonic in ["beq", "bne", "blt", "bge", "bltu", "bgeu"] {
+                let asm = format!("{mnemonic} x1, x2, . + 8");
+                let instruction =
+                    RiscvInstruction::decode_asm_with_context(&asm, IsaDecodeContext::RV64)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                    .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+                let xs1 = source_value(&sequence, "xs1");
+                let xs2 = source_value(&sequence, "xs2");
+                let observed = match mnemonic {
+                    "beq" => xs1 == xs2,
+                    "bne" => xs1 != xs2,
+                    "blt" => xs1 < xs2,
+                    "bge" => xs1 >= xs2,
+                    "bltu" => (xs1 as u64) < (xs2 as u64),
+                    "bgeu" => (xs1 as u64) >= (xs2 as u64),
+                    _ => unreachable!(),
+                };
+                assert_eq!(observed, taken, "{mnemonic}: {sequence:#?}");
+                assert_eq!(
+                    sequence
+                        .pre_instructions
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec![".option norvc", ".option push"]
+                );
+                assert_eq!(
+                    sequence
+                        .post_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec!["nop", ".option pop"]
+                );
+                assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+            }
+
+            for mnemonic in ["c.beqz", "c.bnez"] {
+                let asm = format!("{mnemonic} x8, . + 6");
+                let instruction =
+                    RiscvInstruction::decode_asm_with_context(&asm, IsaDecodeContext::RV64)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                    .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+                let xs1 = source_value(&sequence, "xs1");
+                let observed = if mnemonic == "c.beqz" {
+                    xs1 == 0
+                } else {
+                    xs1 != 0
+                };
+                assert_eq!(observed, taken, "{mnemonic}: {sequence:#?}");
+                assert_eq!(
+                    sequence
+                        .pre_instructions
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec![".option rvc", ".option push"]
+                );
+                assert_eq!(
+                    sequence
+                        .post_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec![".option norvc", "nop", ".option pop"]
+                );
+                assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_jump_capsules_skip_a_real_fallthrough_sentinel() {
+        let config = test_random_config();
+        let mut rng = StdRng::seed_from_u64(0x4a55_4d50_534b_4950);
+        for (asm, ctx, expected_pre, expected_post) in [
+            (
+                "jal x5, . + 8",
+                IsaDecodeContext::RV64,
+                vec![".option push", ".option norvc"],
+                vec!["nop", ".option pop"],
+            ),
+            (
+                "c.j . + 6",
+                IsaDecodeContext::RV64,
+                vec![".option push", ".option rvc"],
+                vec![".option norvc", "nop", ".option pop"],
+            ),
+            (
+                "c.jal . + 6",
+                IsaDecodeContext::RV32,
+                vec![".option push", ".option rvc"],
+                vec![".option norvc", "nop", ".option pop"],
+            ),
+        ] {
+            let mut config = config.clone();
+            config.isa_profile = match ctx {
+                IsaDecodeContext::RV32 => IsaProfile::rv32(),
+                IsaDecodeContext::RV64 => IsaProfile::rv64(),
+            };
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, ctx)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+            assert_eq!(
+                sequence
+                    .pre_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                expected_pre
+            );
+            assert_eq!(
+                sequence
+                    .post_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                expected_post
+            );
+            assert_sequence_roundtrip_with_context(&sequence, ctx);
+        }
+    }
+
+    #[test]
+    fn direct_control_flow_rejects_neutral_offsets_and_invalid_outcome_probability() {
+        let mut rng = StdRng::seed_from_u64(0x4354_524c_4552_524f);
+        let neutral =
+            RiscvInstruction::decode_asm_with_context("beq x1, x2, . + 4", IsaDecodeContext::RV64)
+                .expect("decode neutral branch");
+        let error = build_instruction_sequence(neutral, &mut rng, &test_random_config())
+            .expect_err("a branch to its sequential successor must not masquerade as coverage");
+        assert!(error.to_string().contains("offset 8"), "{error}");
+
+        let branch =
+            RiscvInstruction::decode_asm_with_context("beq x1, x2, . + 8", IsaDecodeContext::RV64)
+                .expect("decode nontrivial branch");
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .conditional_branch_taken_probability = f64::NAN;
+        let error = build_instruction_sequence(branch, &mut rng, &config)
+            .expect_err("an invalid outcome strategy must be reported");
+        assert!(error.to_string().contains("must be finite"), "{error}");
+    }
+
+    #[test]
     fn jalr_sequence_rewrites_x0_target_to_a_nonzero_continuation_register() {
         let instruction =
             RiscvInstruction::decode_asm_with_context("jalr x2, 0(x0)", IsaDecodeContext::RV64)
@@ -1223,10 +1409,12 @@ mod test {
         let mut lines = asm.lines();
         let setup = lines.next().expect("target setup");
         let main = lines.next().expect("jalr");
+        let fallthrough = lines.next().expect("fallthrough sentinel");
         let continuation = lines.next().expect("continuation label");
 
         assert!(setup.starts_with("lla x1, .Lriscv_jalr_"), "{asm}");
         assert_eq!(main, "jalr x2, 0(x1)");
+        assert_eq!(fallthrough, "nop");
         assert_eq!(
             setup.strip_prefix("lla x1, "),
             continuation.strip_suffix(':')
@@ -1275,10 +1463,11 @@ mod test {
         assert!((0x1000..=0x1ff0).contains(&(immediate.as_i64() as u64)));
 
         let setup_label = sequence.pre_instructions[1].to_string();
-        let continuation = sequence.post_instructions[0].to_string();
+        let continuation = sequence.post_instructions[1].to_string();
         assert!(setup_label.starts_with("lla x13, .Lriscv_stack_return_"));
         assert_eq!(sequence.pre_instructions[2].to_string(), "sd x13, 8(x2)");
         assert_eq!(sequence.instruction.to_string(), "cm.popret {ra}, 16");
+        assert_eq!(sequence.post_instructions[0].to_string(), "nop");
         assert_eq!(
             setup_label.strip_prefix("lla x13, "),
             continuation.strip_suffix(':')
@@ -1522,10 +1711,11 @@ mod test {
         assert_eq!(pre[4], "li x27, 6144");
         assert_eq!(pre[5], "csrrw x0, mstatus, x27");
         assert_eq!(sequence.instruction.to_string(), "mret");
-        assert_eq!(post.len(), 3);
-        assert_eq!(pre[2].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
-        assert_eq!(post[1], "csrrw x0, mepc, x29");
-        assert_eq!(post[2], "csrrw x0, mstatus, x28");
+        assert_eq!(post.len(), 4);
+        assert_eq!(post[0], "nop");
+        assert_eq!(pre[2].strip_prefix("lla x30, "), post[1].strip_suffix(':'));
+        assert_eq!(post[2], "csrrw x0, mepc, x29");
+        assert_eq!(post[3], "csrrw x0, mstatus, x28");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 
@@ -1574,10 +1764,11 @@ mod test {
         assert_eq!(pre[4], "li x27, 6144");
         assert_eq!(pre[5], "csrrw x0, mnstatus, x27");
         assert_eq!(sequence.instruction.to_string(), "mnret");
-        assert_eq!(post.len(), 3);
-        assert_eq!(pre[2].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
-        assert_eq!(post[1], "csrrw x0, mnepc, x29");
-        assert_eq!(post[2], "csrrw x0, mnstatus, x28");
+        assert_eq!(post.len(), 4);
+        assert_eq!(post[0], "nop");
+        assert_eq!(pre[2].strip_prefix("lla x30, "), post[1].strip_suffix(':'));
+        assert_eq!(post[2], "csrrw x0, mnepc, x29");
+        assert_eq!(post[3], "csrrw x0, mnstatus, x28");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 
@@ -1648,8 +1839,9 @@ mod test {
             assert!(pre[0].starts_with("lla x30, .Lriscv_dret_"));
             assert_eq!(pre[1], "ebreak");
             assert_eq!(sequence.instruction.to_string(), "dret");
-            assert_eq!(post.len(), 1);
-            assert_eq!(pre[0].strip_prefix("lla x30, "), post[0].strip_suffix(':'));
+            assert_eq!(post.len(), 2);
+            assert_eq!(post[0], "nop");
+            assert_eq!(pre[0].strip_prefix("lla x30, "), post[1].strip_suffix(':'));
             assert_sequence_roundtrip_with_context(&sequence, ctx);
         }
     }
@@ -1818,24 +2010,28 @@ mod test {
         assert_eq!(pre[13], "csrrw x0, mstatus, x27");
         assert_eq!(sequence.instruction.to_string(), "sret");
 
-        assert_eq!(post.len(), 17);
-        assert_eq!(pre[7].strip_prefix("lla x28, "), post[0].strip_suffix(':'));
-        assert_eq!(post[1], "ecall");
-        assert_eq!(post[2], ".balign 4");
-        assert_eq!(pre[9].strip_prefix("lla x29, "), post[3].strip_suffix(':'));
-        assert!(post[4].starts_with("lla x28, .Lriscv_sret_resume_"));
-        assert_eq!(post[5], "csrrw x0, mepc, x28");
-        assert_eq!(post[6], "li x27, 6144");
-        assert_eq!(post[7], "csrrw x0, mstatus, x27");
-        assert_eq!(post[8], "mret");
-        assert_eq!(post[4].strip_prefix("lla x28, "), post[9].strip_suffix(':'));
-        assert_eq!(post[10], "csrrw x0, mtval, x26");
-        assert_eq!(post[11], "csrrw x0, mcause, x25");
-        assert_eq!(post[12], "csrrw x0, mepc, x24");
-        assert_eq!(post[13], "csrrw x0, sepc, x21");
-        assert_eq!(post[14], "csrrw x0, medeleg, x23");
-        assert_eq!(post[15], "csrrw x0, mtvec, x22");
-        assert_eq!(post[16], "csrrw x0, mstatus, x20");
+        assert_eq!(post.len(), 18);
+        assert_eq!(post[0], "nop");
+        assert_eq!(pre[7].strip_prefix("lla x28, "), post[1].strip_suffix(':'));
+        assert_eq!(post[2], "ecall");
+        assert_eq!(post[3], ".balign 4");
+        assert_eq!(pre[9].strip_prefix("lla x29, "), post[4].strip_suffix(':'));
+        assert!(post[5].starts_with("lla x28, .Lriscv_sret_resume_"));
+        assert_eq!(post[6], "csrrw x0, mepc, x28");
+        assert_eq!(post[7], "li x27, 6144");
+        assert_eq!(post[8], "csrrw x0, mstatus, x27");
+        assert_eq!(post[9], "mret");
+        assert_eq!(
+            post[5].strip_prefix("lla x28, "),
+            post[10].strip_suffix(':')
+        );
+        assert_eq!(post[11], "csrrw x0, mtval, x26");
+        assert_eq!(post[12], "csrrw x0, mcause, x25");
+        assert_eq!(post[13], "csrrw x0, mepc, x24");
+        assert_eq!(post[14], "csrrw x0, sepc, x21");
+        assert_eq!(post[15], "csrrw x0, medeleg, x23");
+        assert_eq!(post[16], "csrrw x0, mtvec, x22");
+        assert_eq!(post[17], "csrrw x0, mstatus, x20");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 
@@ -1890,8 +2086,9 @@ mod test {
             assert!(pre[6].starts_with("lla x30, .Lriscv_jvt_table_"));
             assert_eq!(pre[7], "csrrw x31, jvt, x30");
             assert_eq!(sequence.instruction.to_string(), asm);
-            assert!(post[0].starts_with(".Lriscv_jvt_target_"));
-            assert_eq!(post[1], "csrrw x0, jvt, x31");
+            assert_eq!(post[0], "nop");
+            assert!(post[1].starts_with(".Lriscv_jvt_target_"));
+            assert_eq!(post[2], "csrrw x0, jvt, x31");
 
             assert_eq!(
                 pre[0].strip_prefix("j ").map(|label| format!("{label}:")),
@@ -1901,7 +2098,7 @@ mod test {
                 pre[4]
                     .strip_prefix(".dword ")
                     .map(|label| format!("{label}:")),
-                Some(post[0].clone())
+                Some(post[1].clone())
             );
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }

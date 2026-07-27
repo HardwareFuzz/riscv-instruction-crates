@@ -353,8 +353,8 @@ impl ImmediateKind {
 
     pub fn fixed_value(self) -> Option<i32> {
         match self {
-            ImmediateKind::LinearBranch => Some(4),
-            ImmediateKind::LinearCompressedBranch => Some(2),
+            ImmediateKind::LinearBranch => Some(8),
+            ImmediateKind::LinearCompressedBranch => Some(6),
             ImmediateKind::LinearJalr => Some(0),
             _ => None,
         }

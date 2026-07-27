@@ -497,6 +497,35 @@ impl Default for CsrExecutionConfig {
     }
 }
 
+/// Operand-outcome strategy for conditional control-flow instructions.
+///
+/// Direct branches are emitted inside a bounded local capsule whose taken path
+/// skips a fallthrough sentinel and whose not-taken path executes it. This
+/// probability selects which architectural outcome the generated source
+/// operands must produce; it does not weaken the branch into a jump to the
+/// sequential next PC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlFlowExecutionConfig {
+    /// Probability that a conditional branch is constructed to be taken.
+    #[serde(default = "ControlFlowExecutionConfig::default_conditional_branch_taken_probability")]
+    pub conditional_branch_taken_probability: f64,
+}
+
+impl ControlFlowExecutionConfig {
+    const fn default_conditional_branch_taken_probability() -> f64 {
+        0.5
+    }
+}
+
+impl Default for ControlFlowExecutionConfig {
+    fn default() -> Self {
+        Self {
+            conditional_branch_taken_probability:
+                Self::default_conditional_branch_taken_probability(),
+        }
+    }
+}
+
 /// Encodable vector register-group multiplier.
 ///
 /// The enum deliberately excludes `VLMUL=0b100`, which is reserved by the
@@ -712,6 +741,11 @@ pub struct RandomConfig {
     /// continues.
     #[serde(default)]
     pub csr_execution_config: CsrExecutionConfig,
+    /// Local redirection and conditional-outcome strategy for PC-changing
+    /// instructions that can be made finite without an external platform
+    /// contract.
+    #[serde(default)]
+    pub control_flow_execution_config: ControlFlowExecutionConfig,
     /// Runtime capability and vtype/vl strategy for vector instructions.
     #[serde(default)]
     pub vector_execution_config: VectorExecutionConfig,
@@ -745,6 +779,7 @@ impl Default for RandomConfig {
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
+            control_flow_execution_config: ControlFlowExecutionConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
             privileged_return_config: PrivilegedReturnConfig::default(),
