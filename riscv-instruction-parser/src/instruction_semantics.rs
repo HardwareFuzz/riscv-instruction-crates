@@ -21,6 +21,7 @@ pub(crate) fn infer_instruction_semantics(
         control_flow: infer_control_flow_semantics(yaml_inst, operands),
         touches_floating_point: operands.iter().any(is_floating_point_register_operand),
         touches_vector_registers: operands.iter().any(is_vector_register_operand),
+        ..InstructionSemantics::default()
     }
 }
 

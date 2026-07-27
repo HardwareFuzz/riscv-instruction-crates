@@ -2,8 +2,8 @@ use super::CodeGenerator;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use riscv_instruction_schema::{
-    AssemblySyntax, ISABase, ISAExtension, ImmediateKind, Instruction, MemoryAccessKind, Operand,
-    OperandKind, OperandUsage, RegisterBank, RegisterRole,
+    AssemblySyntax, FloatingPointOperandFormat, ISABase, ISAExtension, ImmediateKind, Instruction,
+    MemoryAccessKind, Operand, OperandKind, OperandUsage, RegisterBank, RegisterRole,
 };
 use std::collections::{HashMap, HashSet};
 use syn::Ident;
@@ -193,6 +193,30 @@ impl CodeGenerator {
         }
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
+        }
+        if !instruction
+            .semantics
+            .floating_point_operand_formats
+            .is_empty()
+        {
+            let formats = instruction
+                .semantics
+                .floating_point_operand_formats
+                .iter()
+                .map(|(operand, format)| {
+                    let format = match format {
+                        FloatingPointOperandFormat::Binary16 => "binary16",
+                        FloatingPointOperandFormat::BFloat16 => "bfloat16",
+                        FloatingPointOperandFormat::Binary32 => "binary32",
+                        FloatingPointOperandFormat::Binary64 => "binary64",
+                        FloatingPointOperandFormat::Binary128 => "binary128",
+                        FloatingPointOperandFormat::VectorSew => "vector_sew",
+                    };
+                    format!("{operand}:{format}")
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            args.push(quote! { floating_point_operand_formats = #formats });
         }
         if let Some(rounding_mode) = instruction
             .operands

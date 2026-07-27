@@ -27,6 +27,7 @@ struct SequenceArgs {
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
+    floating_point_operand_formats: Vec<(String, String)>,
     floating_rounding_mode: Option<String>,
     vector_instruction: Option<String>,
     vector_mask: Option<String>,
@@ -65,6 +66,57 @@ fn parse_bool_literal_value(value: &syn::Expr, key: &str) -> syn::Result<bool> {
     };
 
     Ok(lit_bool.value)
+}
+
+fn parse_floating_point_operand_formats(value: &syn::Expr) -> syn::Result<Vec<(String, String)>> {
+    let raw = parse_string_literal_value(value, "floating_point_operand_formats")?;
+    if raw.trim().is_empty() {
+        return Err(syn::Error::new(
+            value.span(),
+            "`floating_point_operand_formats` must contain at least one `operand:format` entry",
+        ));
+    }
+    let mut parsed = Vec::new();
+    for entry in raw.split(',') {
+        let Some((operand, format)) = entry.split_once(':') else {
+            return Err(syn::Error::new(
+                value.span(),
+                format!(
+                    "invalid floating-point operand format `{entry}`; expected `operand:format`"
+                ),
+            ));
+        };
+        let operand = operand.trim();
+        let format = format.trim();
+        if operand.is_empty() {
+            return Err(syn::Error::new(
+                value.span(),
+                "floating-point operand format contains an empty operand name",
+            ));
+        }
+        if !matches!(
+            format,
+            "binary16" | "bfloat16" | "binary32" | "binary64" | "binary128" | "vector_sew"
+        ) {
+            return Err(syn::Error::new(
+                value.span(),
+                format!(
+                    "unsupported floating-point operand format `{format}`; expected binary16, bfloat16, binary32, binary64, binary128, or vector_sew"
+                ),
+            ));
+        }
+        if parsed
+            .iter()
+            .any(|(existing, _): &(String, String)| existing == operand)
+        {
+            return Err(syn::Error::new(
+                value.span(),
+                format!("duplicate floating-point operand format for `{operand}`"),
+            ));
+        }
+        parsed.push((operand.to_string(), format.to_string()));
+    }
+    Ok(parsed)
 }
 
 fn parse_fixed_register_number(value: &str, span: proc_macro2::Span) -> syn::Result<Option<u8>> {
@@ -331,6 +383,9 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
+                } else if name_value.path.is_ident("floating_point_operand_formats") {
+                    args.floating_point_operand_formats =
+                        parse_floating_point_operand_formats(&name_value.value)?;
                 } else if name_value.path.is_ident("floating_rounding_mode") {
                     args.floating_rounding_mode = Some(parse_string_literal_value(
                         &name_value.value,
@@ -669,6 +724,12 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::IntegerMultiplyOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
+    let scalar_floating_point_format_ident =
+        quote!(::riscv_instruction_types::ScalarFloatingPointFormat);
+    let floating_point_operand_format_ident =
+        quote!(::riscv_instruction_types::FloatingPointOperandFormat);
+    let floating_point_operand_format_hint_ident =
+        quote!(::riscv_instruction_types::FloatingPointOperandFormatHint);
 
     let sequence_args = match parse_sequence_args(input_ast) {
         Ok(args) => args,
@@ -917,6 +978,11 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            for (field_name, _) in &sequence_args.floating_point_operand_formats {
+                if let Err(err) = find_named_field(fields_named, field_name) {
+                    return err.to_compile_error();
+                }
+            }
             let vector_mask_field_ident = match &sequence_args.vector_mask {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -1168,6 +1234,49 @@ fn generate_sequence_hints_impl(
                 },
                 None => quote! { None },
             };
+            let floating_point_operand_format_entries = sequence_args
+                .floating_point_operand_formats
+                .iter()
+                .map(|(operand_name, format)| {
+                    let format = match format.as_str() {
+                        "binary16" => quote! {
+                            #floating_point_operand_format_ident::Fixed(
+                                #scalar_floating_point_format_ident::Binary16
+                            )
+                        },
+                        "bfloat16" => quote! {
+                            #floating_point_operand_format_ident::Fixed(
+                                #scalar_floating_point_format_ident::BFloat16
+                            )
+                        },
+                        "binary32" => quote! {
+                            #floating_point_operand_format_ident::Fixed(
+                                #scalar_floating_point_format_ident::Binary32
+                            )
+                        },
+                        "binary64" => quote! {
+                            #floating_point_operand_format_ident::Fixed(
+                                #scalar_floating_point_format_ident::Binary64
+                            )
+                        },
+                        "binary128" => quote! {
+                            #floating_point_operand_format_ident::Fixed(
+                                #scalar_floating_point_format_ident::Binary128
+                            )
+                        },
+                        "vector_sew" => quote! { #floating_point_operand_format_ident::VectorSew },
+                        _ => unreachable!("floating-point formats were validated while parsing"),
+                    };
+                    quote! {
+                        #floating_point_operand_format_hint_ident {
+                            operand_name: #operand_name,
+                            format: #format,
+                        }
+                    }
+                });
+            let floating_point_operand_formats_body = quote! {
+                &[#(#floating_point_operand_format_entries),*]
+            };
             let vector_instruction_name_body = match sequence_args.vector_instruction.as_deref() {
                 Some(instruction_name) => quote! { Some(#instruction_name) },
                 None => quote! { None },
@@ -1249,6 +1358,12 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_touches_floating_point(&self) -> bool {
                         #touches_floating_point
+                    }
+
+                    fn sequence_floating_point_operand_formats(
+                        &self,
+                    ) -> &'static [#floating_point_operand_format_hint_ident] {
+                        #floating_point_operand_formats_body
                     }
 
                     fn sequence_floating_rounding_mode(&self) -> Option<u8> {
@@ -1421,6 +1536,18 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => false },
                 }
             });
+            let floating_point_operand_formats_match_arms =
+                data_enum.variants.iter().map(|variant| {
+                    let variant_ident = &variant.ident;
+                    match &variant.fields {
+                        Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                            quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_floating_point_operand_formats(inner) }
+                        }
+                        Fields::Named(_) => quote! { Self::#variant_ident { .. } => &[] },
+                        Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => &[] },
+                        Fields::Unit => quote! { Self::#variant_ident => &[] },
+                    }
+                });
             let floating_rounding_mode_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -1597,6 +1724,14 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_floating_point_operand_formats(
+                        &self,
+                    ) -> &'static [#floating_point_operand_format_hint_ident] {
+                        match self {
+                            #(#floating_point_operand_formats_match_arms),*
+                        }
+                    }
+
                     fn sequence_floating_rounding_mode(&self) -> Option<u8> {
                         match self {
                             #(#floating_rounding_mode_match_arms),*
@@ -1682,6 +1817,7 @@ mod tests {
                 integer_multiply = "signed_high",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
+                floating_point_operand_formats = "fs1:binary32",
                 floating_rounding_mode = "rm",
                 vector_implicit_v0
             )]
@@ -1689,6 +1825,7 @@ mod tests {
                 xs1: IntegerRegister,
                 csr: WritableCsr,
                 imm: LinearBranchImmediate<12>,
+                fs1: FloatingPointRegister,
                 rm: RoundingMode,
             }
         };
@@ -1716,6 +1853,7 @@ mod tests {
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,
+                floating_point_operand_formats: vec![("fs1".to_string(), "binary32".to_string())],
                 floating_rounding_mode: Some("rm".to_string()),
                 vector_instruction: None,
                 vector_mask: None,

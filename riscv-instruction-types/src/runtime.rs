@@ -17,6 +17,31 @@ pub trait RandomInstructionSequence {
     ) -> Result<InstructionSequence<Self::Output>, RandomGenerationError>;
 }
 
+/// Fixed IEEE-family format interpreted from a scalar floating-point register operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarFloatingPointFormat {
+    Binary16,
+    BFloat16,
+    Binary32,
+    Binary64,
+    Binary128,
+}
+
+/// Format contract for one scalar floating-point register operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FloatingPointOperandFormat {
+    Fixed(ScalarFloatingPointFormat),
+    /// The operand is interpreted using the active vector SEW. This is distinct from any fixed
+    /// scalar suffix and must be resolved by the vector execution capsule.
+    VectorSew,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FloatingPointOperandFormatHint {
+    pub operand_name: &'static str,
+    pub format: FloatingPointOperandFormat,
+}
+
 /// Runtime hints used when assembling a safe random instruction sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsrWriteSequenceSetup {
@@ -238,6 +263,12 @@ pub trait InstructionSequenceHints {
 
     fn sequence_touches_floating_point(&self) -> bool {
         false
+    }
+
+    /// Per-operand scalar floating-point register formats from the checked-in instruction
+    /// catalog. Conversion instructions may report different source and destination formats.
+    fn sequence_floating_point_operand_formats(&self) -> &'static [FloatingPointOperandFormatHint] {
+        &[]
     }
 
     /// Encoded scalar floating-point rounding mode, or `None` when the instruction has no `rm`

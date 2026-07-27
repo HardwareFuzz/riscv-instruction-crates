@@ -1,5 +1,6 @@
 use riscv_instruction_parser::{
     extension_catalog::parse_extension_catalog,
+    floating_point::annotate_floating_point_operand_formats,
     instruction_fixer::fix_instructions_and_write_audit_reports,
     memory_access::with_memory_access_info, parser::parse_insts_from_riscv_unified_db,
     report_generator::generate_detailed_extension_report,
@@ -42,6 +43,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "修复审计 Markdown: {}",
         fixer_report_paths.repair_markdown_path.display()
+    );
+
+    let floating_point_operand_count = annotate_floating_point_operand_formats(&mut instructions)?;
+    println!(
+        "已标注 {} 个浮点寄存器操作数的架构格式",
+        floating_point_operand_count
     );
 
     let (instructions, mem_instruction_count) = with_memory_access_info(instructions);

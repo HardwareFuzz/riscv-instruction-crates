@@ -1,5 +1,6 @@
 pub mod extension_catalog;
 mod extension_requirements;
+pub mod floating_point;
 pub mod instruction_fixer;
 mod instruction_semantics;
 pub mod memory_access;

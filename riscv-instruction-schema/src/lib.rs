@@ -591,6 +591,22 @@ pub struct InstructionSequenceSemantics {
     pub pc_relative_target_operand: Option<String>,
     pub pc_relative_target_fixed: Option<String>,
     pub touches_floating_point: bool,
+    pub floating_point_operand_formats: BTreeMap<String, FloatingPointOperandFormat>,
+}
+
+/// Architectural format carried by a scalar floating-point register operand.
+///
+/// `VectorSew` is used by vector-scalar instructions whose `f` register operand is interpreted
+/// according to the active vector SEW rather than a fixed mnemonic suffix. BFloat16 remains a
+/// distinct format even though it has the same storage width as Binary16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FloatingPointOperandFormat {
+    Binary16,
+    BFloat16,
+    Binary32,
+    Binary64,
+    Binary128,
+    VectorSew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -603,6 +619,8 @@ pub struct InstructionSemantics {
     pub touches_floating_point: bool,
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub touches_vector_registers: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub floating_point_operand_formats: BTreeMap<String, FloatingPointOperandFormat>,
 }
 
 impl InstructionSemantics {
@@ -611,6 +629,7 @@ impl InstructionSemantics {
             && self.control_flow.is_none()
             && !self.touches_floating_point
             && !self.touches_vector_registers
+            && self.floating_point_operand_formats.is_empty()
     }
 }
 
@@ -810,6 +829,7 @@ impl Instruction {
             memory_base_operand: self.memory_base_operand_name().map(str::to_string),
             memory_base_fixed: self.memory_base_fixed_register().map(str::to_string),
             touches_floating_point: self.uses_floating_point_registers(),
+            floating_point_operand_formats: self.semantics.floating_point_operand_formats.clone(),
             ..InstructionSequenceSemantics::default()
         };
 
@@ -827,6 +847,16 @@ impl Instruction {
         }
 
         semantics
+    }
+
+    pub fn floating_point_operand_format(
+        &self,
+        operand_name: &str,
+    ) -> Option<FloatingPointOperandFormat> {
+        self.semantics
+            .floating_point_operand_formats
+            .get(operand_name)
+            .copied()
     }
 
     pub fn uses_floating_point_registers(&self) -> bool {

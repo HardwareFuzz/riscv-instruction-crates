@@ -13,9 +13,13 @@ mod test {
     use crate::*;
     use enum_iterator::all;
     use rand::{SeedableRng, rngs::StdRng};
-    use riscv_instruction_schema::{Instruction, OperandKind};
+    use riscv_instruction_schema::{
+        FloatingPointOperandFormat as SchemaFloatingPointOperandFormat, Instruction, OperandKind,
+        RegisterBank as SchemaRegisterBank,
+    };
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointExecutionConfig, InstructionSequence,
+        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointExecutionConfig,
+        FloatingPointOperandFormat, FloatingPointOperandFormatHint, InstructionSequence,
         InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
         IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
@@ -23,8 +27,8 @@ mod test {
         MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
         RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
         RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ScalarIntegerDependencyClass, ValidatedValue, XLen, XLenImmediate,
-        build_instruction_sequence,
+        ScalarFloatingPointFormat, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -262,6 +266,136 @@ mod test {
                 ("RoundMode", 79),
                 ("SavedRegListWithStackAdj", 4),
             ])
+        );
+    }
+
+    #[test]
+    fn every_catalog_floating_register_operand_has_an_explicit_architectural_format() {
+        let catalog: Vec<Instruction> =
+            serde_json::from_str(include_str!("../../assets/riscv_instructions.json"))
+                .expect("checked-in instruction catalog must deserialize");
+        let mut instruction_count = 0usize;
+        let mut operand_count = 0usize;
+        let mut format_counts = BTreeMap::<SchemaFloatingPointOperandFormat, usize>::new();
+
+        for instruction in &catalog {
+            let floating_operands = instruction
+                .operands
+                .iter()
+                .filter(|operand| {
+                    matches!(
+                        operand.kind,
+                        OperandKind::Register(register)
+                            if register.bank == SchemaRegisterBank::FloatingPoint
+                    )
+                })
+                .collect::<Vec<_>>();
+            let formats = &instruction.semantics.floating_point_operand_formats;
+            assert_eq!(
+                formats.len(),
+                floating_operands.len(),
+                "{} must have exactly one format entry per floating-point register operand",
+                instruction.name
+            );
+            if formats.is_empty() {
+                continue;
+            }
+            instruction_count += 1;
+            for operand in floating_operands {
+                let format = formats.get(&operand.name).unwrap_or_else(|| {
+                    panic!(
+                        "{} floating-point operand {} has no format",
+                        instruction.name, operand.name
+                    )
+                });
+                *format_counts.entry(*format).or_default() += 1;
+                operand_count += 1;
+            }
+        }
+
+        assert_eq!(instruction_count, 214);
+        assert_eq!(operand_count, 396);
+        assert_eq!(
+            format_counts,
+            BTreeMap::from([
+                (SchemaFloatingPointOperandFormat::Binary16, 85),
+                (SchemaFloatingPointOperandFormat::BFloat16, 3),
+                (SchemaFloatingPointOperandFormat::Binary32, 91),
+                (SchemaFloatingPointOperandFormat::Binary64, 92),
+                (SchemaFloatingPointOperandFormat::Binary128, 85),
+                (SchemaFloatingPointOperandFormat::VectorSew, 40),
+            ])
+        );
+
+        let format = |instruction_name: &str, operand_name: &str| {
+            catalog
+                .iter()
+                .find(|instruction| instruction.name == instruction_name)
+                .unwrap_or_else(|| panic!("missing {instruction_name}"))
+                .floating_point_operand_format(operand_name)
+        };
+        assert_eq!(
+            format("fcvt.d.s", "fs1"),
+            Some(SchemaFloatingPointOperandFormat::Binary32)
+        );
+        assert_eq!(
+            format("fcvt.d.s", "fd"),
+            Some(SchemaFloatingPointOperandFormat::Binary64)
+        );
+        assert_eq!(
+            format("fcvt.s.bf16", "fs1"),
+            Some(SchemaFloatingPointOperandFormat::BFloat16)
+        );
+        assert_eq!(
+            format("vfadd.vf", "fs1"),
+            Some(SchemaFloatingPointOperandFormat::VectorSew)
+        );
+    }
+
+    #[test]
+    fn generated_runtime_hints_preserve_per_operand_floating_formats() {
+        let formats = |asm: &str| {
+            RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"))
+                .sequence_floating_point_operand_formats()
+                .iter()
+                .map(|hint| (hint.operand_name, hint.format))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let fixed = |format| FloatingPointOperandFormat::Fixed(format);
+
+        assert_eq!(
+            formats("fcvt.d.s f1, f2"),
+            BTreeMap::from([
+                ("fd", fixed(ScalarFloatingPointFormat::Binary64)),
+                ("fs1", fixed(ScalarFloatingPointFormat::Binary32)),
+            ])
+        );
+        assert_eq!(
+            formats("fcvt.s.bf16 f1, f2"),
+            BTreeMap::from([
+                ("fd", fixed(ScalarFloatingPointFormat::Binary32)),
+                ("fs1", fixed(ScalarFloatingPointFormat::BFloat16)),
+            ])
+        );
+        assert_eq!(
+            formats("vfadd.vf v1, v2, f3"),
+            BTreeMap::from([("fs1", FloatingPointOperandFormat::VectorSew)])
+        );
+        assert!(formats("add x1, x2, x3").is_empty());
+
+        let expected_hint = FloatingPointOperandFormatHint {
+            operand_name: "fs1",
+            format: fixed(ScalarFloatingPointFormat::Binary32),
+        };
+        let fadd = RiscvInstruction::decode_asm_with_context(
+            "fadd.s f1, f2, f3, rne",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode FADD.S");
+        assert!(
+            fadd.sequence_floating_point_operand_formats()
+                .contains(&expected_hint)
         );
     }
 
