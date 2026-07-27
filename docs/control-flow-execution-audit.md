@@ -1,0 +1,168 @@
+# RISC-V 控制流随机生成与可结束执行审计
+
+本文固定普通 ISA 控制流指令的当前覆盖分母、执行策略和剩余缺口。它只证明本文列出的
+控制流分类，不把局部回归外推为 1351 条指令的全量执行证明。
+
+## 数据来源与分母
+
+- Unified DB 仓库：`https://github.com/riscv/riscv-unified-db.git`
+- 分支：`main`
+- commit：`7d567238c8380fe4e6543abc7086b16459f38080`
+- checked-in 指令文件：`assets/riscv_instructions.json`
+- 带 `semantics.control_flow` 的记录：18 条
+
+18 条记录按架构形式拆分如下：
+
+| 分类 | 指令 | 数量 |
+| --- | --- | ---: |
+| 标准条件分支 | `beq/bne/blt/bge/bltu/bgeu` | 6 |
+| 压缩条件分支 | `c.beqz/c.bnez` | 2 |
+| 直接跳转 | `jal/c.j/c.jal` | 3 |
+| 间接跳转 | `jalr/c.jr/c.jalr` | 3 |
+| Zcmp 栈返回 | `cm.popret/cm.popretz` | 2 |
+| Zcmt 表跳转 | `cm.jt/cm.jalt` | 2 |
+
+`mret/sret/mnret/dret` 和 `wfi/wrs.nto` 不在上述 18 条 metadata 分母中，但同样会改变
+控制流或阻碍前进，因此在 fuzz harness 中有独立执行合同和 Spike 回归。
+
+## 审计发现：旧的“线性化”没有真正覆盖重定向
+
+旧随机模型把标准 branch/JAL 固定为 `. + 4`，把压缩 branch/jump 固定为 `. + 2`。
+这些目标正好等于顺序下一条 PC；无论条件分支 taken 还是 not-taken，观察到的下一 PC 都相同。
+JALR、Zcmp return、Zcmt table jump 和特权返回的 continuation label 也紧邻主指令。
+
+这种做法能够避免程序跑飞，但不能证明 CPU 真的执行了非平凡 PC redirect，也压制了以下 bug：
+
+- branch condition 判断反转或比较符号错误；
+- redirect target 加法、对齐或低位清零错误；
+- taken path 错误地按 fallthrough 执行；
+- JAL/JALR link-address 与 redirect 同时更新时的实现错误；
+- compressed PC 增量与 32-bit PC 增量混淆。
+
+## 当前直接控制流胶囊
+
+所有随机生成的直接 PC-relative 指令都必须跳过一个真实的 32-bit fallthrough sentinel，之后
+重新汇入顺序主程序。生成器不再接受把目标设为顺序下一条的旧中性 offset。
+
+标准 32-bit branch/JAL 使用：
+
+```asm
+.option push
+.option norvc
+<branch-or-jal> ..., . + 8
+nop                         # 强制为 32-bit fallthrough sentinel
+.option pop
+<next logical instruction>
+```
+
+压缩 branch/jump 使用：
+
+```asm
+.option push
+.option rvc
+<compressed-control-flow> ..., . + 6
+.option norvc
+nop                         # 强制为 32-bit fallthrough sentinel
+.option pop
+<next logical instruction>
+```
+
+因此：
+
+- taken branch 和所有 unconditional jump 必须跳过 `nop`；
+- not-taken branch 必须执行 `nop`；
+- 两条路径都在 `nop` 后面的同一逻辑位置继续；
+- `.option push/pop` 保证胶囊不会污染后续汇编器状态；
+- 16-bit 与 32-bit 主指令使用不同 offset，不能相互混淆。
+
+手工 decode 后再请求建立序列时，如果 direct control-flow immediate 仍是旧的 `. + 4` 或
+`. + 2`，生成器返回错误，而不是静默把它当成有效控制流覆盖。
+
+## 条件分支结果策略
+
+`RandomConfig.control_flow_execution_config.conditional_branch_taken_probability` 显式控制
+taken/not-taken 比例，必须是有限的 `[0, 1]` 值。生成器重分配可写源寄存器并初始化精确关系：
+
+| 指令 | taken 关系示例 | not-taken 关系示例 |
+| --- | --- | --- |
+| `beq` | `xs1=-1, xs2=-1` | `xs1=0, xs2=1` |
+| `bne` | `xs1=0, xs2=1` | `xs1=-1, xs2=-1` |
+| `blt` | `xs1=-1, xs2=1` | `xs1=1, xs2=-1` |
+| `bge` | `xs1=1, xs2=-1` | `xs1=-1, xs2=1` |
+| `bltu` | `xs1=0, xs2=1` | `xs1=1, xs2=0` |
+| `bgeu` | `xs1=1, xs2=0` | `xs1=0, xs2=1` |
+| `c.beqz` | `xs1=0` | `xs1=1` |
+| `c.bnez` | `xs1=1` | `xs1=0` |
+
+标准双源分支要求配置范围内至少有两个不同的可写整数寄存器；压缩分支要求至少有一个
+`x8..x15` 可写寄存器。缺少寄存器资源时直接返回生成错误，不把 `x0` 当成可写寄存器，
+也不自动扩大调用者配置的寄存器范围。
+
+当前固定关系用于证明 taken/not-taken 路径。后续 arithmetic/register relationship 审计还需把
+同一结果扩展为更多边界组合，例如 `INT_MIN/INT_MAX`、符号位相反、相等边界和随机高熵同关系值。
+
+## 当前间接、返回和表跳转胶囊
+
+所有通过寄存器、保存的返回地址、CSR 或 JVT 取得目标的指令采用同一条可观察不变量：
+
+```asm
+<prepare exact continuation address>
+<original PC-changing instruction>
+nop                         # 错误 fallthrough 才会执行
+<continuation-label>:
+<restore state if required>
+<next logical instruction>
+```
+
+适用范围包括：
+
+- `jalr/c.jr/c.jalr`：目标寄存器装入 continuation label；`x0` 目标会在调用者允许范围内改写为
+  非零寄存器，否则报错；
+- `cm.popret/cm.popretz`：构造对齐栈帧，把 continuation 地址写入真实 saved-`ra` slot；
+- `cm.jt/cm.jalt`：在显式 writable-JVT 合同下安装所选表项，跳转后恢复 JVT；
+- `mret/sret/mnret`：保存相关 CSR，构造目标 privilege/RNMI 状态，返回后恢复；
+- `dret`：只在显式 external Debug controller 合同下进入 Debug Mode 并从 `dpc` 返回。
+
+目标 label 放在 sentinel 之后，所以正确实现不会执行 sentinel；即使错误实现 fall through，程序仍会
+继续到同一 continuation，而 Spike 回归会通过 sentinel trace 把错误路径识别出来。
+
+## 当前真实执行证据
+
+正常结束与退出证明只使用 Spike。`riscv_fuzz_test` 的回归覆盖：
+
+- RV32/RV64 六种标准条件分支，分别强制 taken 和 not-taken；
+- RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
+- `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
+- `cm.popret/cm.popretz`；
+- `cm.jt/cm.jalt`；
+- RV32/RV64 的 `mret/sret/mnret/dret` 及受控 wait 胶囊；
+- 每批原始 PC-changing 指令、后续唯一 marker 和最终正常退出；
+- taken/unconditional/return/table-jump 路径不执行 fallthrough sentinel；
+- not-taken 条件分支精确执行八个 sentinel。
+
+对应测试入口是：
+
+```text
+spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
+spike_zcmp_stack_returns_reach_the_following_instruction
+spike_zcmt_table_jumps_reach_their_local_continuations
+spike_privileged_returns_and_bounded_waits_reach_following_instructions
+spike_rv32_mnret_and_bounded_waits_reach_following_instructions
+spike_dret_executes_in_debug_mode_and_reaches_following_instructions
+```
+
+## 尚未完成的控制流与异常工作
+
+本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
+
+- 条件分支目前只有 taken/not-taken 的确定性小值关系，还缺高熵边界关系 profile；
+- 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
+- link register 与 source/target register 的 alias 组合尚未形成显式策略矩阵；
+- 故意 instruction-address-misaligned/access/page fault 必须使用精确 resume contract，不能依赖
+  `mepc += 2` 猜测恢复；
+- illegal-instruction trap 在 `mtval=0` 时必须回退读取 faulting halfword 后再判断 16/32-bit；
+- trap handler 对通用寄存器、浮点/向量状态和嵌套 trap 的保存策略仍需单独审计；
+- CLIC/AIA/Hypervisor/VS-level trap 和 delegation 路径尚无全量 capsule；
+- 需要把“合法无异常执行”和“故意异常后精确恢复”分成不同 scenario 与验收证据。
+
+因此，本文件不能作为整个随机生成目标已经完成的声明。
