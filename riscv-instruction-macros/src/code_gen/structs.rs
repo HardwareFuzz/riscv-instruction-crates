@@ -194,6 +194,14 @@ impl CodeGenerator {
         if instruction.uses_floating_point_registers() {
             args.push(quote! { touches_floating_point = true });
         }
+        if let Some(rounding_mode) = instruction
+            .operands
+            .iter()
+            .find(|operand| matches!(operand.kind, OperandKind::RoundMode))
+        {
+            let operand = rounding_mode.name.as_str();
+            args.push(quote! { floating_rounding_mode = #operand });
+        }
         if instruction.uses_vector_registers()
             || matches!(instruction.name.as_str(), "vsetivli" | "vsetvl" | "vsetvli")
         {

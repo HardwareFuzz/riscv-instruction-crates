@@ -707,6 +707,19 @@ impl Default for RegisterDependencyConfig {
     }
 }
 
+/// Runtime strategy for scalar floating-point instruction state that is not encoded directly in
+/// the instruction word.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FloatingPointExecutionConfig {
+    /// Legal concrete `frm` encodings available when an instruction selects `rm=dyn`.
+    ///
+    /// Encodings 0..=4 correspond to RNE, RTZ, RDN, RUP, and RMM. Empty is an explicit missing
+    /// dynamic-rounding contract and causes an `rm=dyn` sequence to fail instead of rewriting the
+    /// instruction to a static rounding mode.
+    #[serde(default)]
+    pub dynamic_rounding_modes: Vec<u8>,
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -1066,6 +1079,9 @@ pub struct RandomConfig {
     /// Directed cross-instruction RAW/WAR/WAW/result-feedback chains.
     #[serde(default)]
     pub register_dependency_config: RegisterDependencyConfig,
+    /// Dynamic rounding and other scalar floating-point runtime state.
+    #[serde(default)]
+    pub floating_point_execution_config: FloatingPointExecutionConfig,
     /// Local redirection and conditional-outcome strategy for PC-changing
     /// instructions that can be made finite without an external platform
     /// contract.
@@ -1106,6 +1122,7 @@ impl Default for RandomConfig {
             csr_execution_config: CsrExecutionConfig::default(),
             scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
             register_dependency_config: RegisterDependencyConfig::default(),
+            floating_point_execution_config: FloatingPointExecutionConfig::default(),
             control_flow_execution_config: ControlFlowExecutionConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
@@ -1198,6 +1215,19 @@ impl RandomConfig {
             if !unique_dependency_patterns.insert(*pattern) {
                 return Err(invalid_config(format!(
                     "register_dependency_config.patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_dynamic_rounding_modes = std::collections::HashSet::new();
+        for &frm in &self.floating_point_execution_config.dynamic_rounding_modes {
+            if frm > 4 {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.dynamic_rounding_modes contains reserved frm encoding {frm}; expected 0..=4"
+                )));
+            }
+            if !unique_dynamic_rounding_modes.insert(frm) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.dynamic_rounding_modes contains duplicate frm encoding {frm}"
                 )));
             }
         }

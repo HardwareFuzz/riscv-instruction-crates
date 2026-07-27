@@ -27,6 +27,7 @@ struct SequenceArgs {
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
+    floating_rounding_mode: Option<String>,
     vector_instruction: Option<String>,
     vector_mask: Option<String>,
     vector_implicit_v0: bool,
@@ -330,6 +331,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 } else if name_value.path.is_ident("touches_floating_point") {
                     args.touches_floating_point =
                         parse_bool_literal_value(&name_value.value, "touches_floating_point")?;
+                } else if name_value.path.is_ident("floating_rounding_mode") {
+                    args.floating_rounding_mode = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "floating_rounding_mode",
+                    )?);
                 } else if name_value.path.is_ident("vector_instruction") {
                     args.vector_instruction = Some(parse_string_literal_value(
                         &name_value.value,
@@ -904,6 +910,13 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let floating_rounding_mode_field_ident = match &sequence_args.floating_rounding_mode {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
             let vector_mask_field_ident = match &sequence_args.vector_mask {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -1149,6 +1162,12 @@ fn generate_sequence_hints_impl(
                 },
                 None => quote! { None },
             };
+            let floating_rounding_mode_body = match floating_rounding_mode_field_ident {
+                Some(field_ident) => quote! {
+                    Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u8)
+                },
+                None => quote! { None },
+            };
             let vector_instruction_name_body = match sequence_args.vector_instruction.as_deref() {
                 Some(instruction_name) => quote! { Some(#instruction_name) },
                 None => quote! { None },
@@ -1230,6 +1249,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_touches_floating_point(&self) -> bool {
                         #touches_floating_point
+                    }
+
+                    fn sequence_floating_rounding_mode(&self) -> Option<u8> {
+                        #floating_rounding_mode_body
                     }
 
                     fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
@@ -1398,6 +1421,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => false },
                 }
             });
+            let floating_rounding_mode_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_floating_rounding_mode(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let privileged_return_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -1563,6 +1597,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_floating_rounding_mode(&self) -> Option<u8> {
+                        match self {
+                            #(#floating_rounding_mode_match_arms),*
+                        }
+                    }
+
                     fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
                         match self {
                             #(#vector_instruction_match_arms),*
@@ -1642,12 +1682,14 @@ mod tests {
                 integer_multiply = "signed_high",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
+                floating_rounding_mode = "rm",
                 vector_implicit_v0
             )]
             struct Example {
                 xs1: IntegerRegister,
                 csr: WritableCsr,
                 imm: LinearBranchImmediate<12>,
+                rm: RoundingMode,
             }
         };
 
@@ -1674,6 +1716,7 @@ mod tests {
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,
+                floating_rounding_mode: Some("rm".to_string()),
                 vector_instruction: None,
                 vector_mask: None,
                 vector_implicit_v0: true,

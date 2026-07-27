@@ -240,6 +240,12 @@ pub trait InstructionSequenceHints {
         false
     }
 
+    /// Encoded scalar floating-point rounding mode, or `None` when the instruction has no `rm`
+    /// operand. Encoding 7 means dynamic rounding through `frm`.
+    fn sequence_floating_rounding_mode(&self) -> Option<u8> {
+        None
+    }
+
     /// Canonical architectural mnemonic for an instruction whose legality
     /// depends on vector state. VSET* instructions are included even though
     /// they do not expose a vector-register operand.
@@ -1276,6 +1282,82 @@ where
     )
 }
 
+fn append_scalar_floating_rounding_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: AsmDecodeWithContext + InstructionSequenceHints + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(rounding_mode) = main_instruction.sequence_floating_rounding_mode() else {
+        return Ok(Vec::new());
+    };
+    if rounding_mode != 7 {
+        return Ok(Vec::new());
+    }
+    if !config.csr_execution_config.floating_state_enabled {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point sequence",
+            "rm=dyn requires csr_execution_config.floating_state_enabled=true so frm is accessible",
+        ));
+    }
+    let dynamic_modes = &config
+        .floating_point_execution_config
+        .dynamic_rounding_modes;
+    if dynamic_modes.is_empty() {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point sequence",
+            "rm=dyn requires a nonempty floating_point_execution_config.dynamic_rounding_modes contract",
+        ));
+    }
+
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    if scratch_min <= operand_max && operand_min <= scratch_max {
+        return Err(RandomGenerationError::new(
+            "scalar floating-point sequence",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for frm save/restore"
+            ),
+        ));
+    }
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let scratch_number = (scratch_min..=scratch_max.min(31))
+        .find(|number| *number != 0 && !used.contains(number))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "scalar floating-point sequence",
+                format!(
+                    "CSR scratch register range x{scratch_min}-x{scratch_max} has no nonzero register available for frm save/restore"
+                ),
+            )
+        })?;
+    let selected_frm = dynamic_modes[rng.random_range(0..dynamic_modes.len())];
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "scalar floating-point sequence",
+                format!("failed to build dynamic rounding helper `{asm}`: {error}"),
+            )
+        })
+    };
+    pre_instructions.push(decode(&format!("csrrs x{scratch_number}, frm, x0"))?);
+    pre_instructions.push(decode(&format!("csrrwi x0, frm, {selected_frm}"))?);
+    Ok(vec![decode(&format!("csrrw x0, frm, x{scratch_number}"))?])
+}
+
 /// Build a typed instruction sequence by injecting any required pseudo instructions around
 /// the provided main instruction.
 pub fn build_instruction_sequence<T, R>(
@@ -1326,6 +1408,13 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_division_operation,
+        rng,
+        config,
+    )?;
+
+    let mut floating_rounding_post = append_scalar_floating_rounding_setup(
+        &mut pre_instructions,
+        &main_instruction,
         rng,
         config,
     )?;
@@ -1499,6 +1588,10 @@ where
     // operation. In particular, no unrelated helper may observe a temporary
     // mstatus/mie/PMP/translation configuration.
     post_instructions.append(&mut csr_write_post);
+
+    // Restore dynamic frm immediately after the target before any unrelated helper can observe
+    // the temporary concrete rounding mode. CSR-write and floating-rm capsules are disjoint.
+    post_instructions.append(&mut floating_rounding_post);
 
     // Vector saturation readback must immediately observe the generated
     // instruction before any later helper can change vector CSR state.

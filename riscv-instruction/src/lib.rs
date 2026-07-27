@@ -15,15 +15,16 @@ mod test {
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_schema::{Instruction, OperandKind};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, InstructionSequenceHints,
-        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
-        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
-        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointExecutionConfig, InstructionSequence,
+        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
+        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
+        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
+        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarIntegerDependencyClass, ValidatedValue, XLen, XLenImmediate,
+        build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -68,6 +69,9 @@ mod test {
         config.csr_execution_config.vector_state_enabled = true;
         config.csr_execution_config.linearize_writes = true;
         config.csr_execution_config.pmp_entries_unlocked = true;
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes = vec![0, 1, 2, 3, 4];
         config.vector_execution_config = riscv_instruction_types::VectorExecutionConfig {
             state_enabled: true,
             vlen_bits: 128,
@@ -718,6 +722,123 @@ mod test {
         .expect_err("x0 is forbidden and no other configured register is available");
         assert!(error.to_string().contains("contains no value"), "{error}");
         assert!(!error.to_string().contains("exhausted"), "{error}");
+    }
+
+    #[test]
+    fn scalar_dynamic_rounding_saves_selects_and_restores_frm() {
+        let mut rng = StdRng::seed_from_u64(0x4652_4d5f_4459_4e41);
+        for frm in 0..=4 {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F64));
+            config.floating_point_execution_config = FloatingPointExecutionConfig {
+                dynamic_rounding_modes: vec![frm],
+            };
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "fadd.s f1, f2, f3, dyn",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode dynamic FADD.S");
+            assert_eq!(instruction.sequence_floating_rounding_mode(), Some(7));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build dynamic frm={frm}: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                pre,
+                vec![
+                    "csrrs x28, frm, x0".to_string(),
+                    format!("csrrwi x0, frm, {frm}"),
+                ]
+            );
+            assert_eq!(post, vec!["csrrw x0, frm, x28".to_string()]);
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+
+        let static_instruction = RiscvInstruction::decode_asm_with_context(
+            "fadd.s f1, f2, f3, rne",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode static FADD.S");
+        assert_eq!(
+            static_instruction.sequence_floating_rounding_mode(),
+            Some(0)
+        );
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes
+            .clear();
+        let sequence = build_instruction_sequence(static_instruction, &mut rng, &config)
+            .expect("static rm does not need a dynamic frm contract");
+        assert!(sequence.pre_instructions.is_empty());
+        assert!(sequence.post_instructions.is_empty());
+
+        let no_rm =
+            RiscvInstruction::decode_asm_with_context("fsgnj.s f1, f2, f3", IsaDecodeContext::RV64)
+                .expect("decode FSGNJ.S");
+        assert_eq!(no_rm.sequence_floating_rounding_mode(), None);
+    }
+
+    #[test]
+    fn scalar_dynamic_rounding_rejects_missing_or_invalid_contracts() {
+        let mut rng = StdRng::seed_from_u64(0x4652_4d5f_4552_524f);
+        let dynamic = || {
+            RiscvInstruction::decode_asm_with_context(
+                "fadd.s f1, f2, f3, dyn",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode dynamic FADD.S")
+        };
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes
+            .clear();
+        let error = build_instruction_sequence(dynamic(), &mut rng, &config)
+            .expect_err("dynamic rm without frm values must fail");
+        assert!(error.to_string().contains("requires a nonempty"));
+
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes = vec![0];
+        config.csr_execution_config.floating_state_enabled = false;
+        let error = build_instruction_sequence(dynamic(), &mut rng, &config)
+            .expect_err("dynamic rm with floating state off must fail");
+        assert!(error.to_string().contains("floating_state_enabled=true"));
+
+        config.csr_execution_config.floating_state_enabled = true;
+        config.register_operand_config.integer_register_number_range = (13, 31);
+        let error = build_instruction_sequence(dynamic(), &mut rng, &config)
+            .expect_err("dynamic frm scratch range must be reserved");
+        assert!(
+            error
+                .to_string()
+                .contains("overlaps generated integer operand range")
+        );
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes = vec![5];
+        let error = config.validate().expect_err("frm=5 is reserved");
+        assert!(error.to_string().contains("reserved frm encoding 5"));
+
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes = vec![0, 0];
+        let error = config
+            .validate()
+            .expect_err("duplicate frm encodings must not silently add selection weight");
+        assert!(error.to_string().contains("duplicate frm encoding 0"));
     }
 
     #[test]
