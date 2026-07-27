@@ -15,7 +15,8 @@ mod test {
     use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_schema::{Instruction, OperandKind};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, IsaDecodeContext, IsaProfile,
+        AsmDecodeWithContext, AsmEncode, FLen, InstructionSequence, InstructionSequenceHints,
+        IntegerDivisionOperation, IntegerDivisionScenario, IsaDecodeContext, IsaProfile,
         LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
         Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
         RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
@@ -2701,6 +2702,303 @@ mod test {
                 IsaDecodeContext::RV64,
             );
         }
+    }
+
+    fn division_source_bits(
+        sequence: &InstructionSequence<RiscvInstruction>,
+        operand_name: &str,
+    ) -> (u8, u64) {
+        let register = sequence
+            .instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| operand.name == operand_name)
+            .unwrap_or_else(|| panic!("missing division operand {operand_name}"))
+            .register
+            .physical_number;
+        if register == 0 {
+            return (0, 0);
+        }
+        let bits = sequence
+            .pre_instructions
+            .iter()
+            .rev()
+            .find_map(|instruction| match instruction {
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    rd,
+                    immediate,
+                    purpose: LoadImmediatePurpose::Generic,
+                }) if rd.get() == register => Some(match immediate {
+                    XLenImmediate::X32(value) => u64::from(*value as u32),
+                    XLenImmediate::X64(value) => *value as u64,
+                }),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing division setup for {operand_name}=x{register}"));
+        (register, bits)
+    }
+
+    #[test]
+    fn division_catalog_records_expose_exact_signedness_and_width_hints() {
+        for (context, mnemonic, expected) in [
+            (
+                IsaDecodeContext::RV32,
+                "div",
+                IntegerDivisionOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "rem",
+                IntegerDivisionOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "divu",
+                IntegerDivisionOperation::Unsigned,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "remu",
+                IntegerDivisionOperation::Unsigned,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "div",
+                IntegerDivisionOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "rem",
+                IntegerDivisionOperation::Signed,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "divu",
+                IntegerDivisionOperation::Unsigned,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "remu",
+                IntegerDivisionOperation::Unsigned,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "divw",
+                IntegerDivisionOperation::SignedWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "remw",
+                IntegerDivisionOperation::SignedWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "divuw",
+                IntegerDivisionOperation::UnsignedWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "remuw",
+                IntegerDivisionOperation::UnsignedWord,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_integer_division_operation(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+        }
+    }
+
+    #[test]
+    fn division_scenarios_construct_exact_cross_operand_relationships() {
+        let signed_scenarios = vec![
+            IntegerDivisionScenario::ZeroDividend,
+            IntegerDivisionScenario::ZeroDivisor,
+            IntegerDivisionScenario::EqualNonzero,
+            IntegerDivisionScenario::DividendLessThanDivisor,
+            IntegerDivisionScenario::SignedOverflow,
+            IntegerDivisionScenario::SignedExtremes,
+            IntegerDivisionScenario::AlternatingBits,
+        ];
+        let unsigned_scenarios = vec![
+            IntegerDivisionScenario::ZeroDividend,
+            IntegerDivisionScenario::ZeroDivisor,
+            IntegerDivisionScenario::EqualNonzero,
+            IntegerDivisionScenario::DividendLessThanDivisor,
+            IntegerDivisionScenario::UnsignedExtremes,
+            IntegerDivisionScenario::AlternatingBits,
+        ];
+        let mut signed_word_scenarios = signed_scenarios.clone();
+        signed_word_scenarios.push(IntegerDivisionScenario::WordHighBitsNoise);
+        let mut unsigned_word_scenarios = unsigned_scenarios.clone();
+        unsigned_word_scenarios.push(IntegerDivisionScenario::WordHighBitsNoise);
+        let cases = vec![
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                &["div", "rem"][..],
+                IntegerDivisionOperation::Signed,
+                signed_scenarios.clone(),
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                &["divu", "remu"][..],
+                IntegerDivisionOperation::Unsigned,
+                unsigned_scenarios.clone(),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                &["div", "rem"][..],
+                IntegerDivisionOperation::Signed,
+                signed_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                &["divu", "remu"][..],
+                IntegerDivisionOperation::Unsigned,
+                unsigned_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                &["divw", "remw"][..],
+                IntegerDivisionOperation::SignedWord,
+                signed_word_scenarios,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                &["divuw", "remuw"][..],
+                IntegerDivisionOperation::UnsignedWord,
+                unsigned_word_scenarios,
+            ),
+        ];
+        let mut rng = StdRng::seed_from_u64(0x4449_5649_4445_5253);
+        for (context, profile, mnemonics, operation, scenarios) in cases {
+            for mnemonic in mnemonics {
+                for &scenario in &scenarios {
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.scalar_integer_execution_config.division_scenarios = vec![scenario];
+                    config.register_operand_config.integer_register_number_range = (8, 12);
+                    let asm = format!("{mnemonic} x13, x14, x15");
+                    let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!("build {context:?} {mnemonic} {scenario:?}: {error}")
+                        });
+                    assert_eq!(
+                        sequence.instruction.sequence_integer_division_operation(),
+                        Some(operation)
+                    );
+                    let (xs1_register, xs1) = division_source_bits(&sequence, "xs1");
+                    let (xs2_register, xs2) = division_source_bits(&sequence, "xs2");
+                    let width = if profile.xlen == XLen::X32
+                        || matches!(
+                            operation,
+                            IntegerDivisionOperation::SignedWord
+                                | IntegerDivisionOperation::UnsignedWord
+                        ) {
+                        32
+                    } else {
+                        64
+                    };
+                    let mask = if width == 64 {
+                        u64::MAX
+                    } else {
+                        u64::from(u32::MAX)
+                    };
+                    let low_xs1 = xs1 & mask;
+                    let low_xs2 = xs2 & mask;
+                    match scenario {
+                        IntegerDivisionScenario::ZeroDividend => {
+                            assert_eq!((low_xs1, low_xs2), (0, 3));
+                        }
+                        IntegerDivisionScenario::ZeroDivisor => {
+                            assert_ne!(low_xs1, 0);
+                            assert_eq!(low_xs2, 0);
+                        }
+                        IntegerDivisionScenario::EqualNonzero => {
+                            assert_eq!((low_xs1, low_xs2), (3, 3));
+                            assert_eq!(xs1_register, xs2_register);
+                        }
+                        IntegerDivisionScenario::DividendLessThanDivisor => {
+                            assert_eq!((low_xs1, low_xs2), (2, 3));
+                        }
+                        IntegerDivisionScenario::SignedOverflow => {
+                            assert_eq!(low_xs1, 1u64 << (width - 1));
+                            assert_eq!(low_xs2, mask);
+                        }
+                        IntegerDivisionScenario::SignedExtremes => {
+                            assert_eq!(low_xs1, (1u64 << (width - 1)) - 1);
+                            assert_eq!(low_xs2, 1u64 << (width - 1));
+                        }
+                        IntegerDivisionScenario::UnsignedExtremes => {
+                            assert_eq!(low_xs1, mask);
+                            assert_eq!(low_xs2, 1u64 << (width - 1));
+                        }
+                        IntegerDivisionScenario::AlternatingBits => {
+                            assert_eq!(low_xs1, 0xaaaa_aaaa_aaaa_aaaau64 & mask);
+                            assert_eq!(low_xs2, 3);
+                        }
+                        IntegerDivisionScenario::WordHighBitsNoise => {
+                            assert_eq!(xs1, 0xaaaa_aaaa_8000_0000);
+                            assert_eq!(xs2, 0x5555_5555_0000_0003);
+                        }
+                    }
+                    if scenario != IntegerDivisionScenario::EqualNonzero {
+                        assert_ne!(xs1_register, xs2_register);
+                    }
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn division_scenarios_reject_incompatible_or_unsatisfiable_requests() {
+        let mut rng = StdRng::seed_from_u64(0x4449_5645_5252_4f52);
+        let divu =
+            RiscvInstruction::decode_asm_with_context("divu x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode DIVU");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.division_scenarios =
+            vec![IntegerDivisionScenario::SignedOverflow];
+        let error = build_instruction_sequence(divu, &mut rng, &config)
+            .expect_err("signed overflow is not an unsigned scenario");
+        assert!(
+            error.to_string().contains("no scenario compatible"),
+            "{error}"
+        );
+
+        let div =
+            RiscvInstruction::decode_asm_with_context("div x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode DIV");
+        config.scalar_integer_execution_config.division_scenarios =
+            vec![IntegerDivisionScenario::SignedOverflow];
+        config.register_operand_config.integer_register_number_range = (8, 8);
+        let error = build_instruction_sequence(div, &mut rng, &config)
+            .expect_err("signed overflow needs two distinct nonzero registers");
+        assert!(error.to_string().contains("cannot assign xs2"), "{error}");
+
+        let div =
+            RiscvInstruction::decode_asm_with_context("div x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode DIV without directed setup");
+        config
+            .scalar_integer_execution_config
+            .division_scenarios
+            .clear();
+        let sequence = build_instruction_sequence(div, &mut rng, &config)
+            .expect("an empty list explicitly opts out of directed setup");
+        assert!(sequence.pre_instructions.is_empty());
     }
 
     #[test]

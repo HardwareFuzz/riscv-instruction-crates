@@ -43,6 +43,11 @@
 
 - 标量立即数已经按有符号、无符号、shift、压缩、向量立即数等类型限制编码位宽，并有零、
   正负一、边界、交替位等 edge-case 偏置。
+- 8 条 M 扩展的 `div/divu/rem/remu/divw/divuw/remw/remuw` catalog 记录现在携带结构化的
+  signed/unsigned/full-width/word metadata。9 种显式 operand relationship 覆盖零被除数、零除数、
+  同寄存器相等非零源、被除数小于除数、signed overflow、signed/unsigned extremes、交替位以及
+  RV64 word 高 32 位噪声。12 个 RV32/RV64 指令变体共 82 个合法“变体 × 场景”组合逐一构造并
+  往返；不兼容场景空域或缺少所需不同寄存器会返回错误，不扩大寄存器范围或换成普通随机值。
 - 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类。251 条固定宽度
   标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从 XLEN 或字符串后缀在运行时猜测。
 - 441 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
@@ -158,8 +163,8 @@
   register pair、group overlap 等跨操作数约束。
 - 还没有显式 RAW/WAR/WAW、producer/consumer、长依赖链、同寄存器 alias、结果反馈等序列策略。
 - LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
-- 当前初始化通常随机化寄存器，但没有为除零、溢出、边界比较、carry/borrow 链等语义场景建立
-  可复现的 operand relationship profile。
+- 除法/余数已经有零除数、溢出和宽度边界 relationship profile；加减进位/借位、边界比较、
+  multiply high-half、结果反馈等语义场景仍未建立同等级的可复现策略。
 
 ## 需要增加的显式策略
 

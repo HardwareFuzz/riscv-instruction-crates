@@ -126,6 +126,16 @@ impl CodeGenerator {
         if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {
             args.push(quote! { privileged_wait = "supervisor_timeout" });
         }
+        let integer_division = match instruction.name.as_str() {
+            "div" | "rem" => Some("signed"),
+            "divu" | "remu" => Some("unsigned"),
+            "divw" | "remw" => Some("signed_word"),
+            "divuw" | "remuw" => Some("unsigned_word"),
+            _ => None,
+        };
+        if let Some(operation) = integer_division {
+            args.push(quote! { integer_division = #operation });
+        }
         if matches!(instruction.name.as_str(), "cm.jt" | "cm.jalt") {
             let index = instruction
                 .operands

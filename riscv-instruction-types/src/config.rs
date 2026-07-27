@@ -536,6 +536,44 @@ impl Default for CsrExecutionConfig {
     }
 }
 
+/// Directed operand relationships for scalar integer divide and remainder instructions.
+///
+/// These scenarios describe architectural input values, not expected exceptions: RISC-V
+/// division by zero and signed overflow have defined non-trapping results. A configured scenario
+/// that is incompatible with the selected instruction is rejected when no other compatible
+/// scenario remains; sequence generation never substitutes an ordinary random pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerDivisionScenario {
+    /// `0 / 3`: zero dividend with a nonzero divisor.
+    ZeroDividend,
+    /// A high-entropy nonzero dividend divided by zero.
+    ZeroDivisor,
+    /// Both operands are the same nonzero value and deliberately use one physical source register.
+    EqualNonzero,
+    /// `2 / 3`: quotient zero with a nonzero remainder.
+    DividendLessThanDivisor,
+    /// Signed `INT_MIN / -1`, the architecturally defined overflow case.
+    SignedOverflow,
+    /// Signed `INT_MAX / INT_MIN`, exercising opposite signed extremes.
+    SignedExtremes,
+    /// Unsigned `UINT_MAX / 2^(N-1)`, exercising the top unsigned range.
+    UnsignedExtremes,
+    /// Alternating-bit dividend divided by three.
+    AlternatingBits,
+    /// RV64 word operations with nontrivial upper 32 bits that the instruction must ignore.
+    WordHighBitsNoise,
+}
+
+/// Directed execution strategies for scalar integer instructions.
+///
+/// An empty scenario list preserves unconstrained register initialization. This is an explicit
+/// opt-out from directed arithmetic setup, not an implied fallback used after an invalid list.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScalarIntegerExecutionConfig {
+    #[serde(default)]
+    pub division_scenarios: Vec<IntegerDivisionScenario>,
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -889,6 +927,9 @@ pub struct RandomConfig {
     /// continues.
     #[serde(default)]
     pub csr_execution_config: CsrExecutionConfig,
+    /// Directed cross-operand relationships for scalar integer instructions.
+    #[serde(default)]
+    pub scalar_integer_execution_config: ScalarIntegerExecutionConfig,
     /// Local redirection and conditional-outcome strategy for PC-changing
     /// instructions that can be made finite without an external platform
     /// contract.
@@ -927,6 +968,7 @@ impl Default for RandomConfig {
             append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
+            scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
             control_flow_execution_config: ControlFlowExecutionConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
