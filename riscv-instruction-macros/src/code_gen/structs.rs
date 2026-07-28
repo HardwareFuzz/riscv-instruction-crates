@@ -90,12 +90,12 @@ impl CodeGenerator {
         {
             let instruction_name = instruction.name.as_str();
             args.push(quote! { indirect_control_flow = #instruction_name });
-            if let Some(link_operand) = instruction.control_flow_link_operand_name() {
-                args.push(quote! { control_flow_link = #link_operand });
-            }
-            if let Some(link_fixed) = instruction.control_flow_link_fixed_register() {
-                args.push(quote! { control_flow_link_fixed = #link_fixed });
-            }
+        }
+        if let Some(link_operand) = instruction.control_flow_link_operand_name() {
+            args.push(quote! { control_flow_link = #link_operand });
+        }
+        if let Some(link_fixed) = instruction.control_flow_link_fixed_register() {
+            args.push(quote! { control_flow_link_fixed = #link_fixed });
         }
         if let Some(target_immediate) = instruction.pc_relative_target_immediate_name() {
             let instruction_name = instruction.name.as_str();

@@ -914,6 +914,21 @@ pub enum IndirectJumpRegisterScenario {
     LinkAliasesTarget,
 }
 
+/// Exact link-destination strategies for JAL, C.J, and C.JAL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DirectJumpLinkScenario {
+    /// Discard the architectural link through x0.
+    DiscardLink,
+    /// Write the architectural link to the return-address register x1.
+    ReturnAddressLink,
+    /// Use the lowest configured nonzero link register other than x1.
+    LowestAlternateLink,
+    /// Use the highest configured nonzero link register other than x1.
+    HighestAlternateLink,
+    /// Seeded random selection from configured nonzero registers other than x1.
+    RandomAlternateLink,
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -932,6 +947,9 @@ pub struct ControlFlowExecutionConfig {
     /// Nonempty domain of exact indirect-jump link/target relationships.
     #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_register_scenarios")]
     pub indirect_jump_register_scenarios: Vec<IndirectJumpRegisterScenario>,
+    /// Nonempty domain of direct-jump link destinations.
+    #[serde(default = "ControlFlowExecutionConfig::default_direct_jump_link_scenarios")]
+    pub direct_jump_link_scenarios: Vec<DirectJumpLinkScenario>,
 }
 
 impl ControlFlowExecutionConfig {
@@ -957,6 +975,16 @@ impl ControlFlowExecutionConfig {
             IndirectJumpRegisterScenario::LinkAliasesTarget,
         ]
     }
+
+    fn default_direct_jump_link_scenarios() -> Vec<DirectJumpLinkScenario> {
+        vec![
+            DirectJumpLinkScenario::DiscardLink,
+            DirectJumpLinkScenario::ReturnAddressLink,
+            DirectJumpLinkScenario::LowestAlternateLink,
+            DirectJumpLinkScenario::HighestAlternateLink,
+            DirectJumpLinkScenario::RandomAlternateLink,
+        ]
+    }
 }
 
 impl Default for ControlFlowExecutionConfig {
@@ -967,6 +995,7 @@ impl Default for ControlFlowExecutionConfig {
             conditional_branch_operand_scenarios:
                 Self::default_conditional_branch_operand_scenarios(),
             indirect_jump_register_scenarios: Self::default_indirect_jump_register_scenarios(),
+            direct_jump_link_scenarios: Self::default_direct_jump_link_scenarios(),
         }
     }
 }
@@ -1486,6 +1515,17 @@ impl RandomConfig {
             if !unique_branch_scenarios.insert(*scenario) {
                 return Err(invalid_config(format!(
                     "control_flow_execution_config.conditional_branch_operand_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
+        let mut unique_direct_jump_link_scenarios = std::collections::HashSet::new();
+        for scenario in &self
+            .control_flow_execution_config
+            .direct_jump_link_scenarios
+        {
+            if !unique_direct_jump_link_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "control_flow_execution_config.direct_jump_link_scenarios contains duplicate entry {scenario:?}"
                 )));
             }
         }

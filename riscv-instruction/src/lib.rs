@@ -18,19 +18,19 @@ mod test {
         RegisterBank as SchemaRegisterBank,
     };
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, FLen,
-        FloatingPointOperandFormat, FloatingPointOperandFormatHint, IndirectJumpRegisterScenario,
-        InstructionSequence, InstructionSequenceHints, IntegerAddSubOperation,
-        IntegerAddSubScenario, IntegerComparisonOperation, IntegerComparisonScenario,
-        IntegerDivisionOperation, IntegerDivisionScenario, IntegerMultiplyOperation,
-        IntegerMultiplyScenario, IsaDecodeContext, IsaProfile, LoadImmediatePurpose,
-        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, Random,
-        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
-        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
-        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
-        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
-        XLenImmediate, build_instruction_sequence,
+        AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, DirectJumpLinkScenario,
+        FLen, FloatingPointOperandFormat, FloatingPointOperandFormatHint,
+        IndirectJumpRegisterScenario, InstructionSequence, InstructionSequenceHints,
+        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
+        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
+        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
+        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
+        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
+        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -6834,6 +6834,150 @@ mod test {
             );
             assert_sequence_roundtrip_with_context(&sequence, ctx);
         }
+    }
+
+    #[test]
+    fn direct_jump_link_scenarios_cover_fixed_discard_return_and_jal_boundaries() {
+        let scenarios = [
+            DirectJumpLinkScenario::DiscardLink,
+            DirectJumpLinkScenario::ReturnAddressLink,
+            DirectJumpLinkScenario::LowestAlternateLink,
+            DirectJumpLinkScenario::HighestAlternateLink,
+            DirectJumpLinkScenario::RandomAlternateLink,
+        ];
+        let mut combinations = 0;
+
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (scenario_index, scenario) in scenarios.into_iter().enumerate() {
+                let instruction =
+                    RiscvInstruction::decode_asm_with_context("jal x7, . + 8", context)
+                        .expect("decode JAL link scenario");
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.register_operand_config.integer_register_number_range = if matches!(
+                    scenario,
+                    DirectJumpLinkScenario::DiscardLink | DirectJumpLinkScenario::ReturnAddressLink
+                ) {
+                    (0, 31)
+                } else {
+                    (5, 10)
+                };
+                config
+                    .control_flow_execution_config
+                    .direct_jump_link_scenarios = vec![scenario];
+                let mut rng = StdRng::seed_from_u64(
+                    0x444a_4c49_4e4b_0000 ^ u64::from(profile.xlen.bits()) ^ scenario_index as u64,
+                );
+                let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                    .unwrap_or_else(|error| panic!("build {context:?} JAL {scenario:?}: {error}"));
+                let link = sequence
+                    .instruction
+                    .sequence_direct_control_flow_setup()
+                    .and_then(|setup| setup.link_register)
+                    .expect("JAL must expose its selected link register")
+                    .get();
+                match scenario {
+                    DirectJumpLinkScenario::DiscardLink => assert_eq!(link, 0),
+                    DirectJumpLinkScenario::ReturnAddressLink => assert_eq!(link, 1),
+                    DirectJumpLinkScenario::LowestAlternateLink => assert_eq!(link, 5),
+                    DirectJumpLinkScenario::HighestAlternateLink => assert_eq!(link, 10),
+                    DirectJumpLinkScenario::RandomAlternateLink => {
+                        assert!((5..=10).contains(&link))
+                    }
+                }
+                assert!(
+                    sequence
+                        .instruction
+                        .to_string()
+                        .starts_with(&format!("jal x{link},"))
+                );
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+
+            let fixed_cases = if context == IsaDecodeContext::RV32 {
+                &[
+                    ("c.j . + 6", DirectJumpLinkScenario::DiscardLink, 0),
+                    ("c.jal . + 6", DirectJumpLinkScenario::ReturnAddressLink, 1),
+                ][..]
+            } else {
+                &[("c.j . + 6", DirectJumpLinkScenario::DiscardLink, 0)][..]
+            };
+            for (asm, scenario, expected_link) in fixed_cases {
+                let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                    .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config
+                    .control_flow_execution_config
+                    .direct_jump_link_scenarios = vec![*scenario];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(
+                        0x444a_4649_5845_4400 ^ u64::from(profile.xlen.bits()),
+                    ),
+                    &config,
+                )
+                .unwrap_or_else(|error| panic!("build {context:?} {scenario:?} `{asm}`: {error}"));
+                assert_eq!(
+                    sequence
+                        .instruction
+                        .sequence_direct_control_flow_setup()
+                        .and_then(|setup| setup.link_register)
+                        .expect("compressed jump must expose its fixed link")
+                        .get(),
+                    *expected_link
+                );
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+        }
+        assert_eq!(combinations, 13);
+    }
+
+    #[test]
+    fn direct_jump_link_scenarios_reject_missing_incompatible_and_out_of_domain_contracts() {
+        let mut rng = StdRng::seed_from_u64(0x444a_4c49_4e4b_4552);
+        let decode = |asm| {
+            RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"))
+        };
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios
+            .clear();
+        let error = build_instruction_sequence(decode("jal x7, . + 8"), &mut rng, &config)
+            .expect_err("an empty direct-link domain must not fall back");
+        assert!(error.to_string().contains("requires a nonempty"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::ReturnAddressLink];
+        let error = build_instruction_sequence(decode("c.j . + 6"), &mut rng, &config)
+            .expect_err("C.J cannot substitute a return-address link");
+        assert!(error.to_string().contains("cannot realize"), "{error}");
+
+        config.register_operand_config.integer_register_number_range = (8, 20);
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::DiscardLink];
+        let error = build_instruction_sequence(decode("jal x8, . + 8"), &mut rng, &config)
+            .expect_err("JAL x0 is outside the configured mutable register domain");
+        assert!(error.to_string().contains("x8-x20"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios = vec![
+            DirectJumpLinkScenario::RandomAlternateLink,
+            DirectJumpLinkScenario::RandomAlternateLink,
+        ];
+        let error = build_instruction_sequence(decode("jal x8, . + 8"), &mut rng, &config)
+            .expect_err("duplicate link scenarios must not skew selection");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
     }
 
     #[test]

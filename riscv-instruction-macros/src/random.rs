@@ -1105,16 +1105,27 @@ fn generate_sequence_hints_impl(
                 )
                 .to_compile_error();
             }
-            let has_indirect_link = sequence_args.control_flow_link.is_some()
+            let has_control_flow_link = sequence_args.control_flow_link.is_some()
                 || sequence_args.control_flow_link_fixed.is_some();
-            if sequence_args.indirect_control_flow.is_some() != has_indirect_link
-                || (sequence_args.indirect_control_flow.is_some()
-                    && sequence_args.pc_relative.is_none()
-                    && sequence_args.pc_relative_fixed.is_none())
+            if sequence_args.indirect_control_flow.is_some()
+                && (sequence_args.direct_control_flow.is_some()
+                    || !has_control_flow_link
+                    || (sequence_args.pc_relative.is_none()
+                        && sequence_args.pc_relative_fixed.is_none()))
             {
                 return syn::Error::new_spanned(
                     name,
-                    "`indirect_control_flow` requires a PC-relative target and exactly one of `control_flow_link` or `control_flow_link_fixed`",
+                    "`indirect_control_flow` requires a PC-relative target, exactly one link register, and no direct-control-flow contract",
+                )
+                .to_compile_error();
+            }
+            if has_control_flow_link
+                && sequence_args.indirect_control_flow.is_none()
+                && sequence_args.direct_control_flow.is_none()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "a control-flow link register requires a direct or indirect control-flow contract",
                 )
                 .to_compile_error();
             }
@@ -1208,16 +1219,11 @@ fn generate_sequence_hints_impl(
             ) {
                 (Some(field_ident), _) => quote! {
                     #sequence_register_operand_ident::sequence_integer_register(self.#field_ident)
-                        .expect("sequence control_flow_link must map to an integer register")
                 },
                 (None, Some(register_number)) => quote! {
-                    #integer_register_ident::new(#register_number)
-                        .expect("sequence control_flow_link_fixed must be a valid integer register")
+                    #integer_register_ident::new(#register_number).ok()
                 },
-                (None, None) => quote! {
-                    #integer_register_ident::new(0)
-                        .expect("x0 must be a valid integer register")
-                },
+                (None, None) => quote! { None },
             };
             let control_flow_link_operand_name_body = match &sequence_args.control_flow_link {
                 Some(field_name) => quote! { Some(#field_name) },
@@ -1244,7 +1250,8 @@ fn generate_sequence_hints_impl(
                             target_register: self.sequence_pc_relative_register()
                                 .expect("indirect control flow must define a target register"),
                             target_operand_name: #pc_relative_operand_name_body,
-                            link_register: #control_flow_link_body,
+                            link_register: (#control_flow_link_body)
+                                .expect("indirect control flow must define a link register"),
                             link_operand_name: #control_flow_link_operand_name_body,
                         })
                     }
@@ -1259,6 +1266,8 @@ fn generate_sequence_hints_impl(
                     Some(#direct_control_flow_setup_ident {
                         mnemonic: #mnemonic,
                         offset: ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident),
+                        link_register: #control_flow_link_body,
+                        link_operand_name: #control_flow_link_operand_name_body,
                     })
                 },
                 (None, None) => quote! { None },
