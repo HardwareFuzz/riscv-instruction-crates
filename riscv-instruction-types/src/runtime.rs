@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
     ConditionalBranchOperandScenario, CsrSequenceOperand, DirectJumpControlFlowScenario,
-    DirectJumpLinkScenario, FLen, IndirectJumpRegisterScenario, InstructionSequence,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
-    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
-    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
-    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    DirectJumpLinkScenario, FLen, IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario,
+    InstructionSequence, IntegerRegister, IsaDecodeContext, LoadImmediatePurpose,
+    PseudoInstruction, Random, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterRenderStyle, ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern,
+    ValidatedValue, VectorLmul, VectorOperandValuePattern, VectorRegisterGroupRelationship,
+    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
     sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
@@ -2365,13 +2365,14 @@ where
     }
 
     let indirect_control_flow_setup = main_instruction.sequence_indirect_control_flow_setup();
-    let indirect_control_flow_label = append_indirect_control_flow_sequence_setup(
-        &mut pre_instructions,
-        &mut main_instruction,
-        indirect_control_flow_setup,
-        rng,
-        config,
-    )?;
+    let (indirect_control_flow_label, mut indirect_control_flow_post) =
+        append_indirect_control_flow_sequence_setup(
+            &mut pre_instructions,
+            &mut main_instruction,
+            indirect_control_flow_setup,
+            rng,
+            config,
+        )?;
     if let Some(label) = indirect_control_flow_label {
         if pc_label.is_some() || used_privileged_wait || !direct_control_flow_post.is_empty() {
             return Err(RandomGenerationError::new(
@@ -2380,6 +2381,14 @@ where
             ));
         }
         pc_label = Some(label);
+    }
+    if !indirect_control_flow_post.is_empty()
+        && (pc_label.is_some() || used_privileged_wait || !direct_control_flow_post.is_empty())
+    {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            "one instruction cannot use both an indirect fault-resume capsule and another continuation capsule",
+        ));
     }
 
     if indirect_control_flow_setup.is_none()
@@ -2450,6 +2459,7 @@ where
     post_instructions.append(&mut vector_post);
 
     post_instructions.append(&mut direct_control_flow_post);
+    post_instructions.append(&mut indirect_control_flow_post);
 
     if let Some(label) = pc_label {
         // Every indirect/return/table continuation skips a real fallthrough
@@ -5313,13 +5323,13 @@ fn append_indirect_control_flow_sequence_setup<T, R>(
     setup: Option<IndirectControlFlowSequenceSetup>,
     rng: &mut R,
     config: &RandomConfig,
-) -> Result<Option<String>, RandomGenerationError>
+) -> Result<(Option<String>, Vec<T>), RandomGenerationError>
 where
-    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    T: From<PseudoInstruction> + RuntimeOperandAccess + AsmDecodeWithContext,
     R: rand::Rng,
 {
     let Some(setup) = setup else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     let semantic_contract_is_valid = match setup.operation {
         IndirectControlFlowSequenceOperation::Jalr => {
@@ -5391,12 +5401,223 @@ where
         assign_indirect_control_flow_register(main_instruction, operand_name, link_number)?;
     }
 
-    let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
+    let control_flow_scenarios = &config
+        .control_flow_execution_config
+        .indirect_jump_control_flow_scenarios;
+    if control_flow_scenarios.is_empty() {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} requires a nonempty control_flow_execution_config.indirect_jump_control_flow_scenarios contract",
+                setup.operation.mnemonic()
+            ),
+        ));
+    }
+    let control_flow_scenario =
+        control_flow_scenarios[rng.random_range(0..control_flow_scenarios.len())];
+    if control_flow_scenario == IndirectJumpControlFlowScenario::LocalContinuation {
+        let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
+        pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+            rd: target_register,
+            label: label.clone(),
+        }));
+        return Ok((Some(label), Vec::new()));
+    }
+
+    let fault = config.instruction_fetch_fault_config;
+    if !fault.machine_mode_csr_access {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} InstructionAccessFaultAndResume requires instruction_fetch_fault_config.machine_mode_csr_access=true",
+                setup.operation.mnemonic()
+            ),
+        ));
+    }
+    let target_address = fault.inaccessible_target_address.ok_or_else(|| {
+        RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} InstructionAccessFaultAndResume requires instruction_fetch_fault_config.inaccessible_target_address",
+                setup.operation.mnemonic()
+            ),
+        )
+    })?;
+    let (scratch_min, scratch_max) = fault.scratch_register_number_range;
+    let mut scratch_candidates = (scratch_min.max(2)..=scratch_max.min(31)).collect::<Vec<_>>();
+    if scratch_candidates.len() < 7 {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} InstructionAccessFaultAndResume needs seven private scratch registers, but x{scratch_min}-x{scratch_max} provides {}",
+                setup.operation.mnemonic(),
+                scratch_candidates.len(),
+            ),
+        ));
+    }
+    let mut scratch = Vec::with_capacity(7);
+    for _ in 0..7 {
+        let index = rng.random_range(0..scratch_candidates.len());
+        let number = scratch_candidates.swap_remove(index);
+        scratch.push(IntegerRegister::new(number).map_err(|error| {
+            RandomGenerationError::new(
+                "indirect control-flow sequence",
+                format!("invalid instruction-fetch-fault scratch register x{number}: {error}"),
+            )
+        })?);
+    }
+    let saved_mstatus = scratch[0];
+    let saved_mtvec = scratch[1];
+    let saved_mepc = scratch[2];
+    let saved_mcause = scratch[3];
+    let saved_mtval = scratch[4];
+    let cause = scratch[5];
+    let temporary = scratch[6];
+    let compressed = matches!(
+        setup.operation,
+        IndirectControlFlowSequenceOperation::CompressedJumpRegister
+            | IndirectControlFlowSequenceOperation::CompressedJumpAndLinkRegister
+    );
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "indirect control-flow sequence",
+                format!("failed to build instruction-access-fault helper `{asm}`: {error}"),
+            )
+        })
+    };
+    let suffix = rng.random::<u64>();
+    let main_label = format!(".Lriscv_fetch_fault_main_{suffix:016x}");
+    let handler_label = format!(".Lriscv_fetch_fault_handler_{suffix:016x}");
+    let check_page_fault_label = format!(".Lriscv_fetch_fault_check_page_{suffix:016x}");
+    let handler_resume_label = format!(".Lriscv_fetch_fault_handler_resume_{suffix:016x}");
+    let delegate_label = format!(".Lriscv_fetch_fault_delegate_{suffix:016x}");
+    let continuation_label = format!(".Lriscv_fetch_fault_continue_{suffix:016x}");
+
+    pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+    pre_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+    pre_instructions.push(decode(&format!(
+        "csrrci {}, mstatus, 8",
+        saved_mstatus.encode_asm()
+    ))?);
+    for (csr, destination) in [
+        ("mtvec", saved_mtvec),
+        ("mepc", saved_mepc),
+        ("mcause", saved_mcause),
+        ("mtval", saved_mtval),
+    ] {
+        pre_instructions.push(decode(&format!(
+            "csrrs {}, {csr}, x0",
+            destination.encode_asm()
+        ))?);
+    }
     pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
-        rd: target_register,
-        label: label.clone(),
+        rd: temporary,
+        label: handler_label.clone(),
     }));
-    Ok(Some(label))
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mtvec, {}",
+        temporary.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: target_register,
+        immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, target_address),
+        purpose: LoadImmediatePurpose::Generic,
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Jump {
+        label: main_label.clone(),
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Align { bytes: 4 }));
+    pre_instructions.push(T::from(PseudoInstruction::Label {
+        name: handler_label,
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrs {}, mcause, x0",
+        cause.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "addi {}, {}, -1",
+        temporary.encode_asm(),
+        cause.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::BranchNotZero {
+        rs: temporary,
+        label: check_page_fault_label.clone(),
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Jump {
+        label: handler_resume_label.clone(),
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Label {
+        name: check_page_fault_label,
+    }));
+    pre_instructions.push(decode(&format!(
+        "addi {}, {}, -12",
+        temporary.encode_asm(),
+        cause.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::BranchNotZero {
+        rs: temporary,
+        label: delegate_label.clone(),
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::Label {
+        name: handler_resume_label,
+    }));
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: temporary,
+        label: continuation_label.clone(),
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mepc, {}",
+        temporary.encode_asm()
+    ))?);
+    pre_instructions.push(decode("mret")?);
+    pre_instructions.push(T::from(PseudoInstruction::Label {
+        name: delegate_label,
+    }));
+    pre_instructions.push(decode(&format!(
+        "csrrw x0, mtvec, {}",
+        saved_mtvec.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "andi {}, {}, -4",
+        temporary.encode_asm(),
+        saved_mtvec.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::JumpRegister { rs: temporary }));
+    if compressed {
+        pre_instructions.push(T::from(PseudoInstruction::OptionRvc));
+    }
+    pre_instructions.push(T::from(PseudoInstruction::Label { name: main_label }));
+
+    let mut post_instructions = Vec::new();
+    if compressed {
+        post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+    }
+    post_instructions.push(T::from(PseudoInstruction::Nop));
+    post_instructions.push(T::from(PseudoInstruction::Jump {
+        label: continuation_label.clone(),
+    }));
+    post_instructions.push(T::from(PseudoInstruction::Label {
+        name: continuation_label,
+    }));
+    for (csr, source) in [
+        ("mtval", saved_mtval),
+        ("mcause", saved_mcause),
+        ("mepc", saved_mepc),
+        ("mtvec", saved_mtvec),
+        ("mstatus", saved_mstatus),
+    ] {
+        post_instructions.push(decode(&format!(
+            "csrrw x0, {csr}, {}",
+            source.encode_asm()
+        ))?);
+    }
+    post_instructions.push(T::from(PseudoInstruction::OptionPop));
+    Ok((None, post_instructions))
 }
 
 fn assign_direct_control_flow_register<T>(

@@ -932,6 +932,18 @@ pub enum IndirectJumpRegisterScenario {
     LinkAliasesTarget,
 }
 
+/// Continuation topology for JALR, C.JR, and C.JALR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IndirectJumpControlFlowScenario {
+    /// Load a local executable continuation into the target register and
+    /// redirect there without raising an exception.
+    LocalContinuation,
+    /// Redirect to a caller-certified instruction-inaccessible address, take
+    /// an instruction access fault, and resume through a private M-mode trap
+    /// capsule at the exact following logical continuation.
+    InstructionAccessFaultAndResume,
+}
+
 /// Exact link-destination strategies for JAL, C.J, and C.JAL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DirectJumpLinkScenario {
@@ -992,6 +1004,10 @@ pub struct ControlFlowExecutionConfig {
     /// Nonempty domain of exact indirect-jump link/target relationships.
     #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_register_scenarios")]
     pub indirect_jump_register_scenarios: Vec<IndirectJumpRegisterScenario>,
+    /// Nonempty domain of indirect-jump continuation and intentional-fault
+    /// topologies.
+    #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_control_flow_scenarios")]
+    pub indirect_jump_control_flow_scenarios: Vec<IndirectJumpControlFlowScenario>,
     /// Nonempty domain of direct-jump link destinations.
     #[serde(default = "ControlFlowExecutionConfig::default_direct_jump_link_scenarios")]
     pub direct_jump_link_scenarios: Vec<DirectJumpLinkScenario>,
@@ -1041,6 +1057,10 @@ impl ControlFlowExecutionConfig {
         ]
     }
 
+    fn default_indirect_jump_control_flow_scenarios() -> Vec<IndirectJumpControlFlowScenario> {
+        vec![IndirectJumpControlFlowScenario::LocalContinuation]
+    }
+
     fn default_direct_jump_link_scenarios() -> Vec<DirectJumpLinkScenario> {
         vec![
             DirectJumpLinkScenario::DiscardLink,
@@ -1072,8 +1092,54 @@ impl Default for ControlFlowExecutionConfig {
             conditional_branch_loop_iteration_count_range:
                 Self::default_conditional_branch_loop_iteration_count_range(),
             indirect_jump_register_scenarios: Self::default_indirect_jump_register_scenarios(),
+            indirect_jump_control_flow_scenarios:
+                Self::default_indirect_jump_control_flow_scenarios(),
             direct_jump_link_scenarios: Self::default_direct_jump_link_scenarios(),
             direct_jump_control_flow_scenarios: Self::default_direct_jump_control_flow_scenarios(),
+        }
+    }
+}
+
+/// Execution-environment contract for intentional instruction-access-fault
+/// control-flow capsules.
+///
+/// The target address and M-mode CSR capability are platform facts, not ISA
+/// dependencies that a generator may infer. They therefore default to absent
+/// and must be supplied explicitly whenever
+/// [`IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume`] is in
+/// the requested topology domain.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct InstructionFetchFaultConfig {
+    /// Generated code begins in M-mode, has Zicsr available, and may save,
+    /// replace, and restore `mstatus`, `mtvec`, `mepc`, `mcause`, and `mtval`.
+    #[serde(default)]
+    pub machine_mode_csr_access: bool,
+    /// Even address that the execution platform guarantees will raise an
+    /// instruction access fault when selected by JALR/C.JR/C.JALR.
+    ///
+    /// `None` means no such platform contract exists. The generator never
+    /// invents an inaccessible address from an ordinary memory range.
+    #[serde(default)]
+    pub inaccessible_target_address: Option<u64>,
+    /// Inclusive nonzero integer-register range reserved exclusively for the
+    /// private trap capsule. At least seven registers are required, and the
+    /// range must not overlap ordinary integer operands.
+    #[serde(default = "InstructionFetchFaultConfig::default_scratch_register_number_range")]
+    pub scratch_register_number_range: (u8, u8),
+}
+
+impl InstructionFetchFaultConfig {
+    const fn default_scratch_register_number_range() -> (u8, u8) {
+        (21, 27)
+    }
+}
+
+impl Default for InstructionFetchFaultConfig {
+    fn default() -> Self {
+        Self {
+            machine_mode_csr_access: false,
+            inaccessible_target_address: None,
+            scratch_register_number_range: Self::default_scratch_register_number_range(),
         }
     }
 }
@@ -1492,6 +1558,10 @@ pub struct RandomConfig {
     /// contract.
     #[serde(default)]
     pub control_flow_execution_config: ControlFlowExecutionConfig,
+    /// Platform facts and private-trap resources needed by intentional
+    /// instruction-access-fault control-flow scenarios.
+    #[serde(default)]
+    pub instruction_fetch_fault_config: InstructionFetchFaultConfig,
     /// Runtime capability and vtype/vl strategy for vector instructions.
     #[serde(default)]
     pub vector_execution_config: VectorExecutionConfig,
@@ -1530,6 +1600,7 @@ impl Default for RandomConfig {
             vector_register_dependency_config: RegisterDependencyConfig::default(),
             floating_point_execution_config: FloatingPointExecutionConfig::default(),
             control_flow_execution_config: ControlFlowExecutionConfig::default(),
+            instruction_fetch_fault_config: InstructionFetchFaultConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
             table_jump_config: TableJumpConfig::default(),
             privileged_return_config: PrivilegedReturnConfig::default(),
@@ -1650,6 +1721,60 @@ impl RandomConfig {
             if !unique_indirect_jump_scenarios.insert(*scenario) {
                 return Err(invalid_config(format!(
                     "control_flow_execution_config.indirect_jump_register_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
+        let mut unique_indirect_jump_control_flow_scenarios = std::collections::HashSet::new();
+        for scenario in &self
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios
+        {
+            if !unique_indirect_jump_control_flow_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "control_flow_execution_config.indirect_jump_control_flow_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
+        if self
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios
+            .contains(&IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume)
+        {
+            let fault = self.instruction_fetch_fault_config;
+            if !fault.machine_mode_csr_access {
+                return Err(invalid_config(
+                    "InstructionAccessFaultAndResume requires instruction_fetch_fault_config.machine_mode_csr_access=true",
+                ));
+            }
+            let target = fault.inaccessible_target_address.ok_or_else(|| {
+                invalid_config(
+                    "InstructionAccessFaultAndResume requires instruction_fetch_fault_config.inaccessible_target_address",
+                )
+            })?;
+            if !target.is_multiple_of(2) {
+                return Err(invalid_config(format!(
+                    "instruction_fetch_fault_config.inaccessible_target_address must be even because JALR clears bit zero, got {target:#x}"
+                )));
+            }
+            if self.is_rv32() && target > u64::from(u32::MAX) {
+                return Err(invalid_config(format!(
+                    "instruction_fetch_fault_config.inaccessible_target_address {target:#x} exceeds RV32 address space"
+                )));
+            }
+            let (scratch_min, scratch_max) = fault.scratch_register_number_range;
+            let scratch_count = scratch_max
+                .checked_sub(scratch_min)
+                .and_then(|difference| difference.checked_add(1));
+            if scratch_min < 2 || scratch_count.is_none_or(|count| count < 7) {
+                return Err(invalid_config(format!(
+                    "instruction_fetch_fault_config.scratch_register_number_range must provide at least seven ordered registers in x2..x31, got x{scratch_min}-x{scratch_max}"
+                )));
+            }
+            let (operand_min, operand_max) =
+                self.register_operand_config.integer_register_number_range;
+            if scratch_min <= operand_max && operand_min <= scratch_max {
+                return Err(invalid_config(format!(
+                    "instruction_fetch_fault_config.scratch_register_number_range x{scratch_min}-x{scratch_max} overlaps ordinary integer operand range x{operand_min}-x{operand_max}"
                 )));
             }
         }
@@ -1899,6 +2024,11 @@ impl RandomConfig {
         validate_register_range(
             "csr_execution_config.scratch_register_number_range",
             self.csr_execution_config.scratch_register_number_range,
+        )?;
+        validate_register_range(
+            "instruction_fetch_fault_config.scratch_register_number_range",
+            self.instruction_fetch_fault_config
+                .scratch_register_number_range,
         )?;
 
         let (address_min, address_max) = self.memory_access_config.memory_base_address_range;

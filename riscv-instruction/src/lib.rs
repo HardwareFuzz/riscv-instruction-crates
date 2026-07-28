@@ -21,17 +21,18 @@ mod test {
         AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
         ConditionalBranchOperandScenario, DirectJumpControlFlowScenario, DirectJumpLinkScenario,
         FLen, FloatingPointOperandFormat, FloatingPointOperandFormatHint,
-        IndirectJumpRegisterScenario, InstructionSequence, InstructionSequenceHints,
-        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
-        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
-        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
-        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario, InstructionSequence,
+        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
+        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
+        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
+        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
+        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -8155,6 +8156,186 @@ mod test {
     }
 
     #[test]
+    fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
+        let cases = [
+            (
+                IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+                &["jalr x2, 0(x3)", "c.jr x3"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget,
+                &["jalr x2, 0(x3)", "c.jalr x3"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::AlternateLinkDistinctTarget,
+                &["jalr x2, 0(x3)"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::LinkAliasesTarget,
+                &["jalr x2, 0(x3)", "c.jalr x3"][..],
+            ),
+        ];
+        let mut combinations = 0u64;
+
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (scenario_index, (scenario, instructions)) in cases.iter().enumerate() {
+                for asm in *instructions {
+                    let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                        .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.register_operand_config.integer_register_number_range = (0, 20);
+                    config
+                        .control_flow_execution_config
+                        .indirect_jump_register_scenarios = vec![*scenario];
+                    config
+                        .control_flow_execution_config
+                        .indirect_jump_control_flow_scenarios =
+                        vec![IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume];
+                    config
+                        .instruction_fetch_fault_config
+                        .machine_mode_csr_access = true;
+                    config
+                        .instruction_fetch_fault_config
+                        .inaccessible_target_address = Some(0);
+                    config
+                        .instruction_fetch_fault_config
+                        .scratch_register_number_range = (21, 27);
+                    let sequence = build_instruction_sequence(
+                        instruction,
+                        &mut StdRng::seed_from_u64(
+                            0x4645_5443_4846_0000
+                                ^ u64::from(profile.xlen.bits())
+                                ^ ((scenario_index as u64) << 8)
+                                ^ combinations,
+                        ),
+                        &config,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("build {context:?} fetch fault {scenario:?} `{asm}`: {error}")
+                    });
+                    let setup = sequence
+                        .instruction
+                        .sequence_indirect_control_flow_setup()
+                        .expect("instruction-access-fault target must remain an indirect jump");
+                    let target = setup.target_register.get();
+                    let link = setup.link_register.get();
+                    assert_ne!(target, 0);
+                    match scenario {
+                        IndirectJumpRegisterScenario::DiscardLinkDistinctTarget => {
+                            assert_eq!(link, 0);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget => {
+                            assert_eq!(link, 1);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::AlternateLinkDistinctTarget => {
+                            assert!(link > 1);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::LinkAliasesTarget => {
+                            assert_eq!(target, link);
+                        }
+                    }
+
+                    let target_loads = sequence
+                        .pre_instructions
+                        .iter()
+                        .filter_map(|instruction| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                                rd,
+                                immediate,
+                                ..
+                            }) if rd.get() == target => Some(immediate.as_i64()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(target_loads, vec![0]);
+                    let pre = sequence
+                        .pre_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>();
+                    assert_eq!(pre.first().map(String::as_str), Some(".option push"));
+                    assert_eq!(pre.get(1).map(String::as_str), Some(".option norvc"));
+                    assert!(pre[2].starts_with("csrrci x"));
+                    assert!(pre[2].contains(", mstatus, 8"));
+                    assert!(pre.iter().any(|line| {
+                        line.starts_with(".Lriscv_fetch_fault_handler_") && line.ends_with(':')
+                    }));
+                    assert!(pre.iter().any(|line| line == ".balign 4"));
+                    assert!(pre.iter().any(|line| line == "mret"));
+                    assert!(
+                        pre.iter()
+                            .any(|line| { line.starts_with("addi x") && line.ends_with(", -1") })
+                    );
+                    assert!(
+                        pre.iter()
+                            .any(|line| { line.starts_with("addi x") && line.ends_with(", -12") })
+                    );
+                    assert!(pre.iter().any(|line| {
+                        line.starts_with(".Lriscv_fetch_fault_delegate_") && line.ends_with(':')
+                    }));
+                    assert!(
+                        pre.iter()
+                            .any(|line| line.starts_with("andi x") && line.ends_with(", -4"))
+                    );
+                    assert!(pre.iter().any(|line| {
+                        line.starts_with(".Lriscv_fetch_fault_main_") && line.ends_with(':')
+                    }));
+                    let compressed = asm.starts_with("c.");
+                    assert_eq!(
+                        pre.iter()
+                            .filter(|line| line.as_str() == ".option rvc")
+                            .count(),
+                        usize::from(compressed)
+                    );
+
+                    let scratch_registers = sequence
+                        .pre_instructions
+                        .iter()
+                        .flat_map(RuntimeOperandAccess::register_operands)
+                        .filter(|operand| operand.usage == RuntimeOperandUsage::Destination)
+                        .map(|operand| operand.register.physical_number)
+                        .filter(|number| (21..=27).contains(number))
+                        .collect::<HashSet<_>>();
+                    assert_eq!(scratch_registers.len(), 7, "{sequence:#?}");
+                    assert!(!scratch_registers.contains(&target));
+                    assert!(!scratch_registers.contains(&link));
+
+                    let post = sequence
+                        .post_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>();
+                    let body = if compressed {
+                        assert_eq!(post.first().map(String::as_str), Some(".option norvc"));
+                        &post[1..]
+                    } else {
+                        post.as_slice()
+                    };
+                    assert!(body[0] == "nop");
+                    assert!(body[1].starts_with("j .Lriscv_fetch_fault_continue_"));
+                    assert_eq!(body[1].strip_prefix("j "), body[2].strip_suffix(':'));
+                    assert!(body[3].starts_with("csrrw x0, mtval, x"));
+                    assert!(body[4].starts_with("csrrw x0, mcause, x"));
+                    assert!(body[5].starts_with("csrrw x0, mepc, x"));
+                    assert!(body[6].starts_with("csrrw x0, mtvec, x"));
+                    assert!(body[7].starts_with("csrrw x0, mstatus, x"));
+                    assert_eq!(body[8], ".option pop");
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    combinations += 1;
+                }
+            }
+        }
+        assert_eq!(combinations, 14);
+    }
+
+    #[test]
     fn indirect_jump_scenarios_reject_missing_incompatible_or_out_of_domain_contracts() {
         let mut rng = StdRng::seed_from_u64(0x494a_554d_505f_4552);
         let decode = |asm| {
@@ -8193,6 +8374,128 @@ mod test {
         let error = build_instruction_sequence(decode("jalr x8, 0(x9)"), &mut rng, &config)
             .expect_err("duplicate scenarios must not skew selection");
         assert!(error.to_string().contains("duplicate entry"), "{error}");
+    }
+
+    #[test]
+    fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resources() {
+        let decode = || {
+            RiscvInstruction::decode_asm_with_context("jalr x8, 0(x9)", IsaDecodeContext::RV64)
+                .expect("decode JALR instruction-access-fault contract")
+        };
+        let fault_topology = vec![IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume];
+
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios
+            .clear();
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0000),
+            &config,
+        )
+        .expect_err("an empty indirect topology domain must not fall back");
+        assert!(error.to_string().contains("requires a nonempty"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios = fault_topology.clone();
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0001),
+            &config,
+        )
+        .expect_err("a fault topology without M-mode CSR access must fail");
+        assert!(
+            error.to_string().contains("machine_mode_csr_access"),
+            "{error}"
+        );
+
+        config
+            .instruction_fetch_fault_config
+            .machine_mode_csr_access = true;
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0002),
+            &config,
+        )
+        .expect_err("a fault topology without a certified target must fail");
+        assert!(
+            error.to_string().contains("inaccessible_target_address"),
+            "{error}"
+        );
+
+        config
+            .instruction_fetch_fault_config
+            .inaccessible_target_address = Some(1);
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0003),
+            &config,
+        )
+        .expect_err("an odd JALR target must not be silently rounded down");
+        assert!(error.to_string().contains("must be even"), "{error}");
+
+        config
+            .instruction_fetch_fault_config
+            .inaccessible_target_address = Some(0);
+        config
+            .instruction_fetch_fault_config
+            .scratch_register_number_range = (21, 26);
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0004),
+            &config,
+        )
+        .expect_err("six scratch registers must not be accepted as seven");
+        assert!(error.to_string().contains("at least seven"), "{error}");
+
+        config
+            .instruction_fetch_fault_config
+            .scratch_register_number_range = (14, 20);
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0005),
+            &config,
+        )
+        .expect_err("fault scratch must not alias ordinary integer operands");
+        assert!(error.to_string().contains("overlaps"), "{error}");
+
+        config
+            .instruction_fetch_fault_config
+            .scratch_register_number_range = (21, 27);
+        config
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios = vec![
+            IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume,
+            IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume,
+        ];
+        let error = build_instruction_sequence(
+            decode(),
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0006),
+            &config,
+        )
+        .expect_err("duplicate fault topologies must not skew selection");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
+
+        let mut rv32_config = config;
+        rv32_config.isa_profile = IsaProfile::rv32();
+        rv32_config
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios = fault_topology;
+        rv32_config
+            .instruction_fetch_fault_config
+            .inaccessible_target_address = Some(u64::from(u32::MAX) + 1);
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("jalr x8, 0(x9)", IsaDecodeContext::RV32)
+                .expect("decode RV32 JALR");
+        let error = build_instruction_sequence(
+            instruction,
+            &mut StdRng::seed_from_u64(0x4645_5443_4845_0007),
+            &rv32_config,
+        )
+        .expect_err("an RV64-only target address must not be truncated for RV32");
+        assert!(error.to_string().contains("exceeds RV32"), "{error}");
     }
 
     #[test]
