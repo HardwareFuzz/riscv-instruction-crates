@@ -1315,6 +1315,52 @@ where
     )
 }
 
+fn floating_capsule_scratch_registers<T>(
+    main_instruction: &T,
+    config: &RandomConfig,
+    required: usize,
+    sequence_kind: &'static str,
+) -> Result<Vec<u8>, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+{
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    let (memory_min, memory_max) = config
+        .memory_access_config
+        .memory_base_register_number_range;
+    if (scratch_min <= operand_max && operand_min <= scratch_max)
+        || (scratch_min <= memory_max && memory_min <= scratch_max)
+    {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from generated integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max} for floating-state capsules"
+            ),
+        ));
+    }
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let available = (scratch_min..=scratch_max.min(31))
+        .filter(|number| *number != 0 && !used.contains(number))
+        .take(required)
+        .collect::<Vec<_>>();
+    if available.len() != required {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} provides only {} of {required} required nonzero registers outside the target operands for floating-state capsules",
+                available.len()
+            ),
+        ));
+    }
+    Ok(available)
+}
+
 fn append_dynamic_floating_rounding_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &T,
@@ -1345,32 +1391,8 @@ where
         ));
     }
 
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    if scratch_min <= operand_max && operand_min <= scratch_max {
-        return Err(RandomGenerationError::new(
-            sequence_kind,
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for frm save/restore"
-            ),
-        ));
-    }
-    let used = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let scratch_number = (scratch_min..=scratch_max.min(31))
-        .find(|number| *number != 0 && !used.contains(number))
-        .ok_or_else(|| {
-            RandomGenerationError::new(
-                sequence_kind,
-                format!(
-                    "CSR scratch register range x{scratch_min}-x{scratch_max} has no nonzero register available for frm save/restore"
-                ),
-            )
-        })?;
+    let scratch_number =
+        floating_capsule_scratch_registers(main_instruction, config, 1, sequence_kind)?[0];
     let selected_frm = dynamic_modes[rng.random_range(0..dynamic_modes.len())];
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
@@ -1416,6 +1438,75 @@ where
         "scalar floating-point sequence",
         "rm=dyn",
     )
+}
+
+fn floating_instruction_uses_dynamic_frm<T>(main_instruction: &T) -> bool
+where
+    T: InstructionSequenceHints,
+{
+    main_instruction.sequence_floating_rounding_mode() == Some(7)
+        || main_instruction
+            .sequence_vector_instruction_name()
+            .is_some_and(vector_instruction_is_float)
+}
+
+fn append_floating_fflags_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: AsmDecodeWithContext + InstructionSequenceHints + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let vector_float = main_instruction
+        .sequence_vector_instruction_name()
+        .is_some_and(vector_instruction_is_float);
+    if !main_instruction.sequence_touches_floating_point() && !vector_float {
+        return Ok(Vec::new());
+    }
+    if !config.csr_execution_config.floating_state_enabled {
+        return Err(RandomGenerationError::new(
+            "floating-point fflags sequence",
+            "floating-point execution requires csr_execution_config.floating_state_enabled=true so fflags is accessible",
+        ));
+    }
+    let initial_values = &config.floating_point_execution_config.fflags_initial_values;
+    if initial_values.is_empty() {
+        return Err(RandomGenerationError::new(
+            "floating-point fflags sequence",
+            "floating-point execution requires a nonempty floating_point_execution_config.fflags_initial_values contract",
+        ));
+    }
+
+    let frm_scratch_count = usize::from(floating_instruction_uses_dynamic_frm(main_instruction));
+    let scratch = floating_capsule_scratch_registers(
+        main_instruction,
+        config,
+        frm_scratch_count + 2,
+        "floating-point fflags sequence",
+    )?;
+    let saved_register = scratch[frm_scratch_count];
+    let captured_register = scratch[frm_scratch_count + 1];
+    let initial_fflags = initial_values[rng.random_range(0..initial_values.len())];
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "floating-point fflags sequence",
+                format!("failed to build fflags helper `{asm}`: {error}"),
+            )
+        })
+    };
+    pre_instructions.push(decode(&format!("csrrs x{saved_register}, fflags, x0"))?);
+    pre_instructions.push(decode(&format!("csrrwi x0, fflags, {initial_fflags}"))?);
+    Ok(vec![decode(&format!(
+        "csrrw x{captured_register}, fflags, x{saved_register}"
+    ))?])
 }
 
 fn scalar_floating_format_for_vector_sew(
@@ -2062,15 +2153,23 @@ where
         pc_label = Some(label);
     }
 
+    // Install the selected sticky-flag baseline after every other helper, so only the generated
+    // target can change it. The returned atomic CSRRW must be the first post instruction: it
+    // captures the target result and restores the ambient flags in one architectural operation.
+    let mut floating_fflags_post =
+        append_floating_fflags_setup(&mut pre_instructions, &main_instruction, rng, config)?;
+
     let mut post_instructions = Vec::new();
+
+    post_instructions.append(&mut floating_fflags_post);
 
     // A CSR restoration must be the first instruction after the generated CSR
     // operation. In particular, no unrelated helper may observe a temporary
     // mstatus/mie/PMP/translation configuration.
     post_instructions.append(&mut csr_write_post);
 
-    // Restore dynamic frm immediately after the target before any unrelated helper can observe
-    // the temporary concrete rounding mode. CSR-write and floating-rm capsules are disjoint.
+    // Restore dynamic frm after the atomic fflags capture/restore. Accessing fflags does not alter
+    // frm, and no unrelated instruction can observe the temporary concrete rounding mode.
     post_instructions.append(&mut floating_rounding_post);
 
     // Vector saturation readback must immediately observe the generated
@@ -2090,14 +2189,6 @@ where
     post_instructions.append(&mut privileged_return_post);
     post_instructions.append(&mut table_jump_post);
     post_instructions.append(&mut privileged_wait_post);
-
-    if config.append_fflags_readback
-        && config.isa_profile.supports_flen(FLen::F32)
-        && main_instruction.sequence_touches_floating_point()
-    {
-        let target_reg = <IntegerRegister as Random>::random_with_rng(rng, config)?;
-        post_instructions.push(T::from(PseudoInstruction::ReadFflags { rd: target_reg }));
-    }
 
     let sequence = InstructionSequence {
         pre_instructions,

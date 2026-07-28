@@ -74,9 +74,8 @@ impl IsaProfile {
 /// - in `fadd.s f0, f1, f2`, they constrain `f0`, `f1`, and `f2`
 /// - in `vadd.vv v8, v9, v10`, they constrain `v8`, `v9`, and `v10`
 ///
-/// They also affect helper-selected integer registers that are chosen through
-/// the normal `IntegerRegister` random path, for example the `rd` in an
-/// auto-appended `csrrs x5, fflags, x0` post-instruction.
+/// Helper bookkeeping registers are selected from the separate
+/// `CsrExecutionConfig::scratch_register_number_range`, not this range.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterOperandConfig {
     /// Inclusive range of integer register numbers allowed in integer register
@@ -310,8 +309,8 @@ impl Default for MemoryAccessConfig {
 ///
 /// Read this against a full CSR instruction such as `csrrw x10, mstatus, x11`.
 /// These toggles decide which CSR names may appear in the `mstatus` position.
-/// They do not control the separate floating-point status readback path; that
-/// path is handled by `RandomConfig::append_fflags_readback`.
+/// They do not control the separate floating-point status capture/restore
+/// capsule, which is configured by `FloatingPointExecutionConfig`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CsrSelectionConfig {
     /// Allow machine-level CSR operands in the CSR slot of instructions such
@@ -773,6 +772,15 @@ pub enum ScalarFloatingPointBoxingPattern {
 /// the instruction word.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FloatingPointExecutionConfig {
+    /// Legal 5-bit `fflags` values installed immediately before each generated instruction that
+    /// touches floating-point architectural state.
+    ///
+    /// The sequence saves the ambient `fflags`, writes one configured value, executes the target,
+    /// and then atomically captures the resulting sticky flags while restoring the ambient value.
+    /// Empty is an explicit missing contract: a floating-point sequence returns an error instead
+    /// of inheriting flags from a previous instruction or appending an unscoped late readback.
+    #[serde(default)]
+    pub fflags_initial_values: Vec<u8>,
     /// Legal concrete `frm` encodings available whenever generated floating-point execution
     /// reads the dynamic rounding mode.
     ///
@@ -1116,9 +1124,9 @@ impl Default for VectorExecutionConfig {
 /// - which address is loaded by `li x8, ...`
 /// - which offset appears as `16`
 ///
-/// Likewise, if the main instruction is `fadd.s f0, f1, f2`, the config may
-/// also control whether a post-instruction like `csrrs x5, fflags, x0` is
-/// appended.
+/// Likewise, if the main instruction is `fadd.s f0, f1, f2`, the floating
+/// execution config controls a save/initialize/capture/restore `fflags`
+/// capsule around that target.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
     /// Active ISA profile used when random generation must respect XLEN/FLEN.
@@ -1143,15 +1151,6 @@ pub struct RandomConfig {
     /// - in `vadd.vv v8, v9, v10`, this controls `v8/v9/v10`
     #[serde(default)]
     pub register_operand_config: RegisterOperandConfig,
-    /// Whether random sequence generation should append a post-instruction that
-    /// reads back `fflags` after a floating-point instruction.
-    ///
-    /// Example: when enabled, a generated sequence containing
-    /// `fadd.s f0, f1, f2` may become:
-    /// - `fadd.s f0, f1, f2`
-    /// - `csrrs x5, fflags, x0`
-    #[serde(default = "RandomConfig::default_append_fflags_readback")]
-    pub append_fflags_readback: bool,
     /// Configuration for which CSR names may appear in CSR operand positions.
     ///
     /// Example: in `csrrw x10, mstatus, x11`, this controls whether `mstatus`
@@ -1207,7 +1206,6 @@ impl Default for RandomConfig {
             isa_profile: Self::default_isa_profile(),
             memory_access_config: MemoryAccessConfig::default(),
             register_operand_config: RegisterOperandConfig::default(),
-            append_fflags_readback: Self::default_append_fflags_readback(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
             scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
@@ -1230,10 +1228,6 @@ impl RandomConfig {
 
     const fn default_edge_case_probability() -> f64 {
         0.2
-    }
-
-    const fn default_append_fflags_readback() -> bool {
-        false
     }
 
     pub const fn xlen_bits(&self) -> u8 {
@@ -1308,6 +1302,20 @@ impl RandomConfig {
                 )));
             }
         }
+        let floating = &self.floating_point_execution_config;
+        let mut unique_fflags_initial_values = std::collections::HashSet::new();
+        for &fflags in &floating.fflags_initial_values {
+            if fflags > 0b1_1111 {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.fflags_initial_values contains bits outside the 5-bit fflags CSR: {fflags:#x}"
+                )));
+            }
+            if !unique_fflags_initial_values.insert(fflags) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.fflags_initial_values contains duplicate value {fflags:#x}"
+                )));
+            }
+        }
         let mut unique_dynamic_rounding_modes = std::collections::HashSet::new();
         for &frm in &self.floating_point_execution_config.dynamic_rounding_modes {
             if frm > 4 {
@@ -1321,7 +1329,6 @@ impl RandomConfig {
                 )));
             }
         }
-        let floating = &self.floating_point_execution_config;
         match (
             floating.source_value_patterns.is_empty(),
             floating.source_boxing_patterns.is_empty(),

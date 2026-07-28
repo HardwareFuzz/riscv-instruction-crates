@@ -92,6 +92,7 @@ mod test {
         config.csr_execution_config.vector_state_enabled = true;
         config.csr_execution_config.linearize_writes = true;
         config.csr_execution_config.pmp_entries_unlocked = true;
+        config.floating_point_execution_config.fflags_initial_values = vec![0, 1, 2, 4, 8, 16, 31];
         config
             .floating_point_execution_config
             .dynamic_rounding_modes = vec![0, 1, 2, 3, 4];
@@ -905,6 +906,7 @@ mod test {
             config
                 .floating_point_execution_config
                 .dynamic_rounding_modes = vec![frm];
+            config.floating_point_execution_config.fflags_initial_values = vec![0];
             let instruction = RiscvInstruction::decode_asm_with_context(
                 "fadd.s f1, f2, f3, dyn",
                 IsaDecodeContext::RV64,
@@ -924,10 +926,12 @@ mod test {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
             assert_eq!(
-                &pre[pre.len() - 2..],
+                &pre[pre.len() - 4..],
                 &[
                     "csrrs x28, frm, x0".to_string(),
                     format!("csrrwi x0, frm, {frm}"),
+                    "csrrs x29, fflags, x0".to_string(),
+                    "csrrwi x0, fflags, 0".to_string(),
                 ]
             );
             assert!(
@@ -945,7 +949,13 @@ mod test {
                     ..
                 }))
             ));
-            assert_eq!(post, vec!["csrrw x0, frm, x28".to_string()]);
+            assert_eq!(
+                post,
+                vec![
+                    "csrrw x30, fflags, x29".to_string(),
+                    "csrrw x0, frm, x28".to_string(),
+                ]
+            );
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }
 
@@ -971,7 +981,14 @@ mod test {
                 .iter()
                 .all(|instruction| !instruction.to_string().contains("frm"))
         );
-        assert!(sequence.post_instructions.is_empty());
+        assert_eq!(
+            sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            vec!["csrrw x29, fflags, x28".to_string()]
+        );
 
         let no_rm =
             RiscvInstruction::decode_asm_with_context("fsgnj.s f1, f2, f3", IsaDecodeContext::RV64)
@@ -1011,11 +1028,7 @@ mod test {
         config.register_operand_config.integer_register_number_range = (13, 31);
         let error = build_instruction_sequence(dynamic(), &mut rng, &config)
             .expect_err("dynamic frm scratch range must be reserved");
-        assert!(
-            error
-                .to_string()
-                .contains("overlaps generated integer operand range")
-        );
+        assert!(error.to_string().contains("must be disjoint"));
 
         let mut config = test_random_config();
         config
@@ -1031,6 +1044,94 @@ mod test {
             .validate()
             .expect_err("duplicate frm encodings must not silently add selection weight");
         assert!(error.to_string().contains("duplicate frm encoding 0"));
+    }
+
+    #[test]
+    fn floating_fflags_capsule_initializes_captures_and_restores_with_strict_contracts() {
+        let mut rng = StdRng::seed_from_u64(0x4646_4c41_4753_4352);
+        for initial_fflags in [0u8, 1, 2, 4, 8, 16, 31] {
+            let mut config = test_random_config();
+            config.floating_point_execution_config.fflags_initial_values = vec![initial_fflags];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "fclass.s x13, f2",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode FCLASS.S");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build fflags={initial_fflags:#x}: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                &pre[pre.len() - 2..],
+                &[
+                    "csrrs x28, fflags, x0".to_string(),
+                    format!("csrrwi x0, fflags, {initial_fflags}"),
+                ]
+            );
+            assert_eq!(
+                sequence
+                    .post_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                vec!["csrrw x29, fflags, x28".to_string()]
+            );
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+
+        let destination_only = || {
+            RiscvInstruction::decode_asm_with_context(
+                "fcvt.s.w f1, x13, rne",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode FCVT.S.W")
+        };
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .fflags_initial_values
+            .clear();
+        let error = build_instruction_sequence(destination_only(), &mut rng, &config)
+            .expect_err("floating execution without an fflags baseline must fail");
+        assert!(error.to_string().contains("fflags_initial_values contract"));
+
+        let mut config = test_random_config();
+        config.floating_point_execution_config.fflags_initial_values = vec![32];
+        let error = config
+            .validate()
+            .expect_err("fflags bits outside the architectural CSR must fail");
+        assert!(error.to_string().contains("outside the 5-bit fflags"));
+
+        let mut config = test_random_config();
+        config.floating_point_execution_config.fflags_initial_values = vec![0, 0];
+        let error = config
+            .validate()
+            .expect_err("duplicate fflags values must not change selection weight");
+        assert!(error.to_string().contains("duplicate value 0x0"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes = vec![0];
+        config.floating_point_execution_config.fflags_initial_values = vec![0];
+        config.csr_execution_config.scratch_register_number_range = (28, 29);
+        let dynamic = RiscvInstruction::decode_asm_with_context(
+            "fcvt.s.w f1, x13, dyn",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode dynamic FCVT.S.W");
+        let error = build_instruction_sequence(dynamic, &mut rng, &config)
+            .expect_err("frm plus fflags requires three simultaneous scratch registers");
+        assert!(error.to_string().contains("2 of 3 required"));
+
+        let mut config = test_random_config();
+        config.csr_execution_config.floating_state_enabled = false;
+        let error = build_instruction_sequence(destination_only(), &mut rng, &config)
+            .expect_err("FS-off must reject the fflags capsule even without f-register sources");
+        assert!(error.to_string().contains("floating_state_enabled=true"));
     }
 
     #[test]
@@ -1883,6 +1984,7 @@ mod test {
             strided_memory: usize,
             scalar_floating_sources: usize,
             floating_frm_capsules: usize,
+            floating_fflags_capsules: usize,
         }
         fn audit_vector_state(
             sequence: &InstructionSequence<RiscvInstruction>,
@@ -1916,7 +2018,7 @@ mod test {
             assert_eq!(vstart, usize::from(!is_vset), "{name}");
             if !is_vset {
                 counts.vstart += 1;
-                let expected_index = sequence.pre_instructions.len() - if is_float { 3 } else { 1 };
+                let expected_index = sequence.pre_instructions.len() - if is_float { 5 } else { 1 };
                 assert!(
                     sequence.pre_instructions[expected_index]
                         .encode_asm()
@@ -1945,9 +2047,23 @@ mod test {
             if is_float {
                 counts.floating_frm_capsules += 1;
                 assert_eq!(
-                    sequence.pre_instructions[sequence.pre_instructions.len() - 2].encode_asm(),
+                    sequence.pre_instructions[sequence.pre_instructions.len() - 4].encode_asm(),
                     "csrrs x28, frm, x0",
                     "{name} must save frm immediately before selecting a concrete mode"
+                );
+                assert!(
+                    sequence
+                        .pre_instructions
+                        .get(sequence.pre_instructions.len() - 3)
+                        .is_some_and(|instruction| instruction
+                            .encode_asm()
+                            .starts_with("csrrwi x0, frm, ")),
+                    "{name} must select concrete frm before the fflags capsule"
+                );
+                assert_eq!(
+                    sequence.pre_instructions[sequence.pre_instructions.len() - 2].encode_asm(),
+                    "csrrs x29, fflags, x0",
+                    "{name} must save ambient fflags after selecting frm"
                 );
                 assert!(
                     sequence
@@ -1955,17 +2071,23 @@ mod test {
                         .last()
                         .is_some_and(|instruction| instruction
                             .encode_asm()
-                            .starts_with("csrrwi x0, frm, ")),
-                    "{name} must select concrete frm immediately before the target"
+                            .starts_with("csrrwi x0, fflags, ")),
+                    "{name} must initialize fflags immediately before the target"
                 );
                 assert_eq!(
                     sequence
                         .post_instructions
                         .first()
                         .map(AsmEncode::encode_asm),
-                    Some("csrrw x0, frm, x28".to_string()),
-                    "{name} must restore frm immediately after the target"
+                    Some("csrrw x30, fflags, x29".to_string()),
+                    "{name} must atomically capture and restore fflags immediately after the target"
                 );
+                assert_eq!(
+                    sequence.post_instructions.get(1).map(AsmEncode::encode_asm),
+                    Some("csrrw x0, frm, x28".to_string()),
+                    "{name} must restore frm after fflags capture"
+                );
+                counts.floating_fflags_capsules += 1;
             }
             if sequence
                 .pre_instructions
@@ -2122,6 +2244,7 @@ mod test {
         assert_eq!(state_counts.strided_memory, 128);
         assert_eq!(state_counts.scalar_floating_sources, 80);
         assert_eq!(state_counts.floating_frm_capsules, 210);
+        assert_eq!(state_counts.floating_fflags_capsules, 210);
     }
 
     #[test]
@@ -2632,6 +2755,7 @@ mod test {
             config
                 .floating_point_execution_config
                 .dynamic_rounding_modes = vec![frm];
+            config.floating_point_execution_config.fflags_initial_values = vec![0];
             config.vector_execution_config.sew_bits = vec![32];
             config.vector_execution_config.floating_sew_bits = vec![32];
             config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
@@ -2658,15 +2782,23 @@ mod test {
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
-            assert!(pre[pre.len() - 3].starts_with("csrrwi x0, vstart, "));
+            assert!(pre[pre.len() - 5].starts_with("csrrwi x0, vstart, "));
             assert_eq!(
-                &pre[pre.len() - 2..],
+                &pre[pre.len() - 4..],
                 &[
                     "csrrs x28, frm, x0".to_string(),
                     format!("csrrwi x0, frm, {frm}"),
+                    "csrrs x29, fflags, x0".to_string(),
+                    "csrrwi x0, fflags, 0".to_string(),
                 ]
             );
-            assert_eq!(post, vec!["csrrw x0, frm, x28".to_string()]);
+            assert_eq!(
+                post,
+                vec![
+                    "csrrw x30, fflags, x29".to_string(),
+                    "csrrw x0, frm, x28".to_string(),
+                ]
+            );
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }
     }
@@ -2835,12 +2967,7 @@ mod test {
         config.register_operand_config.integer_register_number_range = (13, 31);
         let error = build_instruction_sequence(rounding_insensitive(), &mut rng, &config)
             .expect_err("vector frm scratch range must be explicitly reserved");
-        assert!(
-            error
-                .to_string()
-                .contains("overlaps generated integer operand range"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("must be disjoint"), "{error}");
 
         let mut config = test_random_config();
         config
