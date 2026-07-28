@@ -939,6 +939,16 @@ pub enum DirectJumpLinkScenario {
     RandomAlternateLink,
 }
 
+/// Continuation topology for unconditional direct jumps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DirectJumpControlFlowScenario {
+    /// Jump over a real fallthrough sentinel and reconverge immediately.
+    SkipFallthroughSentinel,
+    /// Enter a local callee, return through the architectural link register,
+    /// then jump from the return site to the common continuation.
+    CallAndReturn,
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -965,6 +975,9 @@ pub struct ControlFlowExecutionConfig {
     /// Nonempty domain of direct-jump link destinations.
     #[serde(default = "ControlFlowExecutionConfig::default_direct_jump_link_scenarios")]
     pub direct_jump_link_scenarios: Vec<DirectJumpLinkScenario>,
+    /// Nonempty domain of unconditional direct-jump continuation topologies.
+    #[serde(default = "ControlFlowExecutionConfig::default_direct_jump_control_flow_scenarios")]
+    pub direct_jump_control_flow_scenarios: Vec<DirectJumpControlFlowScenario>,
 }
 
 impl ControlFlowExecutionConfig {
@@ -1008,6 +1021,13 @@ impl ControlFlowExecutionConfig {
             DirectJumpLinkScenario::RandomAlternateLink,
         ]
     }
+
+    fn default_direct_jump_control_flow_scenarios() -> Vec<DirectJumpControlFlowScenario> {
+        vec![
+            DirectJumpControlFlowScenario::SkipFallthroughSentinel,
+            DirectJumpControlFlowScenario::CallAndReturn,
+        ]
+    }
 }
 
 impl Default for ControlFlowExecutionConfig {
@@ -1021,6 +1041,7 @@ impl Default for ControlFlowExecutionConfig {
                 Self::default_conditional_branch_control_flow_scenarios(),
             indirect_jump_register_scenarios: Self::default_indirect_jump_register_scenarios(),
             direct_jump_link_scenarios: Self::default_direct_jump_link_scenarios(),
+            direct_jump_control_flow_scenarios: Self::default_direct_jump_control_flow_scenarios(),
         }
     }
 }
@@ -1562,6 +1583,17 @@ impl RandomConfig {
             if !unique_branch_control_flow_scenarios.insert(*scenario) {
                 return Err(invalid_config(format!(
                     "control_flow_execution_config.conditional_branch_control_flow_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
+        let mut unique_direct_jump_control_flow_scenarios = std::collections::HashSet::new();
+        for scenario in &self
+            .control_flow_execution_config
+            .direct_jump_control_flow_scenarios
+        {
+            if !unique_direct_jump_control_flow_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "control_flow_execution_config.direct_jump_control_flow_scenarios contains duplicate entry {scenario:?}"
                 )));
             }
         }

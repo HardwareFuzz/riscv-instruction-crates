@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
-    ConditionalBranchOperandScenario, CsrSequenceOperand, DirectJumpLinkScenario, FLen,
-    IndirectJumpRegisterScenario, InstructionSequence, IntegerRegister, IsaDecodeContext,
-    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
-    RegisterBank, RegisterRenderStyle, ScalarFloatingPointBoxingPattern,
-    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorOperandValuePattern,
-    VectorRegisterGroupRelationship, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
-    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
+    ConditionalBranchOperandScenario, CsrSequenceOperand, DirectJumpControlFlowScenario,
+    DirectJumpLinkScenario, FLen, IndirectJumpRegisterScenario, InstructionSequence,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
+    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
+    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
+    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -5556,16 +5557,11 @@ fn direct_jump_link_candidates(
         .collect()
 }
 
-fn assign_direct_jump_link<T, R>(
-    main_instruction: &mut T,
+fn feasible_direct_jump_links(
     setup: DirectControlFlowSequenceSetup,
-    rng: &mut R,
     config: &RandomConfig,
-) -> Result<(), RandomGenerationError>
-where
-    T: RuntimeOperandAccess,
-    R: rand::Rng,
-{
+    require_nonzero: bool,
+) -> Result<Vec<(DirectJumpLinkScenario, Vec<u8>)>, RandomGenerationError> {
     let expected_metadata = match setup.mnemonic {
         "jal" => setup.link_register.is_some() && setup.link_operand_name.is_some(),
         "c.j" => {
@@ -5604,22 +5600,42 @@ where
             ),
         ));
     }
-    let feasible = scenarios
+    Ok(scenarios
         .iter()
         .copied()
         .filter(|scenario| direct_jump_link_scenario_is_compatible(setup.mnemonic, *scenario))
         .filter_map(|scenario| {
-            let candidates = direct_jump_link_candidates(setup, scenario, config);
+            let candidates = direct_jump_link_candidates(setup, scenario, config)
+                .into_iter()
+                .filter(|number| !require_nonzero || *number != 0)
+                .collect::<Vec<_>>();
             (!candidates.is_empty()).then_some((scenario, candidates))
         })
-        .collect::<Vec<_>>();
+        .collect())
+}
+
+fn assign_direct_jump_link<T, R>(
+    main_instruction: &mut T,
+    setup: DirectControlFlowSequenceSetup,
+    rng: &mut R,
+    config: &RandomConfig,
+    require_nonzero: bool,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let feasible = feasible_direct_jump_links(setup, config, require_nonzero)?;
     if feasible.is_empty() {
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         return Err(RandomGenerationError::new(
             "direct control-flow sequence",
             format!(
                 "{} cannot realize any configured direct-jump link scenario {:?} inside integer register domain x{minimum}-x{maximum}",
-                setup.mnemonic, scenarios
+                setup.mnemonic,
+                config
+                    .control_flow_execution_config
+                    .direct_jump_link_scenarios
             ),
         ));
     }
@@ -5629,7 +5645,26 @@ where
     if let Some(operand_name) = setup.link_operand_name {
         assign_direct_control_flow_register(main_instruction, operand_name, link_number)?;
     }
-    Ok(())
+    IntegerRegister::new(link_number).map_err(|error| {
+        RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!("invalid direct-jump link register x{link_number}: {error}"),
+        )
+    })
+}
+
+fn direct_jump_control_flow_is_compatible(
+    mnemonic: &str,
+    scenario: DirectJumpControlFlowScenario,
+) -> bool {
+    match mnemonic {
+        "jal" | "c.jal" => true,
+        "c.j" => matches!(
+            scenario,
+            DirectJumpControlFlowScenario::SkipFallthroughSentinel
+        ),
+        _ => false,
+    }
 }
 
 fn append_direct_control_flow_sequence_setup<T, R>(
@@ -5671,9 +5706,57 @@ where
                 ),
             ));
         }
-    } else {
-        assign_direct_jump_link(main_instruction, setup, rng, config)?;
     }
+    let (direct_jump_control_flow_scenario, direct_jump_link) = if conditional {
+        (None, None)
+    } else {
+        let scenarios = &config
+            .control_flow_execution_config
+            .direct_jump_control_flow_scenarios;
+        if scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} requires a nonempty control_flow_execution_config.direct_jump_control_flow_scenarios contract",
+                    setup.mnemonic
+                ),
+            ));
+        }
+        let mut feasible = Vec::new();
+        for scenario in scenarios
+            .iter()
+            .copied()
+            .filter(|scenario| direct_jump_control_flow_is_compatible(setup.mnemonic, *scenario))
+        {
+            let require_nonzero = matches!(scenario, DirectJumpControlFlowScenario::CallAndReturn);
+            if !feasible_direct_jump_links(setup, config, require_nonzero)?.is_empty() {
+                feasible.push(scenario);
+            }
+        }
+        if feasible.is_empty() {
+            let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} cannot realize any configured direct-jump control-flow scenario {:?} with link scenarios {:?} inside integer register domain x{minimum}-x{maximum}",
+                    setup.mnemonic,
+                    scenarios,
+                    config
+                        .control_flow_execution_config
+                        .direct_jump_link_scenarios,
+                ),
+            ));
+        }
+        let scenario = feasible[rng.random_range(0..feasible.len())];
+        let link = assign_direct_jump_link(
+            main_instruction,
+            setup,
+            rng,
+            config,
+            matches!(scenario, DirectJumpControlFlowScenario::CallAndReturn),
+        )?;
+        (Some(scenario), Some(link))
+    };
 
     let expected_offset = if compressed { 6 } else { 8 };
     let branch_control_flow_scenario = if conditional {
@@ -5796,6 +5879,45 @@ where
                 purpose: LoadImmediatePurpose::Generic,
             }));
         }
+    }
+
+    if matches!(
+        direct_jump_control_flow_scenario,
+        Some(DirectJumpControlFlowScenario::CallAndReturn)
+    ) {
+        let link = direct_jump_link.expect("call-and-return feasibility requires a link register");
+        if link.get() == 0 {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} call-and-return requires a nonzero link register",
+                    setup.mnemonic
+                ),
+            ));
+        }
+        let callee_label = format!(".Lriscv_callee_{:016x}", rng.random::<u64>());
+        let continuation_label = format!(".Lriscv_return_continue_{:016x}", rng.random::<u64>());
+        pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+        pre_instructions.push(T::from(if compressed {
+            PseudoInstruction::OptionRvc
+        } else {
+            PseudoInstruction::OptionNoRvc
+        }));
+
+        let mut post_instructions = Vec::new();
+        if compressed {
+            post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        }
+        post_instructions.push(T::from(PseudoInstruction::Jump {
+            label: continuation_label.clone(),
+        }));
+        post_instructions.push(T::from(PseudoInstruction::Label { name: callee_label }));
+        post_instructions.push(T::from(PseudoInstruction::JumpRegister { rs: link }));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: continuation_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::OptionPop));
+        return Ok(post_instructions);
     }
 
     if backward_redirect {
