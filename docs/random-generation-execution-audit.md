@@ -131,6 +131,13 @@
   target、14 个 marker、零 fallthrough sentinel、无异常与正常退出。Spike commit write 还逐条证明
   JALR=`PC+4`、C.JALR=`PC+2`；alias 场景同时证明跳转使用旧 target、随后同寄存器收到 link。
   空域、重复项、opcode 不兼容或配置寄存器范围无解均直接报错，不扩大范围或替换场景/opcode。
+  另一个显式 topology 轴区分 `LocalContinuation` 与 `InstructionAccessFaultAndResume`。fault 场景要求
+  caller-certified 偶数不可取指 target、M-mode/Zicsr trap-state 权限和 7 个与普通 operand 分离的
+  scratch；私有 4-byte-aligned handler 保存并恢复 `mstatus/mtvec/mepc/mcause/mtval`，只把 access-fault
+  EPC 改为显式 continuation，其他 cause 委托原 handler。缺合同、奇数/XLEN 溢出地址、scratch
+  不足/重叠或重复 topology 都报错，不回退 local。相同 14 项静态矩阵验证 capsule；Spike-only
+  回归从原始 log 证明两个 XLEN 共 14 个 access fault 的 EPC 等于显式 target，原始 opcode/link、
+  marker、零 sentinel 和最终退出完整。instruction page fault 与 S/HS/VS translation 尚未覆盖。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format

@@ -367,6 +367,32 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 并检查真实 target/link 编号、label load、fallthrough sentinel、continuation label 和 asm round-trip。
 负例覆盖空域、重复域、opcode 不兼容和寄存器范围无解。
 
+### 间接跳转 continuation 与 instruction-access-fault topology
+
+`indirect_jump_control_flow_scenarios` 把 target/link 寄存器关系与执行结果分开：
+
+| 场景 | 行为 |
+| --- | --- |
+| `LocalContinuation` | 把本地可执行 label 装入 target，正常重定向并跳过 sentinel |
+| `InstructionAccessFaultAndResume` | 把调用者认证的不可取指地址装入 target，由私有 M-mode handler 精确返回 continuation |
+
+fault topology 不从普通 memory range 猜测“可能不可执行”的地址。调用者必须显式提供
+`InstructionFetchFaultConfig`：M-mode/Zicsr trap-state 访问能力、偶数且适合当前 XLEN 的
+`inaccessible_target_address`，以及至少 7 个位于 `x2..x31`、与普通 integer operand range 不重叠的
+private scratch。缺任一合同、奇数 JALR target、RV32 地址溢出、scratch 不足/重叠、空或重复 topology
+域都直接报错；不会清掉 bit 0 后假装使用了原地址，不会扩大寄存器范围，也不会回退 local topology。
+
+胶囊在执行原始 JALR/C.JR/C.JALR 前原子关闭 MIE，保存 `mstatus/mtvec/mepc/mcause/mtval`，安装
+4-byte 对齐的私有 direct-mode `mtvec`，然后把认证 target 装入原始 target register。私有 handler
+只接受 `mcause=1` 的 instruction access fault；预期异常把 `mepc` 写成显式 continuation 后 `mret`。
+包括 instruction page fault 在内的其他 cause 会先恢复原 `mtvec`，再跳到原同步异常 handler base，
+而不是被本胶囊误吞。continuation 依次恢复五个 trap-state CSR，最后恢复完整 `mstatus`。
+
+主指令后的真实 sentinel 与 forward `J continuation` 只为检测“CPU 没有产生应有 fault”的错误路径；
+正确 fault path 由 handler 直接到 continuation，不执行它们。静态矩阵对 RV32/RV64 各 7 个合法
+register relationship，共 14 个 sequence，检查原始 opcode、target=显式地址、7 个 scratch、私有
+handler cause 分流、`mtvec` 对齐、CSR 保存/恢复、sentinel、compressed option scope 和 round-trip。
+
 ## 当前真实执行证据
 
 正常结束与退出证明只使用 Spike。`riscv_fuzz_test` 的回归覆盖：
@@ -386,6 +412,10 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 各 7 个合法间接跳转场景：14 条原始 target 和 14 个唯一 continuation marker 均执行；
 - 所有非 discard link 在 Spike commit trace 中精确等于 JALR 的 `PC+4` 或 C.JALR 的 `PC+2`；
 - target/link alias 场景既到达旧 target 指向的 continuation，又在跳转后写回精确 link；
+- instruction-access-fault topology 在两个 XLEN 各执行 7 个合法间接跳转实例；原始 opcode 全部退休，
+  非 discard link 仍精确写入 `PC+4/PC+2`，原始 Spike log 精确出现 14 个
+  `trap_instruction_access_fault` 且 EPC 等于 14 个显式偶数 target，所有 continuation marker 执行，
+  sentinel 为零并正常退出；
 - `cm.popret/cm.popretz`；
 - `cm.jt/cm.jalt`；
 - RV32/RV64 的 `mret/sret/mnret/dret` 及受控 wait 胶囊；
@@ -405,6 +435,7 @@ spike_operand_exit_backward_loops_transition_branches_and_normal_exit
 spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
 spike_direct_jump_call_and_return_consumes_links_and_reaches_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
+spike_indirect_instruction_access_faults_resume_at_explicit_continuations
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
 spike_zcmp_stack_returns_reach_the_following_instruction
 spike_zcmt_table_jumps_reach_their_local_continuations
@@ -417,14 +448,13 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 还缺嵌套 loop、跨多条原始 branch 的复杂退出条件、嵌套 call/return，以及多级 return-address
-  保存、覆盖和恢复；
-- 当前 direct call/return 只有一层本地 callee；它证明单个 link 被后续真实 return 消费，不能外推为
-  嵌套调用链或 ABI 栈帧行为；
+- 还缺嵌套 loop、跨多条原始 branch 的复杂退出条件、任意深度 call chain，以及 ABI stack frame
+  形式的 return-address spill/reload；当前已有单层和固定两层寄存器保存拓扑，但不能外推为这些场景；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
   并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
-- instruction access/page fault 的 `mepc` 是不可取指目标，仍必须由生成端提供显式 resume
-  contract，不能依赖 `mepc += 2` 猜测恢复；
+- JALR/C.JR/C.JALR 的 M-mode instruction access fault 已由生成端私有 handler 和显式 continuation
+  恢复；instruction page fault、S/HS/VS translation context、direct branch/jump 选择不可取指 target，
+  以及普通全局 handler 没有 capsule metadata 时仍不能依赖 `mepc += 2` 猜测恢复；
 - trap handler 对 execute-only text、浮点/向量状态和嵌套 trap 的保存策略仍需单独审计；
 - CLIC/AIA/Hypervisor/VS-level trap 和 delegation 路径尚无全量 capsule；
 - 需要把“合法无异常执行”和“故意异常后精确恢复”分成不同 scenario 与验收证据。
