@@ -107,14 +107,23 @@
   变体逐一证明恰有一条对应 scratch load；VMF comparison 也已从错误的 integer-SEW 分类改为
   floating-SEW 分类。fuzz 侧另用 Spike 动态验证 e16/e32/e64 和 BF16 代表路径、分类结果、后续
   marker 与正常退出；这些代表场景仍不能外推为 80 个变体的逐条动态覆盖。
-- catalog 中带 `rounding mode` 操作数的指令现在通过宏生成结构化 `rm` metadata。静态
+- catalog 中带 `rounding mode` 操作数的 scalar 指令现在通过宏生成结构化 `rm` metadata。静态
   `rne/rtz/rdn/rup/rmm` 不读取 `frm`；`rm=dyn` 则必须由调用者显式提供非空的
   `FloatingPointExecutionConfig.dynamic_rounding_modes`，其中只允许不重复的 `0..=4`。
   动态序列会用独占 CSR scratch register 保存 `frm`、写入选定的 concrete 模式、执行原始指令并
   立即恢复。缺少模式集合、FS 关闭、保留/重复编码、scratch 空域或与普通整数操作数范围重叠都会
   返回错误，不把 `dyn` 改成静态 `rm`。RV32/RV64 各 5 个 `FADD.S dyn` 场景已在 Spike 中逐一验证：
   保存值和恢复后读回值等于执行前 `frm`，目标与唯一 marker 的 trace multiset 完整、无异常且正常退出。
-  这 10 个场景是动态舍入状态合同的证据，不是 79 个 rounding-mode 操作数实例的全量动态覆盖。
+  这 10 个场景是 scalar 动态舍入状态合同的证据，不是 79 个 rounding-mode 操作数实例的全量动态覆盖。
+- V 规范要求所有标准向量浮点指令隐式使用 `frm`；即使指令的数学结果不受舍入模式影响、`vl=0` 或
+  `vstart>=vl`，非法 `frm` 仍是 reserved。原先只能声明“ambient frm 合法”的布尔占位合同已经删除。
+  现在每个 vector FP sequence 都从同一份显式 `dynamic_rounding_modes` 集合选择 concrete 模式，并在
+  最后一条 vector helper 写 `vstart` 后依次执行 `CSRRS save frm`、`CSRRWI select frm`，目标之后第一条
+  立即 `CSRRW restore frm`。checked-in 回归逐一证明 105 条 catalog 记录的 210 个 RV32/RV64 变体均
+  具有且仅具有一套 save/select/restore 胶囊，非 vector-FP 变体不注入该胶囊。空模式集合、FS 关闭或
+  scratch 合同冲突直接报错，不信任前一条指令遗留的 CSR 状态。fuzz 侧用结果本身不受舍入影响的
+  `VFSGNJ.VV` 验证 RV32/RV64 × 5 个 concrete 模式：save 值和 restore 后读回值均等于执行前 `frm`，
+  全部 helper、目标与 marker 无异常并正常退出。这 10 个代表场景不是 210 个变体的逐条动态证明。
 - `TestCaseConfig.seed` 现在驱动同一条 `StdRng` 流完成内存窗口选择、目标指令、双 hart 耦合以及
   整数/浮点/向量/内存初始化；同一 seed 会重放完整的 typed hart program，不再只有目标指令可复现、
   初始化前缀却从 thread RNG 重新取值。单元回归覆盖双 hart FP/向量/整数/内存初始化，端到端回归覆盖
@@ -208,8 +217,8 @@
 
 - H/BF16/S/D/Q fixed-format 与 VectorSew e16/e32/e64 标量 f-register source 的合法 NaN-box 已建模；
   故意 invalid upper bits 与 canonical NaN substitution 仍未建模。
-- 显式 `rm=dyn` 的 scalar save/select/restore 合同已经建立；但隐式读取 `frm` 的向量浮点指令还没有
-  对应的逐指令 concrete-mode 保存恢复合同，不能把 scalar 证据外推到 vector FP。
+- 显式 `rm=dyn` scalar 与隐式读取 `frm` 的全部 vector FP 已有逐指令 concrete-mode 保存恢复合同；
+  尚未完成的是逐运算/逐模式的精确数值和 `fflags` 预期，而不是 CSR 线性化本身。
 - 13 类 source raw-bit pattern 已可配置；但 signaling/quiet NaN payload 多样化比例、逐指令精确结果、
   overflow/underflow/inexact/div-by-zero/invalid 与 `fflags` 组合仍未完成。
 - 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
