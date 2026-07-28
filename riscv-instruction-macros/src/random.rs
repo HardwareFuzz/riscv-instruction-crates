@@ -14,6 +14,9 @@ struct SequenceArgs {
     csr_immediate: Option<String>,
     pc_relative: Option<String>,
     pc_relative_fixed: Option<u8>,
+    indirect_control_flow: Option<String>,
+    control_flow_link: Option<String>,
+    control_flow_link_fixed: Option<u8>,
     direct_control_flow: Option<String>,
     direct_control_flow_immediate: Option<String>,
     stack_frame_operation: Option<String>,
@@ -239,6 +242,28 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                     let raw_value =
                         parse_string_literal_value(&name_value.value, "pc_relative_fixed")?;
                     args.pc_relative_fixed =
+                        parse_fixed_register_number(&raw_value, name_value.value.span())?;
+                } else if name_value.path.is_ident("indirect_control_flow") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "indirect_control_flow")?;
+                    if !matches!(operation.as_str(), "jalr" | "c.jr" | "c.jalr") {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported indirect control flow `{operation}`; expected `jalr`, `c.jr`, or `c.jalr`"
+                            ),
+                        ));
+                    }
+                    args.indirect_control_flow = Some(operation);
+                } else if name_value.path.is_ident("control_flow_link") {
+                    args.control_flow_link = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "control_flow_link",
+                    )?);
+                } else if name_value.path.is_ident("control_flow_link_fixed") {
+                    let raw_value =
+                        parse_string_literal_value(&name_value.value, "control_flow_link_fixed")?;
+                    args.control_flow_link_fixed =
                         parse_fixed_register_number(&raw_value, name_value.value.span())?;
                 } else if name_value.path.is_ident("direct_control_flow") {
                     args.direct_control_flow = Some(parse_string_literal_value(
@@ -724,6 +749,10 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::SequenceIntegerRegisterOperand);
     let integer_register_ident = quote!(::riscv_instruction_types::IntegerRegister);
     let csr_setup_ident = quote!(::riscv_instruction_types::CsrWriteSequenceSetup);
+    let indirect_control_flow_setup_ident =
+        quote!(::riscv_instruction_types::IndirectControlFlowSequenceSetup);
+    let indirect_control_flow_operation_ident =
+        quote!(::riscv_instruction_types::IndirectControlFlowSequenceOperation);
     let direct_control_flow_setup_ident =
         quote!(::riscv_instruction_types::DirectControlFlowSequenceSetup);
     let stack_frame_setup_ident = quote!(::riscv_instruction_types::StackFrameSequenceSetup);
@@ -989,6 +1018,13 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let control_flow_link_field_ident = match &sequence_args.control_flow_link {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
             let direct_control_flow_immediate_field_ident =
                 match &sequence_args.direct_control_flow_immediate {
                     Some(field_name) => match find_named_field(fields_named, field_name) {
@@ -1057,6 +1093,28 @@ fn generate_sequence_hints_impl(
                 return syn::Error::new_spanned(
                     name,
                     "`direct_control_flow` and `direct_control_flow_immediate` must be specified together",
+                )
+                .to_compile_error();
+            }
+            if sequence_args.control_flow_link.is_some()
+                && sequence_args.control_flow_link_fixed.is_some()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`control_flow_link` and `control_flow_link_fixed` are mutually exclusive",
+                )
+                .to_compile_error();
+            }
+            let has_indirect_link = sequence_args.control_flow_link.is_some()
+                || sequence_args.control_flow_link_fixed.is_some();
+            if sequence_args.indirect_control_flow.is_some() != has_indirect_link
+                || (sequence_args.indirect_control_flow.is_some()
+                    && sequence_args.pc_relative.is_none()
+                    && sequence_args.pc_relative_fixed.is_none())
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`indirect_control_flow` requires a PC-relative target and exactly one of `control_flow_link` or `control_flow_link_fixed`",
                 )
                 .to_compile_error();
             }
@@ -1142,6 +1200,55 @@ fn generate_sequence_hints_impl(
             };
             let pc_relative_operand_name_body = match &sequence_args.pc_relative {
                 Some(field_name) => quote! { Some(#field_name) },
+                None => quote! { None },
+            };
+            let control_flow_link_body = match (
+                control_flow_link_field_ident,
+                sequence_args.control_flow_link_fixed,
+            ) {
+                (Some(field_ident), _) => quote! {
+                    #sequence_register_operand_ident::sequence_integer_register(self.#field_ident)
+                        .expect("sequence control_flow_link must map to an integer register")
+                },
+                (None, Some(register_number)) => quote! {
+                    #integer_register_ident::new(#register_number)
+                        .expect("sequence control_flow_link_fixed must be a valid integer register")
+                },
+                (None, None) => quote! {
+                    #integer_register_ident::new(0)
+                        .expect("x0 must be a valid integer register")
+                },
+            };
+            let control_flow_link_operand_name_body = match &sequence_args.control_flow_link {
+                Some(field_name) => quote! { Some(#field_name) },
+                None => quote! { None },
+            };
+            let indirect_control_flow_setup_body = match sequence_args
+                .indirect_control_flow
+                .as_deref()
+            {
+                Some(operation) => {
+                    let operation = match operation {
+                        "jalr" => quote! { #indirect_control_flow_operation_ident::Jalr },
+                        "c.jr" => quote! {
+                            #indirect_control_flow_operation_ident::CompressedJumpRegister
+                        },
+                        "c.jalr" => quote! {
+                            #indirect_control_flow_operation_ident::CompressedJumpAndLinkRegister
+                        },
+                        _ => unreachable!("indirect operation was validated while parsing"),
+                    };
+                    quote! {
+                        Some(#indirect_control_flow_setup_ident {
+                            operation: #operation,
+                            target_register: self.sequence_pc_relative_register()
+                                .expect("indirect control flow must define a target register"),
+                            target_operand_name: #pc_relative_operand_name_body,
+                            link_register: #control_flow_link_body,
+                            link_operand_name: #control_flow_link_operand_name_body,
+                        })
+                    }
+                }
                 None => quote! { None },
             };
             let direct_control_flow_setup_body = match (
@@ -1395,6 +1502,10 @@ fn generate_sequence_hints_impl(
                         #direct_control_flow_setup_body
                     }
 
+                    fn sequence_indirect_control_flow_setup(&self) -> Option<#indirect_control_flow_setup_ident> {
+                        #indirect_control_flow_setup_body
+                    }
+
                     fn sequence_stack_frame_setup(&self) -> Option<#stack_frame_setup_ident> {
                         #stack_frame_setup_body
                     }
@@ -1542,6 +1653,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_direct_control_flow_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let indirect_control_flow_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_indirect_control_flow_setup(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -1786,6 +1908,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_indirect_control_flow_setup(&self) -> Option<#indirect_control_flow_setup_ident> {
+                        match self {
+                            #(#indirect_control_flow_match_arms),*
+                        }
+                    }
+
                     fn sequence_integer_division_operation(&self) -> Option<#integer_division_operation_ident> {
                         match self {
                             #(#integer_division_match_arms),*
@@ -1983,6 +2111,9 @@ mod tests {
                 csr_immediate: None,
                 pc_relative: Some("xs1".to_string()),
                 pc_relative_fixed: None,
+                indirect_control_flow: None,
+                control_flow_link: None,
+                control_flow_link_fixed: None,
                 direct_control_flow: Some("beq".to_string()),
                 direct_control_flow_immediate: Some("imm".to_string()),
                 stack_frame_operation: None,
@@ -2004,6 +2135,28 @@ mod tests {
                 vector_implicit_v0: true,
             }
         );
+    }
+
+    #[test]
+    fn parse_sequence_args_extracts_indirect_target_and_link_contract() {
+        let input: syn::DeriveInput = parse_quote! {
+            #[derive(DeriveRandom)]
+            #[sequence(
+                pc_relative = "xs1",
+                indirect_control_flow = "jalr",
+                control_flow_link = "xd"
+            )]
+            struct IndirectJump {
+                xs1: IntegerRegister,
+                xd: IntegerRegister,
+            }
+        };
+
+        let args = parse_sequence_args(&input).expect("indirect sequence args should parse");
+        assert_eq!(args.pc_relative, Some("xs1".to_string()));
+        assert_eq!(args.indirect_control_flow, Some("jalr".to_string()));
+        assert_eq!(args.control_flow_link, Some("xd".to_string()));
+        assert_eq!(args.control_flow_link_fixed, None);
     }
 
     #[test]

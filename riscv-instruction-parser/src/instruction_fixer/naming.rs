@@ -137,5 +137,8 @@ fn rename_instruction_operand_references(
         if control_flow_semantics.target_register_operand.as_deref() == Some(old_name) {
             control_flow_semantics.target_register_operand = Some(new_name.to_string());
         }
+        if control_flow_semantics.link_register_operand.as_deref() == Some(old_name) {
+            control_flow_semantics.link_register_operand = Some(new_name.to_string());
+        }
     }
 }

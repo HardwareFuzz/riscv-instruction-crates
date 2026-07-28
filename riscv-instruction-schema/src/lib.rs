@@ -590,6 +590,8 @@ pub struct InstructionSequenceSemantics {
     pub csr_source_register_operand: Option<String>,
     pub pc_relative_target_operand: Option<String>,
     pub pc_relative_target_fixed: Option<String>,
+    pub control_flow_link_operand: Option<String>,
+    pub control_flow_link_fixed: Option<String>,
     pub touches_floating_point: bool,
     pub floating_point_operand_formats: BTreeMap<String, FloatingPointOperandFormat>,
 }
@@ -670,6 +672,13 @@ pub struct InstructionControlFlowSemantics {
     pub target_register_operand: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_fixed_register: Option<String>,
+    /// Explicit destination operand receiving the architectural return address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_register_operand: Option<String>,
+    /// Architecturally fixed return-address destination, such as `x0` for C.JR
+    /// or `x1` for C.JALR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_fixed_register: Option<String>,
 }
 
 impl RegisterSemantics {
@@ -824,6 +833,20 @@ impl Instruction {
             .and_then(|control_flow| control_flow.target_fixed_register.as_deref())
     }
 
+    pub fn control_flow_link_operand_name(&self) -> Option<&str> {
+        self.semantics
+            .control_flow
+            .as_ref()
+            .and_then(|control_flow| control_flow.link_register_operand.as_deref())
+    }
+
+    pub fn control_flow_link_fixed_register(&self) -> Option<&str> {
+        self.semantics
+            .control_flow
+            .as_ref()
+            .and_then(|control_flow| control_flow.link_fixed_register.as_deref())
+    }
+
     pub fn sequence_semantics(&self) -> InstructionSequenceSemantics {
         let mut semantics = InstructionSequenceSemantics {
             memory_base_operand: self.memory_base_operand_name().map(str::to_string),
@@ -844,6 +867,12 @@ impl Instruction {
         }
         if let Some(target_fixed) = self.pc_relative_target_fixed_register() {
             semantics.pc_relative_target_fixed = Some(target_fixed.to_string());
+        }
+        if let Some(link_operand) = self.control_flow_link_operand_name() {
+            semantics.control_flow_link_operand = Some(link_operand.to_string());
+        }
+        if let Some(link_fixed) = self.control_flow_link_fixed_register() {
+            semantics.control_flow_link_fixed = Some(link_fixed.to_string());
         }
 
         semantics

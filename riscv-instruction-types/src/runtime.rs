@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, CsrSequenceOperand, FLen,
-    InstructionSequence, IntegerRegister, IsaDecodeContext, LoadImmediatePurpose,
-    PseudoInstruction, Random, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterRenderStyle, ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern,
-    ValidatedValue, VectorLmul, VectorOperandValuePattern, VectorRegisterGroupRelationship,
-    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
-    sample_scalar_floating_point_bits_with_nan_strategy,
+    IndirectJumpRegisterScenario, InstructionSequence, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
+    RegisterBank, RegisterRenderStyle, ScalarFloatingPointBoxingPattern,
+    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorOperandValuePattern,
+    VectorRegisterGroupRelationship, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
+    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -63,6 +63,35 @@ pub struct CsrWriteSequenceSetup {
 pub struct DirectControlFlowSequenceSetup {
     pub mnemonic: &'static str,
     pub offset: i32,
+}
+
+/// Architectural indirect-jump form, kept typed so sequence generation does
+/// not infer link semantics or instruction length from rendered assembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndirectControlFlowSequenceOperation {
+    Jalr,
+    CompressedJumpRegister,
+    CompressedJumpAndLinkRegister,
+}
+
+impl IndirectControlFlowSequenceOperation {
+    const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Jalr => "jalr",
+            Self::CompressedJumpRegister => "c.jr",
+            Self::CompressedJumpAndLinkRegister => "c.jalr",
+        }
+    }
+}
+
+/// Fully structured target/link metadata for one indirect control-flow target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndirectControlFlowSequenceSetup {
+    pub operation: IndirectControlFlowSequenceOperation,
+    pub target_register: IntegerRegister,
+    pub target_operand_name: Option<&'static str>,
+    pub link_register: IntegerRegister,
+    pub link_operand_name: Option<&'static str>,
 }
 
 /// Operand-width and signedness class for scalar integer divide/remainder instructions.
@@ -249,6 +278,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_direct_control_flow_setup(&self) -> Option<DirectControlFlowSequenceSetup> {
+        None
+    }
+
+    fn sequence_indirect_control_flow_setup(&self) -> Option<IndirectControlFlowSequenceSetup> {
         None
     }
 
@@ -2317,8 +2350,27 @@ where
         ));
     }
 
-    if stack_frame_setup
-        .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
+    let indirect_control_flow_setup = main_instruction.sequence_indirect_control_flow_setup();
+    let indirect_control_flow_label = append_indirect_control_flow_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        indirect_control_flow_setup,
+        rng,
+        config,
+    )?;
+    if let Some(label) = indirect_control_flow_label {
+        if pc_label.is_some() || used_privileged_wait || !direct_control_flow_post.is_empty() {
+            return Err(RandomGenerationError::new(
+                "indirect control-flow sequence",
+                "one instruction cannot use both an indirect redirection capsule and another continuation capsule",
+            ));
+        }
+        pc_label = Some(label);
+    }
+
+    if indirect_control_flow_setup.is_none()
+        && stack_frame_setup
+            .is_none_or(|setup| setup.operation != StackFrameSequenceOperation::PopReturn)
         && let Some(mut target_reg) = main_instruction.sequence_pc_relative_register()
     {
         if ValidatedValue::get(&target_reg) == 0 {
@@ -5152,6 +5204,185 @@ where
         post_instructions.push(vector_vxsat_readback(main_instruction, config)?);
     }
     Ok(post_instructions)
+}
+
+fn assign_indirect_control_flow_register<T>(
+    main_instruction: &mut T,
+    operand_name: &'static str,
+    number: u8,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+{
+    main_instruction
+        .set_register_operand(
+            operand_name,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "indirect control-flow sequence",
+                format!("failed to assign {operand_name}=x{number}: {error}"),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!("invalid indirect-jump register x{number}: {error}"),
+        )
+    })
+}
+
+fn indirect_jump_scenario_is_compatible(
+    operation: IndirectControlFlowSequenceOperation,
+    scenario: IndirectJumpRegisterScenario,
+) -> bool {
+    match operation {
+        IndirectControlFlowSequenceOperation::Jalr => true,
+        IndirectControlFlowSequenceOperation::CompressedJumpRegister => matches!(
+            scenario,
+            IndirectJumpRegisterScenario::DiscardLinkDistinctTarget
+        ),
+        IndirectControlFlowSequenceOperation::CompressedJumpAndLinkRegister => matches!(
+            scenario,
+            IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget
+                | IndirectJumpRegisterScenario::LinkAliasesTarget
+        ),
+    }
+}
+
+fn indirect_jump_register_pairs(
+    setup: IndirectControlFlowSequenceSetup,
+    scenario: IndirectJumpRegisterScenario,
+    config: &RandomConfig,
+) -> Vec<(u8, u8)> {
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let register_is_available = |number: u8, operand_name: Option<&'static str>, fixed: u8| {
+        operand_name
+            .map(|_| (minimum..=maximum).contains(&number))
+            .unwrap_or(number == fixed)
+    };
+    let target_fixed = ValidatedValue::get(&setup.target_register);
+    let link_fixed = ValidatedValue::get(&setup.link_register);
+    let mut pairs = Vec::new();
+
+    for target in 1..=31 {
+        for link in 0..=31 {
+            let relationship_matches = match scenario {
+                IndirectJumpRegisterScenario::DiscardLinkDistinctTarget => link == 0,
+                IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget => {
+                    link == 1 && target != link
+                }
+                IndirectJumpRegisterScenario::AlternateLinkDistinctTarget => {
+                    link > 1 && target != link
+                }
+                IndirectJumpRegisterScenario::LinkAliasesTarget => target == link,
+            };
+            if relationship_matches
+                && register_is_available(target, setup.target_operand_name, target_fixed)
+                && register_is_available(link, setup.link_operand_name, link_fixed)
+            {
+                pairs.push((target, link));
+            }
+        }
+    }
+    pairs
+}
+
+fn append_indirect_control_flow_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    setup: Option<IndirectControlFlowSequenceSetup>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Option<String>, RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(setup) = setup else {
+        return Ok(None);
+    };
+    let semantic_contract_is_valid = match setup.operation {
+        IndirectControlFlowSequenceOperation::Jalr => {
+            setup.target_operand_name.is_some() && setup.link_operand_name.is_some()
+        }
+        IndirectControlFlowSequenceOperation::CompressedJumpRegister => {
+            setup.target_operand_name.is_some()
+                && setup.link_operand_name.is_none()
+                && ValidatedValue::get(&setup.link_register) == 0
+        }
+        IndirectControlFlowSequenceOperation::CompressedJumpAndLinkRegister => {
+            setup.target_operand_name.is_some()
+                && setup.link_operand_name.is_none()
+                && ValidatedValue::get(&setup.link_register) == 1
+        }
+    };
+    if !semantic_contract_is_valid {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} has inconsistent structured target/link metadata",
+                setup.operation.mnemonic()
+            ),
+        ));
+    }
+
+    let scenarios = &config
+        .control_flow_execution_config
+        .indirect_jump_register_scenarios;
+    if scenarios.is_empty() {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} requires a nonempty control_flow_execution_config.indirect_jump_register_scenarios contract",
+                setup.operation.mnemonic()
+            ),
+        ));
+    }
+
+    let feasible = scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| indirect_jump_scenario_is_compatible(setup.operation, *scenario))
+        .filter_map(|scenario| {
+            let pairs = indirect_jump_register_pairs(setup, scenario, config);
+            (!pairs.is_empty()).then_some((scenario, pairs))
+        })
+        .collect::<Vec<_>>();
+    if feasible.is_empty() {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            format!(
+                "{} cannot realize any configured indirect-jump scenario {:?} inside integer register domain x{minimum}-x{maximum}",
+                setup.operation.mnemonic(),
+                scenarios
+            ),
+        ));
+    }
+
+    let (_, pairs) = &feasible[rng.random_range(0..feasible.len())];
+    let (target_number, link_number) = pairs[rng.random_range(0..pairs.len())];
+    let target_register = if let Some(operand_name) = setup.target_operand_name {
+        assign_indirect_control_flow_register(main_instruction, operand_name, target_number)?
+    } else {
+        setup.target_register
+    };
+    if let Some(operand_name) = setup.link_operand_name {
+        assign_indirect_control_flow_register(main_instruction, operand_name, link_number)?;
+    }
+
+    let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
+    pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+        rd: target_register,
+        label: label.clone(),
+    }));
+    Ok(Some(label))
 }
 
 fn assign_direct_control_flow_register<T>(

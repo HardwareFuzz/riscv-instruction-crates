@@ -1024,6 +1024,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_fixed_register": "x0",
         "target_immediate_operand": "imm"
       }
     }
@@ -1057,6 +1058,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_fixed_register": "x1",
         "target_immediate_operand": "imm"
       }
     }
@@ -1094,6 +1096,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_fixed_register": "x1",
         "target_register_operand": "xs1"
       }
     }
@@ -1131,6 +1134,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_fixed_register": "x0",
         "target_register_operand": "xs1"
       }
     }
@@ -8481,6 +8485,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_register_operand": "xd",
         "target_immediate_operand": "imm"
       }
     }
@@ -8536,6 +8541,7 @@
     "semantics": {
       "control_flow": {
         "jumps": true,
+        "link_register_operand": "xd",
         "target_register_operand": "xs1"
       }
     }

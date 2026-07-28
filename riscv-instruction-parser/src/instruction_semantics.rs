@@ -67,16 +67,28 @@ fn infer_control_flow_semantics(
         target_immediate_operand: None,
         target_register_operand,
         target_fixed_register,
+        link_register_operand: None,
+        link_fixed_register: None,
     })
 }
 
 fn explicit_control_flow_semantics(name: &str) -> Option<InstructionControlFlowSemantics> {
-    let (branches, target_immediate_operand, target_register_operand) = match name {
+    let (
+        branches,
+        target_immediate_operand,
+        target_register_operand,
+        link_register_operand,
+        link_fixed_register,
+    ) = match name {
         "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu" | "c.beqz" | "c.bnez" => {
-            (true, Some("imm"), None)
+            (true, Some("imm"), None, None, None)
         }
-        "jal" | "c.j" | "c.jal" => (false, Some("imm"), None),
-        "jalr" | "c.jr" | "c.jalr" => (false, None, Some("xs1")),
+        "jal" => (false, Some("imm"), None, Some("xd"), None),
+        "c.j" => (false, Some("imm"), None, None, Some("x0")),
+        "c.jal" => (false, Some("imm"), None, None, Some("x1")),
+        "jalr" => (false, None, Some("xs1"), Some("xd"), None),
+        "c.jr" => (false, None, Some("xs1"), None, Some("x0")),
+        "c.jalr" => (false, None, Some("xs1"), None, Some("x1")),
         _ => return None,
     };
 
@@ -86,6 +98,8 @@ fn explicit_control_flow_semantics(name: &str) -> Option<InstructionControlFlowS
         target_immediate_operand: target_immediate_operand.map(str::to_string),
         target_register_operand: target_register_operand.map(str::to_string),
         target_fixed_register: None,
+        link_register_operand: link_register_operand.map(str::to_string),
+        link_fixed_register: link_fixed_register.map(str::to_string),
     })
 }
 
@@ -306,6 +320,8 @@ mod tests {
                 target_immediate_operand: None,
                 target_register_operand: Some("xs1".to_string()),
                 target_fixed_register: None,
+                link_register_operand: Some("xd".to_string()),
+                link_fixed_register: None,
             })
         );
     }
@@ -323,6 +339,8 @@ mod tests {
                 target_immediate_operand: None,
                 target_register_operand: None,
                 target_fixed_register: Some("x1".to_string()),
+                link_register_operand: None,
+                link_fixed_register: None,
             })
         );
     }
@@ -342,13 +360,19 @@ mod tests {
                 target_immediate_operand: Some("imm".to_string()),
                 target_register_operand: None,
                 target_fixed_register: None,
+                link_register_operand: None,
+                link_fixed_register: None,
             })
         );
     }
 
     #[test]
     fn direct_jumps_are_classified_without_operation_text() {
-        for name in ["jal", "c.j", "c.jal"] {
+        for (name, link_register_operand, link_fixed_register) in [
+            ("jal", Some("xd"), None),
+            ("c.j", None, Some("x0")),
+            ("c.jal", None, Some("x1")),
+        ] {
             let semantics = infer_instruction_semantics(&yaml(name, ""), &[operand("imm")]);
 
             assert_eq!(
@@ -359,6 +383,8 @@ mod tests {
                     target_immediate_operand: Some("imm".to_string()),
                     target_register_operand: None,
                     target_fixed_register: None,
+                    link_register_operand: link_register_operand.map(str::to_string),
+                    link_fixed_register: link_fixed_register.map(str::to_string),
                 }),
                 "unexpected semantics for {name}"
             );

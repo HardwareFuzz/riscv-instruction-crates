@@ -19,14 +19,14 @@ mod test {
     };
     use riscv_instruction_types::{
         AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, FLen,
-        FloatingPointOperandFormat, FloatingPointOperandFormatHint, InstructionSequence,
-        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
-        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
-        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
-        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
-        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
-        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        FloatingPointOperandFormat, FloatingPointOperandFormatHint, IndirectJumpRegisterScenario,
+        InstructionSequence, InstructionSequenceHints, IntegerAddSubOperation,
+        IntegerAddSubScenario, IntegerComparisonOperation, IntegerComparisonScenario,
+        IntegerDivisionOperation, IntegerDivisionScenario, IntegerMultiplyOperation,
+        IntegerMultiplyScenario, IsaDecodeContext, IsaProfile, LoadImmediatePurpose,
+        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, Random,
+        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
+        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
         ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
         ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
         ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
@@ -6886,45 +6886,142 @@ mod test {
     }
 
     #[test]
-    fn jalr_sequence_rewrites_x0_target_to_a_nonzero_continuation_register() {
-        let instruction =
-            RiscvInstruction::decode_asm_with_context("jalr x2, 0(x0)", IsaDecodeContext::RV64)
-                .expect("decode jalr with x0 target");
-        let mut config = test_random_config();
-        config.register_operand_config.integer_register_number_range = (0, 1);
-        let mut rng = StdRng::seed_from_u64(0x4a41_4c52_5f58_3000);
+    fn indirect_jump_register_scenarios_cover_every_legal_opcode_relationship_on_both_xlens() {
+        let cases = [
+            (
+                IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+                &["jalr x2, 0(x3)", "c.jr x3"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget,
+                &["jalr x2, 0(x3)", "c.jalr x3"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::AlternateLinkDistinctTarget,
+                &["jalr x2, 0(x3)"][..],
+            ),
+            (
+                IndirectJumpRegisterScenario::LinkAliasesTarget,
+                &["jalr x2, 0(x3)", "c.jalr x3"][..],
+            ),
+        ];
+        let mut combinations = 0;
 
-        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
-            .expect("x1 is available as a safe continuation target");
-        let asm = sequence.encode_asm();
-        let mut lines = asm.lines();
-        let setup = lines.next().expect("target setup");
-        let main = lines.next().expect("jalr");
-        let fallthrough = lines.next().expect("fallthrough sentinel");
-        let continuation = lines.next().expect("continuation label");
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (scenario_index, (scenario, instructions)) in cases.iter().enumerate() {
+                for asm in *instructions {
+                    let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                        .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.register_operand_config.integer_register_number_range = (0, 31);
+                    config
+                        .control_flow_execution_config
+                        .indirect_jump_register_scenarios = vec![*scenario];
+                    let mut rng = StdRng::seed_from_u64(
+                        0x494a_554d_505f_0000
+                            ^ u64::from(profile.xlen.bits())
+                            ^ ((scenario_index as u64) << 8)
+                            ^ combinations,
+                    );
+                    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!("build {context:?} {scenario:?} `{asm}`: {error}")
+                        });
+                    let setup = sequence
+                        .instruction
+                        .sequence_indirect_control_flow_setup()
+                        .unwrap_or_else(|| panic!("missing indirect setup: {sequence:#?}"));
+                    let target = setup.target_register.get();
+                    let link = setup.link_register.get();
+                    assert_ne!(target, 0, "{context:?} {scenario:?} `{asm}`");
+                    match scenario {
+                        IndirectJumpRegisterScenario::DiscardLinkDistinctTarget => {
+                            assert_eq!(link, 0);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget => {
+                            assert_eq!(link, 1);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::AlternateLinkDistinctTarget => {
+                            assert!(link > 1);
+                            assert_ne!(target, link);
+                        }
+                        IndirectJumpRegisterScenario::LinkAliasesTarget => {
+                            assert_eq!(target, link);
+                        }
+                    }
 
-        assert!(setup.starts_with("lla x1, .Lriscv_jalr_"), "{asm}");
-        assert_eq!(main, "jalr x2, 0(x1)");
-        assert_eq!(fallthrough, "nop");
-        assert_eq!(
-            setup.strip_prefix("lla x1, "),
-            continuation.strip_suffix(':')
-        );
-        assert!(lines.next().is_none());
+                    let (loaded_register, label) = sequence
+                        .pre_instructions
+                        .iter()
+                        .find_map(|instruction| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadLabelAddress {
+                                rd,
+                                label,
+                            }) => Some((rd.get(), label.as_str())),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing target label load: {sequence:#?}"));
+                    assert_eq!(loaded_register, target);
+                    assert!(label.starts_with(".Lriscv_indirect_"), "{label}");
+                    assert!(matches!(
+                        sequence.post_instructions.as_slice(),
+                        [RiscvInstruction::Pseudo(PseudoInstruction::Nop),
+                         RiscvInstruction::Pseudo(PseudoInstruction::Label { name })]
+                            if name == label
+                    ));
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    combinations += 1;
+                }
+            }
+        }
+        assert_eq!(combinations, 14);
     }
 
     #[test]
-    fn jalr_sequence_rejects_a_register_domain_containing_only_x0() {
-        let instruction =
-            RiscvInstruction::decode_asm_with_context("jalr x2, 0(x0)", IsaDecodeContext::RV64)
-                .expect("decode jalr with x0 target");
-        let mut config = test_random_config();
-        config.register_operand_config.integer_register_number_range = (0, 0);
-        let mut rng = StdRng::seed_from_u64(0x4a41_4c52_5f58_3001);
+    fn indirect_jump_scenarios_reject_missing_incompatible_or_out_of_domain_contracts() {
+        let mut rng = StdRng::seed_from_u64(0x494a_554d_505f_4552);
+        let decode = |asm| {
+            RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"))
+        };
 
-        let err = build_instruction_sequence(instruction, &mut rng, &config)
-            .expect_err("x0 cannot hold a continuation address");
-        assert!(err.to_string().contains("contains no nonzero"), "{err}");
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .indirect_jump_register_scenarios
+            .clear();
+        let error = build_instruction_sequence(decode("c.jr x8"), &mut rng, &config)
+            .expect_err("empty scenario domain must not fall back");
+        assert!(error.to_string().contains("requires a nonempty"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .indirect_jump_register_scenarios =
+            vec![IndirectJumpRegisterScenario::LinkAliasesTarget];
+        let error = build_instruction_sequence(decode("c.jr x8"), &mut rng, &config)
+            .expect_err("C.JR cannot write a link or alias x0 with its target");
+        assert!(error.to_string().contains("cannot realize"), "{error}");
+
+        config.register_operand_config.integer_register_number_range = (8, 20);
+        let error = build_instruction_sequence(decode("c.jalr x8"), &mut rng, &config)
+            .expect_err("C.JALR aliasing requires target x1 inside the configured domain");
+        assert!(error.to_string().contains("x8-x20"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .indirect_jump_register_scenarios = vec![
+            IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+            IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+        ];
+        let error = build_instruction_sequence(decode("jalr x8, 0(x9)"), &mut rng, &config)
+            .expect_err("duplicate scenarios must not skew selection");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
     }
 
     #[test]
