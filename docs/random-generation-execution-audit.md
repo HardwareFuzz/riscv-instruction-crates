@@ -171,8 +171,14 @@
 - 向量上下文会在调用者给出的集合内筛选，而不是固定到单一 canonical 组合；空合法域返回错误，
   不修改 SEW/LMUL/VL，也不补扩展。
 - 向量寄存器分配已经按逐操作数 EEW/EMUL 处理普通、widening、narrowing、mask、reduction、
-  indexed/fixed-EEW memory、segment 和 whole-register 组；检查 `[1/8,8]`、对齐、尾界、
-  `NFIELDS × EMUL <= 8` 和 disjoint layout，并永久避让 `v0`。
+  indexed/fixed-EEW memory、segment、whole-register 和 crypto scalar-element group；检查
+  `[1/8,8]`、对齐、尾界与 `NFIELDS × EMUL <= 8`，并永久避让作为 mask source 的 `v0`。
+- `VectorExecutionConfig.register_group_relationships` 现在显式区分 disjoint、同 shape source alias、
+  同 EEW source partial overlap、all-operands alias、同 EEW destination/source alias、narrow destination 的低端 overlap、
+  wide destination 对 EMUL≥1 source 的高端 overlap。source 以不同 EEW 读取同一物理寄存器、非法
+  destination partial overlap，以及 slide-up/gather/compress/indexed-segment-load/mask/crypto 的专用
+  reserved encoding 都返回错误，不会退回 disjoint。完整规则和例外见
+  `docs/vector-register-relationships.md`。
 - 过去普通 vector operand 只分配寄存器组，不初始化逐目标数值，因而实际输入来自前序程序状态。
   现在 `VectorExecutionConfig.operand_value_patterns` 显式提供 12 种 raw-element 域：zero、one、
   all-ones、signed min/max、两种交替位、正/反 lane index、walking-one、rounding-tie 和 random。
@@ -240,8 +246,11 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 
 向量侧剩余缺口：
 
-- 当前先采用完全 disjoint 的保守布局；还没有把 ISA 允许的同组 alias、低端/高端 overlap、
-  RAW/WAR/WAW 与 ISA 禁止的 partial overlap 分成显式可选策略。
+- 单指令 encoded operands 已覆盖 disjoint、source alias/partial overlap、all-operands alias 和 destination 的合法同组、
+  低端、高端关系；checked-in 1344 variants 的精确可实现分母分别为
+  1344、262、142、438、452、140、138，并由 catalog 回归逐项固定。
+  仍需补齐 destination=`v0` 与 source mask 的规范例外，以及跨指令 vector RAW/WAR/WAW/result-feedback；
+  当前普通 encoded groups 仍避让 `v0`，不会用非法 encoding 冒充覆盖。
 - crypto EGS/EGW 已有安全的固定 VL、零 vstart 和最小 group-bit 约束，但还没有覆盖所有
   SHA-256/SHA-512 双宽组合；VXSAT 目前读回 sticky result，尚未为每条饱和指令构造必饱和与
   必不饱和的跨 operand 关系。12 种独立 raw-value pattern 不等价于这些逐 opcode 关系。

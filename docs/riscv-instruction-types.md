@@ -578,7 +578,8 @@ vector operand 的原始值域。生成器会按每个 operand 的 EEW/EMUL 构�
 ```rust
 use riscv_instruction_types::{
     MemoryAccessConfig, RandomConfig, RegisterOperandConfig, VectorExecutionConfig, VectorLmul,
-    VectorMaskPattern, VectorOperandValuePattern, VectorStartStrategy,
+    VectorMaskPattern, VectorOperandValuePattern, VectorRegisterGroupRelationship,
+    VectorStartStrategy,
 };
 
 let vector_config = RandomConfig {
@@ -601,6 +602,15 @@ let vector_config = RandomConfig {
         vstart_strategies: vec![VectorStartStrategy::Zero],
         mask_patterns: vec![VectorMaskPattern::AllActive,
                             VectorMaskPattern::SparseAlternating],
+        register_group_relationships: vec![
+            VectorRegisterGroupRelationship::Disjoint,
+            VectorRegisterGroupRelationship::SourcesAlias,
+            VectorRegisterGroupRelationship::SourcesOverlap,
+            VectorRegisterGroupRelationship::AllOperandsAlias,
+            VectorRegisterGroupRelationship::DestinationAliasesSource,
+            VectorRegisterGroupRelationship::DestinationOverlapsLowSource,
+            VectorRegisterGroupRelationship::DestinationOverlapsHighSource,
+        ],
         operand_value_patterns: vec![
             VectorOperandValuePattern::Zero,
             VectorOperandValuePattern::One,
@@ -626,6 +636,13 @@ let vector_config = RandomConfig {
 空 `operand_value_patterns`、重复策略、缺失或过小的 scratch、非法 VLEN、scratch 与普通 memory
 envelope 重叠、或找不到两个隔离的整数 scratch register 都会返回错误，不会自动补策略或改写调用者配置。
 indexed offset operand 仍由 `index_patterns` 初始化，mask operand 仍由 `mask_patterns` 初始化。
+
+`register_group_relationships` 也是显式域。`SourcesAlias` 只允许相同 EEW/shape 的完整 source alias；
+`SourcesOverlap` 允许相同 EEW source groups 的非完全重叠，`AllOperandsAlias` 要求所有 encoded groups
+共享同一 shape 和起始寄存器；destination/source 则分别遵循同 EEW alias、
+narrow destination 与 wide source 同低端、wide destination 与 EMUL≥1 source 同高端三条基础规则。
+slide-up、gather、compress、indexed segment load、部分 mask 指令和 vector crypto 的额外 reserved encoding
+会逐 opcode 拒绝。某种关系对目标没有合法布局时直接返回错误，不会退回 `Disjoint`。
 
 ## 特殊类型
 
