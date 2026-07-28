@@ -399,6 +399,28 @@ impl CodeGenerator {
                 })
                 .collect::<Vec<_>>();
 
+            let supported_variant_pushes = instructions
+                .iter()
+                .enumerate()
+                .map(|(idx, inst)| {
+                    let mnemonic = inst.name.to_ascii_lowercase();
+                    let primary_extension = extension.to_string();
+                    let required_extensions = inst
+                        .required_extensions_for(isa_base)
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>();
+                    quote! {
+                        if enabled_extension_names.contains(#primary_extension)
+                            #(&& enabled_extension_names.contains(#required_extensions))*
+                            && candidate_filter(#mnemonic)
+                        {
+                            candidate_indices.push(#idx);
+                        }
+                    }
+                })
+                .collect::<Vec<_>>();
+
             all_enums.extend(quote! {
                 impl #enum_name {
                     pub const VARIANT_COUNT: usize = #variant_count;
@@ -416,6 +438,32 @@ impl CodeGenerator {
                                 format!("variant index {} out of range (0..{})", idx, #variant_count),
                             )),
                         }
+                    }
+
+                    pub fn random_supported_with_rng<R, F>(
+                        rng: &mut R,
+                        config: &::riscv_instruction_types::RandomConfig,
+                        enabled_extension_names: &::std::collections::BTreeSet<String>,
+                        candidate_filter: &F,
+                    ) -> Result<Self, ::riscv_instruction_types::RandomGenerationError>
+                    where
+                        R: rand::Rng,
+                        F: Fn(&str) -> bool,
+                    {
+                        config.validate()?;
+                        let mut candidate_indices = Vec::new();
+                        #(#supported_variant_pushes)*
+                        if candidate_indices.is_empty() {
+                            return Err(::riscv_instruction_types::RandomGenerationError::new(
+                                stringify!(#enum_name),
+                                format!(
+                                    "no instruction candidate satisfies the explicit extension set {:?} and caller capability filter",
+                                    enabled_extension_names,
+                                ),
+                            ));
+                        }
+                        let selected = ::rand::Rng::random_range(rng, 0..candidate_indices.len());
+                        Self::random_at_index(candidate_indices[selected], rng, config)
                     }
                 }
             });
@@ -868,6 +916,40 @@ impl CodeGenerator {
                 }
             });
 
+            let rv32_filtered_sequence_match_arms = rv32_variants.iter().map(|ext| {
+                let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV32)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV32Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV32Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV32{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
+
+                quote! {
+                    RV32Extensions::#ext_ident => {
+                        let instruction = RiscvInstruction::RV32(RV32Instruction::#ext_ident(
+                            #enum_name::random_supported_with_rng(
+                                rng,
+                                config,
+                                &enabled_extension_names,
+                                candidate_filter,
+                            )?
+                        ));
+                        build_instruction_sequence(instruction, rng, config)
+                    }
+                }
+            });
+
             let rv32_instruction_count_arms = rv32_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
                 let key = (ext.clone(), ISABase::RV32);
@@ -944,6 +1026,27 @@ impl CodeGenerator {
                         config.validate()?;
                         match self {
                             #(#rv32_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Generate from the legal instruction candidate domain for
+                    /// an explicit extension selection and caller capability contract.
+                    pub fn random_sequence_with_rng_for_enabled_extensions<R, F>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                        enabled_extensions: &[RV32Extensions],
+                        candidate_filter: &F,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError>
+                    where
+                        R: rand::Rng,
+                        F: Fn(&str) -> bool,
+                    {
+                        config.validate()?;
+                        let enabled_extension_names =
+                            crate::march_util::expand_enabled_rv32_extension_names(enabled_extensions);
+                        match self {
+                            #(#rv32_filtered_sequence_match_arms),*
                         }
                     }
 
@@ -1035,6 +1138,40 @@ impl CodeGenerator {
                 }
             });
 
+            let rv64_filtered_sequence_match_arms = rv64_variants.iter().map(|ext| {
+                let ext_ident = self.extension_variant_ident(ext);
+                if !by_extension_and_isa.contains_key(&(ext.clone(), ISABase::RV64)) {
+                    let ext_name = ext.to_string();
+                    return quote! {
+                        RV64Extensions::#ext_ident => Err(RandomGenerationError::new(
+                            "RV64Extensions",
+                            format!("extension {} defines no directly owned instructions", #ext_name),
+                        ))
+                    };
+                }
+                let enum_name = Ident::new(
+                    &format!(
+                        "RV64{}Instructions",
+                        self.extension_identifier_fragment(ext)
+                    ),
+                    Span::call_site(),
+                );
+
+                quote! {
+                    RV64Extensions::#ext_ident => {
+                        let instruction = RiscvInstruction::RV64(RV64Instruction::#ext_ident(
+                            #enum_name::random_supported_with_rng(
+                                rng,
+                                config,
+                                &enabled_extension_names,
+                                candidate_filter,
+                            )?
+                        ));
+                        build_instruction_sequence(instruction, rng, config)
+                    }
+                }
+            });
+
             let rv64_instruction_count_arms = rv64_variants.iter().map(|ext| {
                 let ext_ident = self.extension_variant_ident(ext);
                 let key = (ext.clone(), ISABase::RV64);
@@ -1111,6 +1248,27 @@ impl CodeGenerator {
                         config.validate()?;
                         match self {
                             #(#rv64_sequence_match_arms),*
+                        }
+                    }
+
+                    /// Generate from the legal instruction candidate domain for
+                    /// an explicit extension selection and caller capability contract.
+                    pub fn random_sequence_with_rng_for_enabled_extensions<R, F>(
+                        &self,
+                        rng: &mut R,
+                        config: &RandomConfig,
+                        enabled_extensions: &[RV64Extensions],
+                        candidate_filter: &F,
+                    ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError>
+                    where
+                        R: rand::Rng,
+                        F: Fn(&str) -> bool,
+                    {
+                        config.validate()?;
+                        let enabled_extension_names =
+                            crate::march_util::expand_enabled_rv64_extension_names(enabled_extensions);
+                        match self {
+                            #(#rv64_filtered_sequence_match_arms),*
                         }
                     }
 

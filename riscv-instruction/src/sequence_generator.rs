@@ -14,11 +14,16 @@ pub trait ExtensionSequenceSource: Copy + std::fmt::Debug {
 
     fn validate_extension_set(extensions: &[Self]) -> Result<(), String>;
 
-    fn random_sequence_with_rng<R: rand::Rng>(
+    fn random_sequence_with_rng_for_enabled_extensions<R, F>(
         self,
         rng: &mut R,
         config: &RandomConfig,
-    ) -> Result<InstructionSequence<Self::Instruction>, RandomGenerationError>;
+        enabled_extensions: &[Self],
+        candidate_filter: &F,
+    ) -> Result<InstructionSequence<Self::Instruction>, RandomGenerationError>
+    where
+        R: rand::Rng,
+        F: Fn(&str) -> bool;
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +105,28 @@ where
     E: ExtensionSequenceSource,
     R: rand::Rng,
 {
+    generate_sequences_with_rng_filtered(rng, plan, random_config, &|_| true)
+}
+
+/// Generate the exact requested number of sequences after restricting each
+/// extension to the instruction mnemonics accepted by `candidate_filter`.
+///
+/// Both Unified-DB instruction-level extension requirements and this caller
+/// filter are applied before a target instruction variant is sampled. The
+/// generator never compensates by adding extensions and never deletes an
+/// already generated target. If an extension has no legal candidate, or if
+/// operand generation cannot satisfy the request, generation returns an error.
+pub fn generate_sequences_with_rng_filtered<E, R, F>(
+    rng: &mut R,
+    plan: &GenerationPlan<E>,
+    random_config: &RandomConfig,
+    candidate_filter: &F,
+) -> Result<Vec<InstructionSequence<E::Instruction>>, RandomGenerationError>
+where
+    E: ExtensionSequenceSource,
+    R: rand::Rng,
+    F: Fn(&str) -> bool,
+{
     random_config.validate()?;
     let mut selected_extensions = plan
         .requests()
@@ -128,7 +155,12 @@ where
                 break;
             }
 
-            match extension.random_sequence_with_rng(rng, random_config) {
+            match extension.random_sequence_with_rng_for_enabled_extensions(
+                rng,
+                random_config,
+                &selected_extensions,
+                candidate_filter,
+            ) {
                 Ok(sequence) => {
                     sequences.push(sequence);
                     generated += 1;
@@ -193,15 +225,27 @@ macro_rules! generate_sequence_generator {
                     .map_err(|error| format!("invalid RV32 extension selection: {error:?}"))
             }
 
-            fn random_sequence_with_rng<R: rand::Rng>(
+            fn random_sequence_with_rng_for_enabled_extensions<R, F>(
                 self,
                 rng: &mut R,
                 config: &riscv_instruction_types::RandomConfig,
+                enabled_extensions: &[Self],
+                candidate_filter: &F,
             ) -> Result<
                 riscv_instruction_types::InstructionSequence<Self::Instruction>,
                 riscv_instruction_types::RandomGenerationError,
-            > {
-                RV32Extensions::random_sequence_with_rng(&self, rng, config)
+            >
+            where
+                R: rand::Rng,
+                F: Fn(&str) -> bool,
+            {
+                RV32Extensions::random_sequence_with_rng_for_enabled_extensions(
+                    &self,
+                    rng,
+                    config,
+                    enabled_extensions,
+                    candidate_filter,
+                )
             }
         }
 
@@ -213,29 +257,50 @@ macro_rules! generate_sequence_generator {
                     .map_err(|error| format!("invalid RV64 extension selection: {error:?}"))
             }
 
-            fn random_sequence_with_rng<R: rand::Rng>(
+            fn random_sequence_with_rng_for_enabled_extensions<R, F>(
                 self,
                 rng: &mut R,
                 config: &riscv_instruction_types::RandomConfig,
+                enabled_extensions: &[Self],
+                candidate_filter: &F,
             ) -> Result<
                 riscv_instruction_types::InstructionSequence<Self::Instruction>,
                 riscv_instruction_types::RandomGenerationError,
-            > {
-                RV64Extensions::random_sequence_with_rng(&self, rng, config)
+            >
+            where
+                R: rand::Rng,
+                F: Fn(&str) -> bool,
+            {
+                RV64Extensions::random_sequence_with_rng_for_enabled_extensions(
+                    &self,
+                    rng,
+                    config,
+                    enabled_extensions,
+                    candidate_filter,
+                )
             }
         }
 
         pub use $crate::sequence_generator::{
             GenerationOrder, GenerationPlan, generate_instructions, generate_instructions_with_rng,
-            generate_sequences, generate_sequences_with_rng,
+            generate_sequences, generate_sequences_with_rng, generate_sequences_with_rng_filtered,
         };
     };
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GenerationPlan, generate_sequences};
-    use crate::{RV32Extensions, RV64Extensions};
+    use super::{
+        GenerationPlan, generate_sequences, generate_sequences_with_rng,
+        generate_sequences_with_rng_filtered,
+    };
+    use crate::{
+        RV32Extensions, RV64Extensions,
+        march_util::{
+            InstructionBase, InstructionMetadataLookup, expand_enabled_rv64_extension_names,
+        },
+    };
+    use rand::{SeedableRng, rngs::StdRng};
     use riscv_instruction_types::RandomConfig;
 
     #[test]
@@ -299,5 +364,50 @@ mod tests {
             RV32Extensions::Zcf,
         ]);
         assert!(generate_sequences(&complete, &RandomConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn instruction_requirements_restrict_candidates_without_reducing_requested_count() {
+        let extensions = [RV64Extensions::Zcb, RV64Extensions::Zca];
+        let plan = GenerationPlan::new([(RV64Extensions::Zcb, 64)])
+            .with_enabled_extensions(extensions.iter().copied());
+        let mut rng = StdRng::seed_from_u64(0x5a43_4243_414e_4449);
+
+        let sequences = generate_sequences_with_rng(&mut rng, &plan, &RandomConfig::default())
+            .expect("Zcb must retain the exact target count without inventing Zba or M");
+
+        assert_eq!(sequences.len(), 64);
+        let enabled = expand_enabled_rv64_extension_names(&extensions);
+        for sequence in sequences {
+            let metadata = sequence
+                .instruction
+                .instruction_metadata()
+                .expect("generated target must have catalog metadata");
+            assert_eq!(metadata.extension_name(), "Zcb");
+            assert!(
+                metadata.is_supported_by_extensions(&enabled, InstructionBase::RV64),
+                "generator selected {} despite missing one of {:?}",
+                metadata.mnemonic(),
+                metadata.required_extensions_for(InstructionBase::RV64),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_caller_candidate_domain_is_an_error_instead_of_target_deletion() {
+        let plan = GenerationPlan::new([(RV64Extensions::I, 3)]);
+        let mut rng = StdRng::seed_from_u64(0x454d_5054_5944_4f4d);
+
+        let error = generate_sequences_with_rng_filtered(
+            &mut rng,
+            &plan,
+            &RandomConfig::default(),
+            &|_| false,
+        )
+        .expect_err("an empty capability domain must reject the request");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("requested 3 sequences for extension I, generated 0"));
+        assert!(rendered.contains("no instruction candidate satisfies"));
     }
 }

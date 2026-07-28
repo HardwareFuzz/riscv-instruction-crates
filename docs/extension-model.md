@@ -59,5 +59,11 @@ Profile properties（例如 Unified DB 中作为 `VLEN` 参数出现的约束）
 `Zmmul` 依赖需要显式启用，但不必为 Zmmul 请求单独的生成数量。所有依赖和冲突会在
 随机采样前一次性校验；失败返回错误，不修改 plan。
 
+扩展本身通过校验后，生成器还会在选择 target variant 之前检查 Unified DB 为具体指令
+记录的 `required_extensions`。例如只请求 `Zcb + Zca` 时，仍可按请求数量生成 Zcb target，
+但不会选择额外要求 `Zba` 或 `M/Zmmul` 的 Zcb 指令；生成器不会补扩展，也不会先生成再
+删除 target。调用方还可使用 `generate_sequences_with_rng_filtered` 把实现级 mnemonic
+能力合同合并进同一个候选域。若某个请求扩展的合法候选域为空，直接返回错误。
+
 未检查的 `build_rv32_march` / `build_rv64_march` 也只编码调用方明确给出的名字，不再注入
 依赖、聚合子扩展或 GNU compatibility overlay。需要错误结果的调用方应使用 `try_build_*`。

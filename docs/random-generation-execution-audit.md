@@ -293,8 +293,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   扩展到每条可产生对应 flag 的指令与所有舍入模式。
 - 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
   BF16、S、D、Q 路径不能外推为全量覆盖。
-- fuzz 顶层 `FloatExtension` 目前只有 None/F/FD，尚不能选择 Q；已有 FLEN 合同不等于 fuzz 已能随机
-  覆盖所有 Q 指令。
+- fuzz 顶层现已提供 None/F/FD/FDQ 四个精确宽度选择；FD 会排除 Q，FDQ 显式要求
+  `F + D + Q` 并把运行时 FLEN 设为 128。具体指令的附加扩展要求与实现级 mnemonic 能力会在
+  target 采样前限制候选域，请求数量不会再因采样后的 filter 而减少。当前 Spike 的 RV32/RV64
+  FDQ 回归只证明所采样 Q batch 的 continuation、无异常和正常退出，不能外推为全 Q 精确结果矩阵。
 
 ### 跨操作数与多指令关系
 

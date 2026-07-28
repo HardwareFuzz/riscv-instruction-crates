@@ -384,6 +384,11 @@ let sequences = generate_sequences(&plan, &RandomConfig::default())?;
 返回 `RandomGenerationError`。条件依赖和冲突也采用相同行为，例如 RV32 的 `C + F`
 必须显式包含 `Zcf`，而 `Zcmp + Zcd`、`Zcmt + Zcd`、`Zclsd + Zcf` 会被拒绝。
 
+具体指令的附加 `required_extensions` 同样在 target variant 采样前检查。生成器只从当前
+显式扩展集合允许的候选域采样，并保持每个扩展的请求数量；它不会自动补依赖，也不会生成后
+删除不合法 target。需要叠加实现级 mnemonic 能力时，可使用
+`generate_sequences_with_rng_filtered`；候选域为空会返回错误。
+
 **1. 使用 `merged_instructions` 进行随机生成:**
 
 ```rust
