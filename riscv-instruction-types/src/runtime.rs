@@ -293,6 +293,12 @@ pub trait InstructionSequenceHints {
         None
     }
 
+    /// Concrete encoded masking state for instructions with a mutable `vm` field. `Some(true)`
+    /// means the instruction reads architectural `v0` as its source mask.
+    fn sequence_vector_masked(&self) -> Option<bool> {
+        None
+    }
+
     /// Select masked (`vm=0`) or unmasked (`vm=1`) execution for instructions
     /// that expose the encoded `vm` bit. Returns `None` for instructions with
     /// an implicit/fixed mask behavior.
@@ -2401,6 +2407,7 @@ fn vector_context_for_instruction<R: rand::Rng>(
     name: &str,
     vector_operand_names: &[&'static str],
     memory_strategy: VectorMemoryStrategy,
+    uses_source_mask: bool,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<VectorSequenceContext, RandomGenerationError> {
@@ -2508,6 +2515,7 @@ fn vector_context_for_instruction<R: rand::Rng>(
                 &specs,
                 &vector.register_group_relationships,
                 register_range,
+                uses_source_mask,
             ) {
                 continue;
             }
@@ -3021,7 +3029,16 @@ where
 fn vector_group_candidates(
     spec: VectorOperandGroupSpec,
     (configured_min, configured_max): (u8, u8),
+    destination_v0: bool,
 ) -> Vec<u8> {
+    if destination_v0 && spec.is_destination {
+        return (configured_min == 0
+            && spec.size.saturating_sub(1) <= configured_max
+            && spec.size <= 32)
+            .then_some(0)
+            .into_iter()
+            .collect();
+    }
     (configured_min.max(1)..=configured_max.min(31))
         .filter(|start| *start % spec.alignment == 0)
         .filter(|start| {
@@ -3049,6 +3066,22 @@ struct VectorGroupRelationshipPlan {
     reduction_any_overlap: bool,
     sources_partial_overlap: bool,
     all_operands_alias: bool,
+    destination_v0: bool,
+}
+
+fn vector_destination_v0_allowed(
+    name: &str,
+    destination: VectorOperandGroupSpec,
+    uses_source_mask: bool,
+) -> bool {
+    debug_assert!(destination.is_destination);
+    if !uses_source_mask {
+        return true;
+    }
+    if matches!(name, "vmsbf.m" | "vmsif.m" | "vmsof.m") {
+        return false;
+    }
+    destination.element_bits == 1 || vector_instruction_is_reduction(name)
 }
 
 fn vector_destination_source_overlap_forbidden(
@@ -3101,6 +3134,7 @@ fn vector_group_relationship_plans(
     name: &str,
     specs: &[VectorOperandGroupSpec],
     configured: &[VectorRegisterGroupRelationship],
+    uses_source_mask: bool,
 ) -> Vec<VectorGroupRelationshipPlan> {
     let mut plans = Vec::new();
     for &relationship in configured {
@@ -3113,6 +3147,7 @@ fn vector_group_relationship_plans(
                     reduction_any_overlap: false,
                     sources_partial_overlap: false,
                     all_operands_alias: false,
+                    destination_v0: false,
                 });
             }
             VectorRegisterGroupRelationship::SourcesAlias => {
@@ -3132,6 +3167,7 @@ fn vector_group_relationship_plans(
                                 reduction_any_overlap: false,
                                 sources_partial_overlap: false,
                                 all_operands_alias: false,
+                                destination_v0: false,
                             });
                         }
                     }
@@ -3153,6 +3189,7 @@ fn vector_group_relationship_plans(
                                 reduction_any_overlap: false,
                                 sources_partial_overlap: true,
                                 all_operands_alias: false,
+                                destination_v0: false,
                             });
                         }
                     }
@@ -3189,6 +3226,7 @@ fn vector_group_relationship_plans(
                         reduction_any_overlap: false,
                         sources_partial_overlap: false,
                         all_operands_alias: true,
+                        destination_v0: false,
                     });
                 }
             }
@@ -3240,9 +3278,26 @@ fn vector_group_relationship_plans(
                                     && vector_instruction_is_reduction(name),
                                 sources_partial_overlap: false,
                                 all_operands_alias: false,
+                                destination_v0: false,
                             });
                         }
                     }
+                }
+            }
+            VectorRegisterGroupRelationship::DestinationIsV0 => {
+                if specs.iter().filter(|spec| spec.is_destination).count() == 1
+                    && let Some(destination) = specs.iter().find(|spec| spec.is_destination)
+                    && vector_destination_v0_allowed(name, *destination, uses_source_mask)
+                {
+                    plans.push(VectorGroupRelationshipPlan {
+                        relationship,
+                        first: None,
+                        second: None,
+                        reduction_any_overlap: false,
+                        sources_partial_overlap: false,
+                        all_operands_alias: false,
+                        destination_v0: true,
+                    });
                 }
             }
         }
@@ -3255,6 +3310,15 @@ fn vector_relationship_pair_starts_valid(
     starts: &[Option<u8>],
     plan: VectorGroupRelationshipPlan,
 ) -> bool {
+    if plan.destination_v0 {
+        let Some(destination_index) = specs.iter().position(|spec| spec.is_destination) else {
+            return false;
+        };
+        if let Some(start) = starts[destination_index] {
+            return start == 0;
+        }
+        return true;
+    }
     let (Some(first), Some(second)) = (plan.first, plan.second) else {
         if plan.all_operands_alias {
             let mut assigned = starts.iter().flatten();
@@ -3292,6 +3356,9 @@ fn vector_relationship_pair_starts_valid(
         }
         VectorRegisterGroupRelationship::DestinationOverlapsHighSource => {
             first_start + specs[first].size - 1 == second_start + specs[second].size - 1
+        }
+        VectorRegisterGroupRelationship::DestinationIsV0 => {
+            unreachable!("destination-v0 plan has no selected pair")
         }
     }
 }
@@ -3335,7 +3402,7 @@ fn vector_group_layout_possible_from(
     if index == specs.len() {
         return vector_relationship_pair_starts_valid(specs, starts, plan);
     }
-    for start in vector_group_candidates(specs[index], register_range) {
+    for start in vector_group_candidates(specs[index], register_range, plan.destination_v0) {
         if !vector_layout_candidate_is_legal(specs, starts, index, start, plan) {
             continue;
         }
@@ -3354,11 +3421,12 @@ fn vector_group_layout_possible(
     specs: &[VectorOperandGroupSpec],
     relationships: &[VectorRegisterGroupRelationship],
     register_range: (u8, u8),
+    uses_source_mask: bool,
 ) -> bool {
     if specs.is_empty() {
         return true;
     }
-    vector_group_relationship_plans(name, specs, relationships)
+    vector_group_relationship_plans(name, specs, relationships, uses_source_mask)
         .into_iter()
         .any(|plan| {
             vector_group_layout_possible_from(
@@ -3398,15 +3466,20 @@ where
     T: InstructionSequenceHints + RuntimeOperandAccess,
 {
     let (name, specs, starts) = existing_vector_group_layout(instruction, vtype)?;
-    Ok(vector_group_relationship_plans(name, &specs, relationships)
-        .into_iter()
-        .any(|plan| existing_vector_layout_matches_plan(&specs, &starts, plan)))
+    let uses_source_mask = instruction.sequence_vector_masked() == Some(true)
+        || instruction.sequence_uses_implicit_vector_mask_register();
+    Ok(
+        vector_group_relationship_plans(name, &specs, relationships, uses_source_mask)
+            .into_iter()
+            .any(|plan| existing_vector_layout_matches_plan(&specs, &starts, plan)),
+    )
 }
 
 fn allocate_vector_register_groups<T, R>(
     main_instruction: &mut T,
     name: &str,
     context: VectorSequenceContext,
+    uses_source_mask: bool,
     rng: &mut R,
     config: &RandomConfig,
 ) -> Result<(), RandomGenerationError>
@@ -3451,6 +3524,7 @@ where
         name,
         &specs,
         &config.vector_execution_config.register_group_relationships,
+        uses_source_mask,
     )
     .into_iter()
     .filter(|&plan| {
@@ -3476,28 +3550,32 @@ where
 
     let mut starts = vec![None; specs.len()];
     for index in 0..specs.len() {
-        let candidates = vector_group_candidates(specs[index], (configured_min, configured_max))
-            .into_iter()
-            .filter(|start| {
-                if !vector_layout_candidate_is_legal(&specs, &starts, index, *start, plan) {
-                    return false;
-                }
-                let mut next = starts.clone();
-                next[index] = Some(*start);
-                vector_group_layout_possible_from(
-                    &specs,
-                    index + 1,
-                    &mut next,
-                    plan,
-                    (configured_min, configured_max),
-                )
-            })
-            .collect::<Vec<_>>();
+        let candidates = vector_group_candidates(
+            specs[index],
+            (configured_min, configured_max),
+            plan.destination_v0,
+        )
+        .into_iter()
+        .filter(|start| {
+            if !vector_layout_candidate_is_legal(&specs, &starts, index, *start, plan) {
+                return false;
+            }
+            let mut next = starts.clone();
+            next[index] = Some(*start);
+            vector_group_layout_possible_from(
+                &specs,
+                index + 1,
+                &mut next,
+                plan,
+                (configured_min, configured_max),
+            )
+        })
+        .collect::<Vec<_>>();
         if candidates.is_empty() {
             return Err(RandomGenerationError::new(
                 "vector register groups",
                 format!(
-                    "cannot allocate relationship {:?} for aligned {}-register EEW/EMUL group {name}.{} inside configured v{configured_min}-v{configured_max} while reserving v0",
+                    "cannot allocate relationship {:?} for aligned {}-register EEW/EMUL group {name}.{} inside configured v{configured_min}-v{configured_max} with v0 reserved except by DestinationIsV0",
                     plan.relationship, specs[index].size, specs[index].operand_name
                 ),
             ));
@@ -4677,8 +4755,14 @@ where
         return Ok(Vec::new());
     }
     if name == "vsetvl" {
-        let context =
-            vector_context_for_instruction(name, &[], VectorMemoryStrategy::None, rng, config)?;
+        let context = vector_context_for_instruction(
+            name,
+            &[],
+            VectorMemoryStrategy::None,
+            false,
+            rng,
+            config,
+        )?;
         let xs1 = assign_nonzero_integer_operand(main_instruction, "xs1", &[], rng, config)?;
         let xs2 = assign_nonzero_integer_operand(
             main_instruction,
@@ -4712,10 +4796,6 @@ where
         .filter(|operand| operand.register.bank == RegisterBank::Vector)
         .map(|operand| operand.name)
         .collect::<Vec<_>>();
-    let memory_strategy = select_vector_memory_strategy(name, rng, config)?;
-    let context =
-        vector_context_for_instruction(name, &vector_operand_names, memory_strategy, rng, config)?;
-    allocate_vector_register_groups(main_instruction, name, context, rng, config)?;
     let masked = vector_probability(
         rng,
         config.vector_execution_config.masked_operation_probability,
@@ -4724,6 +4804,24 @@ where
         .sequence_set_vector_masked(masked)
         .is_some();
     let uses_implicit_v0 = main_instruction.sequence_uses_implicit_vector_mask_register();
+    let uses_source_mask = (masked && mask_field_present) || uses_implicit_v0;
+    let memory_strategy = select_vector_memory_strategy(name, rng, config)?;
+    let context = vector_context_for_instruction(
+        name,
+        &vector_operand_names,
+        memory_strategy,
+        uses_source_mask,
+        rng,
+        config,
+    )?;
+    allocate_vector_register_groups(
+        main_instruction,
+        name,
+        context,
+        uses_source_mask,
+        rng,
+        config,
+    )?;
     // Stage ordinary vector storage before indexed offsets. A legal
     // source/source relationship can make an indexed-store data group share
     // physical registers with its index group; installing the semantic index

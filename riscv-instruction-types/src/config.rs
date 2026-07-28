@@ -1000,6 +1000,11 @@ pub enum VectorRegisterGroupRelationship {
     /// A wider destination and narrower source end at the same
     /// highest-numbered register, with source EMUL at least one.
     DestinationOverlapsHighSource,
+    /// The encoded destination group begins at architectural `v0`. Regular data destinations
+    /// may use `v0` only when the instruction is unmasked; a destination that also overlaps the
+    /// source mask is legal only for mask results and scalar reduction results, subject to more
+    /// specific opcode restrictions.
+    DestinationIsV0,
 }
 
 /// Explicit restart position strategy for a generated vector instruction.

@@ -1970,11 +1970,12 @@ mod test {
     fn vector_register_relationships_cover_legal_alias_low_high_and_reserved_boundaries() {
         use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
 
-        fn build(
+        fn build_with_mask_probability(
             asm: &str,
             relationship: Relationship,
             sew: u16,
             lmul: riscv_instruction_types::VectorLmul,
+            masked_operation_probability: f64,
             seed: u64,
         ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
             let mut config = test_random_config();
@@ -1989,13 +1990,26 @@ mod test {
             };
             config.vector_execution_config.lmul_values = vec![lmul];
             config.vector_execution_config.active_element_count_range = (1, 8);
+            config.vector_execution_config.masked_operation_probability =
+                masked_operation_probability;
             config.vector_execution_config.index_patterns =
                 vec![riscv_instruction_types::VectorIndexPattern::SingleElementZero];
             config.vector_execution_config.register_group_relationships = vec![relationship];
+            config.register_operand_config.vector_register_number_range = (0, 31);
             let instruction =
                 RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
                     .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
             build_instruction_sequence(instruction, &mut StdRng::seed_from_u64(seed), &config)
+        }
+
+        fn build(
+            asm: &str,
+            relationship: Relationship,
+            sew: u16,
+            lmul: riscv_instruction_types::VectorLmul,
+            seed: u64,
+        ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+            build_with_mask_probability(asm, relationship, sew, lmul, 0.0, seed)
         }
 
         fn register(sequence: &InstructionSequence<RiscvInstruction>, operand_name: &str) -> u8 {
@@ -2215,6 +2229,70 @@ mod test {
                 .to_string()
                 .contains("no legal configured")
         );
+
+        let unmasked_v0 = build(
+            "vadd.vv v1, v2, v3",
+            Relationship::DestinationIsV0,
+            32,
+            VectorLmul::M2,
+            14,
+        )
+        .expect("an unmasked data destination may begin at v0");
+        assert_eq!(register(&unmasked_v0, "vd"), 0);
+        assert_ne!(register(&unmasked_v0, "vs1"), 0);
+        assert_ne!(register(&unmasked_v0, "vs2"), 0);
+
+        let masked_data_error = build_with_mask_probability(
+            "vadd.vv v1, v2, v3",
+            Relationship::DestinationIsV0,
+            32,
+            VectorLmul::M1,
+            1.0,
+            15,
+        )
+        .expect_err("a masked data destination cannot overwrite its v0 source mask");
+        assert!(
+            masked_data_error
+                .to_string()
+                .contains("no legal configured")
+        );
+
+        for (asm, seed) in [
+            ("vmseq.vv v1, v2, v3", 16),
+            ("vredsum.vs v1, v2, v3", 17),
+            ("vmadc.vvm v1, v2, v3, v0", 18),
+        ] {
+            let masked_v0 = build_with_mask_probability(
+                asm,
+                Relationship::DestinationIsV0,
+                32,
+                VectorLmul::M1,
+                1.0,
+                seed,
+            )
+            .unwrap_or_else(|error| panic!("masked v0 exception `{asm}`: {error}"));
+            assert_eq!(register(&masked_v0, "vd"), 0, "{asm}");
+            assert!(
+                masked_v0
+                    .pre_instructions
+                    .iter()
+                    .any(|helper| helper.encode_asm().starts_with("vmv.v.i v0,")),
+                "{asm} must establish the v0 source-mask value after operand staging"
+            );
+        }
+
+        for asm in ["vmsbf.m v1, v2", "vadc.vvm v1, v2, v3, v0"] {
+            let error = build_with_mask_probability(
+                asm,
+                Relationship::DestinationIsV0,
+                32,
+                VectorLmul::M1,
+                1.0,
+                19,
+            )
+            .expect_err("opcode-specific v0 destination restriction must be preserved");
+            assert!(error.to_string().contains("no legal configured"), "{asm}");
+        }
     }
 
     #[test]
@@ -2947,6 +3025,7 @@ mod test {
             (Relationship::DestinationAliasesSource, 452),
             (Relationship::DestinationOverlapsLowSource, 140),
             (Relationship::DestinationOverlapsHighSource, 138),
+            (Relationship::DestinationIsV0, 1_052),
         ];
 
         for (relationship, expected_successful) in relationships {
