@@ -5675,7 +5675,10 @@ fn append_direct_control_flow_sequence_setup<T, R>(
     config: &RandomConfig,
 ) -> Result<Vec<T>, RandomGenerationError>
 where
-    T: From<PseudoInstruction> + RuntimeOperandAccess + InstructionSequenceHints,
+    T: From<PseudoInstruction>
+        + RuntimeOperandAccess
+        + InstructionSequenceHints
+        + AsmDecodeWithContext,
     R: rand::Rng,
 {
     let Some(setup) = setup else {
@@ -5780,15 +5783,26 @@ where
         branch_control_flow_scenario,
         Some(ConditionalBranchControlFlowScenario::BackwardRedirectOnce)
     );
-    if backward_redirect {
+    let backward_loop_counted = matches!(
+        branch_control_flow_scenario,
+        Some(ConditionalBranchControlFlowScenario::BackwardLoopCounted)
+    );
+    let negative_branch_offset = if backward_redirect {
+        Some(-4)
+    } else if backward_loop_counted {
+        Some(-12)
+    } else {
+        None
+    };
+    if let Some(offset) = negative_branch_offset {
         main_instruction
-            .sequence_set_direct_control_flow_offset(-4)
+            .sequence_set_direct_control_flow_offset(offset)
             .map_err(|error| {
                 RandomGenerationError::new(
                     "direct control-flow sequence",
                     format!(
-                        "failed to assign {} negative branch offset -4: {error}",
-                        setup.mnemonic
+                        "failed to assign {} negative branch offset {offset}: {error}",
+                        setup.mnemonic,
                     ),
                 )
             })?;
@@ -5802,8 +5816,9 @@ where
         ));
     }
 
+    let mut branch_source_registers = Vec::new();
     if conditional {
-        let taken = if backward_redirect {
+        let taken = if backward_redirect || backward_loop_counted {
             true
         } else {
             let probability = config
@@ -5856,6 +5871,7 @@ where
         let first_index = rng.random_range(0..candidates.len());
         let first_number = candidates.swap_remove(first_index);
         let first = assign_direct_control_flow_register(main_instruction, "xs1", first_number)?;
+        branch_source_registers.push(first);
 
         let values = conditional_branch_operand_bits(
             setup.mnemonic,
@@ -5873,6 +5889,7 @@ where
             let second_number = candidates[rng.random_range(0..candidates.len())];
             let second =
                 assign_direct_control_flow_register(main_instruction, "xs2", second_number)?;
+            branch_source_registers.push(second);
             pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
                 rd: second,
                 immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, second_value),
@@ -5913,6 +5930,98 @@ where
         }));
         post_instructions.push(T::from(PseudoInstruction::Label { name: callee_label }));
         post_instructions.push(T::from(PseudoInstruction::JumpRegister { rs: link }));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: continuation_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::OptionPop));
+        return Ok(post_instructions);
+    }
+
+    if backward_loop_counted {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        let counter_candidates = (minimum.max(1)..=maximum.min(31))
+            .filter(|number| {
+                branch_source_registers
+                    .iter()
+                    .all(|register| register.get() != *number)
+            })
+            .collect::<Vec<_>>();
+        if counter_candidates.is_empty() {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} counted backward loop needs one configured nonzero counter register distinct from branch sources {:?}, but x{minimum}-x{maximum} provides none",
+                    setup.mnemonic,
+                    branch_source_registers
+                        .iter()
+                        .map(|register| register.get())
+                        .collect::<Vec<_>>(),
+                ),
+            ));
+        }
+        let counter_number = counter_candidates[rng.random_range(0..counter_candidates.len())];
+        let counter = IntegerRegister::new(counter_number).map_err(|error| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!("invalid counted-loop counter register x{counter_number}: {error}"),
+            )
+        })?;
+        let (minimum_iterations, maximum_iterations) = config
+            .control_flow_execution_config
+            .conditional_branch_loop_iteration_count_range;
+        let iterations = rng.random_range(minimum_iterations..=maximum_iterations);
+        let backward_label = format!(".Lriscv_branch_loop_back_{:016x}", rng.random::<u64>());
+        let main_label = format!(".Lriscv_branch_loop_main_{:016x}", rng.random::<u64>());
+        let continuation_label =
+            format!(".Lriscv_branch_loop_continue_{:016x}", rng.random::<u64>());
+
+        pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+        pre_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: counter,
+            immediate: XLenImmediate::from_i64_for(config.isa_profile, i64::from(iterations))?,
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Jump {
+            label: main_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Label {
+            name: backward_label,
+        }));
+        let ctx = match config.isa_profile.xlen {
+            XLen::X32 => IsaDecodeContext::RV32,
+            XLen::X64 => IsaDecodeContext::RV64,
+        };
+        let decrement_asm = format!(
+            "addi {}, {}, -1",
+            counter.encode_asm(),
+            counter.encode_asm()
+        );
+        pre_instructions.push(T::decode_asm_with_context(&decrement_asm, ctx).map_err(
+            |error| {
+                RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!("failed to build counted-loop helper `{decrement_asm}`: {error}"),
+                )
+            },
+        )?);
+        pre_instructions.push(T::from(PseudoInstruction::BranchNotZero {
+            rs: counter,
+            label: main_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Jump {
+            label: continuation_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Label { name: main_label }));
+        if compressed {
+            pre_instructions.push(T::from(PseudoInstruction::OptionRvc));
+        }
+
+        let mut post_instructions = Vec::new();
+        if compressed {
+            post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        }
+        post_instructions.push(T::from(PseudoInstruction::Nop));
         post_instructions.push(T::from(PseudoInstruction::Label {
             name: continuation_label,
         }));

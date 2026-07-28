@@ -902,6 +902,10 @@ pub enum ConditionalBranchControlFlowScenario {
     /// A taken negative-offset branch redirects once to a backward trampoline,
     /// which then jumps forward to the common continuation.
     BackwardRedirectOnce,
+    /// Re-execute the original taken branch through a negative offset for an
+    /// explicitly bounded number of iterations, then leave through a separate
+    /// loop counter and the common continuation.
+    BackwardLoopCounted,
 }
 
 /// Exact link/target register relationships for JALR, C.JR, and C.JALR.
@@ -969,6 +973,13 @@ pub struct ControlFlowExecutionConfig {
         default = "ControlFlowExecutionConfig::default_conditional_branch_control_flow_scenarios"
     )]
     pub conditional_branch_control_flow_scenarios: Vec<ConditionalBranchControlFlowScenario>,
+    /// Inclusive iteration-count domain for `BackwardLoopCounted`.
+    /// Counts below two are not loops; the bounded upper limit keeps generated
+    /// programs below practical execution ceilings without silently clamping.
+    #[serde(
+        default = "ControlFlowExecutionConfig::default_conditional_branch_loop_iteration_count_range"
+    )]
+    pub conditional_branch_loop_iteration_count_range: (u16, u16),
     /// Nonempty domain of exact indirect-jump link/target relationships.
     #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_register_scenarios")]
     pub indirect_jump_register_scenarios: Vec<IndirectJumpRegisterScenario>,
@@ -981,6 +992,9 @@ pub struct ControlFlowExecutionConfig {
 }
 
 impl ControlFlowExecutionConfig {
+    /// Largest accepted explicit iteration count for one generated conditional-branch loop.
+    pub const MAX_CONDITIONAL_BRANCH_LOOP_ITERATIONS: u16 = 256;
+
     const fn default_conditional_branch_taken_probability() -> f64 {
         0.5
     }
@@ -1000,7 +1014,12 @@ impl ControlFlowExecutionConfig {
         vec![
             ConditionalBranchControlFlowScenario::ForwardOutcome,
             ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
+            ConditionalBranchControlFlowScenario::BackwardLoopCounted,
         ]
+    }
+
+    const fn default_conditional_branch_loop_iteration_count_range() -> (u16, u16) {
+        (2, 8)
     }
 
     fn default_indirect_jump_register_scenarios() -> Vec<IndirectJumpRegisterScenario> {
@@ -1039,6 +1058,8 @@ impl Default for ControlFlowExecutionConfig {
                 Self::default_conditional_branch_operand_scenarios(),
             conditional_branch_control_flow_scenarios:
                 Self::default_conditional_branch_control_flow_scenarios(),
+            conditional_branch_loop_iteration_count_range:
+                Self::default_conditional_branch_loop_iteration_count_range(),
             indirect_jump_register_scenarios: Self::default_indirect_jump_register_scenarios(),
             direct_jump_link_scenarios: Self::default_direct_jump_link_scenarios(),
             direct_jump_control_flow_scenarios: Self::default_direct_jump_control_flow_scenarios(),
@@ -1553,6 +1574,19 @@ impl RandomConfig {
             self.control_flow_execution_config
                 .conditional_branch_taken_probability,
         )?;
+        let (minimum_loop_iterations, maximum_loop_iterations) = self
+            .control_flow_execution_config
+            .conditional_branch_loop_iteration_count_range;
+        if minimum_loop_iterations < 2
+            || minimum_loop_iterations > maximum_loop_iterations
+            || maximum_loop_iterations
+                > ControlFlowExecutionConfig::MAX_CONDITIONAL_BRANCH_LOOP_ITERATIONS
+        {
+            return Err(invalid_config(format!(
+                "control_flow_execution_config.conditional_branch_loop_iteration_count_range must be an inclusive range within 2..={}, got {minimum_loop_iterations}..={maximum_loop_iterations}",
+                ControlFlowExecutionConfig::MAX_CONDITIONAL_BRANCH_LOOP_ITERATIONS,
+            )));
+        }
         let mut unique_branch_scenarios = std::collections::HashSet::new();
         for scenario in &self
             .control_flow_execution_config

@@ -264,9 +264,8 @@ pub enum PseudoInstruction {
     Nop,
     /// Jump - j label (expands to jal x0, label)
     Jump { label: String },
-    /// Branch to a local label while a register is nonzero. Used by constrained LR/SC retry
-    /// loops whose symbolic backward target cannot be represented by an already-resolved branch
-    /// immediate during typed sequence construction.
+    /// Branch to a local label while a register is nonzero. Used by bounded execution capsules
+    /// whose symbolic helper target is separate from the original typed instruction immediate.
     BranchNotZero { rs: IntegerRegister, label: String },
     /// Jump register - jr rs (expands to jalr x0, 0(rs))
     JumpRegister { rs: IntegerRegister },

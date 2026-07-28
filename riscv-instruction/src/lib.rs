@@ -6887,6 +6887,143 @@ mod test {
     }
 
     #[test]
+    fn conditional_branches_execute_explicitly_counted_backward_loops() {
+        let mut combinations = 0u64;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for mnemonic in [
+                "beq", "bne", "blt", "bge", "bltu", "bgeu", "c.beqz", "c.bnez",
+            ] {
+                let asm = if mnemonic.starts_with("c.") {
+                    format!("{mnemonic} x8, . + 6")
+                } else {
+                    format!("{mnemonic} x8, x9, . + 8")
+                };
+                let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                    .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.register_operand_config.integer_register_number_range = (8, 20);
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_taken_probability = 0.0;
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_control_flow_scenarios =
+                    vec![ConditionalBranchControlFlowScenario::BackwardLoopCounted];
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_loop_iteration_count_range = (4, 4);
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_operand_scenarios =
+                    vec![ConditionalBranchOperandScenario::AlternatingBits];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(
+                        0x4241_434b_4c4f_0000 ^ u64::from(profile.xlen.bits()) ^ combinations,
+                    ),
+                    &config,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("build {context:?} counted loop `{mnemonic}`: {error}")
+                });
+                assert!(
+                    sequence.instruction.to_string().ends_with(". + -12"),
+                    "{sequence:#?}"
+                );
+
+                let branch_sources = sequence
+                    .instruction
+                    .register_operands()
+                    .into_iter()
+                    .filter(|operand| matches!(operand.name, "xs1" | "xs2"))
+                    .map(|operand| operand.register.physical_number)
+                    .collect::<HashSet<_>>();
+                let (counter, helper_branch_target) = sequence
+                    .pre_instructions
+                    .iter()
+                    .find_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                            rs,
+                            label,
+                        }) => Some((rs.get(), label.as_str())),
+                        _ => None,
+                    })
+                    .expect("counted loop helper branch");
+                assert!(!branch_sources.contains(&counter));
+                assert!(sequence.pre_instructions.iter().any(|instruction| {
+                    instruction.to_string() == format!("addi x{counter}, x{counter}, -1")
+                        && !matches!(instruction, RiscvInstruction::Pseudo(_))
+                }));
+
+                let counter_initializations = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                            rd,
+                            immediate,
+                            ..
+                        }) if rd.get() == counter => Some(immediate.as_i64()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(counter_initializations, vec![4]);
+
+                let pre_labels = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) => {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(pre_labels.len(), 2, "{sequence:#?}");
+                assert!(pre_labels[0].starts_with(".Lriscv_branch_loop_back_"));
+                assert!(pre_labels[1].starts_with(".Lriscv_branch_loop_main_"));
+                assert_eq!(helper_branch_target, pre_labels[1]);
+
+                let jumps = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Jump { label }) => {
+                            Some(label.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let continuation = sequence
+                    .post_instructions
+                    .iter()
+                    .find_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) => {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .expect("counted loop continuation label");
+                assert_eq!(jumps, vec![pre_labels[1], continuation]);
+                assert!(continuation.starts_with(".Lriscv_branch_loop_continue_"));
+                assert!(sequence.post_instructions.iter().any(|instruction| {
+                    matches!(
+                        instruction,
+                        RiscvInstruction::Pseudo(PseudoInstruction::Nop)
+                    )
+                }));
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+        }
+        assert_eq!(combinations, 16);
+    }
+
+    #[test]
     fn conditional_branch_control_flow_scenarios_reject_empty_or_duplicate_domains() {
         let branch = || {
             RiscvInstruction::decode_asm_with_context("bne x8, x9, . + 8", IsaDecodeContext::RV64)
@@ -6918,6 +7055,54 @@ mod test {
         )
         .expect_err("duplicate branch target shapes must not skew selection");
         assert!(error.to_string().contains("duplicate entry"), "{error}");
+
+        for invalid_range in [(1, 2), (4, 3), (2, 257)] {
+            let mut config = test_random_config();
+            config
+                .control_flow_execution_config
+                .conditional_branch_control_flow_scenarios =
+                vec![ConditionalBranchControlFlowScenario::BackwardLoopCounted];
+            config
+                .control_flow_execution_config
+                .conditional_branch_loop_iteration_count_range = invalid_range;
+            let error = build_instruction_sequence(
+                branch(),
+                &mut StdRng::seed_from_u64(
+                    0x4241_434b_4552_1000
+                        ^ u64::from(invalid_range.0)
+                        ^ (u64::from(invalid_range.1) << 16),
+                ),
+                &config,
+            )
+            .expect_err("invalid counted-loop range must not be clamped");
+            assert!(
+                error
+                    .to_string()
+                    .contains("conditional_branch_loop_iteration_count_range"),
+                "{error}"
+            );
+        }
+
+        for (asm, context, register_range) in [
+            ("bne x8, x9, . + 8", IsaDecodeContext::RV64, (8, 9)),
+            ("c.bnez x8, . + 6", IsaDecodeContext::RV64, (8, 8)),
+        ] {
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.register_operand_config.integer_register_number_range = register_range;
+            config
+                .control_flow_execution_config
+                .conditional_branch_control_flow_scenarios =
+                vec![ConditionalBranchControlFlowScenario::BackwardLoopCounted];
+            let error = build_instruction_sequence(
+                instruction,
+                &mut StdRng::seed_from_u64(0x4241_434b_4552_2000),
+                &config,
+            )
+            .expect_err("counted loop must not alias its counter with a branch source");
+            assert!(error.to_string().contains("counter register"), "{error}");
+        }
     }
 
     #[test]
