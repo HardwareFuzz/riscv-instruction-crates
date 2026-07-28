@@ -82,19 +82,31 @@
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format
   metadata：Binary16 85、BFloat16 3、Binary32 91、Binary64 92、Binary128 85、VectorSew 40。
-  转换指令分别保存 source/destination 格式，parser 无法分类任一浮点 operand 时直接失败。
+  40 个 VectorSew operand 中 39 个是 scalar f-register source，另一个是 `vfmv.f.s` 的 destination；
+  此外 `vfwmaccbf16.vf` 还有一个 fixed BFloat16 vector-scalar source。转换指令分别保存
+  source/destination 格式，parser 无法分类任一浮点 operand 时直接失败。
 - fixed-format 标量浮点 source 支持 13 类显式 raw-bit pattern：正负零、正负一、正负无穷、最小/最大
   subnormal、最小 normal、最大 finite、quiet/signaling NaN 和 RandomBits。pattern/scratch 缺失、
   重复 pattern、FS 关闭、scratch 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory envelope
   相交、或 scratch register 与普通 integer/memory-base range 冲突都会返回错误；
   `patterns=[] + scratch=None` 是显式 opt-out，不会静默回退。
-- H/BF16/S/D/Q source 统一经 scratch store 和 `FLH/FLW/FLD/FLQ` 建立合法 NaN-box。RV32 D 使用
+- H 使用 `SH + FLH`，BF16 先构造 32-bit NaN-box 后使用 `SW + FLW`，S/D/Q 分别使用
+  `FLW/FLD/FLQ`。BF16 不再错误依赖 `FLH/Zfhmin`，而只使用其正式依赖 F 提供的 FLW。RV32 D 使用
   2 × `SW`，RV32 Q 使用 4 × `SW`，RV64 Q 使用 2 × `SD`，因此不假定 Zfa pair-move，也不把
   FP128 截断为 u64。fuzz harness 以独立 pseudo address purpose 重定位 source scratch，并为双 hart
   分配两个互不相交的 16-byte slice。RV32/RV64 的 H/S/D/Q/BF16 `PositiveOne` 代表路径已用 Spike
   验证 source helper、原始目标、classification、continuation marker、无异常和正常退出；Q trace
   register write 保留完整 128 bits。这 10 个“XLEN × 格式路径”场景不是 214 条指令或 396 个 operand
   的全量动态证明。
+- 39 个 VectorSew source 现在按选定的 active SEW 严格映射为 e16/H、e32/S、e64/D；其他 SEW
+  直接返回错误，不猜测格式。e16 使用 `SH + FLH`，e32 使用 `SW + FLW`，e64 在 RV32 使用
+  `2 × SW + FLD`、在 RV64 使用 `SD + FLD`。`vfwmaccbf16.vf` 的 fixed BF16 source 同样使用 boxed
+  `SW + FLW`。FS 未启用、FLEN 小于格式宽度、source pattern/scratch 合同缺失或所有 floating SEW
+  被 FLEN 排除时都返回错误；仅有 vector-state 合同不能替代 FS。`vfmv.f.s` 只有 destination，因此
+  显式 source opt-out 不会被误判。checked-in 回归对 RV32/RV64 共 80 个 vector scalar f-source
+  变体逐一证明恰有一条对应 scratch load；VMF comparison 也已从错误的 integer-SEW 分类改为
+  floating-SEW 分类。fuzz 侧另用 Spike 动态验证 e16/e32/e64 和 BF16 代表路径、分类结果、后续
+  marker 与正常退出；这些代表场景仍不能外推为 80 个变体的逐条动态覆盖。
 - catalog 中带 `rounding mode` 操作数的指令现在通过宏生成结构化 `rm` metadata。静态
   `rne/rtz/rdn/rup/rmm` 不读取 `frm`；`rm=dyn` 则必须由调用者显式提供非空的
   `FloatingPointExecutionConfig.dynamic_rounding_modes`，其中只允许不重复的 `0..=4`。
@@ -194,14 +206,16 @@
 
 ### 浮点
 
-- H/BF16/S/D/Q fixed-format 标量 source 的合法 NaN-box 已建模；故意 invalid upper bits、canonical
-  NaN substitution，以及 VectorSew 标量 f-register source 按 active SEW 初始化仍未建模。
+- H/BF16/S/D/Q fixed-format 与 VectorSew e16/e32/e64 标量 f-register source 的合法 NaN-box 已建模；
+  故意 invalid upper bits 与 canonical NaN substitution 仍未建模。
 - 显式 `rm=dyn` 的 scalar save/select/restore 合同已经建立；但隐式读取 `frm` 的向量浮点指令还没有
   对应的逐指令 concrete-mode 保存恢复合同，不能把 scalar 证据外推到 vector FP。
 - 13 类 source raw-bit pattern 已可配置；但 signaling/quiet NaN payload 多样化比例、逐指令精确结果、
   overflow/underflow/inexact/div-by-zero/invalid 与 `fflags` 组合仍未完成。
 - 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
   BF16、S、D、Q 路径不能外推为全量覆盖。
+- fuzz 顶层 `FloatExtension` 目前只有 None/F/FD，尚不能选择 Q；已有 FLEN 合同不等于 fuzz 已能随机
+  覆盖所有 Q 指令。
 
 ### 跨操作数与多指令关系
 
