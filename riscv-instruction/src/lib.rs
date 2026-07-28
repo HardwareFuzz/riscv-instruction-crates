@@ -26,9 +26,9 @@ mod test {
         LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
         Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
         RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointFormat,
-        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
-        XLenImmediate, build_instruction_sequence,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
+        ScalarFloatingPointFormat, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -96,6 +96,9 @@ mod test {
             .dynamic_rounding_modes = vec![0, 1, 2, 3, 4];
         config.floating_point_execution_config.source_value_patterns =
             all_scalar_floating_source_patterns();
+        config
+            .floating_point_execution_config
+            .source_boxing_patterns = vec![ScalarFloatingPointBoxingPattern::Valid];
         config
             .floating_point_execution_config
             .source_scratch_memory_address_range = Some((0x3000, 0x300f));
@@ -1218,6 +1221,213 @@ mod test {
     }
 
     #[test]
+    fn invalid_nan_boxes_use_full_flen_transfers_and_equal_width_empty_domains_fail() {
+        for (
+            context,
+            profile,
+            asm,
+            format_width,
+            expected_raw,
+            expected_store,
+            expected_store_count,
+            expected_load,
+        ) in [
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F32)),
+                "fclass.h x13, f2",
+                16u32,
+                0x3c00u128,
+                "sw ",
+                1usize,
+                "flw f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F32)),
+                "fcvt.s.bf16 f1, f2",
+                16,
+                0x3f80,
+                "sw ",
+                1,
+                "flw f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F64)),
+                "fclass.s x13, f2",
+                32,
+                0x3f80_0000,
+                "sw ",
+                2,
+                "fld f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F64)),
+                "fclass.s x13, f2",
+                32,
+                0x3f80_0000,
+                "sd ",
+                1,
+                "fld f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::new(XLen::X32, Some(FLen::F128)),
+                "fclass.d x13, f2",
+                64,
+                0x3ff0_0000_0000_0000,
+                "sw ",
+                4,
+                "flq f2, 0(x28)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fclass.d x13, f2",
+                64,
+                0x3ff0_0000_0000_0000,
+                "sd ",
+                2,
+                "flq f2, 0(x28)",
+            ),
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = profile;
+            config.floating_point_execution_config.source_value_patterns =
+                vec![ScalarFloatingPointValuePattern::PositiveOne];
+            config
+                .floating_point_execution_config
+                .source_boxing_patterns = vec![ScalarFloatingPointBoxingPattern::InvalidUpperZero];
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut rng = StdRng::seed_from_u64(0x494e_5641_4c49_4442);
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build invalid-box `{asm}`: {error}"));
+            let rendered = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rendered
+                    .iter()
+                    .filter(|instruction| instruction.starts_with(expected_store))
+                    .count(),
+                expected_store_count,
+                "{asm}: {rendered:?}"
+            );
+            assert!(
+                rendered
+                    .iter()
+                    .any(|instruction| instruction == expected_load),
+                "{asm}: {rendered:?}"
+            );
+
+            let chunk_width = u32::from(profile.xlen.bits());
+            let mut storage_bits = 0u128;
+            let mut chunk_index = 0u32;
+            for instruction in &sequence.pre_instructions {
+                if let RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    immediate,
+                    purpose: LoadImmediatePurpose::Generic,
+                    ..
+                }) = instruction
+                {
+                    let chunk = match immediate {
+                        XLenImmediate::X32(value) => u128::from(*value as u32),
+                        XLenImmediate::X64(value) => u128::from(*value as u64),
+                    };
+                    storage_bits |= chunk << (chunk_index * chunk_width);
+                    chunk_index += 1;
+                }
+            }
+            assert_eq!(chunk_index as usize, expected_store_count, "{asm}");
+            let format_mask = (1u128 << format_width) - 1;
+            assert_eq!(storage_bits & format_mask, expected_raw, "{asm}");
+            let flen_width = u32::from(profile.flen.expect("test FLEN").bits());
+            let full_mask = if flen_width == 128 {
+                u128::MAX
+            } else {
+                (1u128 << flen_width) - 1
+            };
+            assert_ne!(
+                storage_bits >> format_width,
+                full_mask >> format_width,
+                "{asm} accidentally constructed a valid NaN-box"
+            );
+            assert_sequence_roundtrip_with_context(&sequence, context);
+        }
+
+        for boxing in [
+            ScalarFloatingPointBoxingPattern::InvalidUpperAlternating,
+            ScalarFloatingPointBoxingPattern::InvalidUpperRandom,
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F32));
+            config.floating_point_execution_config.source_value_patterns =
+                vec![ScalarFloatingPointValuePattern::PositiveOne];
+            config
+                .floating_point_execution_config
+                .source_boxing_patterns = vec![boxing];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "fclass.h x13, f2",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode FCLASS.H");
+            let mut rng = StdRng::seed_from_u64(0x424f_5849_4e47_5041);
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {boxing:?}: {error}"));
+            let storage = sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate: XLenImmediate::X64(value),
+                        purpose: LoadImmediatePurpose::Generic,
+                        ..
+                    }) => Some(*value as u64 as u32),
+                    _ => None,
+                })
+                .expect("invalid H source storage");
+            assert_eq!(storage & 0xffff, 0x3c00, "{boxing:?}");
+            assert_ne!(storage >> 16, u32::from(u16::MAX), "{boxing:?}");
+        }
+
+        for (profile, asm) in [
+            (
+                IsaProfile::new(XLen::X64, Some(FLen::F32)),
+                "fclass.s x13, f2",
+            ),
+            (
+                IsaProfile::new(XLen::X64, Some(FLen::F64)),
+                "fclass.d x13, f2",
+            ),
+            (
+                IsaProfile::new(XLen::X64, Some(FLen::F128)),
+                "fclass.q x13, f2",
+            ),
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = profile;
+            config.floating_point_execution_config.source_value_patterns =
+                vec![ScalarFloatingPointValuePattern::PositiveOne];
+            config
+                .floating_point_execution_config
+                .source_boxing_patterns = vec![ScalarFloatingPointBoxingPattern::InvalidUpperZero];
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut rng = StdRng::seed_from_u64(0x494e_5641_4c45_5157);
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("a format equal to FLEN has no invalid NaN-box encoding");
+            assert!(error.to_string().contains("width"), "{asm}: {error}");
+            assert!(error.to_string().contains("=FLEN"), "{asm}: {error}");
+        }
+    }
+
+    #[test]
     fn scalar_floating_sources_reject_missing_or_overlapping_contracts() {
         let instruction = || {
             RiscvInstruction::decode_asm_with_context(
@@ -1232,6 +1442,10 @@ mod test {
         config
             .floating_point_execution_config
             .source_value_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_boxing_patterns
             .clear();
         config
             .floating_point_execution_config
@@ -1262,6 +1476,32 @@ mod test {
             .validate()
             .expect_err("duplicate patterns must not silently change selection weight");
         assert!(error.to_string().contains("duplicate entry PositiveZero"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_boxing_patterns
+            .clear();
+        let error = config
+            .validate()
+            .expect_err("source values without an explicit boxing domain must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("source_boxing_patterns is empty")
+        );
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_boxing_patterns = vec![
+            ScalarFloatingPointBoxingPattern::Valid,
+            ScalarFloatingPointBoxingPattern::Valid,
+        ];
+        let error = config
+            .validate()
+            .expect_err("duplicate boxing patterns must not silently change selection weight");
+        assert!(error.to_string().contains("duplicate entry Valid"));
 
         let mut config = test_random_config();
         config
@@ -2434,6 +2674,10 @@ mod test {
         config
             .floating_point_execution_config
             .source_value_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_boxing_patterns
             .clear();
         config
             .floating_point_execution_config

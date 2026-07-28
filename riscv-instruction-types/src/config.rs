@@ -725,6 +725,19 @@ pub enum ScalarFloatingPointValuePattern {
     RandomBits,
 }
 
+/// NaN-boxing state used when a scalar floating-point source is placed in an `f` register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarFloatingPointBoxingPattern {
+    /// Use the architectural narrow transfer so every bit above the operand width is one.
+    Valid,
+    /// Deliberately clear every bit above the operand width.
+    InvalidUpperZero,
+    /// Deliberately use an alternating upper-bit pattern containing both zeros and ones.
+    InvalidUpperAlternating,
+    /// Deliberately randomize the upper bits while forcing at least one zero.
+    InvalidUpperRandom,
+}
+
 /// Runtime strategy for scalar floating-point instruction state that is not encoded directly in
 /// the instruction word.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -744,13 +757,22 @@ pub struct FloatingPointExecutionConfig {
     /// causes a sequence with such a source to fail.
     #[serde(default)]
     pub source_value_patterns: Vec<ScalarFloatingPointValuePattern>,
+    /// NaN-boxing states available for scalar `f`-register sources.
+    ///
+    /// Invalid patterns are legal only when the operand format is narrower than the configured
+    /// FLEN. They use a full-FLEN transfer to preserve deliberately malformed upper bits; a
+    /// consuming floating-point operation must then substitute the format's canonical quiet NaN.
+    /// If no configured pattern is legal for a requested source, generation returns an error.
+    #[serde(default)]
+    pub source_boxing_patterns: Vec<ScalarFloatingPointBoxingPattern>,
     /// Inclusive 16-byte-or-larger memory window reserved for source construction.
     ///
-    /// The generator writes raw integer chunks here and then uses FLH/FLW/FLD/FLQ so the
-    /// architectural load performs the correct NaN-boxing. BF16 uses an explicitly boxed
-    /// 32-bit payload with SW/FLW, avoiding a false Zfhmin dependency. This range must be
-    /// 16-byte aligned, disjoint from ordinary generated memory accesses, and paired with a
-    /// nonempty pattern list.
+    /// The generator writes raw integer chunks here and then uses FLH/FLW/FLD/FLQ. Valid patterns
+    /// use the architectural narrow transfer to create the correct NaN-box; invalid patterns use
+    /// a full-FLEN transfer to preserve deliberately malformed upper bits. Valid BF16 uses an
+    /// explicitly boxed 32-bit payload with SW/FLW, avoiding a false Zfhmin dependency. This range
+    /// must be 16-byte aligned, disjoint from ordinary generated memory accesses, and paired with
+    /// nonempty value and boxing pattern lists.
     #[serde(default)]
     pub source_scratch_memory_address_range: Option<(u64, u64)>,
 }
@@ -1259,17 +1281,28 @@ impl RandomConfig {
         let floating = &self.floating_point_execution_config;
         match (
             floating.source_value_patterns.is_empty(),
+            floating.source_boxing_patterns.is_empty(),
             floating.source_scratch_memory_address_range,
         ) {
-            (true, None) | (false, Some(_)) => {}
-            (true, Some(_)) => {
+            (true, true, None) | (false, false, Some(_)) => {}
+            (true, true, Some(_)) => {
                 return Err(invalid_config(
-                    "floating_point_execution_config.source_scratch_memory_address_range is configured while source_value_patterns is empty; use both empty/None to opt out",
+                    "floating_point_execution_config.source_scratch_memory_address_range is configured while source_value_patterns and source_boxing_patterns are empty; use both lists empty and scratch None to opt out",
                 ));
             }
-            (false, None) => {
+            (false, false, None) => {
                 return Err(invalid_config(
-                    "floating_point_execution_config.source_value_patterns is nonempty but source_scratch_memory_address_range is missing",
+                    "floating_point_execution_config source value/boxing patterns are nonempty but source_scratch_memory_address_range is missing",
+                ));
+            }
+            (true, false, _) => {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_boxing_patterns is nonempty while source_value_patterns is empty",
+                ));
+            }
+            (false, true, _) => {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_value_patterns is nonempty while source_boxing_patterns is empty",
                 ));
             }
         }
@@ -1278,6 +1311,14 @@ impl RandomConfig {
             if !unique_source_patterns.insert(*pattern) {
                 return Err(invalid_config(format!(
                     "floating_point_execution_config.source_value_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_boxing_patterns = std::collections::HashSet::new();
+        for pattern in &floating.source_boxing_patterns {
+            if !unique_boxing_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_boxing_patterns contains duplicate entry {pattern:?}"
                 )));
             }
         }

@@ -6,8 +6,8 @@ use crate::{
     AsmDecodeWithContext, AsmEncode, CsrSequenceOperand, FLen, InstructionSequence,
     IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
     RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
-    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorTypeImmediate, XLen,
-    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
+    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
 };
 
 pub trait RandomInstructionSequence {
@@ -1508,6 +1508,77 @@ where
     Ok(sources)
 }
 
+const fn scalar_floating_format_width_bits(format: ScalarFloatingPointFormat) -> u32 {
+    match format {
+        ScalarFloatingPointFormat::Binary16 | ScalarFloatingPointFormat::BFloat16 => 16,
+        ScalarFloatingPointFormat::Binary32 => 32,
+        ScalarFloatingPointFormat::Binary64 => 64,
+        ScalarFloatingPointFormat::Binary128 => 128,
+    }
+}
+
+const fn scalar_floating_valid_transfer(
+    xlen: XLen,
+    format: ScalarFloatingPointFormat,
+) -> (u32, &'static str, u32, &'static str) {
+    match (xlen, format) {
+        (_, ScalarFloatingPointFormat::Binary16) => (16, "sh", 1, "flh"),
+        (_, ScalarFloatingPointFormat::BFloat16 | ScalarFloatingPointFormat::Binary32) => {
+            (32, "sw", 1, "flw")
+        }
+        (XLen::X32, ScalarFloatingPointFormat::Binary64) => (32, "sw", 2, "fld"),
+        (XLen::X64, ScalarFloatingPointFormat::Binary64) => (64, "sd", 1, "fld"),
+        (XLen::X32, ScalarFloatingPointFormat::Binary128) => (32, "sw", 4, "flq"),
+        (XLen::X64, ScalarFloatingPointFormat::Binary128) => (64, "sd", 2, "flq"),
+    }
+}
+
+const fn scalar_floating_full_flen_transfer(
+    xlen: XLen,
+    flen: FLen,
+) -> (u32, &'static str, u32, &'static str) {
+    match (xlen, flen) {
+        (_, FLen::F32) => (32, "sw", 1, "flw"),
+        (XLen::X32, FLen::F64) => (32, "sw", 2, "fld"),
+        (XLen::X64, FLen::F64) => (64, "sd", 1, "fld"),
+        (XLen::X32, FLen::F128) => (32, "sw", 4, "flq"),
+        (XLen::X64, FLen::F128) => (64, "sd", 2, "flq"),
+    }
+}
+
+fn scalar_floating_invalid_box_storage_bits<R: rand::Rng>(
+    rng: &mut R,
+    raw_bits: u128,
+    format_width: u32,
+    flen_width: u32,
+    pattern: ScalarFloatingPointBoxingPattern,
+) -> u128 {
+    debug_assert!(format_width < flen_width);
+    debug_assert!(pattern != ScalarFloatingPointBoxingPattern::Valid);
+    let full_mask = if flen_width == 128 {
+        u128::MAX
+    } else {
+        (1u128 << flen_width) - 1
+    };
+    let upper_mask = full_mask >> format_width;
+    let upper_bits = match pattern {
+        ScalarFloatingPointBoxingPattern::Valid => unreachable!("invalid boxing helper"),
+        ScalarFloatingPointBoxingPattern::InvalidUpperZero => 0,
+        ScalarFloatingPointBoxingPattern::InvalidUpperAlternating => {
+            0xaaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaau128 & upper_mask
+        }
+        ScalarFloatingPointBoxingPattern::InvalidUpperRandom => {
+            let mut sampled = rng.random::<u128>() & upper_mask;
+            if sampled == upper_mask {
+                sampled &= !1;
+            }
+            sampled
+        }
+    };
+    debug_assert_ne!(upper_bits, upper_mask);
+    (raw_bits | (upper_bits << format_width)) & full_mask
+}
+
 fn append_scalar_floating_source_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &T,
@@ -1620,25 +1691,60 @@ where
                 ),
             ));
         }
+        let flen = config
+            .isa_profile
+            .flen
+            .expect("source format support requires an active FLEN");
+        let format_width = scalar_floating_format_width_bits(format);
+        let compatible_boxing_patterns = floating
+            .source_boxing_patterns
+            .iter()
+            .copied()
+            .filter(|pattern| {
+                *pattern == ScalarFloatingPointBoxingPattern::Valid
+                    || format_width < u32::from(flen.bits())
+            })
+            .collect::<Vec<_>>();
+        if compatible_boxing_patterns.is_empty() {
+            return Err(RandomGenerationError::new(
+                sequence_kind,
+                format!(
+                    "source format {format:?} has width {format_width}=FLEN {}, so none of configured source_boxing_patterns={:?} can create an invalid NaN-box; include Valid or select a narrower source format",
+                    flen.bits(),
+                    floating.source_boxing_patterns
+                ),
+            ));
+        }
         let pattern: ScalarFloatingPointValuePattern = floating.source_value_patterns
             [rng.random_range(0..floating.source_value_patterns.len())];
         let raw_bits = sample_scalar_floating_point_bits(rng, format, pattern);
-        // Zfbfmin depends on F, not Zfhmin. Construct a BF16 NaN-box with SW/FLW so a
-        // caller that selected only the formal Zfbfmin dependency closure never needs FLH.
-        let storage_bits = if format == ScalarFloatingPointFormat::BFloat16 {
-            raw_bits | (u128::from(u16::MAX) << 16)
-        } else {
-            raw_bits
-        };
-        let (chunk_bits, store, chunk_count, load) = match (config.isa_profile.xlen, format) {
-            (_, ScalarFloatingPointFormat::Binary16) => (16u32, "sh", 1u32, "flh"),
-            (_, ScalarFloatingPointFormat::BFloat16) => (32, "sw", 1, "flw"),
-            (_, ScalarFloatingPointFormat::Binary32) => (32, "sw", 1, "flw"),
-            (XLen::X32, ScalarFloatingPointFormat::Binary64) => (32, "sw", 2, "fld"),
-            (XLen::X64, ScalarFloatingPointFormat::Binary64) => (64, "sd", 1, "fld"),
-            (XLen::X32, ScalarFloatingPointFormat::Binary128) => (32, "sw", 4, "flq"),
-            (XLen::X64, ScalarFloatingPointFormat::Binary128) => (64, "sd", 2, "flq"),
-        };
+        let boxing_pattern =
+            compatible_boxing_patterns[rng.random_range(0..compatible_boxing_patterns.len())];
+        let (storage_bits, (chunk_bits, store, chunk_count, load)) =
+            if boxing_pattern == ScalarFloatingPointBoxingPattern::Valid {
+                // Zfbfmin depends on F, not Zfhmin. Construct a BF16 NaN-box with SW/FLW so a
+                // caller that selected only the formal dependency closure never needs FLH.
+                let storage_bits = if format == ScalarFloatingPointFormat::BFloat16 {
+                    raw_bits | (u128::from(u16::MAX) << 16)
+                } else {
+                    raw_bits
+                };
+                (
+                    storage_bits,
+                    scalar_floating_valid_transfer(config.isa_profile.xlen, format),
+                )
+            } else {
+                (
+                    scalar_floating_invalid_box_storage_bits(
+                        rng,
+                        raw_bits,
+                        format_width,
+                        u32::from(flen.bits()),
+                        boxing_pattern,
+                    ),
+                    scalar_floating_full_flen_transfer(config.isa_profile.xlen, flen),
+                )
+            };
         let chunk_mask = if chunk_bits == 64 {
             u128::from(u64::MAX)
         } else {
