@@ -339,7 +339,8 @@ let mem_aware_imm = Immediate::<12, true>::random_with_rng(&mut rng, &config);
 - `add x10, x11, x12`: `register_operand_config` 控制 `x10/x11/x12`
 - `lw x10, 16(x8)`: `register_operand_config` 控制目标寄存器 `x10`；`memory_access_config` 控制基址寄存器 `x8`、偏移 `16`，以及前置 `li x8, <addr>` 里的 `<addr>`
 - `csrrw x10, mstatus, x11`: `csr_selection_config` 控制 `mstatus` 这个 CSR 操作数字段可能出现哪些 CSR 名称
-- `fadd.s f0, f1, f2`: `append_fflags_readback` 控制是否在后面追加 `csrrs x5, fflags, x0`
+- `fadd.s f0, f1, f2`: `floating_point_execution_config.fflags_initial_values` 控制目标前的
+  sticky baseline，以及目标后的原子 capture+restore
 
 ```rust
 use riscv_instruction_types::{RandomConfig, RegisterOperandConfig, MemoryAccessConfig};
@@ -535,18 +536,22 @@ for _ in 0..20 {
 
 ### 浮点标志捕获配置
 
-配置是否在浮点主指令后自动生成读取 `fflags` 的后置指令。
-例如当主指令是 `fadd.s f0, f1, f2` 时，启用后可能得到：
+配置每条浮点主指令的 5-bit `fflags` 初值域。以 static-rm `fadd.s` 为例：
 
-- `fadd.s f0, f1, f2`
-- `csrrs x5, fflags, x0`
+- `csrrs x28, fflags, x0`
+- `csrrwi x0, fflags, <initial>`
+- `fadd.s f0, f1, f2, rne`
+- `csrrw x29, fflags, x28`
 
 ```rust
-use riscv_instruction_types::RandomConfig;
+use riscv_instruction_types::{FloatingPointExecutionConfig, RandomConfig};
 
-// 启用浮点标志捕获
+// 建立 clear、单 flag 和全 sticky 的显式初值域
 let config_with_fflags = RandomConfig {
-    append_fflags_readback: true,
+    floating_point_execution_config: FloatingPointExecutionConfig {
+        fflags_initial_values: vec![0, 1, 2, 4, 8, 16, 31],
+        ..FloatingPointExecutionConfig::default()
+    },
     ..RandomConfig::new()
 };
 
@@ -555,7 +560,7 @@ let config_with_fflags = RandomConfig {
 pub struct RandomConfig {
     pub memory_access_config: MemoryAccessConfig,
     pub register_operand_config: RegisterOperandConfig,
-    pub append_fflags_readback: bool,                    // 是否追加 `csrrs xN, fflags, x0`
+    pub floating_point_execution_config: FloatingPointExecutionConfig,
     pub csr_selection_config: CsrSelectionConfig,        // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
     pub edge_case_probability: f64,                      // 让完整指令更偏向边界操作数的概率
 }
@@ -989,7 +994,10 @@ assert_eq!(imm, restored);
 // 所有配置类型都可序列化
 let config = RandomConfig {
     edge_case_probability: 0.3,
-    append_fflags_readback: true,
+    floating_point_execution_config: FloatingPointExecutionConfig {
+        fflags_initial_values: vec![0, 1, 2, 4, 8, 16, 31],
+        ..FloatingPointExecutionConfig::default()
+    },
     ..RandomConfig::new()
 };
 let json = serde_json::to_string_pretty(&config)?;
@@ -1024,7 +1032,9 @@ assert_eq!(csr_selection_config, restored);
     "floating_point_register_number_range": [0, 31],
     "vector_register_number_range": [0, 31]
   },
-  "append_fflags_readback": true,
+  "floating_point_execution_config": {
+    "fflags_initial_values": [0, 1, 2, 4, 8, 16, 31]
+  },
   "csr_selection_config": {
     "machine_csr_operands_enabled": true,
     "supervisor_csr_operands_enabled": true,

@@ -141,12 +141,26 @@
 - V 规范要求所有标准向量浮点指令隐式使用 `frm`；即使指令的数学结果不受舍入模式影响、`vl=0` 或
   `vstart>=vl`，非法 `frm` 仍是 reserved。原先只能声明“ambient frm 合法”的布尔占位合同已经删除。
   现在每个 vector FP sequence 都从同一份显式 `dynamic_rounding_modes` 集合选择 concrete 模式，并在
-  最后一条 vector helper 写 `vstart` 后依次执行 `CSRRS save frm`、`CSRRWI select frm`，目标之后第一条
-  立即 `CSRRW restore frm`。checked-in 回归逐一证明 105 条 catalog 记录的 210 个 RV32/RV64 变体均
+  最后一条 vector helper 写 `vstart` 后依次执行 `CSRRS save frm`、`CSRRWI select frm`；目标之后先
+  原子捕获/恢复 `fflags`，再立即 `CSRRW restore frm`。checked-in 回归逐一证明 105 条 catalog 记录的
+  210 个 RV32/RV64 变体均
   具有且仅具有一套 save/select/restore 胶囊，非 vector-FP 变体不注入该胶囊。空模式集合、FS 关闭或
   scratch 合同冲突直接报错，不信任前一条指令遗留的 CSR 状态。fuzz 侧用结果本身不受舍入影响的
   `VFSGNJ.VV` 验证 RV32/RV64 × 5 个 concrete 模式：save 值和 restore 后读回值均等于执行前 `frm`，
   全部 helper、目标与 marker 无异常并正常退出。这 10 个代表场景不是 210 个变体的逐条动态证明。
+- 原有 `append_fflags_readback` 只在整个 post 序列尾部读取累积状态：它不清除前一条指令的 sticky
+  flags、不恢复调用者状态，并且没有 scalar f-register operand 的 vector-FP 可能完全不触发。该布尔
+  路径已经删除，替换为 `FloatingPointExecutionConfig.fflags_initial_values` 的显式 5-bit 域。
+  每条 scalar/vector FP sequence 都在所有 helper 之后保存 ambient `fflags`、写入选定初值；目标后的
+  第一条 `CSRRW` 同时把结果写入独占 scratch register 并恢复 ambient flags。static scalar 使用两个
+  scratch register；`rm=dyn` scalar 和 vector FP 与 `frm` 同时存活，因此严格要求三个互不冲突的
+  scratch register。空域、`>31`、重复值、FS 关闭、scratch 数量不足或与普通 integer/memory-base
+  range 重叠都会返回错误。210 个 vector-FP 双 XLEN 变体已逐一证明 fflags 胶囊的顺序与唯一性。
+- fuzz 侧在 RV32/RV64 分别执行 no-flag、NV、DZ、OF+NX、UF+NX 和 NX 六种场景，并为每个场景设置
+  非零或全一 sticky 初值。原子 capture 精确得到 `initial | raised`；新产生的 flag 分别为 `0`、`16`、
+  `8`、`5`、`3`、`1`，save 和最终 readback 都等于目标前 ambient 值。全部 helper、目标、capture、
+  continuation marker 无异常且 Spike 正常退出。这 12 个动态场景证明了状态线性化和六类代表性
+  标志结果，不代表全部浮点指令/数值/舍入模式的精确 `fflags` 矩阵。
 - `TestCaseConfig.seed` 现在驱动同一条 `StdRng` 流完成内存窗口选择、目标指令、双 hart 耦合以及
   整数/浮点/向量/内存初始化；同一 seed 会重放完整的 typed hart program，不再只有目标指令可复现、
   初始化前缀却从 thread RNG 重新取值。单元回归覆盖双 hart FP/向量/整数/内存初始化，端到端回归覆盖
@@ -242,10 +256,11 @@
   H/BF16/S/D 的故意 invalid upper bits、full-FLEN transfer 和消费者 canonical quiet NaN substitution
   也已有结构化策略与代表性 Spike 证据。Q 因格式宽度等于最大 FLEN，不存在 invalid NaN-box 编码。
 - 显式 `rm=dyn` scalar 与隐式读取 `frm` 的全部 vector FP 已有逐指令 concrete-mode 保存恢复合同；
-  尚未完成的是逐运算/逐模式的精确数值和 `fflags` 预期，而不是 CSR 线性化本身。
+  scalar/vector FP 的 `fflags` 也已有逐目标 save/init/atomic-capture+restore 合同。尚未完成的是全 catalog
+  逐运算、逐数值、逐舍入模式的精确结果/`fflags` 矩阵，而不是 CSR 线性化本身。
 - 13 类 source raw-bit pattern、quiet/signaling NaN 的 4 种 payload 和正负 sign 已可配置；尚未完成的是
-  各组合在全 catalog 中的覆盖比例、逐指令精确结果，以及 overflow/underflow/inexact/div-by-zero/
-  invalid 与 `fflags` 组合。
+  各组合在全 catalog 中的覆盖比例和逐指令精确结果；NV/DZ/OF+NX/UF+NX/NX 已有代表性关系，但尚未
+  扩展到每条可产生对应 flag 的指令与所有舍入模式。
 - 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
   BF16、S、D、Q 路径不能外推为全量覆盖。
 - fuzz 顶层 `FloatExtension` 目前只有 None/F/FD，尚不能选择 Q；已有 FLEN 合同不等于 fuzz 已能随机

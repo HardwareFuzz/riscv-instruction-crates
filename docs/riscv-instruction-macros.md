@@ -262,7 +262,8 @@ impl RandomInstructionSequence for RV32Instruction {
 - **配置感知**: 使用 `MemoryAccessConfig` 中的 `memory_base_address_range` 生成有效的内存地址
 - **类型安全**: 返回 `InstructionSequence<T>` 包装类型，确保类型安全
 - **前置和后置指令**: 支持 `pre_instructions` 和 `post_instructions`
-- **浮点标志捕获**: 根据 `append_fflags_readback` 配置自动生成后置指令
+- **浮点标志线性化**: 根据 `FloatingPointExecutionConfig.fflags_initial_values` 生成
+  save/init/atomic-capture+restore 胶囊
 - **用途标记**: 为 `LoadImmediate` 伪指令添加 `LoadImmediatePurpose` 标记
 
 **NumericOperandMutation 自动实现**：
@@ -590,7 +591,7 @@ pub struct InstructionVariant {
 pub struct RandomConfig {
     pub memory_access_config: MemoryAccessConfig,
     pub register_operand_config: RegisterOperandConfig,
-    pub append_fflags_readback: bool,        // 是否在 `fadd.s ...` 后追加 `csrrs xN, fflags, x0`
+    pub floating_point_execution_config: FloatingPointExecutionConfig,
     pub csr_selection_config: CsrSelectionConfig, // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
     pub edge_case_probability: f64,          // 让完整指令更偏向边界操作数的概率
 }
@@ -709,31 +710,27 @@ if rng.gen::<f64>() < config.edge_case_probability {
 
 ### 浮点标志捕获配置
 
-`append_fflags_readback` 控制是否在浮点指令后自动生成捕获 `fflags` 的后置指令：
+`FloatingPointExecutionConfig.fflags_initial_values` 为每条浮点 target 提供明确的 5-bit sticky 初值域：
 
 ```rust
 // 启用浮点标志捕获
 let config = RandomConfig {
-    append_fflags_readback: true,
+    floating_point_execution_config: FloatingPointExecutionConfig {
+        fflags_initial_values: vec![0, 1, 2, 4, 8, 16, 31],
+        ..FloatingPointExecutionConfig::default()
+    },
     ..RandomConfig::new()
 };
 
-// 生成的指令序列结构
-if config.append_fflags_readback && is_floating_point_instruction(&inst) {
-    InstructionSequence {
-        pre_instructions: vec![/* 设置基址等 */],
-        instruction: inst,
-        post_instructions: vec![
-            // 读取 fflags 到某个寄存器
-            PseudoInstruction::LoadImmediate {
-                rd: temp_register,
-                immediate: 0,
-                purpose: Some(LoadImmediatePurpose::Generic),
-            }
-        ],
-    }
-}
+// static-rm scalar 的胶囊：
+// csrrs  x28, fflags, x0       // save ambient
+// csrrwi x0,  fflags, initial  // select baseline
+// target
+// csrrw  x29, fflags, x28      // capture target result and restore ambient
 ```
+
+空域、`>31`、重复初值或不足两个 scratch register 会返回错误。`rm=dyn` scalar 和 vector-FP
+还要同时保存 `frm`，因此要求三个互不冲突的 scratch register。
 
 ### 约束优先级
 

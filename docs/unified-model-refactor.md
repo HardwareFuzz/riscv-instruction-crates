@@ -141,7 +141,9 @@
 - `memory_access` 不再靠字符串回推。
 - CSR 写入前置值注入不再靠格式化后再解析 CSR 名字与 `rs1`。
 - `jalr/c.jr/c.jalr` 的 PC 相对 setup 已经改成结构化 `LoadLabelAddress` 路径。
-- 浮点后置 `fflags` 捕获也不再扫描汇编文本，而是直接看 `touches_floating_point`。
+- 浮点 `fflags` save/init/atomic-capture+restore 不扫描汇编文本，scalar 使用
+  `touches_floating_point` hint，vector-FP 还按结构化 vector mnemonic 分类，避免漏掉没有 scalar
+  f-register operand 的向量浮点指令。
 
 剩余余量主要在于：
 

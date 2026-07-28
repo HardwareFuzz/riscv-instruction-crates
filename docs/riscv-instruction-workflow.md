@@ -603,16 +603,29 @@ RiscvInstruction
 
 这一步依赖 `WritableCsr::from_name` 和对应的合法值生成逻辑。
 
-### 10.3 浮点后置 `fflags` 读取
+### 10.3 浮点 `fflags` 线性化
 
-如果生成的是浮点相关指令，并且 `RandomConfig.append_fflags_readback == true`，系统还会在主指令后追加：
+旧的 `RandomConfig.append_fflags_readback` 尾部读回已经删除。现在调用者必须通过
+`FloatingPointExecutionConfig.fflags_initial_values` 提供非空的 5-bit 初值域。对每条 scalar/vector
+浮点 target，生成器会：
 
-- `PseudoInstruction::ReadFflags`
+1. 在全部 source/vector helper 之后保存 ambient `fflags`；
+2. 写入本条 target 的 concrete sticky 初值；
+3. 执行主指令；
+4. 用一条 `CSRRW` 把结果写到 scratch register，同时恢复 ambient flags。
 
-把它翻译回最终 asm，大致就是：
+static scalar 的典型序列是：
 
-- 主指令: `fadd.s f0, f1, f2`
-- 后置读回: `csrrs x5, fflags, x0`
+```text
+csrrs  x28, fflags, x0
+csrrwi x0,  fflags, <initial>
+fadd.s f0, f1, f2, rne
+csrrw  x29, fflags, x28
+```
+
+最后一条写入 x29 的值是 `initial | target-raised-flags`。`rm=dyn` 或 vector-FP 还需要独立保存
+`frm`，因此总共要求至少三个同时可用且与普通 integer/memory-base range 不相交的 scratch register。
+空初值域、保留高位、重复值或 scratch 空域都会直接返回错误。
 
 这样最终得到的不是“只包含主指令”的序列，而是：
 

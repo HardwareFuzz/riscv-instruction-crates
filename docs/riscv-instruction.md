@@ -623,11 +623,13 @@ fn instruction_sequence_example() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 浮点标志捕获
 
-启用 `append_fflags_readback` 配置后，浮点指令序列会自动包含读取 `fflags` 的后置指令。
-也就是如果主指令是 `fadd.s f0, f1, f2`，最终序列可能变成：
+为 `FloatingPointExecutionConfig.fflags_initial_values` 提供非空 5-bit 域后，浮点指令序列会建立
+save/init/atomic-capture+restore 胶囊。如果主指令是 static-rm `fadd.s`，最终序列会包含：
 
-- `fadd.s f0, f1, f2`
-- `csrrs x5, fflags, x0`
+- `csrrs x28, fflags, x0`
+- `csrrwi x0, fflags, <initial>`
+- `fadd.s f0, f1, f2, rne`
+- `csrrw x29, fflags, x28`
 
 ```rust
 use riscv_instruction::merged_instructions::*;
@@ -636,15 +638,18 @@ use riscv_instruction_types::*;
 fn floating_point_flags_capture() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = rand::rng();
 
-    // 启用浮点标志捕获
+    // 建立 fflags 输入状态域；还必须显式启用 FS 和提供完整扩展依赖。
     let config = RandomConfig {
-        append_fflags_readback: true,
+        floating_point_execution_config: FloatingPointExecutionConfig {
+            fflags_initial_values: vec![0, 1, 2, 4, 8, 16, 31],
+            ..FloatingPointExecutionConfig::default()
+        },
         ..RandomConfig::new()
     };
 
     let inst_seq = RiscvInstruction::random_sequence_with_rng(&mut rng, &config)?;
 
-    // 对于浮点指令，post_instructions 将包含类似 `csrrs x5, fflags, x0` 的后置读回
+    // 对于浮点指令，post_instructions 的第一条会原子捕获 target flags 并恢复 ambient CSR。
     if !inst_seq.post_instructions.is_empty() {
         println!("浮点指令序列:");
         println!("  前置指令: {:?}", inst_seq.pre_instructions);
@@ -724,7 +729,10 @@ fn serialize_config() -> Result<(), Box<dyn std::error::Error>> {
     // 创建复杂配置
     let config = RandomConfig {
         edge_case_probability: 0.3,
-        append_fflags_readback: true,
+        floating_point_execution_config: FloatingPointExecutionConfig {
+            fflags_initial_values: vec![0, 1, 2, 4, 8, 16, 31],
+            ..FloatingPointExecutionConfig::default()
+        },
         register_operand_config: RegisterOperandConfig {
             integer_register_number_range: (0, 15),
             ..RegisterOperandConfig::new()
