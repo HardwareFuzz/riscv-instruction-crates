@@ -955,6 +955,11 @@ pub enum DirectJumpControlFlowScenario {
     /// Enter a local callee, return through the architectural link register,
     /// then jump from the return site to the common continuation.
     CallAndReturn,
+    /// Enter an outer callee, save its architectural link in a distinct
+    /// configured scratch register, overwrite the same link with an inner
+    /// call, then restore it after the inner return and use it for the outer
+    /// return.
+    NestedCallAndReturn,
 }
 
 /// Operand-outcome strategy for conditional control-flow instructions.
@@ -1050,6 +1055,7 @@ impl ControlFlowExecutionConfig {
         vec![
             DirectJumpControlFlowScenario::SkipFallthroughSentinel,
             DirectJumpControlFlowScenario::CallAndReturn,
+            DirectJumpControlFlowScenario::NestedCallAndReturn,
         ]
     }
 }

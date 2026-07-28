@@ -5620,10 +5620,18 @@ fn direct_jump_link_candidates(
         .collect()
 }
 
+fn direct_jump_scratch_candidates(config: &RandomConfig, link_number: u8) -> Vec<u8> {
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    (minimum.max(1)..=maximum.min(31))
+        .filter(|number| *number != link_number)
+        .collect()
+}
+
 fn feasible_direct_jump_links(
     setup: DirectControlFlowSequenceSetup,
     config: &RandomConfig,
     require_nonzero: bool,
+    require_distinct_scratch: bool,
 ) -> Result<Vec<(DirectJumpLinkScenario, Vec<u8>)>, RandomGenerationError> {
     let expected_metadata = match setup.mnemonic {
         "jal" => setup.link_register.is_some() && setup.link_operand_name.is_some(),
@@ -5671,6 +5679,10 @@ fn feasible_direct_jump_links(
             let candidates = direct_jump_link_candidates(setup, scenario, config)
                 .into_iter()
                 .filter(|number| !require_nonzero || *number != 0)
+                .filter(|number| {
+                    !require_distinct_scratch
+                        || !direct_jump_scratch_candidates(config, *number).is_empty()
+                })
                 .collect::<Vec<_>>();
             (!candidates.is_empty()).then_some((scenario, candidates))
         })
@@ -5683,12 +5695,14 @@ fn assign_direct_jump_link<T, R>(
     rng: &mut R,
     config: &RandomConfig,
     require_nonzero: bool,
+    require_distinct_scratch: bool,
 ) -> Result<IntegerRegister, RandomGenerationError>
 where
     T: RuntimeOperandAccess,
     R: rand::Rng,
 {
-    let feasible = feasible_direct_jump_links(setup, config, require_nonzero)?;
+    let feasible =
+        feasible_direct_jump_links(setup, config, require_nonzero, require_distinct_scratch)?;
     if feasible.is_empty() {
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         return Err(RandomGenerationError::new(
@@ -5773,8 +5787,9 @@ where
             ));
         }
     }
-    let (direct_jump_control_flow_scenario, direct_jump_link) = if conditional {
-        (None, None)
+    let (direct_jump_control_flow_scenario, direct_jump_link, direct_jump_scratch) = if conditional
+    {
+        (None, None, None)
     } else {
         let scenarios = &config
             .control_flow_execution_config
@@ -5794,8 +5809,21 @@ where
             .copied()
             .filter(|scenario| direct_jump_control_flow_is_compatible(setup.mnemonic, *scenario))
         {
-            let require_nonzero = matches!(scenario, DirectJumpControlFlowScenario::CallAndReturn);
-            if !feasible_direct_jump_links(setup, config, require_nonzero)?.is_empty() {
+            let require_nonzero = matches!(
+                scenario,
+                DirectJumpControlFlowScenario::CallAndReturn
+                    | DirectJumpControlFlowScenario::NestedCallAndReturn
+            );
+            let require_distinct_scratch =
+                matches!(scenario, DirectJumpControlFlowScenario::NestedCallAndReturn);
+            if !feasible_direct_jump_links(
+                setup,
+                config,
+                require_nonzero,
+                require_distinct_scratch,
+            )?
+            .is_empty()
+            {
                 feasible.push(scenario);
             }
         }
@@ -5814,14 +5842,46 @@ where
             ));
         }
         let scenario = feasible[rng.random_range(0..feasible.len())];
+        let require_nonzero = matches!(
+            scenario,
+            DirectJumpControlFlowScenario::CallAndReturn
+                | DirectJumpControlFlowScenario::NestedCallAndReturn
+        );
+        let require_distinct_scratch =
+            matches!(scenario, DirectJumpControlFlowScenario::NestedCallAndReturn);
         let link = assign_direct_jump_link(
             main_instruction,
             setup,
             rng,
             config,
-            matches!(scenario, DirectJumpControlFlowScenario::CallAndReturn),
+            require_nonzero,
+            require_distinct_scratch,
         )?;
-        (Some(scenario), Some(link))
+        let scratch = if require_distinct_scratch {
+            let candidates = direct_jump_scratch_candidates(config, link.get());
+            if candidates.is_empty() {
+                let (minimum, maximum) =
+                    config.register_operand_config.integer_register_number_range;
+                return Err(RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!(
+                        "{} nested call cannot select a nonzero scratch distinct from link x{} inside integer register domain x{minimum}-x{maximum}",
+                        setup.mnemonic,
+                        link.get(),
+                    ),
+                ));
+            }
+            let scratch_number = candidates[rng.random_range(0..candidates.len())];
+            Some(IntegerRegister::new(scratch_number).map_err(|error| {
+                RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!("invalid nested-call scratch register x{scratch_number}: {error}"),
+                )
+            })?)
+        } else {
+            None
+        };
+        (Some(scenario), Some(link), scratch)
     };
 
     let expected_offset = if compressed { 6 } else { 8 };
@@ -5966,6 +6026,96 @@ where
                 purpose: LoadImmediatePurpose::Generic,
             }));
         }
+    }
+
+    if matches!(
+        direct_jump_control_flow_scenario,
+        Some(DirectJumpControlFlowScenario::NestedCallAndReturn)
+    ) {
+        let link = direct_jump_link.ok_or_else(|| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} nested call has no selected link register",
+                    setup.mnemonic
+                ),
+            )
+        })?;
+        let scratch = direct_jump_scratch.ok_or_else(|| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} nested call has no selected scratch register",
+                    setup.mnemonic
+                ),
+            )
+        })?;
+        if link.get() == 0 || scratch.get() == 0 || link == scratch {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} nested call requires distinct nonzero link and scratch registers, got link x{} and scratch x{}",
+                    setup.mnemonic,
+                    link.get(),
+                    scratch.get(),
+                ),
+            ));
+        }
+        let outer_callee_label = format!(".Lriscv_outer_callee_{:016x}", rng.random::<u64>());
+        let inner_return_label = format!(".Lriscv_inner_return_{:016x}", rng.random::<u64>());
+        let inner_callee_label = format!(".Lriscv_inner_callee_{:016x}", rng.random::<u64>());
+        let continuation_label = format!(".Lriscv_nested_continue_{:016x}", rng.random::<u64>());
+        let ctx = match config.isa_profile.xlen {
+            XLen::X32 => IsaDecodeContext::RV32,
+            XLen::X64 => IsaDecodeContext::RV64,
+        };
+        let inner_call_asm = format!("jal {}, . + 12", link.encode_asm());
+        let inner_call = T::decode_asm_with_context(&inner_call_asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!("failed to build nested inner call `{inner_call_asm}`: {error}"),
+            )
+        })?;
+
+        pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+        pre_instructions.push(T::from(if compressed {
+            PseudoInstruction::OptionRvc
+        } else {
+            PseudoInstruction::OptionNoRvc
+        }));
+
+        let mut post_instructions = Vec::new();
+        if compressed {
+            post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        }
+        post_instructions.push(T::from(PseudoInstruction::Jump {
+            label: continuation_label.clone(),
+        }));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: outer_callee_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::Move {
+            rd: scratch,
+            rs: link,
+        }));
+        post_instructions.push(inner_call);
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: inner_return_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::Move {
+            rd: link,
+            rs: scratch,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::JumpRegister { rs: link }));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: inner_callee_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::JumpRegister { rs: link }));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: continuation_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::OptionPop));
+        return Ok(post_instructions);
     }
 
     if matches!(

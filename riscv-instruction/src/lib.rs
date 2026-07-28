@@ -7742,6 +7742,272 @@ mod test {
     }
 
     #[test]
+    fn nested_direct_jump_calls_save_overwrite_restore_and_return_through_same_link() {
+        let link_scenarios = [
+            DirectJumpLinkScenario::ReturnAddressLink,
+            DirectJumpLinkScenario::LowestAlternateLink,
+            DirectJumpLinkScenario::HighestAlternateLink,
+            DirectJumpLinkScenario::RandomAlternateLink,
+        ];
+        let mut combinations = 0;
+
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (scenario_index, link_scenario) in link_scenarios.into_iter().enumerate() {
+                let instruction =
+                    RiscvInstruction::decode_asm_with_context("jal x7, . + 8", context)
+                        .expect("decode JAL nested call");
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.register_operand_config.integer_register_number_range =
+                    if link_scenario == DirectJumpLinkScenario::ReturnAddressLink {
+                        (0, 31)
+                    } else {
+                        (5, 10)
+                    };
+                let register_domain = config.register_operand_config.integer_register_number_range;
+                config
+                    .control_flow_execution_config
+                    .direct_jump_link_scenarios = vec![link_scenario];
+                config
+                    .control_flow_execution_config
+                    .direct_jump_control_flow_scenarios =
+                    vec![DirectJumpControlFlowScenario::NestedCallAndReturn];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(
+                        0x4e45_5354_4544_0000
+                            ^ u64::from(profile.xlen.bits())
+                            ^ scenario_index as u64,
+                    ),
+                    &config,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("build {context:?} nested call {link_scenario:?}: {error}")
+                });
+                let link = sequence
+                    .instruction
+                    .sequence_direct_control_flow_setup()
+                    .and_then(|setup| setup.link_register)
+                    .expect("nested JAL must expose its outer link")
+                    .get();
+                assert_ne!(link, 0);
+                assert_eq!(
+                    sequence.instruction.to_string(),
+                    format!("jal x{link}, . + 8")
+                );
+                assert_eq!(
+                    sequence
+                        .pre_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec![".option push", ".option norvc"]
+                );
+
+                let body = sequence.post_instructions.as_slice();
+                assert_eq!(body.len(), 11);
+                let continuation = match &body[0] {
+                    RiscvInstruction::Pseudo(PseudoInstruction::Jump { label }) => label,
+                    instruction => panic!("expected outer return-site jump, got {instruction}"),
+                };
+                assert!(matches!(
+                    &body[1],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                        if name.starts_with(".Lriscv_outer_callee_")
+                ));
+                let scratch = match &body[2] {
+                    RiscvInstruction::Pseudo(PseudoInstruction::Move { rd, rs })
+                        if rs.get() == link =>
+                    {
+                        rd.get()
+                    }
+                    instruction => panic!("expected outer-link save, got {instruction}"),
+                };
+                assert_ne!(scratch, 0);
+                assert_ne!(scratch, link);
+                assert!((register_domain.0..=register_domain.1).contains(&scratch));
+                assert_eq!(body[3].to_string(), format!("jal x{link}, . + 12"));
+                assert!(matches!(
+                    &body[4],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                        if name.starts_with(".Lriscv_inner_return_")
+                ));
+                assert!(matches!(
+                    &body[5],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Move { rd, rs })
+                        if rd.get() == link && rs.get() == scratch
+                ));
+                assert!(matches!(
+                    &body[6],
+                    RiscvInstruction::Pseudo(PseudoInstruction::JumpRegister { rs })
+                        if rs.get() == link
+                ));
+                assert!(matches!(
+                    &body[7],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                        if name.starts_with(".Lriscv_inner_callee_")
+                ));
+                assert!(matches!(
+                    &body[8],
+                    RiscvInstruction::Pseudo(PseudoInstruction::JumpRegister { rs })
+                        if rs.get() == link
+                ));
+                assert!(matches!(
+                    &body[9],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                        if name == continuation
+                ));
+                assert!(matches!(
+                    &body[10],
+                    RiscvInstruction::Pseudo(PseudoInstruction::OptionPop)
+                ));
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+
+            if context == IsaDecodeContext::RV32 {
+                let instruction = RiscvInstruction::decode_asm_with_context("c.jal . + 6", context)
+                    .expect("decode compressed nested call");
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                let register_domain = config.register_operand_config.integer_register_number_range;
+                config
+                    .control_flow_execution_config
+                    .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::ReturnAddressLink];
+                config
+                    .control_flow_execution_config
+                    .direct_jump_control_flow_scenarios =
+                    vec![DirectJumpControlFlowScenario::NestedCallAndReturn];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(0x4e45_5354_4544_3332),
+                    &config,
+                )
+                .expect("build compressed nested call");
+                assert_eq!(sequence.instruction.to_string(), "c.jal . + 6");
+                assert_eq!(
+                    sequence
+                        .pre_instructions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    vec![".option push", ".option rvc"]
+                );
+                assert!(matches!(
+                    sequence.post_instructions.first(),
+                    Some(RiscvInstruction::Pseudo(PseudoInstruction::OptionNoRvc))
+                ));
+                let body = &sequence.post_instructions[1..];
+                assert_eq!(body.len(), 11);
+                let continuation = match &body[0] {
+                    RiscvInstruction::Pseudo(PseudoInstruction::Jump { label }) => label,
+                    instruction => {
+                        panic!("expected compressed outer return-site jump, got {instruction}")
+                    }
+                };
+                let scratch = match &body[2] {
+                    RiscvInstruction::Pseudo(PseudoInstruction::Move { rd, rs })
+                        if rs.get() == 1 =>
+                    {
+                        rd.get()
+                    }
+                    instruction => panic!("expected compressed outer-link save, got {instruction}"),
+                };
+                assert_ne!(scratch, 0);
+                assert_ne!(scratch, 1);
+                assert!((register_domain.0..=register_domain.1).contains(&scratch));
+                assert_eq!(body[3].to_string(), "jal x1, . + 12");
+                assert!(matches!(
+                    &body[5],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Move { rd, rs })
+                        if rd.get() == 1 && rs.get() == scratch
+                ));
+                assert_eq!(
+                    body.iter()
+                        .filter_map(|instruction| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::JumpRegister { rs }) => {
+                                Some(rs.get())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    vec![1, 1]
+                );
+                assert!(matches!(
+                    &body[9],
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                        if name == continuation
+                ));
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+        }
+
+        assert_eq!(combinations, 9);
+    }
+
+    #[test]
+    fn nested_direct_jump_calls_reject_discarded_links_missing_scratch_and_invalid_topologies() {
+        let decode = |asm| {
+            RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"))
+        };
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .direct_jump_control_flow_scenarios =
+            vec![DirectJumpControlFlowScenario::NestedCallAndReturn];
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::DiscardLink];
+        let error = build_instruction_sequence(
+            decode("jal x0, . + 8"),
+            &mut StdRng::seed_from_u64(0x4e45_5354_4552_0000),
+            &config,
+        )
+        .expect_err("nested calls cannot discard their shared link");
+        assert!(error.to_string().contains("cannot realize"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::ReturnAddressLink];
+        let error = build_instruction_sequence(
+            decode("c.j . + 6"),
+            &mut StdRng::seed_from_u64(0x4e45_5354_4552_0001),
+            &config,
+        )
+        .expect_err("C.J cannot form nested calls without a link");
+        assert!(error.to_string().contains("cannot realize"), "{error}");
+
+        config.register_operand_config.integer_register_number_range = (1, 1);
+        let error = build_instruction_sequence(
+            decode("jal x1, . + 8"),
+            &mut StdRng::seed_from_u64(0x4e45_5354_4552_0002),
+            &config,
+        )
+        .expect_err("a link-only register domain must not invent a scratch register");
+        assert!(error.to_string().contains("x1-x1"), "{error}");
+
+        config.register_operand_config.integer_register_number_range = (0, 31);
+        config
+            .control_flow_execution_config
+            .direct_jump_control_flow_scenarios = vec![
+            DirectJumpControlFlowScenario::NestedCallAndReturn,
+            DirectJumpControlFlowScenario::NestedCallAndReturn,
+        ];
+        let error = build_instruction_sequence(
+            decode("jal x1, . + 8"),
+            &mut StdRng::seed_from_u64(0x4e45_5354_4552_0003),
+            &config,
+        )
+        .expect_err("duplicate nested-call topologies must not skew selection");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
+    }
+
+    #[test]
     fn direct_control_flow_rejects_neutral_offsets_and_invalid_outcome_probability() {
         let mut rng = StdRng::seed_from_u64(0x4354_524c_4552_524f);
         let neutral =
