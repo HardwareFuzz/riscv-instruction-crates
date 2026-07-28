@@ -432,6 +432,41 @@ pub struct MemoryAccessConfig {
 // 不影响 `RegisterOperandConfig` 对 `lw x10, 16(x8)` 里目标寄存器 `x10` 的控制
 ```
 
+### LrScExecutionConfig
+
+LR/SC 的地址安全与结果策略是两层合同。`MemoryAccessConfig` 只保证目标地址自然对齐且完整 footprint
+位于可访问窗口；它不能保证 SC 成功，也不能假定某个未配对 SC 必然对应希望测试的结果。
+
+```rust
+use riscv_instruction_types::{LrScExecutionConfig, StoreConditionalScenario};
+
+let lr_sc_execution_config = LrScExecutionConfig {
+    store_conditional_scenarios: vec![
+        StoreConditionalScenario::ConstrainedLoopEventuallySucceeds,
+        StoreConditionalScenario::ForcedFailureByInterveningSc,
+    ],
+    // 下面两个 capability 是 constrained-success loop 的执行环境合同。
+    eventuality_region: true,
+    reservation_set_has_no_external_writers: true,
+    // forced-failure helper SC 与 target SC 之间，trap handler 不会插入新的 LR。
+    trap_handlers_preserve_forced_failure: true,
+};
+```
+
+具体 sequence 规则：
+
+- 所有 `lr.w/lr.d` 及其 aq/rl variants 都携带 typed operation/width metadata；target 后紧跟同宽
+  `sc.* x0, x0, (base)`，无论 helper 成败都会清除本 hart reservation；
+- `ConstrainedLoopEventuallySucceeds` 生成 `label:; lr.*; <target sc.*>; bnez xd, label`。`xd` 会在
+  caller 给定的 integer operand range 内选择非零且与 base/data source 分离的寄存器；找不到就报错；
+- `ForcedFailureByInterveningSc` 在 target 前生成同地址同宽的 `lr.*` 和 helper `sc.*`。因为 target 与
+  最新 LR 之间已经存在另一条 SC，Zalrsc 要求 target SC 失败；
+- 空 scenario 域不会补成任意失败路径，eventual-success 缺 eventuality/no-writer capability、或
+  forced-failure 缺 trap-handler capability 时都在生成前返回错误。
+
+该模型覆盖单 hart success 与规范必败的 intervening-SC 关系。跨 hart reservation invalidation 和持续
+竞争仍由上层 testcase 拓扑单独建模，不能从这个单 hart配置推断。
+
 ### CsrSelectionConfig
 
 把它理解成 CSR 指令里 “CSR 名称那个槽位” 的过滤器。
@@ -560,6 +595,7 @@ let config_with_fflags = RandomConfig {
 pub struct RandomConfig {
     pub isa_profile: IsaProfile,
     pub memory_access_config: MemoryAccessConfig,
+    pub lr_sc_execution_config: LrScExecutionConfig,
     pub register_operand_config: RegisterOperandConfig,
     pub register_dependency_config: RegisterDependencyConfig,
     pub vector_register_dependency_config: RegisterDependencyConfig,

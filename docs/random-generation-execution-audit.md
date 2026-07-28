@@ -303,7 +303,13 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 - 普通标量整数白名单已有显式 RAW/WAR/WAW/result-feedback 和 2..N 长依赖链；非 memory、单
   destination 向量 target 也已有完整 physical-group dependency 与 staging-clobber 验证。尚未扩展到
   浮点、vector memory、跨 hart vector、CSR dependency、允许/禁止 alias 的全 catalog 精确分类。
-- LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
+- RV32/RV64 展开后的 24 个 LR/SC variants 已有 typed operation/width metadata。LR target 会在紧邻
+  post helper 中执行同宽 SC，利用“每次 SC 都清除本 hart reservation”的规范规则，避免状态泄漏到下一
+  逻辑序列。SC target 必须显式选择 `ConstrainedLoopEventuallySucceeds` 或
+  `ForcedFailureByInterveningSc`：前者用不超过 3 条指令的 constrained retry loop，并要求 eventuality
+  region 与无 external reservation-set writer 合同；后者在 target 前执行 LR+SC，利用 intervening-SC
+  必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
+  reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界和 multiply high-half 已有可复现
   relationship profile。剩余工作是为 shift/rotate、bitmanip、crypto、saturating/rounding 等指令
   建立同等级的数值关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
