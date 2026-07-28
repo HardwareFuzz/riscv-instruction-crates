@@ -906,6 +906,10 @@ pub enum ConditionalBranchControlFlowScenario {
     /// explicitly bounded number of iterations, then leave through a separate
     /// loop counter and the common continuation.
     BackwardLoopCounted,
+    /// Re-execute the original branch through a negative offset, mutate its
+    /// own source relationship on the final iteration, and exit because the
+    /// original opcode changes from taken to not-taken.
+    BackwardLoopOperandExit,
 }
 
 /// Exact link/target register relationships for JALR, C.JR, and C.JALR.
@@ -1015,6 +1019,7 @@ impl ControlFlowExecutionConfig {
             ConditionalBranchControlFlowScenario::ForwardOutcome,
             ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
             ConditionalBranchControlFlowScenario::BackwardLoopCounted,
+            ConditionalBranchControlFlowScenario::BackwardLoopOperandExit,
         ]
     }
 

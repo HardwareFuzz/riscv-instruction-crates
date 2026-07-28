@@ -5430,6 +5430,41 @@ where
     })
 }
 
+fn select_conditional_branch_loop_counter<R: rand::Rng>(
+    mnemonic: &str,
+    branch_sources: &[IntegerRegister],
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError> {
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| {
+            branch_sources
+                .iter()
+                .all(|register| register.get() != *number)
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!(
+                "{mnemonic} backward loop needs one configured nonzero counter register distinct from branch sources {:?}, but x{minimum}-x{maximum} provides none",
+                branch_sources
+                    .iter()
+                    .map(|register| register.get())
+                    .collect::<Vec<_>>(),
+            ),
+        ));
+    }
+    let number = candidates[rng.random_range(0..candidates.len())];
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "direct control-flow sequence",
+            format!("invalid backward-loop counter register x{number}: {error}"),
+        )
+    })
+}
+
 fn conditional_branch_scenario_bits<R: rand::Rng>(
     scenario: ConditionalBranchOperandScenario,
     rng: &mut R,
@@ -5469,6 +5504,34 @@ fn conditional_branch_bits_are_less(left: u64, right: u64, signed: bool, xlen: X
     match xlen {
         XLen::X32 => (left as u32 as i32) < (right as u32 as i32),
         XLen::X64 => (left as i64) < (right as i64),
+    }
+}
+
+fn conditional_branch_outcome(mnemonic: &str, left: u64, right: Option<u64>, xlen: XLen) -> bool {
+    match mnemonic {
+        "c.beqz" => left == 0,
+        "c.bnez" => left != 0,
+        "beq" => left == right.expect("BEQ has two sources"),
+        "bne" => left != right.expect("BNE has two sources"),
+        "blt" => {
+            conditional_branch_bits_are_less(left, right.expect("BLT has two sources"), true, xlen)
+        }
+        "bge" => {
+            !conditional_branch_bits_are_less(left, right.expect("BGE has two sources"), true, xlen)
+        }
+        "bltu" => conditional_branch_bits_are_less(
+            left,
+            right.expect("BLTU has two sources"),
+            false,
+            xlen,
+        ),
+        "bgeu" => !conditional_branch_bits_are_less(
+            left,
+            right.expect("BGEU has two sources"),
+            false,
+            xlen,
+        ),
+        _ => unreachable!("conditional mnemonic was validated before outcome evaluation"),
     }
 }
 
@@ -5787,6 +5850,10 @@ where
         branch_control_flow_scenario,
         Some(ConditionalBranchControlFlowScenario::BackwardLoopCounted)
     );
+    let backward_loop_operand_exit = matches!(
+        branch_control_flow_scenario,
+        Some(ConditionalBranchControlFlowScenario::BackwardLoopOperandExit)
+    );
     let negative_branch_offset = if backward_redirect {
         Some(-4)
     } else if backward_loop_counted {
@@ -5806,7 +5873,7 @@ where
                     ),
                 )
             })?;
-    } else if setup.offset != expected_offset {
+    } else if !backward_loop_operand_exit && setup.offset != expected_offset {
         return Err(RandomGenerationError::new(
             "direct control-flow sequence",
             format!(
@@ -5817,8 +5884,9 @@ where
     }
 
     let mut branch_source_registers = Vec::new();
+    let mut branch_source_values = Vec::new();
     if conditional {
-        let taken = if backward_redirect || backward_loop_counted {
+        let taken = if backward_redirect || backward_loop_counted || backward_loop_operand_exit {
             true
         } else {
             let probability = config
@@ -5880,12 +5948,14 @@ where
             rng,
             config.isa_profile.xlen,
         );
+        branch_source_values.push(values.0);
         pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
             rd: first,
             immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, values.0),
             purpose: LoadImmediatePurpose::Generic,
         }));
         if let Some(second_value) = values.1 {
+            branch_source_values.push(second_value);
             let second_number = candidates[rng.random_range(0..candidates.len())];
             let second =
                 assign_direct_control_flow_register(main_instruction, "xs2", second_number)?;
@@ -5937,35 +6007,179 @@ where
         return Ok(post_instructions);
     }
 
-    if backward_loop_counted {
-        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-        let counter_candidates = (minimum.max(1)..=maximum.min(31))
-            .filter(|number| {
-                branch_source_registers
-                    .iter()
-                    .all(|register| register.get() != *number)
+    if backward_loop_operand_exit {
+        let counter = select_conditional_branch_loop_counter(
+            setup.mnemonic,
+            &branch_source_registers,
+            rng,
+            config,
+        )?;
+        let (minimum_iterations, maximum_iterations) = config
+            .control_flow_execution_config
+            .conditional_branch_loop_iteration_count_range;
+        let iterations = rng.random_range(minimum_iterations..=maximum_iterations);
+        let first = *branch_source_registers.first().ok_or_else(|| {
+            RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} operand-exit loop has no first branch source",
+                    setup.mnemonic
+                ),
+            )
+        })?;
+        let second = branch_source_registers.get(1).copied();
+        let ctx = match config.isa_profile.xlen {
+            XLen::X32 => IsaDecodeContext::RV32,
+            XLen::X64 => IsaDecodeContext::RV64,
+        };
+        let decode_addi = |rd: IntegerRegister, rs: IntegerRegister, immediate: i32| {
+            let asm = format!("addi {}, {}, {immediate}", rd.encode_asm(), rs.encode_asm());
+            T::decode_asm_with_context(&asm, ctx).map_err(|error| {
+                RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!("failed to build operand-exit helper `{asm}`: {error}"),
+                )
             })
-            .collect::<Vec<_>>();
-        if counter_candidates.is_empty() {
+        };
+        let mut exit_mutations = Vec::new();
+        let mask = match config.isa_profile.xlen {
+            XLen::X32 => u64::from(u32::MAX),
+            XLen::X64 => u64::MAX,
+        };
+        let mut exit_values = (
+            *branch_source_values
+                .first()
+                .expect("branch source value exists"),
+            branch_source_values.get(1).copied(),
+        );
+        match setup.mnemonic {
+            "beq" | "c.beqz" => {
+                exit_mutations.push(decode_addi(first, first, 1)?);
+                exit_values.0 = exit_values.0.wrapping_add(1) & mask;
+            }
+            "bne" | "blt" | "bltu" => {
+                let second = second.expect("standard two-source branch exposes xs2");
+                exit_mutations.push(T::from(PseudoInstruction::Move {
+                    rd: first,
+                    rs: second,
+                }));
+                exit_values.0 = exit_values.1.expect("standard branch has second value");
+            }
+            "bge" | "bgeu" => {
+                let second = second.expect("standard two-source branch exposes xs2");
+                let second_value = exit_values.1.expect("standard branch has second value");
+                let maximum = if setup.mnemonic == "bge" {
+                    (1u64 << (config.isa_profile.xlen.bits() - 1)) - 1
+                } else {
+                    mask
+                };
+                if second_value == maximum {
+                    exit_mutations.push(decode_addi(first, first, -1)?);
+                    exit_values.0 = exit_values.0.wrapping_sub(1) & mask;
+                } else {
+                    exit_mutations.push(T::from(PseudoInstruction::Move {
+                        rd: first,
+                        rs: second,
+                    }));
+                    exit_mutations.push(decode_addi(second, second, 1)?);
+                    exit_values.0 = second_value;
+                    exit_values.1 = Some(second_value.wrapping_add(1) & mask);
+                }
+            }
+            "c.bnez" => {
+                exit_mutations.push(T::from(PseudoInstruction::Move {
+                    rd: first,
+                    rs: IntegerRegister::new(0).expect("x0 is architectural"),
+                }));
+                exit_values.0 = 0;
+            }
+            _ => unreachable!("conditional mnemonic was validated before loop construction"),
+        }
+        if conditional_branch_outcome(
+            setup.mnemonic,
+            exit_values.0,
+            exit_values.1,
+            config.isa_profile.xlen,
+        ) {
             return Err(RandomGenerationError::new(
                 "direct control-flow sequence",
                 format!(
-                    "{} counted backward loop needs one configured nonzero counter register distinct from branch sources {:?}, but x{minimum}-x{maximum} provides none",
-                    setup.mnemonic,
-                    branch_source_registers
-                        .iter()
-                        .map(|register| register.get())
-                        .collect::<Vec<_>>(),
+                    "{} operand-exit mutation failed to construct a final not-taken relation from initial values {:?}",
+                    setup.mnemonic, branch_source_values
                 ),
             ));
         }
-        let counter_number = counter_candidates[rng.random_range(0..counter_candidates.len())];
-        let counter = IntegerRegister::new(counter_number).map_err(|error| {
+        let helper_bytes = i32::try_from((2 + exit_mutations.len()) * 4).map_err(|_| {
             RandomGenerationError::new(
                 "direct control-flow sequence",
-                format!("invalid counted-loop counter register x{counter_number}: {error}"),
+                "operand-exit helper block does not fit a signed branch offset",
             )
         })?;
+        let branch_offset = -helper_bytes;
+        main_instruction
+            .sequence_set_direct_control_flow_offset(branch_offset)
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!(
+                        "failed to assign {} operand-exit branch offset {branch_offset}: {error}",
+                        setup.mnemonic,
+                    ),
+                )
+            })?;
+
+        let backward_label = format!(".Lriscv_branch_operand_back_{:016x}", rng.random::<u64>());
+        let main_label = format!(".Lriscv_branch_operand_main_{:016x}", rng.random::<u64>());
+        let continuation_label = format!(
+            ".Lriscv_branch_operand_continue_{:016x}",
+            rng.random::<u64>()
+        );
+        pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+        pre_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: counter,
+            immediate: XLenImmediate::from_i64_for(config.isa_profile, i64::from(iterations - 1))?,
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Jump {
+            label: main_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Label {
+            name: backward_label,
+        }));
+        pre_instructions.push(decode_addi(counter, counter, -1)?);
+        pre_instructions.push(T::from(PseudoInstruction::BranchNotZero {
+            rs: counter,
+            label: main_label.clone(),
+        }));
+        pre_instructions.extend(exit_mutations);
+        pre_instructions.push(T::from(PseudoInstruction::Label { name: main_label }));
+        if compressed {
+            pre_instructions.push(T::from(PseudoInstruction::OptionRvc));
+        }
+
+        let mut post_instructions = Vec::new();
+        if compressed {
+            post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        }
+        post_instructions.push(T::from(PseudoInstruction::Jump {
+            label: continuation_label.clone(),
+        }));
+        post_instructions.push(T::from(PseudoInstruction::Nop));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: continuation_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::OptionPop));
+        return Ok(post_instructions);
+    }
+
+    if backward_loop_counted {
+        let counter = select_conditional_branch_loop_counter(
+            setup.mnemonic,
+            &branch_source_registers,
+            rng,
+            config,
+        )?;
         let (minimum_iterations, maximum_iterations) = config
             .control_flow_execution_config
             .conditional_branch_loop_iteration_count_range;

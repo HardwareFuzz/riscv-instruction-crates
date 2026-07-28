@@ -7024,6 +7024,241 @@ mod test {
     }
 
     #[test]
+    fn conditional_branches_exit_backward_loops_through_their_own_operands() {
+        fn source_bits(sequence: &InstructionSequence<RiscvInstruction>, register: u8) -> u64 {
+            sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate: XLenImmediate::X32(value),
+                        ..
+                    }) if rd.get() == register => Some(u64::from(*value as u32)),
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate: XLenImmediate::X64(value),
+                        ..
+                    }) if rd.get() == register => Some(*value as u64),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing initialization for x{register}"))
+        }
+
+        fn branch_outcome(mnemonic: &str, left: u64, right: u64, xlen: XLen) -> bool {
+            match mnemonic {
+                "beq" => left == right,
+                "bne" => left != right,
+                "blt" => match xlen {
+                    XLen::X32 => (left as u32 as i32) < (right as u32 as i32),
+                    XLen::X64 => (left as i64) < (right as i64),
+                },
+                "bge" => match xlen {
+                    XLen::X32 => (left as u32 as i32) >= (right as u32 as i32),
+                    XLen::X64 => (left as i64) >= (right as i64),
+                },
+                "bltu" => left < right,
+                "bgeu" => left >= right,
+                "c.beqz" => left == 0,
+                "c.bnez" => left != 0,
+                _ => unreachable!(),
+            }
+        }
+
+        let operand_scenarios = [
+            ConditionalBranchOperandScenario::SmallConstants,
+            ConditionalBranchOperandScenario::SignedExtremes,
+            ConditionalBranchOperandScenario::UnsignedExtremes,
+            ConditionalBranchOperandScenario::AlternatingBits,
+            ConditionalBranchOperandScenario::RandomHighEntropy,
+        ];
+        let mut combinations = 0u64;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mask = match profile.xlen {
+                XLen::X32 => u64::from(u32::MAX),
+                XLen::X64 => u64::MAX,
+            };
+            for scenario in operand_scenarios {
+                for mnemonic in [
+                    "beq", "bne", "blt", "bge", "bltu", "bgeu", "c.beqz", "c.bnez",
+                ] {
+                    let asm = if mnemonic.starts_with("c.") {
+                        format!("{mnemonic} x8, . + 6")
+                    } else {
+                        format!("{mnemonic} x8, x9, . + 8")
+                    };
+                    let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                        .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.register_operand_config.integer_register_number_range = (8, 20);
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_taken_probability = 0.0;
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_control_flow_scenarios =
+                        vec![ConditionalBranchControlFlowScenario::BackwardLoopOperandExit];
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_loop_iteration_count_range = (4, 4);
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_operand_scenarios = vec![scenario];
+                    let sequence = build_instruction_sequence(
+                        instruction,
+                        &mut StdRng::seed_from_u64(
+                            0x4f50_4558_4954_0000 ^ u64::from(profile.xlen.bits()) ^ combinations,
+                        ),
+                        &config,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("build {context:?} {scenario:?} operand-exit `{mnemonic}`: {error}")
+                    });
+
+                    let operands = sequence.instruction.register_operands();
+                    let first_register = operands
+                        .iter()
+                        .find(|operand| operand.name == "xs1")
+                        .expect("branch xs1")
+                        .register
+                        .physical_number;
+                    let second_register = operands
+                        .iter()
+                        .find(|operand| operand.name == "xs2")
+                        .map(|operand| operand.register.physical_number);
+                    let first_value = source_bits(&sequence, first_register);
+                    let second_value = second_register
+                        .map(|register| source_bits(&sequence, register))
+                        .unwrap_or(0);
+                    assert!(
+                        branch_outcome(mnemonic, first_value, second_value, profile.xlen),
+                        "initial relation must be taken: {sequence:#?}"
+                    );
+
+                    let (counter, helper_index) = sequence
+                        .pre_instructions
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, instruction)| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                                rs,
+                                ..
+                            }) => Some((rs.get(), index)),
+                            _ => None,
+                        })
+                        .expect("operand-exit counter branch");
+                    assert_ne!(counter, first_register);
+                    assert_ne!(Some(counter), second_register);
+                    assert_eq!(source_bits(&sequence, counter), 3);
+
+                    let main_index = sequence
+                        .pre_instructions
+                        .iter()
+                        .position(|instruction| {
+                            matches!(
+                                instruction,
+                                RiscvInstruction::Pseudo(PseudoInstruction::Label { name })
+                                    if name.starts_with(".Lriscv_branch_operand_main_")
+                            )
+                        })
+                        .expect("operand-exit main label");
+                    let mutations = sequence.pre_instructions[helper_index + 1..main_index]
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>();
+                    let (final_first, final_second) = match mnemonic {
+                        "beq" | "c.beqz" => {
+                            assert_eq!(
+                                mutations,
+                                vec![format!("addi x{first_register}, x{first_register}, 1")]
+                            );
+                            (first_value.wrapping_add(1) & mask, second_value)
+                        }
+                        "bne" | "blt" | "bltu" => {
+                            let second_register = second_register.expect("standard xs2");
+                            assert_eq!(
+                                mutations,
+                                vec![format!("mv x{first_register}, x{second_register}")]
+                            );
+                            (second_value, second_value)
+                        }
+                        "bge" | "bgeu" if mutations.len() == 1 => {
+                            assert_eq!(
+                                mutations,
+                                vec![format!("addi x{first_register}, x{first_register}, -1")]
+                            );
+                            (first_value.wrapping_sub(1) & mask, second_value)
+                        }
+                        "bge" | "bgeu" => {
+                            let second_register = second_register.expect("standard xs2");
+                            assert_eq!(
+                                mutations,
+                                vec![
+                                    format!("mv x{first_register}, x{second_register}"),
+                                    format!("addi x{second_register}, x{second_register}, 1"),
+                                ]
+                            );
+                            (second_value, second_value.wrapping_add(1) & mask)
+                        }
+                        "c.bnez" => {
+                            assert_eq!(mutations, vec![format!("mv x{first_register}, x0")]);
+                            (0, 0)
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert!(
+                        !branch_outcome(mnemonic, final_first, final_second, profile.xlen),
+                        "final relation must be not-taken: {sequence:#?}"
+                    );
+
+                    let expected_offset = -i32::try_from((2 + mutations.len()) * 4).unwrap();
+                    assert!(
+                        sequence
+                            .instruction
+                            .to_string()
+                            .ends_with(&format!(". + {expected_offset}")),
+                        "{sequence:#?}"
+                    );
+                    let continuation_jump = sequence
+                        .post_instructions
+                        .iter()
+                        .find_map(|instruction| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::Jump { label }) => {
+                                Some(label.as_str())
+                            }
+                            _ => None,
+                        })
+                        .expect("operand-exit continuation jump");
+                    let continuation_label = sequence
+                        .post_instructions
+                        .iter()
+                        .find_map(|instruction| match instruction {
+                            RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) => {
+                                Some(name.as_str())
+                            }
+                            _ => None,
+                        })
+                        .expect("operand-exit continuation label");
+                    assert_eq!(continuation_jump, continuation_label);
+                    assert!(sequence.post_instructions.iter().any(|instruction| {
+                        matches!(
+                            instruction,
+                            RiscvInstruction::Pseudo(PseudoInstruction::Nop)
+                        )
+                    }));
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    combinations += 1;
+                }
+            }
+        }
+        assert_eq!(combinations, 80);
+    }
+
+    #[test]
     fn conditional_branch_control_flow_scenarios_reject_empty_or_duplicate_domains() {
         let branch = || {
             RiscvInstruction::decode_asm_with_context("bne x8, x9, . + 8", IsaDecodeContext::RV64)
@@ -7083,25 +7318,29 @@ mod test {
             );
         }
 
-        for (asm, context, register_range) in [
-            ("bne x8, x9, . + 8", IsaDecodeContext::RV64, (8, 9)),
-            ("c.bnez x8, . + 6", IsaDecodeContext::RV64, (8, 8)),
+        for topology in [
+            ConditionalBranchControlFlowScenario::BackwardLoopCounted,
+            ConditionalBranchControlFlowScenario::BackwardLoopOperandExit,
         ] {
-            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
-                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
-            let mut config = test_random_config();
-            config.register_operand_config.integer_register_number_range = register_range;
-            config
-                .control_flow_execution_config
-                .conditional_branch_control_flow_scenarios =
-                vec![ConditionalBranchControlFlowScenario::BackwardLoopCounted];
-            let error = build_instruction_sequence(
-                instruction,
-                &mut StdRng::seed_from_u64(0x4241_434b_4552_2000),
-                &config,
-            )
-            .expect_err("counted loop must not alias its counter with a branch source");
-            assert!(error.to_string().contains("counter register"), "{error}");
+            for (asm, context, register_range) in [
+                ("bne x8, x9, . + 8", IsaDecodeContext::RV64, (8, 9)),
+                ("c.bnez x8, . + 6", IsaDecodeContext::RV64, (8, 8)),
+            ] {
+                let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let mut config = test_random_config();
+                config.register_operand_config.integer_register_number_range = register_range;
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_control_flow_scenarios = vec![topology];
+                let error = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(0x4241_434b_4552_2000 ^ (topology as u64)),
+                    &config,
+                )
+                .expect_err("backward loop must not alias its counter with a branch source");
+                assert!(error.to_string().contains("counter register"), "{error}");
+            }
         }
     }
 
