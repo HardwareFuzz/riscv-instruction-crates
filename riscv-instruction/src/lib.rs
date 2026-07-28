@@ -86,6 +86,17 @@ mod test {
             .software_constructed_rnmi_context = true;
         config.privileged_return_config.external_debug_mode = true;
         config.wait_config.supervisor_tw_trap = true;
+        config.lr_sc_execution_config.store_conditional_scenarios = vec![
+            riscv_instruction_types::StoreConditionalScenario::ConstrainedLoopEventuallySucceeds,
+            riscv_instruction_types::StoreConditionalScenario::ForcedFailureByInterveningSc,
+        ];
+        config.lr_sc_execution_config.eventuality_region = true;
+        config
+            .lr_sc_execution_config
+            .reservation_set_has_no_external_writers = true;
+        config
+            .lr_sc_execution_config
+            .trap_handlers_preserve_forced_failure = true;
         config.csr_execution_config.machine_mode_access = true;
         config.csr_execution_config.debug_mode_access = true;
         config.csr_execution_config.floating_state_enabled = true;
@@ -834,6 +845,264 @@ mod test {
 
         assert_eq!(counts, [441, 8, 6]);
         assert_eq!(counts.iter().sum::<usize>(), 455);
+    }
+
+    #[test]
+    fn every_lr_sc_catalog_variant_exposes_typed_operation_metadata() {
+        use riscv_instruction_types::LrScSequenceOperation as Operation;
+
+        let suffixes = ["", ".aq", ".rl", ".aqrl"];
+        let cases = [
+            (IsaDecodeContext::RV32, "lr.w", Operation::LoadReservedWord),
+            (
+                IsaDecodeContext::RV32,
+                "sc.w",
+                Operation::StoreConditionalWord,
+            ),
+            (IsaDecodeContext::RV64, "lr.w", Operation::LoadReservedWord),
+            (
+                IsaDecodeContext::RV64,
+                "sc.w",
+                Operation::StoreConditionalWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "lr.d",
+                Operation::LoadReservedDoubleword,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sc.d",
+                Operation::StoreConditionalDoubleword,
+            ),
+        ];
+
+        let mut observed = 0usize;
+        for (context, mnemonic, expected) in cases {
+            for suffix in suffixes {
+                let asm = if mnemonic.starts_with("lr.") {
+                    format!("{mnemonic}{suffix} x13, (x8)")
+                } else {
+                    format!("{mnemonic}{suffix} x13, x14, (x8)")
+                };
+                let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                assert_eq!(
+                    instruction.sequence_lr_sc_operation(),
+                    Some(expected),
+                    "{asm}"
+                );
+                observed += 1;
+            }
+        }
+        assert_eq!(observed, 24);
+    }
+
+    fn lr_sc_test_config(profile: IsaProfile) -> RandomConfig {
+        let mut config = test_random_config();
+        config.isa_profile = profile;
+        config.memory_access_config.memory_base_address_range = (0x8000_2000, 0x8000_20ff);
+        config.memory_access_config.address_patterns =
+            vec![riscv_instruction_types::MemoryAddressPattern::AlignedInterior];
+        config.register_operand_config.integer_register_number_range = (13, 20);
+        config
+    }
+
+    #[test]
+    fn store_conditional_requires_an_explicit_outcome_contract() {
+        let mut rng = StdRng::seed_from_u64(0x5343_5f4d_4953_5349);
+        let mut config = lr_sc_test_config(IsaProfile::rv64());
+        config
+            .lr_sc_execution_config
+            .store_conditional_scenarios
+            .clear();
+        config.lr_sc_execution_config.eventuality_region = false;
+        config
+            .lr_sc_execution_config
+            .reservation_set_has_no_external_writers = false;
+        config
+            .lr_sc_execution_config
+            .trap_handlers_preserve_forced_failure = false;
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "sc.d x13, x14, (x8)",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode SC.D");
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("an unpaired SC must not guess an architectural result");
+        assert!(
+            error
+                .to_string()
+                .contains("store_conditional_scenarios is empty"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn constrained_store_conditional_success_retries_the_generated_target() {
+        let mut rng = StdRng::seed_from_u64(0x5343_5f53_5543_4345);
+        for (context, profile, asm, helper) in [
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                "sc.w.aqrl x13, x14, (x8)",
+                "lr.w x0, (x8)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "sc.d.rl x13, x14, (x8)",
+                "lr.d x0, (x8)",
+            ),
+        ] {
+            let mut config = lr_sc_test_config(profile);
+            config
+                .lr_sc_execution_config
+                .store_conditional_scenarios = vec![
+                riscv_instruction_types::StoreConditionalScenario::ConstrainedLoopEventuallySucceeds,
+            ];
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(
+                pre[pre.len() - 2].starts_with(".Lriscv_lrsc_retry_")
+                    && pre[pre.len() - 2].ends_with(':'),
+                "missing retry label: {pre:?}"
+            );
+            assert_eq!(pre.last().map(String::as_str), Some(helper));
+
+            let operands = sequence.instruction.register_operands();
+            let status = operands
+                .iter()
+                .find(|operand| operand.name == "xd")
+                .expect("SC exposes xd")
+                .register
+                .physical_number;
+            let sources = operands
+                .iter()
+                .filter(|operand| {
+                    operand.usage == RuntimeOperandUsage::Source
+                        && operand.register.bank == RegisterBank::Integer
+                })
+                .map(|operand| operand.register.physical_number)
+                .collect::<HashSet<_>>();
+            assert_ne!(status, 0);
+            assert!(!sources.contains(&status));
+            assert!(matches!(
+                sequence.post_instructions.first(),
+                Some(RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                    rs,
+                    label
+                })) if ValidatedValue::get(rs) == status
+                    && label.starts_with(".Lriscv_lrsc_retry_")
+            ));
+            assert_sequence_roundtrip_with_context(&sequence, context);
+        }
+    }
+
+    #[test]
+    fn forced_store_conditional_failure_uses_an_intervening_sc() {
+        let mut rng = StdRng::seed_from_u64(0x5343_5f46_4149_4c53);
+        let mut config = lr_sc_test_config(IsaProfile::rv64());
+        config.lr_sc_execution_config.store_conditional_scenarios =
+            vec![riscv_instruction_types::StoreConditionalScenario::ForcedFailureByInterveningSc];
+        config.lr_sc_execution_config.eventuality_region = false;
+        config
+            .lr_sc_execution_config
+            .reservation_set_has_no_external_writers = false;
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "sc.d.aq x13, x14, (x8)",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode SC.D.AQ");
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build forced-failure SC capsule");
+        let pre = sequence
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &pre[pre.len() - 2..],
+            ["lr.d x0, (x8)", "sc.d x0, x0, (x8)"]
+        );
+        assert!(sequence.post_instructions.is_empty());
+        assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+    }
+
+    #[test]
+    fn load_reserved_clears_its_reservation_before_the_next_sequence() {
+        let mut rng = StdRng::seed_from_u64(0x4c52_5f43_4c45_4152);
+        for (context, profile, asm, cleanup) in [
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                "lr.w.aq x13, (x8)",
+                "sc.w x0, x0, (x8)",
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                "lr.d.aqrl x13, (x8)",
+                "sc.d x0, x0, (x8)",
+            ),
+        ] {
+            let config = lr_sc_test_config(profile);
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build `{asm}`: {error}"));
+            assert_eq!(
+                sequence
+                    .post_instructions
+                    .first()
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(cleanup)
+            );
+            assert_sequence_roundtrip_with_context(&sequence, context);
+        }
+    }
+
+    #[test]
+    fn invalid_lr_sc_capability_combinations_are_rejected_without_fallback() {
+        use riscv_instruction_types::StoreConditionalScenario as Scenario;
+
+        let mut config = RandomConfig::default();
+        config.lr_sc_execution_config.store_conditional_scenarios =
+            vec![Scenario::ConstrainedLoopEventuallySucceeds];
+        let error = config
+            .validate()
+            .expect_err("eventual success without an eventuality region must fail");
+        assert!(error.to_string().contains("eventuality_region=true"));
+
+        config.lr_sc_execution_config.eventuality_region = true;
+        let error = config
+            .validate()
+            .expect_err("eventual success with external writers must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("reservation_set_has_no_external_writers=true")
+        );
+
+        config.lr_sc_execution_config.store_conditional_scenarios =
+            vec![Scenario::ForcedFailureByInterveningSc];
+        config.lr_sc_execution_config.eventuality_region = false;
+        let error = config
+            .validate()
+            .expect_err("forced failure without a trap-handler contract must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("trap_handlers_preserve_forced_failure=true")
+        );
     }
 
     #[test]

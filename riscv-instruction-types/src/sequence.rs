@@ -77,6 +77,10 @@ impl<T: AsmEncode + InstructionSequenceItem> AsmEncode for InstructionSequence<T
             .pre_instructions
             .iter()
             .any(|instruction| !instruction.is_pseudo_instruction())
+            || self
+                .post_instructions
+                .iter()
+                .any(|instruction| !instruction.is_pseudo_instruction())
         {
             out.push_str(MAIN_INSTRUCTION_MARKER);
             out.push('\n');

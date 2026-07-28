@@ -180,6 +180,49 @@ pub struct MemoryAccessConfig {
     pub cache_block_size_bytes: Option<u32>,
 }
 
+/// Directed architectural outcome for a generated store-conditional instruction.
+///
+/// These are execution capsules rather than preferences. Once selected, sequence generation
+/// must construct the requested architectural relationship or return an error; it never emits
+/// an unpaired SC and guesses which outcome the implementation will choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StoreConditionalScenario {
+    /// Retry the generated SC in a constrained LR/SC loop until it succeeds.
+    ///
+    /// The loop contains only an LR, the generated SC, and a backward conditional branch, so it
+    /// satisfies the Zalrsc constrained-loop instruction and size rules. Forward progress still
+    /// depends on the execution-environment capabilities declared in [`LrScExecutionConfig`].
+    ConstrainedLoopEventuallySucceeds,
+    /// Execute an LR and a helper SC before the generated SC. The helper SC invalidates the
+    /// hart's reservation regardless of its own result, so the generated SC must fail because an
+    /// intervening SC occurred after the latest LR.
+    ForcedFailureByInterveningSc,
+}
+
+/// Execution-environment contract and directed outcomes for Zalrsc instructions.
+///
+/// LR targets always receive a post-target SC that invalidates the reservation before the next
+/// logical sequence. SC targets require a nonempty `store_conditional_scenarios` domain. The
+/// capability booleans below are not inferred from Zalrsc or from a memory address range.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LrScExecutionConfig {
+    /// Legal outcome capsules for generated SC instructions. Empty is an explicit opt-out and
+    /// causes SC sequence generation to return an error.
+    #[serde(default)]
+    pub store_conditional_scenarios: Vec<StoreConditionalScenario>,
+    /// The configured target-memory region has the Zalrsc LR/SC eventuality property.
+    #[serde(default)]
+    pub eventuality_region: bool,
+    /// No other hart or device writes the generated target's reservation set while its
+    /// constrained success loop executes.
+    #[serde(default)]
+    pub reservation_set_has_no_external_writers: bool,
+    /// Trap/interrupt handling cannot execute an LR between the forced-failure capsule's helper
+    /// SC and generated SC. Ordinary handlers that do not issue LR satisfy this contract.
+    #[serde(default)]
+    pub trap_handlers_preserve_forced_failure: bool,
+}
+
 /// Platform contract required to execute Zcmt table-jump instructions safely.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct TableJumpConfig {
@@ -1233,6 +1276,9 @@ pub struct RandomConfig {
     ///   the base-register position instead of `x8`
     #[serde(default)]
     pub memory_access_config: MemoryAccessConfig,
+    /// Explicit LR/SC outcomes and platform capabilities for Zalrsc execution capsules.
+    #[serde(default)]
+    pub lr_sc_execution_config: LrScExecutionConfig,
     /// Configuration for register-number selection in regular operand slots of
     /// the main instruction.
     ///
@@ -1299,6 +1345,7 @@ impl Default for RandomConfig {
         Self {
             isa_profile: Self::default_isa_profile(),
             memory_access_config: MemoryAccessConfig::default(),
+            lr_sc_execution_config: LrScExecutionConfig::default(),
             register_operand_config: RegisterOperandConfig::default(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
@@ -1362,6 +1409,36 @@ impl RandomConfig {
             self.control_flow_execution_config
                 .conditional_branch_taken_probability,
         )?;
+        let lr_sc = &self.lr_sc_execution_config;
+        let mut unique_store_conditional_scenarios = std::collections::HashSet::new();
+        for scenario in &lr_sc.store_conditional_scenarios {
+            if !unique_store_conditional_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "lr_sc_execution_config.store_conditional_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+            match scenario {
+                StoreConditionalScenario::ConstrainedLoopEventuallySucceeds => {
+                    if !lr_sc.eventuality_region {
+                        return Err(invalid_config(
+                            "ConstrainedLoopEventuallySucceeds requires lr_sc_execution_config.eventuality_region=true",
+                        ));
+                    }
+                    if !lr_sc.reservation_set_has_no_external_writers {
+                        return Err(invalid_config(
+                            "ConstrainedLoopEventuallySucceeds requires lr_sc_execution_config.reservation_set_has_no_external_writers=true",
+                        ));
+                    }
+                }
+                StoreConditionalScenario::ForcedFailureByInterveningSc => {
+                    if !lr_sc.trap_handlers_preserve_forced_failure {
+                        return Err(invalid_config(
+                            "ForcedFailureByInterveningSc requires lr_sc_execution_config.trap_handlers_preserve_forced_failure=true",
+                        ));
+                    }
+                }
+            }
+        }
         for (field, dependency) in [
             (
                 "register_dependency_config",

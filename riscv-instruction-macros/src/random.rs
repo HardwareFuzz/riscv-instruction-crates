@@ -20,6 +20,7 @@ struct SequenceArgs {
     stack_frame_operand: Option<String>,
     privileged_return: Option<String>,
     privileged_wait: Option<String>,
+    lr_sc: Option<String>,
     integer_division: Option<String>,
     integer_add_sub: Option<String>,
     integer_comparison: Option<String>,
@@ -293,6 +294,23 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.privileged_wait = Some(operation);
+                } else if name_value.path.is_ident("lr_sc") {
+                    let operation = parse_string_literal_value(&name_value.value, "lr_sc")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "load_reserved_word"
+                            | "load_reserved_doubleword"
+                            | "store_conditional_word"
+                            | "store_conditional_doubleword"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported LR/SC operation `{operation}`; expected load_reserved_word, load_reserved_doubleword, store_conditional_word, or store_conditional_doubleword"
+                            ),
+                        ));
+                    }
+                    args.lr_sc = Some(operation);
                 } else if name_value.path.is_ident("integer_division") {
                     let operation =
                         parse_string_literal_value(&name_value.value, "integer_division")?;
@@ -715,6 +733,7 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::PrivilegedReturnSequenceOperation);
     let privileged_wait_operation_ident =
         quote!(::riscv_instruction_types::PrivilegedWaitSequenceOperation);
+    let lr_sc_operation_ident = quote!(::riscv_instruction_types::LrScSequenceOperation);
     let integer_division_operation_ident =
         quote!(::riscv_instruction_types::IntegerDivisionOperation);
     let integer_add_sub_operation_ident = quote!(::riscv_instruction_types::IntegerAddSubOperation);
@@ -744,6 +763,7 @@ fn generate_sequence_hints_impl(
                     let mut fieldless_args = sequence_args.clone();
                     fieldless_args.privileged_return = None;
                     fieldless_args.privileged_wait = None;
+                    fieldless_args.lr_sc = None;
                     fieldless_args.integer_division = None;
                     fieldless_args.integer_add_sub = None;
                     fieldless_args.integer_comparison = None;
@@ -875,6 +895,22 @@ fn generate_sequence_hints_impl(
                         None => quote! { None },
                         _ => unreachable!("privileged wait argument was validated while parsing"),
                     };
+                    let lr_sc_body = match sequence_args.lr_sc.as_deref() {
+                        Some("load_reserved_word") => {
+                            quote! { Some(#lr_sc_operation_ident::LoadReservedWord) }
+                        }
+                        Some("load_reserved_doubleword") => {
+                            quote! { Some(#lr_sc_operation_ident::LoadReservedDoubleword) }
+                        }
+                        Some("store_conditional_word") => {
+                            quote! { Some(#lr_sc_operation_ident::StoreConditionalWord) }
+                        }
+                        Some("store_conditional_doubleword") => {
+                            quote! { Some(#lr_sc_operation_ident::StoreConditionalDoubleword) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!("LR/SC argument was validated while parsing"),
+                    };
 
                     return quote! {
                         impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
@@ -884,6 +920,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_privileged_wait_setup(&self) -> Option<#privileged_wait_operation_ident> {
                                 #privileged_wait_body
+                            }
+
+                            fn sequence_lr_sc_operation(&self) -> Option<#lr_sc_operation_ident> {
+                                #lr_sc_body
                             }
 
                             fn sequence_integer_division_operation(&self) -> Option<#integer_division_operation_ident> {
@@ -1166,6 +1206,22 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("privileged wait argument was validated while parsing"),
             };
+            let lr_sc_body = match sequence_args.lr_sc.as_deref() {
+                Some("load_reserved_word") => {
+                    quote! { Some(#lr_sc_operation_ident::LoadReservedWord) }
+                }
+                Some("load_reserved_doubleword") => {
+                    quote! { Some(#lr_sc_operation_ident::LoadReservedDoubleword) }
+                }
+                Some("store_conditional_word") => {
+                    quote! { Some(#lr_sc_operation_ident::StoreConditionalWord) }
+                }
+                Some("store_conditional_doubleword") => {
+                    quote! { Some(#lr_sc_operation_ident::StoreConditionalDoubleword) }
+                }
+                None => quote! { None },
+                _ => unreachable!("LR/SC argument was validated while parsing"),
+            };
             let integer_division_body = match sequence_args.integer_division.as_deref() {
                 Some("signed") => quote! { Some(#integer_division_operation_ident::Signed) },
                 Some("unsigned") => quote! { Some(#integer_division_operation_ident::Unsigned) },
@@ -1349,6 +1405,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_privileged_wait_setup(&self) -> Option<#privileged_wait_operation_ident> {
                         #privileged_wait_body
+                    }
+
+                    fn sequence_lr_sc_operation(&self) -> Option<#lr_sc_operation_ident> {
+                        #lr_sc_body
                     }
 
                     fn sequence_integer_division_operation(&self) -> Option<#integer_division_operation_ident> {
@@ -1610,6 +1670,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let lr_sc_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_lr_sc_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let table_jump_index_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -1763,6 +1834,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_lr_sc_operation(&self) -> Option<#lr_sc_operation_ident> {
+                        match self {
+                            #(#lr_sc_match_arms),*
+                        }
+                    }
+
                     fn sequence_table_jump_index(&self) -> Option<u16> {
                         match self {
                             #(#table_jump_index_match_arms),*
@@ -1876,6 +1953,7 @@ mod tests {
                 pc_relative = "xs1",
                 direct_control_flow = "beq",
                 direct_control_flow_immediate = "imm",
+                lr_sc = "store_conditional_word",
                 integer_division = "signed",
                 integer_add_sub = "add",
                 integer_comparison = "signed",
@@ -1911,6 +1989,7 @@ mod tests {
                 stack_frame_operand: None,
                 privileged_return: None,
                 privileged_wait: None,
+                lr_sc: Some("store_conditional_word".to_string()),
                 integer_division: Some("signed".to_string()),
                 integer_add_sub: Some("add".to_string()),
                 integer_comparison: Some("signed".to_string()),

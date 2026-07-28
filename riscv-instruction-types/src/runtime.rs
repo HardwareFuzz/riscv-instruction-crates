@@ -198,6 +198,30 @@ pub enum PrivilegedWaitSequenceOperation {
     SupervisorTimeoutTrap,
 }
 
+/// Typed Zalrsc operation carried from the checked-in instruction catalog into sequence
+/// generation. Keeping width and operation kind structured avoids inferring LR/SC behavior from
+/// rendered assembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LrScSequenceOperation {
+    LoadReservedWord,
+    LoadReservedDoubleword,
+    StoreConditionalWord,
+    StoreConditionalDoubleword,
+}
+
+impl LrScSequenceOperation {
+    const fn width_suffix(self) -> &'static str {
+        match self {
+            Self::LoadReservedWord | Self::StoreConditionalWord => "w",
+            Self::LoadReservedDoubleword | Self::StoreConditionalDoubleword => "d",
+        }
+    }
+
+    const fn is_load_reserved(self) -> bool {
+        matches!(self, Self::LoadReservedWord | Self::LoadReservedDoubleword)
+    }
+}
+
 /// Structured sequence-generation metadata for generated instructions and wrappers.
 pub trait InstructionSequenceHints {
     fn sequence_memory_base_registers(&self) -> Vec<IntegerRegister> {
@@ -257,6 +281,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_privileged_wait_setup(&self) -> Option<PrivilegedWaitSequenceOperation> {
+        None
+    }
+
+    fn sequence_lr_sc_operation(&self) -> Option<LrScSequenceOperation> {
         None
     }
 
@@ -809,6 +837,163 @@ where
         }));
     }
     Ok(())
+}
+
+fn lr_sc_single_memory_base<T>(
+    main_instruction: &T,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: InstructionSequenceHints,
+{
+    let bases = main_instruction.sequence_memory_base_registers();
+    if bases.len() != 1 {
+        return Err(RandomGenerationError::new(
+            "LR/SC sequence",
+            format!(
+                "an LR/SC instruction must expose exactly one integer memory base, found {}",
+                bases.len()
+            ),
+        ));
+    }
+    Ok(bases[0])
+}
+
+fn assign_store_conditional_status_register<T, R>(
+    main_instruction: &mut T,
+    base: IntegerRegister,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<IntegerRegister, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let mut excluded = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| {
+            operand.usage == RuntimeOperandUsage::Source
+                && operand.register.bank == RegisterBank::Integer
+        })
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    excluded.insert(ValidatedValue::get(&base));
+
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| !excluded.contains(number))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(RandomGenerationError::new(
+            "LR/SC constrained success sequence",
+            format!(
+                "SC retry status requires one nonzero integer destination disjoint from every source, but configured x{minimum}-x{maximum} has no candidate outside {excluded:?}"
+            ),
+        ));
+    }
+    let number = candidates[rng.random_range(0..candidates.len())];
+    main_instruction
+        .set_register_operand(
+            "xd",
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "LR/SC constrained success sequence",
+                format!("failed to assign SC status destination xd=x{number}: {error}"),
+            )
+        })?;
+    IntegerRegister::new(number).map_err(|error| {
+        RandomGenerationError::new(
+            "LR/SC constrained success sequence",
+            format!("invalid SC status destination x{number}: {error}"),
+        )
+    })
+}
+
+fn append_lr_sc_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: InstructionSequenceHints
+        + From<PseudoInstruction>
+        + RuntimeOperandAccess
+        + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let Some(operation) = main_instruction.sequence_lr_sc_operation() else {
+        return Ok(Vec::new());
+    };
+    let base = lr_sc_single_memory_base(main_instruction)?;
+    let base_number = ValidatedValue::get(&base);
+    let suffix = operation.width_suffix();
+    let lr = format!("lr.{suffix} x0, (x{base_number})");
+    let clearing_sc = format!("sc.{suffix} x0, x0, (x{base_number})");
+
+    if operation.is_load_reserved() {
+        // Every SC invalidates the executing hart's reservation whether it succeeds or fails.
+        // Pairing the target LR with this helper prevents reservation state from leaking into the
+        // following logical instruction sequence.
+        return Ok(vec![decode_sequence_instruction(&clearing_sc, config)?]);
+    }
+
+    let scenarios = &config.lr_sc_execution_config.store_conditional_scenarios;
+    if scenarios.is_empty() {
+        return Err(RandomGenerationError::new(
+            "store-conditional sequence",
+            "lr_sc_execution_config.store_conditional_scenarios is empty; SC requires an explicit success or forced-failure outcome contract",
+        ));
+    }
+    let scenario = scenarios[rng.random_range(0..scenarios.len())];
+    match scenario {
+        crate::StoreConditionalScenario::ConstrainedLoopEventuallySucceeds => {
+            if !config.lr_sc_execution_config.eventuality_region
+                || !config
+                    .lr_sc_execution_config
+                    .reservation_set_has_no_external_writers
+            {
+                return Err(RandomGenerationError::new(
+                    "LR/SC constrained success sequence",
+                    "ConstrainedLoopEventuallySucceeds requires an eventuality region with no external reservation-set writers",
+                ));
+            }
+            let status =
+                assign_store_conditional_status_register(main_instruction, base, rng, config)?;
+            let label = format!(".Lriscv_lrsc_retry_{:016x}", rng.random::<u64>());
+            pre_instructions.push(T::from(PseudoInstruction::Label {
+                name: label.clone(),
+            }));
+            pre_instructions.push(decode_sequence_instruction(&lr, config)?);
+            Ok(vec![T::from(PseudoInstruction::BranchNotZero {
+                rs: status,
+                label,
+            })])
+        }
+        crate::StoreConditionalScenario::ForcedFailureByInterveningSc => {
+            if !config
+                .lr_sc_execution_config
+                .trap_handlers_preserve_forced_failure
+            {
+                return Err(RandomGenerationError::new(
+                    "LR/SC forced-failure sequence",
+                    "ForcedFailureByInterveningSc requires trap_handlers_preserve_forced_failure=true",
+                ));
+            }
+            // The helper SC is after the latest LR and before the generated SC. The Zalrsc
+            // failure rule therefore requires the generated SC to fail, regardless of whether
+            // the helper itself succeeds. Both SCs also invalidate the local reservation.
+            pre_instructions.push(decode_sequence_instruction(&lr, config)?);
+            pre_instructions.push(decode_sequence_instruction(&clearing_sc, config)?);
+            Ok(Vec::new())
+        }
+    }
 }
 
 fn division_scenario_is_compatible(
@@ -2005,6 +2190,11 @@ where
 
     append_scalar_memory_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
+    // Scalar memory setup must first choose the concrete safe base used by the LR/SC helpers.
+    // The returned retry/cleanup instruction is placed first after the target below.
+    let mut lr_sc_post =
+        append_lr_sc_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
+
     // Vector memory needs the complete active footprint, not merely one legal
     // scalar address, so its dedicated setup owns the base initialization.
     let mut vector_post =
@@ -2173,6 +2363,10 @@ where
         append_floating_fflags_setup(&mut pre_instructions, &main_instruction, rng, config)?;
 
     let mut post_instructions = Vec::new();
+
+    // A constrained success retry branch must immediately follow its generated SC. Likewise,
+    // the cleanup SC for an LR should run before unrelated helpers can establish new state.
+    post_instructions.append(&mut lr_sc_post);
 
     post_instructions.append(&mut floating_fflags_post);
 

@@ -126,6 +126,20 @@ impl CodeGenerator {
         if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {
             args.push(quote! { privileged_wait = "supervisor_timeout" });
         }
+        let lr_sc_operation = if instruction.name.starts_with("lr.w") {
+            Some("load_reserved_word")
+        } else if instruction.name.starts_with("lr.d") {
+            Some("load_reserved_doubleword")
+        } else if instruction.name.starts_with("sc.w") {
+            Some("store_conditional_word")
+        } else if instruction.name.starts_with("sc.d") {
+            Some("store_conditional_doubleword")
+        } else {
+            None
+        };
+        if let Some(operation) = lr_sc_operation {
+            args.push(quote! { lr_sc = #operation });
+        }
         let integer_division = match instruction.name.as_str() {
             "div" | "rem" => Some("signed"),
             "divu" | "remu" => Some("unsigned"),

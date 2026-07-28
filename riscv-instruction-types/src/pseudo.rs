@@ -264,6 +264,10 @@ pub enum PseudoInstruction {
     Nop,
     /// Jump - j label (expands to jal x0, label)
     Jump { label: String },
+    /// Branch to a local label while a register is nonzero. Used by constrained LR/SC retry
+    /// loops whose symbolic backward target cannot be represented by an already-resolved branch
+    /// immediate during typed sequence construction.
+    BranchNotZero { rs: IntegerRegister, label: String },
     /// Jump register - jr rs (expands to jalr x0, 0(rs))
     JumpRegister { rs: IntegerRegister },
     /// Return - ret (expands to jalr x0, 0(ra))
@@ -341,6 +345,9 @@ impl AsmEncode for PseudoInstruction {
             }
             PseudoInstruction::Nop => "nop".to_string(),
             PseudoInstruction::Jump { label } => format!("j {}", label),
+            PseudoInstruction::BranchNotZero { rs, label } => {
+                format!("bnez {}, {}", rs.encode_asm(), label)
+            }
             PseudoInstruction::JumpRegister { rs } => format!("jr {}", rs.encode_asm()),
             PseudoInstruction::Return => "ret".to_string(),
             PseudoInstruction::Call { symbol } => format!("call {}", symbol),
@@ -382,6 +389,12 @@ impl RuntimeOperandAccess for PseudoInstruction {
                 role: RuntimeRegisterRole::Plain,
                 register: runtime_register(*rs),
             }],
+            Self::BranchNotZero { rs, .. } => vec![RuntimeRegisterOperand {
+                name: "rs",
+                usage: RuntimeOperandUsage::Source,
+                role: RuntimeRegisterRole::Plain,
+                register: runtime_register(*rs),
+            }],
             Self::Label { .. }
             | Self::OptionPush
             | Self::OptionPop
@@ -413,7 +426,9 @@ impl RuntimeOperandAccess for PseudoInstruction {
             (Self::Move { rd, .. }, "rd") => {
                 set_register_from_runtime_assignment(rd, operand_name, register)
             }
-            (Self::Move { rs, .. }, "rs") | (Self::JumpRegister { rs }, "rs") => {
+            (Self::Move { rs, .. }, "rs")
+            | (Self::JumpRegister { rs }, "rs")
+            | (Self::BranchNotZero { rs, .. }, "rs") => {
                 set_register_from_runtime_assignment(rs, operand_name, register)
             }
             _ => Err(OperandAccessError::missing_register_operand(operand_name)),
@@ -639,6 +654,13 @@ fn parse_known_pseudo_instruction(
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "j {label}", trimmed) {
         let label = captures.remove("label").expect("capture exists");
         return Ok(Some(PseudoInstruction::Jump { label }));
+    }
+
+    if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "bnez {rs}, {label}", trimmed)
+    {
+        let rs = IntegerRegister::decode_asm(&captures.remove("rs").expect("capture exists"))?;
+        let label = captures.remove("label").expect("capture exists");
+        return Ok(Some(PseudoInstruction::BranchNotZero { rs, label }));
     }
 
     if let Ok(mut captures) = parse_asm_pattern("PseudoInstruction", "jr {rs}", trimmed) {
