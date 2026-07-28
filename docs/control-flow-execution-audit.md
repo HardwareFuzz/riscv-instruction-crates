@@ -83,6 +83,28 @@ renderer 使用局部 `.option rvc/norvc` 保持 typed instruction 的实际 opc
 assembler 把标准 `ebreak/addi` 等静默替换为压缩 alias；pseudo/directive 仍服从 capsule 自己的
 assembler option 作用域。
 
+### 直接跳转 link 策略
+
+`ControlFlowExecutionConfig.direct_jump_link_scenarios` 显式控制 `jal/c.j/c.jal` 的 link destination：
+
+| 场景 | link destination |
+| --- | --- |
+| `DiscardLink` | `x0` |
+| `ReturnAddressLink` | `x1` |
+| `LowestAlternateLink` | 配置范围中最低的 `x2..x31` |
+| `HighestAlternateLink` | 配置范围中最高的 `x2..x31` |
+| `RandomAlternateLink` | seed 可复现地从配置范围的 `x2..x31` 采样 |
+
+`jal` 的 `xd` 是可写 operand，支持五个场景；`c.j` 的 link 固定为 `x0`，只兼容 discard；RV32
+`c.jal` 的 link 固定为 `x1`，只兼容 return-address。可写 `xd` 必须落在调用者配置的整数寄存器范围，
+fixed compressed link 则保留架构定义。场景域为空、重复、与 opcode 不兼容或范围内无解都会返回错误，
+不会扩大范围或改用另一条跳转。
+
+静态矩阵覆盖 RV32 的 7 个与 RV64 的 6 个合法“opcode × 场景”组合，共 13 个 sequence；除固定
+`x0/x1` 外，还精确验证配置范围 `x5..x10` 的最低、最高和随机 alternate link。Spike-only 动态矩阵
+保留同样 13 条原始 target 和 13 个唯一 marker，逐条检查 JAL=`PC+4`、C.JAL=`PC+2`、discard 不改变
+`x0`、fallthrough sentinel 为零、无异常并正常退出。
+
 ## 条件分支结果策略
 
 `RandomConfig.control_flow_execution_config.conditional_branch_taken_probability` 显式控制
@@ -164,6 +186,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
 - 上述 8 条条件分支的 5 种 operand scenario 全部在两个 XLEN 下执行，共 160 个原始 branch target；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
+- 直接跳转 link 矩阵在 RV32 执行 7 个、RV64 执行 6 个合法场景，精确验证 `PC+4/PC+2` link；
 - RV32/RV64 各 7 个合法间接跳转场景：14 条原始 target 和 14 个唯一 continuation marker 均执行；
 - 所有非 discard link 在 Spike commit trace 中精确等于 JALR 的 `PC+4` 或 C.JALR 的 `PC+2`；
 - target/link alias 场景既到达旧 target 指向的 continuation，又在跳转后写回精确 link；
@@ -180,6 +203,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 
 ```text
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
+spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
 spike_zcmp_stack_returns_reach_the_following_instruction
@@ -194,7 +218,7 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
 - 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
-- 直接 `jal/c.jal` 的 link register 边界/alias 场景尚未形成与间接跳转同等级的显式矩阵；
+- 当前 link 场景逐条独立汇入 continuation；尚未构造一个 link 写入被后续真实 return 消费的嵌套调用链；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
   并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
 - instruction access/page fault 的 `mepc` 是不可取指目标，仍必须由生成端提供显式 resume

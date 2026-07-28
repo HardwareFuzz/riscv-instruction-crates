@@ -82,6 +82,11 @@
   extremes、交替位和 seed 可复现高熵值。RV32/RV64 × 5 场景 × taken/not-taken × 8 opcode 的
   160 个组合逐一静态验证实际比较结果，并全部进入 Spike；每个 XLEN 的 40 个 not-taken sentinel、
   所有原始 branch、continuation marker、无异常和正常退出均已验证。场景空域或重复项直接报错。
+- `jal/c.j/c.jal` 的 link destination 也有显式场景域：discard `x0`、return-address `x1`、配置范围
+  中最低/最高/seed-random 的 alternate link。JAL 五种场景在两个 XLEN 下都覆盖，C.J 固定 discard，
+  C.JAL 仅 RV32 固定 `x1`，共 13 个合法实例。静态回归检查精确 link 与 bounded capsule；Spike-only
+  回归证明全部 13 条 target/marker、零 sentinel、无异常和正常退出，并从 commit write 精确验证
+  JAL=`PC+4`、C.JAL=`PC+2`。空域、重复、opcode 不兼容或寄存器范围无解直接报错。
 - `jalr/c.jr/c.jalr` 的 target/link 不再只是独立随机寄存器。catalog→schema→宏→runtime 链路显式
   携带 target operand、可写/fixed link destination 和 typed opcode form；四种场景分别覆盖 discard
   link、`x1` return-address link、alternate nonzero link 和 target/link alias。RV32/RV64 各 7 个合法
