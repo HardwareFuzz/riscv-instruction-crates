@@ -43,7 +43,8 @@ JALR、Zcmp return、Zcmt table jump 和特权返回的 continuation label 也�
 
 所有随机生成的直接 PC-relative 指令都必须从显式 continuation topology 域中选择。条件分支以及
 `SkipFallthroughSentinel` 直接跳转场景会跳过一个真实的 32-bit fallthrough sentinel，之后重新汇入
-顺序主程序；`CallAndReturn` 场景则进入本地 callee，并通过跳转指令写出的真实 link 返回。
+顺序主程序；`CallAndReturn` 场景进入单层本地 callee，并通过跳转指令写出的真实 link 返回；
+`NestedCallAndReturn` 则用同一个 link 完成 outer call、inner call 覆盖、scratch 恢复和两级返回。
 生成器不再接受把目标设为顺序下一条的旧中性 offset。
 
 标准 32-bit branch 和 `SkipFallthroughSentinel` JAL 使用：
@@ -115,6 +116,7 @@ fixed compressed link 则保留架构定义。场景域为空、重复、与 opc
 | --- | --- |
 | `SkipFallthroughSentinel` | 跳过真实 sentinel 后直接汇入 continuation |
 | `CallAndReturn` | 进入本地 callee，由 `JR link` 返回到 return site，再由 `J` 汇入 continuation |
+| `NestedCallAndReturn` | outer callee 保存 link，inner call 覆盖同一 link，inner return 后恢复，再完成 outer return |
 
 标准 JAL call/return 胶囊是：
 
@@ -132,16 +134,52 @@ continuation:
 RV32 C.JAL 使用同一关系，但 link 固定为 `x1`，主指令为 16-bit，callee 位于 `PC+6`，return site
 位于 `PC+2`。return-site `J` 和 callee `JR` 固定以 32-bit 编码，避免 RVC 重写破坏精确偏移。
 
-`jal` 支持两个 topology；RV32 `c.jal` 也支持两个；没有 link 的 `c.j` 只支持
-`SkipFallthroughSentinel`。`CallAndReturn` 与 link 场景联合求可实现域，必须得到非零 link；因此
-`CallAndReturn + DiscardLink`、`c.j + CallAndReturn`、空域、重复项或配置寄存器范围无解都直接返回
-错误，不改 opcode、不换场景、不扩大寄存器范围。
+两层 nested call/return 胶囊是：
+
+```asm
+.option push
+.option norvc               # RV32 C.JAL 变体在主指令处改用 .option rvc
+jal outer_link, . + 8       # C.JAL 时为 c.jal . + 6，outer_link 固定 x1
+.option norvc               # C.JAL 后立即恢复 32-bit helper 编码
+j continuation              # outer return site
+outer_callee:
+mv scratch, outer_link      # 保存 outer return address
+jal outer_link, . + 12      # 覆盖同一个 link，写入 inner return address
+inner_return_site:
+mv outer_link, scratch      # 恢复 outer return address
+jr outer_link               # outer return
+inner_callee:
+jr outer_link               # inner return
+continuation:
+.option pop
+```
+
+标准 JAL 的关键 PC 依次为 outer call `P`、outer return site `P+4`、save `P+8`、inner JAL `P+12`、
+restore `P+16`、outer JR `P+20`、inner JR `P+24`；RV32 C.JAL 对应 `P/P+2/P+6/P+10/P+14/P+18/P+22`。
+inner JAL 固定使用 `+12`，所以执行顺序是
+`outer call → save → inner call → inner JR → restore → outer JR → return-site J → continuation`。
+除了 outer C.JAL 本身，所有 helper 都固定为 32-bit，offset 不受 assembler alias 改写影响。
+
+`jal` 支持三个 topology；RV32 `c.jal` 也支持三个；没有 link 的 `c.j` 只支持
+`SkipFallthroughSentinel`。`CallAndReturn` 与 link 场景联合求可实现域，必须得到非零 link；
+`NestedCallAndReturn` 还要求调用者配置范围内存在非零 `scratch != link`。link 与 scratch 的联合
+可实现性在 topology 采样前计算，不能先选 nested topology 再随机失败。因此 discard link、无 link 的
+`c.j`、只有 link 而没有 scratch 的单寄存器范围、空域、重复项或其他无解组合都直接返回错误，
+不改 opcode、不换场景、不扩大寄存器范围。
 
 静态回归覆盖 RV32 的 `JAL × 4` 个非零 link 场景和固定 `C.JAL x1`，以及 RV64 的
 `JAL × 4`，共 9 个合法 sequence。Spike-only 动态回归逐项证明主跳转只执行一次，link 精确等于
 JAL 的 `PC+4` 或 C.JAL 的 `PC+2`，实际顺序为
 `JAL/C.JAL → callee JALR(JR) → return-site J → marker`，所有 marker 无异常且两个 XLEN 均正常退出。
-这是单层 call/return dependency chain，不是嵌套调用或多级 return-address 保存/恢复证明。
+这是单层 call/return dependency chain。
+
+Nested topology 使用相同的 RV32 5 项、RV64 4 项静态矩阵，共 9 个合法 sequence；逐项检查 outer
+原始 opcode、非零 link、配置范围内 distinct scratch、inner `JAL same-link,+12`、save/restore 顺序、
+两次 `JR same-link`、continuation 引用和 round-trip。负例覆盖 discard、`c.j`、只有 link 无 scratch
+以及重复 topology。Spike-only 动态矩阵同样覆盖 9 个实例，逐次证明 outer link 为 `PC+4/PC+2`、
+save 写入 scratch、inner JAL 把同一 link 覆盖为 `inner PC+4`、inner JR 回到 restore、restore 恢复
+outer link、outer JR 回到 return site、marker 完整、无异常且 RV32/RV64 正常退出。这个证据固定为
+两层寄存器保存拓扑；尚不代表任意嵌套深度、ABI stack frame 或 return-address spill/reload。
 
 ## 条件分支结果策略
 
