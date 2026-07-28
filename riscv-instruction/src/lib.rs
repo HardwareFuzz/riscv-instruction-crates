@@ -18,18 +18,19 @@ mod test {
         RegisterBank as SchemaRegisterBank,
     };
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, FLen, FloatingPointOperandFormat,
-        FloatingPointOperandFormatHint, InstructionSequence, InstructionSequenceHints,
-        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
-        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
-        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
-        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, FLen,
+        FloatingPointOperandFormat, FloatingPointOperandFormatHint, InstructionSequence,
+        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
+        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
+        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
+        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
+        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -6635,6 +6636,154 @@ mod test {
     }
 
     #[test]
+    fn conditional_branch_scenarios_cover_xlen_boundaries_and_preserve_outcomes() {
+        fn source_bits(
+            sequence: &InstructionSequence<RiscvInstruction>,
+            operand_name: &str,
+        ) -> u64 {
+            let register = sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == operand_name)
+                .unwrap_or_else(|| panic!("missing {operand_name}"))
+                .register
+                .physical_number;
+            sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate: XLenImmediate::X32(value),
+                        ..
+                    }) if rd.get() == register => Some(u64::from(*value as u32)),
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        immediate: XLenImmediate::X64(value),
+                        ..
+                    }) if rd.get() == register => Some(*value as u64),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing initialization for {operand_name}=x{register}"))
+        }
+
+        fn observed_taken(mnemonic: &str, left: u64, right: u64, xlen: XLen) -> bool {
+            match mnemonic {
+                "beq" => left == right,
+                "bne" => left != right,
+                "blt" => match xlen {
+                    XLen::X32 => (left as u32 as i32) < (right as u32 as i32),
+                    XLen::X64 => (left as i64) < (right as i64),
+                },
+                "bge" => match xlen {
+                    XLen::X32 => (left as u32 as i32) >= (right as u32 as i32),
+                    XLen::X64 => (left as i64) >= (right as i64),
+                },
+                "bltu" => left < right,
+                "bgeu" => left >= right,
+                "c.beqz" => left == 0,
+                "c.bnez" => left != 0,
+                _ => unreachable!(),
+            }
+        }
+
+        let scenarios = [
+            ConditionalBranchOperandScenario::SmallConstants,
+            ConditionalBranchOperandScenario::SignedExtremes,
+            ConditionalBranchOperandScenario::UnsignedExtremes,
+            ConditionalBranchOperandScenario::AlternatingBits,
+            ConditionalBranchOperandScenario::RandomHighEntropy,
+        ];
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mask = match profile.xlen {
+                XLen::X32 => u64::from(u32::MAX),
+                XLen::X64 => u64::MAX,
+            };
+            let sign_bit = 1u64 << (profile.xlen.bits() - 1);
+            for (scenario_index, scenario) in scenarios.into_iter().enumerate() {
+                for taken in [false, true] {
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_taken_probability = if taken { 1.0 } else { 0.0 };
+                    config
+                        .control_flow_execution_config
+                        .conditional_branch_operand_scenarios = vec![scenario];
+                    let mut rng = StdRng::seed_from_u64(
+                        0x4252_5343_454e_0000
+                            ^ ((scenario_index as u64) << 8)
+                            ^ u64::from(taken)
+                            ^ u64::from(profile.xlen.bits()),
+                    );
+                    for mnemonic in [
+                        "beq", "bne", "blt", "bge", "bltu", "bgeu", "c.beqz", "c.bnez",
+                    ] {
+                        let asm = if mnemonic.starts_with("c.") {
+                            format!("{mnemonic} x8, . + 6")
+                        } else {
+                            format!("{mnemonic} x8, x9, . + 8")
+                        };
+                        let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "build {context:?} {scenario:?} taken={taken} `{asm}`: {error}"
+                                )
+                            });
+                        let left = source_bits(&sequence, "xs1");
+                        let right = if mnemonic.starts_with("c.") {
+                            0
+                        } else {
+                            source_bits(&sequence, "xs2")
+                        };
+                        assert_eq!(
+                            observed_taken(mnemonic, left, right, profile.xlen),
+                            taken,
+                            "{context:?} {scenario:?} `{mnemonic}` values={left:#x},{right:#x}"
+                        );
+
+                        if mnemonic == "bne" && taken {
+                            let values = std::collections::BTreeSet::from([left, right]);
+                            match scenario {
+                                ConditionalBranchOperandScenario::SmallConstants => {
+                                    assert_eq!(values, std::collections::BTreeSet::from([0, 1]));
+                                }
+                                ConditionalBranchOperandScenario::SignedExtremes => {
+                                    assert_eq!(
+                                        values,
+                                        std::collections::BTreeSet::from([sign_bit, sign_bit - 1,])
+                                    );
+                                }
+                                ConditionalBranchOperandScenario::UnsignedExtremes => {
+                                    assert_eq!(values, std::collections::BTreeSet::from([0, mask]));
+                                }
+                                ConditionalBranchOperandScenario::AlternatingBits => {
+                                    assert_eq!(
+                                        values,
+                                        std::collections::BTreeSet::from([
+                                            0xaaaa_aaaa_aaaa_aaaa & mask,
+                                            0x5555_5555_5555_5555 & mask,
+                                        ])
+                                    );
+                                }
+                                ConditionalBranchOperandScenario::RandomHighEntropy => {
+                                    assert_ne!(left, right);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn direct_jump_capsules_skip_a_real_fallthrough_sentinel() {
         let config = test_random_config();
         let mut rng = StdRng::seed_from_u64(0x4a55_4d50_534b_4950);
@@ -6707,6 +6856,33 @@ mod test {
         let error = build_instruction_sequence(branch, &mut rng, &config)
             .expect_err("an invalid outcome strategy must be reported");
         assert!(error.to_string().contains("must be finite"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .conditional_branch_taken_probability = 1.0;
+        config
+            .control_flow_execution_config
+            .conditional_branch_operand_scenarios
+            .clear();
+        let branch =
+            RiscvInstruction::decode_asm_with_context("beq x1, x2, . + 8", IsaDecodeContext::RV64)
+                .expect("decode branch without scenario domain");
+        let error = build_instruction_sequence(branch, &mut rng, &config)
+            .expect_err("an empty branch operand domain must not fall back to small constants");
+        assert!(error.to_string().contains("nonempty"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .conditional_branch_operand_scenarios = vec![
+            ConditionalBranchOperandScenario::SignedExtremes,
+            ConditionalBranchOperandScenario::SignedExtremes,
+        ];
+        let branch =
+            RiscvInstruction::decode_asm_with_context("beq x1, x2, . + 8", IsaDecodeContext::RV64)
+                .expect("decode branch with duplicate scenario domain");
+        let error = build_instruction_sequence(branch, &mut rng, &config)
+            .expect_err("duplicate branch scenarios must not skew the requested distribution");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
     }
 
     #[test]

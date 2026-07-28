@@ -3,12 +3,12 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AsmDecodeWithContext, AsmEncode, CsrSequenceOperand, FLen, InstructionSequence,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
-    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
-    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
-    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, CsrSequenceOperand, FLen,
+    InstructionSequence, IntegerRegister, IsaDecodeContext, LoadImmediatePurpose,
+    PseudoInstruction, Random, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterRenderStyle, ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern,
+    ValidatedValue, VectorLmul, VectorOperandValuePattern, VectorRegisterGroupRelationship,
+    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
     sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
@@ -5185,6 +5185,90 @@ where
     })
 }
 
+fn conditional_branch_scenario_bits<R: rand::Rng>(
+    scenario: ConditionalBranchOperandScenario,
+    rng: &mut R,
+    xlen: XLen,
+) -> (u64, u64, u64) {
+    let mask = match xlen {
+        XLen::X32 => u64::from(u32::MAX),
+        XLen::X64 => u64::MAX,
+    };
+    let sign_bit = 1u64 << (xlen.bits() - 1);
+    let alternating_high = 0xaaaa_aaaa_aaaa_aaaa & mask;
+    let alternating_low = 0x5555_5555_5555_5555 & mask;
+
+    match scenario {
+        ConditionalBranchOperandScenario::SmallConstants => (0, 1, mask),
+        ConditionalBranchOperandScenario::SignedExtremes => (sign_bit, sign_bit - 1, sign_bit),
+        ConditionalBranchOperandScenario::UnsignedExtremes => (0, mask, mask),
+        ConditionalBranchOperandScenario::AlternatingBits => {
+            (alternating_high, alternating_low, alternating_high)
+        }
+        ConditionalBranchOperandScenario::RandomHighEntropy => {
+            let first = rng.random::<u64>() & mask;
+            let mut second = rng.random::<u64>() & mask;
+            if second == first {
+                second = (first ^ 1) & mask;
+            }
+            let equal_nonzero = (first | sign_bit | 1) & mask;
+            (first, second, equal_nonzero)
+        }
+    }
+}
+
+fn conditional_branch_bits_are_less(left: u64, right: u64, signed: bool, xlen: XLen) -> bool {
+    if !signed {
+        return left < right;
+    }
+    match xlen {
+        XLen::X32 => (left as u32 as i32) < (right as u32 as i32),
+        XLen::X64 => (left as i64) < (right as i64),
+    }
+}
+
+fn conditional_branch_operand_bits<R: rand::Rng>(
+    mnemonic: &str,
+    taken: bool,
+    scenario: ConditionalBranchOperandScenario,
+    rng: &mut R,
+    xlen: XLen,
+) -> (u64, Option<u64>) {
+    let (mut first, mut second, equal_nonzero) =
+        conditional_branch_scenario_bits(scenario, rng, xlen);
+
+    match mnemonic {
+        "c.beqz" => (if taken { 0 } else { equal_nonzero }, None),
+        "c.bnez" => (if taken { equal_nonzero } else { 0 }, None),
+        "beq" | "bne" => {
+            let wants_equal = if mnemonic == "beq" { taken } else { !taken };
+            if wants_equal {
+                (equal_nonzero, Some(equal_nonzero))
+            } else {
+                debug_assert_ne!(first, second);
+                (first, Some(second))
+            }
+        }
+        "blt" | "bge" | "bltu" | "bgeu" => {
+            let signed = matches!(mnemonic, "blt" | "bge");
+            let wants_less = if matches!(mnemonic, "blt" | "bltu") {
+                taken
+            } else {
+                !taken
+            };
+            if conditional_branch_bits_are_less(first, second, signed, xlen) != wants_less {
+                std::mem::swap(&mut first, &mut second);
+            }
+            debug_assert_eq!(
+                conditional_branch_bits_are_less(first, second, signed, xlen),
+                wants_less
+            );
+            (first, Some(second))
+        }
+        _ => unreachable!("conditional mnemonic was validated before operand construction"),
+    }
+}
+
 fn append_direct_control_flow_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -5244,6 +5328,19 @@ where
         } else {
             rng.random_range(0.0..1.0) < probability
         };
+        let scenarios = &config
+            .control_flow_execution_config
+            .conditional_branch_operand_scenarios;
+        if scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} requires a nonempty control_flow_execution_config.conditional_branch_operand_scenarios contract",
+                    setup.mnemonic
+                ),
+            ));
+        }
+        let scenario = scenarios[rng.random_range(0..scenarios.len())];
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         let mut candidates = (minimum.max(1)..=maximum.min(31))
             .filter(|number| !compressed || (8..=15).contains(number))
@@ -5263,21 +5360,16 @@ where
         let first_number = candidates.swap_remove(first_index);
         let first = assign_direct_control_flow_register(main_instruction, "xs1", first_number)?;
 
-        let values = match setup.mnemonic {
-            "c.beqz" => (if taken { 0 } else { 1 }, None),
-            "c.bnez" => (if taken { 1 } else { 0 }, None),
-            "beq" => (if taken { -1 } else { 0 }, Some(if taken { -1 } else { 1 })),
-            "bne" => (if taken { 0 } else { -1 }, Some(if taken { 1 } else { -1 })),
-            "blt" => (if taken { -1 } else { 1 }, Some(if taken { 1 } else { -1 })),
-            "bge" => (if taken { 1 } else { -1 }, Some(if taken { -1 } else { 1 })),
-            "bltu" => (if taken { 0 } else { 1 }, Some(if taken { 1 } else { 0 })),
-            "bgeu" => (if taken { 1 } else { 0 }, Some(if taken { 0 } else { 1 })),
-            _ => unreachable!("conditional mnemonic was matched above"),
-        };
+        let values = conditional_branch_operand_bits(
+            setup.mnemonic,
+            taken,
+            scenario,
+            rng,
+            config.isa_profile.xlen,
+        );
         pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
             rd: first,
-            immediate: XLenImmediate::from_i64_for(config.isa_profile, values.0)
-                .expect("small branch operand fits XLEN"),
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, values.0),
             purpose: LoadImmediatePurpose::Generic,
         }));
         if let Some(second_value) = values.1 {
@@ -5286,8 +5378,7 @@ where
                 assign_direct_control_flow_register(main_instruction, "xs2", second_number)?;
             pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
                 rd: second,
-                immediate: XLenImmediate::from_i64_for(config.isa_profile, second_value)
-                    .expect("small branch operand fits XLEN"),
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, second_value),
                 purpose: LoadImmediatePurpose::Generic,
             }));
         }

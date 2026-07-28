@@ -873,6 +873,27 @@ pub struct FloatingPointExecutionConfig {
     pub source_scratch_memory_address_range: Option<(u64, u64)>,
 }
 
+/// Directed source-value relationships for conditional branch instructions.
+///
+/// Every scenario supports every standard and compressed conditional branch
+/// while preserving the outcome selected by
+/// [`ControlFlowExecutionConfig::conditional_branch_taken_probability`]. The
+/// generator never substitutes another scenario when the configured domain is
+/// empty or malformed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConditionalBranchOperandScenario {
+    /// Small zero/one/all-ones values used by the original bounded capsule.
+    SmallConstants,
+    /// `INT_MIN` and `INT_MAX`, stressing the signed comparison boundary.
+    SignedExtremes,
+    /// Zero and `UINT_MAX`, whose signed and unsigned orderings differ.
+    UnsignedExtremes,
+    /// Dense alternating-bit values with opposite top bits.
+    AlternatingBits,
+    /// Seeded high-entropy XLEN-wide values arranged to produce the requested outcome.
+    RandomHighEntropy,
+}
+
 /// Operand-outcome strategy for conditional control-flow instructions.
 ///
 /// Direct branches are emitted inside a bounded local capsule whose taken path
@@ -885,11 +906,24 @@ pub struct ControlFlowExecutionConfig {
     /// Probability that a conditional branch is constructed to be taken.
     #[serde(default = "ControlFlowExecutionConfig::default_conditional_branch_taken_probability")]
     pub conditional_branch_taken_probability: f64,
+    /// Nonempty domain of exact source-value relationships used by conditional branches.
+    #[serde(default = "ControlFlowExecutionConfig::default_conditional_branch_operand_scenarios")]
+    pub conditional_branch_operand_scenarios: Vec<ConditionalBranchOperandScenario>,
 }
 
 impl ControlFlowExecutionConfig {
     const fn default_conditional_branch_taken_probability() -> f64 {
         0.5
+    }
+
+    fn default_conditional_branch_operand_scenarios() -> Vec<ConditionalBranchOperandScenario> {
+        vec![
+            ConditionalBranchOperandScenario::SmallConstants,
+            ConditionalBranchOperandScenario::SignedExtremes,
+            ConditionalBranchOperandScenario::UnsignedExtremes,
+            ConditionalBranchOperandScenario::AlternatingBits,
+            ConditionalBranchOperandScenario::RandomHighEntropy,
+        ]
     }
 }
 
@@ -898,6 +932,8 @@ impl Default for ControlFlowExecutionConfig {
         Self {
             conditional_branch_taken_probability:
                 Self::default_conditional_branch_taken_probability(),
+            conditional_branch_operand_scenarios:
+                Self::default_conditional_branch_operand_scenarios(),
         }
     }
 }
@@ -1409,6 +1445,17 @@ impl RandomConfig {
             self.control_flow_execution_config
                 .conditional_branch_taken_probability,
         )?;
+        let mut unique_branch_scenarios = std::collections::HashSet::new();
+        for scenario in &self
+            .control_flow_execution_config
+            .conditional_branch_operand_scenarios
+        {
+            if !unique_branch_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "control_flow_execution_config.conditional_branch_operand_scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
         let lr_sc = &self.lr_sc_execution_config;
         let mut unique_store_conditional_scenarios = std::collections::HashSet::new();
         for scenario in &lr_sc.store_conditional_scenarios {
