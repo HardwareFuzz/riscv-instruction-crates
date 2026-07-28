@@ -2494,7 +2494,7 @@ mod test {
             state_counts.vector_operand_initializations,
             state_counts.vector_operands_requiring_initialization
         );
-        assert!(state_counts.vector_operand_initializations > 1_000);
+        assert_eq!(state_counts.vector_operand_initializations, 2_306);
         assert_eq!(state_counts.floating_frm_capsules, 210);
         assert_eq!(state_counts.floating_fflags_capsules, 210);
     }
