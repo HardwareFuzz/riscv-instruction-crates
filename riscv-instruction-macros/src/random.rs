@@ -990,6 +990,17 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let vector_type_field_ident = fields_named.named.iter().find_map(|field| {
+                let syn::Type::Path(path) = &field.ty else {
+                    return None;
+                };
+                path.path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "VectorTypeImmediate")
+                    .then(|| field.ident.clone())
+                    .flatten()
+            });
 
             if sequence_args.stack_frame_operation.is_some()
                 != sequence_args.stack_frame_operand.is_some()
@@ -1281,6 +1292,10 @@ fn generate_sequence_hints_impl(
                 Some(instruction_name) => quote! { Some(#instruction_name) },
                 None => quote! { None },
             };
+            let vector_type_immediate_body = match vector_type_field_ident {
+                Some(field_ident) => quote! { Some(self.#field_ident) },
+                None => quote! { None },
+            };
             let set_vector_masked_body = match vector_mask_field_ident {
                 Some(field_ident) => quote! {
                     let encoded_vm = !masked;
@@ -1372,6 +1387,12 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
                         #vector_instruction_name_body
+                    }
+
+                    fn sequence_vector_type_immediate(
+                        &self,
+                    ) -> Option<::riscv_instruction_types::VectorTypeImmediate> {
+                        #vector_type_immediate_body
                     }
 
                     fn sequence_set_vector_masked(&mut self, masked: bool) -> Option<bool> {
@@ -1603,6 +1624,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let vector_type_immediate_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_vector_type_immediate(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let set_vector_masked_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -1741,6 +1773,14 @@ fn generate_sequence_hints_impl(
                     fn sequence_vector_instruction_name(&self) -> Option<&'static str> {
                         match self {
                             #(#vector_instruction_match_arms),*
+                        }
+                    }
+
+                    fn sequence_vector_type_immediate(
+                        &self,
+                    ) -> Option<::riscv_instruction_types::VectorTypeImmediate> {
+                        match self {
+                            #(#vector_type_immediate_match_arms),*
                         }
                     }
 

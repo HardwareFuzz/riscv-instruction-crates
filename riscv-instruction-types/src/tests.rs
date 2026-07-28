@@ -96,6 +96,26 @@ fn register_dependency_config_requires_an_explicit_enabled_or_disabled_state() {
         .validate()
         .expect_err("one instruction cannot form a dependency");
     assert!(error.to_string().contains("2 <= min <= max"));
+
+    config.register_dependency_config = RegisterDependencyConfig::default();
+    config.vector_register_dependency_config = RegisterDependencyConfig {
+        patterns: vec![RegisterDependencyPattern::ResultFeedback],
+        chain_ratio: 1.0,
+        chain_length_range: (2, 4),
+    };
+    config
+        .validate()
+        .expect("a complete vector dependency strategy is independent and valid");
+
+    config.vector_register_dependency_config.patterns.clear();
+    let error = config
+        .validate()
+        .expect_err("vector dependencies must not inherit scalar patterns");
+    assert!(
+        error
+            .to_string()
+            .contains("vector_register_dependency_config.patterns is empty")
+    );
 }
 
 #[test]

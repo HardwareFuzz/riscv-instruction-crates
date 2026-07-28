@@ -1884,6 +1884,89 @@ mod test {
     }
 
     #[test]
+    fn generated_vector_groups_are_available_without_parsing_assembly() {
+        use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vector add");
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![32];
+        config.vector_execution_config.floating_sew_bits = vec![32];
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M2];
+        config.vector_execution_config.register_group_relationships = vec![Relationship::Disjoint];
+        let sequence = build_instruction_sequence(
+            instruction,
+            &mut StdRng::seed_from_u64(0x5654_5950_454d_4554),
+            &config,
+        )
+        .expect("build vector sequence");
+        let vtype = sequence
+            .pre_instructions
+            .iter()
+            .rev()
+            .find_map(InstructionSequenceHints::sequence_vector_type_immediate)
+            .expect("main VSET helper must expose a structured vtypei");
+        assert_eq!(vtype.sew_bits(), 32);
+        assert_eq!(vtype.lmul(), VectorLmul::M2);
+
+        let groups =
+            riscv_instruction_types::vector_register_group_operands(&sequence.instruction, vtype)
+                .expect("typed group reconstruction");
+        assert_eq!(groups.len(), 3);
+        assert!(groups.iter().all(|group| group.register_count == 2));
+        assert!(groups.iter().all(|group| group.element_bits == 32));
+        assert_eq!(
+            groups.iter().filter(|group| group.is_destination).count(),
+            1
+        );
+        assert!(
+            riscv_instruction_types::vector_register_group_layout_is_legal(
+                &sequence.instruction,
+                vtype,
+                &[Relationship::Disjoint],
+            )
+            .expect("validate typed disjoint layout")
+        );
+
+        let destination = groups
+            .iter()
+            .find(|group| group.is_destination)
+            .expect("destination group");
+        let source = groups
+            .iter()
+            .find(|group| !group.is_destination)
+            .expect("source group");
+        let mut aliased = sequence.instruction.clone();
+        aliased
+            .set_register_operand(
+                source.operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Vector,
+                    number: destination.start_register,
+                    numbering: riscv_instruction_types::RegisterNumbering::Physical,
+                },
+            )
+            .expect("rewrite source group");
+        assert!(
+            !riscv_instruction_types::vector_register_group_layout_is_legal(
+                &aliased,
+                vtype,
+                &[Relationship::Disjoint],
+            )
+            .expect("reject alias from disjoint domain")
+        );
+        assert!(
+            riscv_instruction_types::vector_register_group_layout_is_legal(
+                &aliased,
+                vtype,
+                &[Relationship::DestinationAliasesSource],
+            )
+            .expect("accept explicitly enabled equal-EEW alias")
+        );
+    }
+
+    #[test]
     fn vector_register_relationships_cover_legal_alias_low_high_and_reserved_boundaries() {
         use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
 

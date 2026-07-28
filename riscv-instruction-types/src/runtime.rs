@@ -287,6 +287,12 @@ pub trait InstructionSequenceHints {
         None
     }
 
+    /// Structured `vtypei` carried by VSETVLI/VSETIVLI helpers. Sequence consumers use this
+    /// instead of parsing rendered assembly when they need the active SEW/LMUL contract.
+    fn sequence_vector_type_immediate(&self) -> Option<VectorTypeImmediate> {
+        None
+    }
+
     /// Select masked (`vm=0`) or unmasked (`vm=1`) execution for instructions
     /// that expose the encoded `vm` bit. Returns `None` for instructions with
     /// an implicit/fixed mask behavior.
@@ -2813,6 +2819,21 @@ struct VectorOperandGroupSpec {
     is_destination: bool,
 }
 
+/// Concrete encoded vector-register group under one active `vtype`.
+///
+/// This is sequence metadata, not a second allocator. The values are reconstructed from the
+/// generated instruction's typed operands plus the structured VSET `vtypei`, allowing downstream
+/// testcase builders to form cross-instruction dependencies without parsing assembly text or
+/// guessing EEW/EMUL from an opcode spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VectorRegisterGroupOperand {
+    pub operand_name: &'static str,
+    pub start_register: u8,
+    pub register_count: u8,
+    pub element_bits: u16,
+    pub is_destination: bool,
+}
+
 fn vector_data_operand_emul(
     name: &str,
     operand_name: &str,
@@ -2904,6 +2925,97 @@ fn vector_operand_group_specs(
             .then_with(|| left.operand_name.cmp(right.operand_name))
     });
     Some(specs)
+}
+
+fn existing_vector_group_layout<T>(
+    instruction: &T,
+    vtype: VectorTypeImmediate,
+) -> Result<(&'static str, Vec<VectorOperandGroupSpec>, Vec<u8>), RandomGenerationError>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess,
+{
+    let name = instruction
+        .sequence_vector_instruction_name()
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector register groups",
+                "instruction does not carry vector sequence metadata",
+            )
+        })?;
+    let operands = instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Vector)
+        .collect::<Vec<_>>();
+    if operands.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector register groups",
+            format!("{name} has no encoded vector-register operand"),
+        ));
+    }
+    let operand_names = operands
+        .iter()
+        .map(|operand| operand.name)
+        .collect::<Vec<_>>();
+    let specs = vector_operand_group_specs(name, &operand_names, vtype.sew_bits(), vtype.lmul())
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector register groups",
+                format!(
+                    "{name} has no legal operand groups under SEW={} and LMUL={}",
+                    vtype.sew_bits(),
+                    vtype.lmul().mnemonic()
+                ),
+            )
+        })?;
+    let mut starts = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        let start = operands
+            .iter()
+            .find(|operand| operand.name == spec.operand_name)
+            .expect("group spec was derived from the instruction's vector operands")
+            .register
+            .physical_number;
+        let end = start.checked_add(spec.size - 1).ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector register groups",
+                format!("{name}.{} group end overflowed", spec.operand_name),
+            )
+        })?;
+        if start > 31 || end > 31 || start % spec.alignment != 0 {
+            return Err(RandomGenerationError::new(
+                "vector register groups",
+                format!(
+                    "{name}.{}=v{start} is not an aligned {}-register group",
+                    spec.operand_name, spec.size
+                ),
+            ));
+        }
+        starts.push(start);
+    }
+    Ok((name, specs, starts))
+}
+
+/// Return the exact encoded vector groups for a generated instruction and active `vtype`.
+pub fn vector_register_group_operands<T>(
+    instruction: &T,
+    vtype: VectorTypeImmediate,
+) -> Result<Vec<VectorRegisterGroupOperand>, RandomGenerationError>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess,
+{
+    let (_, specs, starts) = existing_vector_group_layout(instruction, vtype)?;
+    Ok(specs
+        .into_iter()
+        .zip(starts)
+        .map(|(spec, start_register)| VectorRegisterGroupOperand {
+            operand_name: spec.operand_name,
+            start_register,
+            register_count: spec.size,
+            element_bits: spec.element_bits,
+            is_destination: spec.is_destination,
+        })
+        .collect())
 }
 
 fn vector_group_candidates(
@@ -3257,6 +3369,38 @@ fn vector_group_layout_possible(
                 register_range,
             )
         })
+}
+
+fn existing_vector_layout_matches_plan(
+    specs: &[VectorOperandGroupSpec],
+    starts: &[u8],
+    plan: VectorGroupRelationshipPlan,
+) -> bool {
+    let mut assigned = vec![None; specs.len()];
+    for (index, &start) in starts.iter().enumerate() {
+        if !vector_layout_candidate_is_legal(specs, &assigned, index, start, plan) {
+            return false;
+        }
+        assigned[index] = Some(start);
+    }
+    vector_relationship_pair_starts_valid(specs, &assigned, plan)
+}
+
+/// Check a concrete typed vector-register layout against the caller's explicit within-instruction
+/// relationship domain. This applies the same EEW/EMUL, alignment, overlap, and opcode-specific
+/// reserved-encoding rules used by random allocation.
+pub fn vector_register_group_layout_is_legal<T>(
+    instruction: &T,
+    vtype: VectorTypeImmediate,
+    relationships: &[VectorRegisterGroupRelationship],
+) -> Result<bool, RandomGenerationError>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess,
+{
+    let (name, specs, starts) = existing_vector_group_layout(instruction, vtype)?;
+    Ok(vector_group_relationship_plans(name, &specs, relationships)
+        .into_iter()
+        .any(|plan| existing_vector_layout_matches_plan(&specs, &starts, plan)))
 }
 
 fn allocate_vector_register_groups<T, R>(

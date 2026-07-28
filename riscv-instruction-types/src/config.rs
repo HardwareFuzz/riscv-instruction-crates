@@ -666,13 +666,15 @@ pub enum RegisterDependencyPattern {
     ResultFeedback,
 }
 
-/// Cross-instruction dependency-chain strategy for plain scalar integer operations.
+/// Cross-instruction dependency-chain strategy for one explicitly selected register bank.
 ///
 /// An empty `patterns` list together with `chain_ratio = 0` is the explicit opt-out. Supplying
 /// only one half of that disabled state is rejected: a nonzero ratio without a pattern has no
 /// legal domain, while patterns with a zero ratio would claim a strategy that can never run.
 /// Chain construction is deliberately handled after individual instruction capsules have been
-/// generated, and may only use instructions carrying explicit dependency-safe metadata.
+/// generated, and may only use instructions carrying explicit dependency-safe metadata. Scalar
+/// integer and vector chains have separate fields in [`RandomConfig`], so enabling one never
+/// silently enables or substitutes the other.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterDependencyConfig {
     /// Dependency relations from which each constructed chain may choose.
@@ -1252,6 +1254,9 @@ pub struct RandomConfig {
     /// Directed cross-instruction RAW/WAR/WAW/result-feedback chains.
     #[serde(default)]
     pub register_dependency_config: RegisterDependencyConfig,
+    /// Directed cross-instruction vector-register RAW/WAR/WAW/result-feedback chains.
+    #[serde(default)]
+    pub vector_register_dependency_config: RegisterDependencyConfig,
     /// Dynamic rounding and other scalar floating-point runtime state.
     #[serde(default)]
     pub floating_point_execution_config: FloatingPointExecutionConfig,
@@ -1294,6 +1299,7 @@ impl Default for RandomConfig {
             csr_execution_config: CsrExecutionConfig::default(),
             scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
             register_dependency_config: RegisterDependencyConfig::default(),
+            vector_register_dependency_config: RegisterDependencyConfig::default(),
             floating_point_execution_config: FloatingPointExecutionConfig::default(),
             control_flow_execution_config: ControlFlowExecutionConfig::default(),
             vector_execution_config: VectorExecutionConfig::default(),
@@ -1351,39 +1357,46 @@ impl RandomConfig {
             self.control_flow_execution_config
                 .conditional_branch_taken_probability,
         )?;
-        validate_probability(
-            "register_dependency_config.chain_ratio",
-            self.register_dependency_config.chain_ratio,
-        )?;
-        let dependency = &self.register_dependency_config;
-        let (chain_min, chain_max) = dependency.chain_length_range;
-        if chain_min < 2 || chain_min > chain_max {
-            return Err(invalid_config(format!(
-                "register_dependency_config.chain_length_range must satisfy 2 <= min <= max, got {chain_min}..={chain_max}"
-            )));
-        }
-        match (
-            dependency.patterns.is_empty(),
-            dependency.chain_ratio == 0.0,
-        ) {
-            (true, true) | (false, false) => {}
-            (true, false) => {
-                return Err(invalid_config(
-                    "register_dependency_config.patterns is empty while chain_ratio is nonzero; use patterns=[] and chain_ratio=0 to opt out",
-                ));
-            }
-            (false, true) => {
-                return Err(invalid_config(
-                    "register_dependency_config.patterns is nonempty while chain_ratio is zero; use patterns=[] and chain_ratio=0 to opt out",
-                ));
-            }
-        }
-        let mut unique_dependency_patterns = std::collections::HashSet::new();
-        for pattern in &dependency.patterns {
-            if !unique_dependency_patterns.insert(*pattern) {
+        for (field, dependency) in [
+            (
+                "register_dependency_config",
+                &self.register_dependency_config,
+            ),
+            (
+                "vector_register_dependency_config",
+                &self.vector_register_dependency_config,
+            ),
+        ] {
+            validate_probability(&format!("{field}.chain_ratio"), dependency.chain_ratio)?;
+            let (chain_min, chain_max) = dependency.chain_length_range;
+            if chain_min < 2 || chain_min > chain_max {
                 return Err(invalid_config(format!(
-                    "register_dependency_config.patterns contains duplicate entry {pattern:?}"
+                    "{field}.chain_length_range must satisfy 2 <= min <= max, got {chain_min}..={chain_max}"
                 )));
+            }
+            match (
+                dependency.patterns.is_empty(),
+                dependency.chain_ratio == 0.0,
+            ) {
+                (true, true) | (false, false) => {}
+                (true, false) => {
+                    return Err(invalid_config(format!(
+                        "{field}.patterns is empty while chain_ratio is nonzero; use patterns=[] and chain_ratio=0 to opt out"
+                    )));
+                }
+                (false, true) => {
+                    return Err(invalid_config(format!(
+                        "{field}.patterns is nonempty while chain_ratio is zero; use patterns=[] and chain_ratio=0 to opt out"
+                    )));
+                }
+            }
+            let mut unique_dependency_patterns = std::collections::HashSet::new();
+            for pattern in &dependency.patterns {
+                if !unique_dependency_patterns.insert(*pattern) {
+                    return Err(invalid_config(format!(
+                        "{field}.patterns contains duplicate entry {pattern:?}"
+                    )));
+                }
             }
         }
         let floating = &self.floating_point_execution_config;
