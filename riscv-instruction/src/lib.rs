@@ -2026,7 +2026,10 @@ mod test {
         );
 
         let mut config = test_random_config();
-        config.vector_execution_config.operand_value_patterns = vec![Pattern::Zero, Pattern::Zero];
+        config.vector_execution_config.operand_value_patterns = vec![
+            riscv_instruction_types::VectorOperandValuePattern::Zero,
+            riscv_instruction_types::VectorOperandValuePattern::Zero,
+        ];
         let error = config
             .validate()
             .expect_err("duplicates must not change vector pattern weight");
@@ -2758,6 +2761,9 @@ mod test {
         config.vector_execution_config.index_patterns =
             vec![riscv_instruction_types::VectorIndexPattern::ElementStride];
         config.vector_execution_config.vlen_bits = 4096;
+        config
+            .vector_execution_config
+            .operand_scratch_memory_address_range = Some((0x4000, 0x41ff));
         config.vector_execution_config.sew_bits = vec![64];
         config.vector_execution_config.floating_sew_bits.clear();
         config.vector_execution_config.lmul_values = vec![VectorLmul::M1];

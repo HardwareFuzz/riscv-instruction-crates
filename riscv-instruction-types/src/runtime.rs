@@ -3346,15 +3346,23 @@ where
                     rng,
                 )?
             };
+            let mut loaded_window = None;
             for (chunk_index, chunk) in bytes.chunks_exact(store_bytes).enumerate() {
                 let offset = u64::try_from(chunk_index * store_bytes).expect("chunk offset fits");
-                let address = scratch_start.checked_add(offset).ok_or_else(|| {
-                    RandomGenerationError::new(
-                        "vector operand initialization",
-                        format!("{name} scratch address overflowed"),
-                    )
-                })?;
-                pre_instructions.push(make_address(address));
+                // Keep each store displacement inside the signed 12-bit
+                // immediate. A normal VLEN=128 register needs one base load;
+                // the architectural VLEN maximum needs four 2-KiB windows.
+                let window_offset = (offset / 2048) * 2048;
+                if loaded_window != Some(window_offset) {
+                    let address = scratch_start.checked_add(window_offset).ok_or_else(|| {
+                        RandomGenerationError::new(
+                            "vector operand initialization",
+                            format!("{name} scratch address overflowed"),
+                        )
+                    })?;
+                    pre_instructions.push(make_address(address));
+                    loaded_window = Some(window_offset);
+                }
                 let mut raw = [0u8; 8];
                 raw[..store_bytes].copy_from_slice(chunk);
                 pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
@@ -3367,14 +3375,17 @@ where
                 }));
                 pre_instructions.push(decode_sequence_instruction(
                     &format!(
-                        "{store} {}, 0({})",
+                        "{store} {}, {}({})",
                         value_register.encode_asm(),
+                        offset - window_offset,
                         base_register.encode_asm()
                     ),
                     config,
                 )?);
             }
-            pre_instructions.push(make_address(scratch_start));
+            if loaded_window != Some(0) {
+                pre_instructions.push(make_address(scratch_start));
+            }
             let register = operand.register.physical_number + physical_index;
             pre_instructions.push(decode_sequence_instruction(
                 &format!("vl1re8.v v{register}, ({})", base_register.encode_asm()),
