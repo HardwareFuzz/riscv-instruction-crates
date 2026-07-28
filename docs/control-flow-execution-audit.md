@@ -7,7 +7,7 @@
 
 - Unified DB 仓库：`https://github.com/riscv/riscv-unified-db.git`
 - 分支：`main`
-- commit：`7d567238c8380fe4e6543abc7086b16459f38080`
+- commit：`f86f4e5cf529a9aa0df2dc48c24e03b178f612b3`
 - checked-in 指令文件：`assets/riscv_instructions.json`
 - 带 `semantics.control_flow` 的记录：18 条
 

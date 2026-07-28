@@ -8,7 +8,7 @@
 
 - Unified DB：`https://github.com/riscv/riscv-unified-db.git`
 - 分支：`main`
-- commit：`7d567238c8380fe4e6543abc7086b16459f38080`
+- commit：`f86f4e5cf529a9aa0df2dc48c24e03b178f612b3`
 - 指令记录：1351 条
 - 访存指令记录：568 条
 - 固定宽度标量/原子访存：251 条 catalog 记录、441 个 RV32/RV64 变体
