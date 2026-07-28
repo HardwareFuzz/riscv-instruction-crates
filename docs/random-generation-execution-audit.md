@@ -86,8 +86,17 @@
   capsule 保留原始 branch opcode，把 offset typed field 改为负值，命中 `PC-4` 的固定 32-bit
   trampoline，再前跳到共同 continuation。RV32/RV64 × 8 opcode 的 16 条静态 sequence 检查 offset、
   label/jump 引用和 round-trip；Spike-only 回归逐条证明下一条执行 PC 确为 branch PC-4、16 个原始
-  target/marker 完整、零 sentinel、无异常并正常退出。它是一次 backward redirect，尚不是带计数器的
-  多次迭代 loop。target-shape 空域或重复项直接报错。
+  target/marker 完整、零 sentinel、无异常并正常退出。它是一次 backward redirect，与 counted loop
+  分开建模。target-shape 空域或重复项直接报错。
+- 条件 branch 现在另有 `BackwardLoopCounted` topology 和显式 inclusive
+  `conditional_branch_loop_iteration_count_range`。range 必须位于 `2..=256`，不截断；counter 必须是
+  调用者范围内非零、且与原始 branch source 分离的寄存器。固定 32-bit `ADDI/BNEZ/J` helper block
+  让所有标准/压缩原始 branch 都使用 typed `-12` offset 并精确执行 N 次，随后由 counter helper 退出；
+  缺 counter、非法 range、空域或重复项直接报错。16 条双 XLEN 静态 sequence 逐一检查 N=4 的结构与
+  round-trip。Spike-only 动态回归为每个 XLEN 的 8 个 opcode 配置 2/3/4/5 次并重复一轮，从原始
+  commit log 证明两个 XLEN 共 56 次 target retirement、每次 `PC→PC-12→PC-8`、counter 逐次降到 0、
+  末次经 `PC-4 J` 到 marker，且零 sentinel、无异常并正常退出。该场景尚不覆盖原始 branch 自身由
+  taken 变为 not-taken 的 data-dependent exit 或嵌套 loop。
 - `jal/c.j/c.jal` 的 link destination 也有显式场景域：discard `x0`、return-address `x1`、配置范围
   中最低/最高/seed-random 的 alternate link。JAL 五种场景在两个 XLEN 下都覆盖，C.J 固定 discard，
   C.JAL 仅 RV32 固定 `x1`，共 13 个合法实例。静态回归检查精确 link 与 bounded capsule；Spike-only

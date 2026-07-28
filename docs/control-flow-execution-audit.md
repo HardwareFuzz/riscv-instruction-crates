@@ -176,7 +176,9 @@ fingerprint。空域、重复域和不可用寄存器均有负例。
 
 - `ForwardOutcome`：使用前述 `+8/+6` capsule，并由 taken probability 选择 taken/not-taken；
 - `BackwardRedirectOnce`：强制构造满足当前 opcode 的 taken operand，把原始 branch immediate 改为
-  `-4`，从主指令 PC 跳到 `PC-4` 的 backward trampoline，再由 trampoline 前跳到共同 continuation。
+  `-4`，从主指令 PC 跳到 `PC-4` 的 backward trampoline，再由 trampoline 前跳到共同 continuation；
+- `BackwardLoopCounted`：强制构造 taken operand，把原始 branch immediate 改为 `-12`，通过独立、
+  不与 branch source alias 的显式 counter 重复执行原始 branch，再由 counter helper 退出。
 
 backward capsule 先在 `.option norvc` 下放置两个固定 32-bit trampoline jump，因此标准和压缩 branch
 都能精确使用 `-4`。压缩主指令只在自己的局部作用域重新打开 RVC。正确路径不会执行主指令后的
@@ -187,7 +189,49 @@ fallthrough sentinel；如果 CPU 错误地把 branch 当作 not-taken，仍会�
 offset mutation、两条 trampoline jump、三个 label 的引用关系、sentinel 和 round-trip。Spike-only
 回归进一步逐条证明原始 branch 的下一条已执行指令位于 `branch PC-4`、该指令确为 backward
 trampoline `j`，随后 16 个 marker 全部执行、sentinel 为零、无异常且正常退出。这个场景是一次真实
-backward redirect，不是多次迭代 loop；后者仍需独立计数器与终止合同。
+backward redirect，与下面的多次迭代 loop 是两个独立场景。
+
+### 显式计数的多次 backward loop
+
+`BackwardLoopCounted` 使用
+`conditional_branch_loop_iteration_count_range` 选择 inclusive iteration count。合法范围必须完全位于
+`2..=256`；低于 2、反向范围或超过上限都直接报错，不截断或重采样到另一个场景。标准双源 branch
+除两个 source 外还需要第三个配置内非零 counter；压缩 branch 也需要一个与 `x8..x15` source 不同的
+配置内 counter。无独立寄存器时返回错误，不 alias source，也不扩大调用者寄存器范围。
+
+固定布局为：
+
+```asm
+.option push
+.option norvc
+li counter, N
+j main
+back:
+addi counter, counter, -1
+bnez counter, main
+j continuation
+main:
+<original branch> ..., . + -12
+nop                         # 原始 branch 错误 not-taken 才会执行
+continuation:
+.option pop
+```
+
+`back` 到 `main` 之间的 `ADDI/BNE/J` 固定为三个 32-bit helper，因此标准和压缩原始 branch 都精确使用
+`-12`。压缩 branch 只在主指令自己的局部范围打开 RVC。原始 branch 执行 N 次且每次都应 taken；第 N
+次到达 `back` 后 counter 从 1 减为 0，helper `BNEZ` not-taken，随后 `J` 跳过原始 branch 与 sentinel，
+进入 continuation。`conditional_branch_taken_probability` 不覆盖这个显式 topology。
+
+静态矩阵覆盖 RV32/RV64 × 8 个条件 branch opcode 的 16 条 sequence，以 N=4 检查原始 opcode、typed
+`-12` offset、counter/source 分离、counter 初始化、decrement、helper label/jump 引用、sentinel 和
+round-trip；负例覆盖非法 count range 以及标准/压缩 branch 没有独立 counter 的配置。
+
+Spike-only 动态矩阵给每个 XLEN 的 8 条 branch 依次配置 2、3、4、5 次并重复一轮，所以每个 XLEN
+共有 28 次、两个 XLEN 共 56 次原始 negative-offset branch retirement。回归从同一次运行保存的原始
+Spike commit log 逐次证明 `branch PC → PC-12 ADDI → PC-8 BNEZ`，counter 精确按 N-1 到 0 递减；
+非末次回到原始 branch，末次进入 `PC-4 J` 和唯一 marker。16 个 loop 均为零 sentinel、无异常并正常
+退出。框架的汇总输出按静态 PC 合并重复 retirement，因此动态次数必须以原始 Spike commit log 为准，
+不能把一个汇总 row 错当成一次执行。
 
 ## 当前间接、返回和表跳转胶囊
 
@@ -243,6 +287,8 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
 - 上述 8 条条件分支的 5 种 operand scenario 全部在两个 XLEN 下执行，共 160 个原始 branch target；
 - RV32/RV64 的 8 条条件分支各执行一次 `-4` backward redirect，共 16 条负偏移 target；
+- RV32/RV64 的 8 条条件分支各执行一个 2..5 次的显式 counted backward loop，共 16 个 loop、56 次
+  原始 `-12` branch retirement；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
 - 直接跳转 link 矩阵在 RV32 执行 7 个、RV64 执行 6 个合法场景，精确验证 `PC+4/PC+2` link；
 - 直接跳转 call/return 矩阵在 RV32 执行 5 个、RV64 执行 4 个合法场景，证明 9 条 link 都被真实
@@ -264,6 +310,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 ```text
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
 spike_backward_branch_redirects_execute_negative_offsets_and_normal_exit
+spike_counted_backward_branch_loops_execute_exact_iterations_and_normal_exit
 spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
 spike_direct_jump_call_and_return_consumes_links_and_reaches_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
@@ -279,8 +326,8 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 还缺带显式迭代次数的多次 backward loop、嵌套 call/return，以及多级 return-address
-  保存、覆盖和恢复；
+- 还缺原始 branch 自身从 taken 过渡到 not-taken 的 data-dependent loop、嵌套 loop、嵌套
+  call/return，以及多级 return-address 保存、覆盖和恢复；
 - 当前 direct call/return 只有一层本地 callee；它证明单个 link 被后续真实 return 消费，不能外推为
   嵌套调用链或 ABI 栈帧行为；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
