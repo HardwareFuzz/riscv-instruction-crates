@@ -3,14 +3,14 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, CsrSequenceOperand,
-    DirectJumpLinkScenario, FLen, IndirectJumpRegisterScenario, InstructionSequence,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
-    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
-    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
-    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
-    sample_scalar_floating_point_bits_with_nan_strategy,
+    AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
+    ConditionalBranchOperandScenario, CsrSequenceOperand, DirectJumpLinkScenario, FLen,
+    IndirectJumpRegisterScenario, InstructionSequence, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
+    RegisterBank, RegisterRenderStyle, ScalarFloatingPointBoxingPattern,
+    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorOperandValuePattern,
+    VectorRegisterGroupRelationship, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
+    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -282,6 +282,16 @@ pub trait InstructionSequenceHints {
 
     fn sequence_direct_control_flow_setup(&self) -> Option<DirectControlFlowSequenceSetup> {
         None
+    }
+
+    fn sequence_set_direct_control_flow_offset(
+        &mut self,
+        _offset: i32,
+    ) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::new(
+            "direct control-flow sequence",
+            "instruction does not expose a mutable direct-control-flow offset",
+        ))
     }
 
     fn sequence_indirect_control_flow_setup(&self) -> Option<IndirectControlFlowSequenceSetup> {
@@ -5630,7 +5640,7 @@ fn append_direct_control_flow_sequence_setup<T, R>(
     config: &RandomConfig,
 ) -> Result<Vec<T>, RandomGenerationError>
 where
-    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    T: From<PseudoInstruction> + RuntimeOperandAccess + InstructionSequenceHints,
     R: rand::Rng,
 {
     let Some(setup) = setup else {
@@ -5666,7 +5676,40 @@ where
     }
 
     let expected_offset = if compressed { 6 } else { 8 };
-    if setup.offset != expected_offset {
+    let branch_control_flow_scenario = if conditional {
+        let scenarios = &config
+            .control_flow_execution_config
+            .conditional_branch_control_flow_scenarios;
+        if scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "direct control-flow sequence",
+                format!(
+                    "{} requires a nonempty control_flow_execution_config.conditional_branch_control_flow_scenarios contract",
+                    setup.mnemonic
+                ),
+            ));
+        }
+        Some(scenarios[rng.random_range(0..scenarios.len())])
+    } else {
+        None
+    };
+    let backward_redirect = matches!(
+        branch_control_flow_scenario,
+        Some(ConditionalBranchControlFlowScenario::BackwardRedirectOnce)
+    );
+    if backward_redirect {
+        main_instruction
+            .sequence_set_direct_control_flow_offset(-4)
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!(
+                        "failed to assign {} negative branch offset -4: {error}",
+                        setup.mnemonic
+                    ),
+                )
+            })?;
+    } else if setup.offset != expected_offset {
         return Err(RandomGenerationError::new(
             "direct control-flow sequence",
             format!(
@@ -5677,23 +5720,27 @@ where
     }
 
     if conditional {
-        let probability = config
-            .control_flow_execution_config
-            .conditional_branch_taken_probability;
-        if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
-            return Err(RandomGenerationError::new(
-                "direct control-flow sequence",
-                format!(
-                    "control_flow_execution_config.conditional_branch_taken_probability must be finite and in [0, 1], got {probability}"
-                ),
-            ));
-        }
-        let taken = if probability <= 0.0 {
-            false
-        } else if probability >= 1.0 {
+        let taken = if backward_redirect {
             true
         } else {
-            rng.random_range(0.0..1.0) < probability
+            let probability = config
+                .control_flow_execution_config
+                .conditional_branch_taken_probability;
+            if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
+                return Err(RandomGenerationError::new(
+                    "direct control-flow sequence",
+                    format!(
+                        "control_flow_execution_config.conditional_branch_taken_probability must be finite and in [0, 1], got {probability}"
+                    ),
+                ));
+            }
+            if probability <= 0.0 {
+                false
+            } else if probability >= 1.0 {
+                true
+            } else {
+                rng.random_range(0.0..1.0) < probability
+            }
         };
         let scenarios = &config
             .control_flow_execution_config
@@ -5749,6 +5796,38 @@ where
                 purpose: LoadImmediatePurpose::Generic,
             }));
         }
+    }
+
+    if backward_redirect {
+        let trampoline_label = format!(".Lriscv_branch_back_{:016x}", rng.random::<u64>());
+        let main_label = format!(".Lriscv_branch_main_{:016x}", rng.random::<u64>());
+        let continuation_label = format!(".Lriscv_branch_continue_{:016x}", rng.random::<u64>());
+        pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+        pre_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        pre_instructions.push(T::from(PseudoInstruction::Jump {
+            label: main_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Label {
+            name: trampoline_label,
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Jump {
+            label: continuation_label.clone(),
+        }));
+        pre_instructions.push(T::from(PseudoInstruction::Label { name: main_label }));
+        if compressed {
+            pre_instructions.push(T::from(PseudoInstruction::OptionRvc));
+        }
+
+        let mut post_instructions = Vec::new();
+        if compressed {
+            post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+        }
+        post_instructions.push(T::from(PseudoInstruction::Nop));
+        post_instructions.push(T::from(PseudoInstruction::Label {
+            name: continuation_label,
+        }));
+        post_instructions.push(T::from(PseudoInstruction::OptionPop));
+        return Ok(post_instructions);
     }
 
     pre_instructions.push(T::from(PseudoInstruction::OptionPush));

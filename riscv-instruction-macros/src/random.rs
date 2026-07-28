@@ -1260,7 +1260,7 @@ fn generate_sequence_hints_impl(
             };
             let direct_control_flow_setup_body = match (
                 sequence_args.direct_control_flow.as_deref(),
-                direct_control_flow_immediate_field_ident,
+                direct_control_flow_immediate_field_ident.as_ref(),
             ) {
                 (Some(mnemonic), Some(field_ident)) => quote! {
                     Some(#direct_control_flow_setup_ident {
@@ -1271,6 +1271,25 @@ fn generate_sequence_hints_impl(
                     })
                 },
                 (None, None) => quote! { None },
+                _ => unreachable!("direct control-flow sequence arguments were validated together"),
+            };
+            let set_direct_control_flow_offset_body = match (
+                sequence_args.direct_control_flow_immediate.as_deref(),
+                direct_control_flow_immediate_field_ident.as_ref(),
+            ) {
+                (Some(operand_name), Some(field_ident)) => quote! {
+                    ::riscv_instruction_types::set_validated_i32_operand_from_i64(
+                        &mut self.#field_ident,
+                        #operand_name,
+                        i64::from(offset),
+                    )
+                },
+                (None, None) => quote! {
+                    Err(::riscv_instruction_types::OperandAccessError::new(
+                        "direct control-flow sequence",
+                        "instruction does not expose a mutable direct-control-flow offset",
+                    ))
+                },
                 _ => unreachable!("direct control-flow sequence arguments were validated together"),
             };
             let stack_frame_setup_body = match (
@@ -1511,6 +1530,13 @@ fn generate_sequence_hints_impl(
                         #direct_control_flow_setup_body
                     }
 
+                    fn sequence_set_direct_control_flow_offset(
+                        &mut self,
+                        offset: i32,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        #set_direct_control_flow_offset_body
+                    }
+
                     fn sequence_indirect_control_flow_setup(&self) -> Option<#indirect_control_flow_setup_ident> {
                         #indirect_control_flow_setup_body
                     }
@@ -1668,6 +1694,18 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let set_direct_control_flow_offset_match_arms =
+                data_enum.variants.iter().map(|variant| {
+                    let variant_ident = &variant.ident;
+                    match &variant.fields {
+                        Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                            quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_set_direct_control_flow_offset(inner, offset) }
+                        }
+                        Fields::Named(_) => quote! { Self::#variant_ident { .. } => Err(::riscv_instruction_types::OperandAccessError::new("direct control-flow sequence", "enum variant does not expose a mutable direct-control-flow offset")) },
+                        Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => Err(::riscv_instruction_types::OperandAccessError::new("direct control-flow sequence", "enum variant does not expose a mutable direct-control-flow offset")) },
+                        Fields::Unit => quote! { Self::#variant_ident => Err(::riscv_instruction_types::OperandAccessError::new("direct control-flow sequence", "enum variant does not expose a mutable direct-control-flow offset")) },
+                    }
+                });
             let indirect_control_flow_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -1914,6 +1952,15 @@ fn generate_sequence_hints_impl(
                     fn sequence_direct_control_flow_setup(&self) -> Option<#direct_control_flow_setup_ident> {
                         match self {
                             #(#direct_control_flow_match_arms),*
+                        }
+                    }
+
+                    fn sequence_set_direct_control_flow_offset(
+                        &mut self,
+                        offset: i32,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        match self {
+                            #(#set_direct_control_flow_offset_match_arms),*
                         }
                     }
 

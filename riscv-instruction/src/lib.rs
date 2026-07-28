@@ -18,19 +18,20 @@ mod test {
         RegisterBank as SchemaRegisterBank,
     };
     use riscv_instruction_types::{
-        AsmDecodeWithContext, AsmEncode, ConditionalBranchOperandScenario, DirectJumpLinkScenario,
-        FLen, FloatingPointOperandFormat, FloatingPointOperandFormatHint,
-        IndirectJumpRegisterScenario, InstructionSequence, InstructionSequenceHints,
-        IntegerAddSubOperation, IntegerAddSubScenario, IntegerComparisonOperation,
-        IntegerComparisonScenario, IntegerDivisionOperation, IntegerDivisionScenario,
-        IntegerMultiplyOperation, IntegerMultiplyScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
-        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
+        ConditionalBranchOperandScenario, DirectJumpLinkScenario, FLen, FloatingPointOperandFormat,
+        FloatingPointOperandFormatHint, IndirectJumpRegisterScenario, InstructionSequence,
+        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
+        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
+        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
+        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
+        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
+        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
+        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -191,6 +192,10 @@ mod test {
             ],
             operand_scratch_memory_address_range: Some((0x4000, 0x400f)),
         };
+        config
+            .control_flow_execution_config
+            .conditional_branch_control_flow_scenarios =
+            vec![ConditionalBranchControlFlowScenario::ForwardOutcome];
         config
     }
 
@@ -6781,6 +6786,134 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn conditional_branches_cover_a_taken_negative_offset_backward_trampoline() {
+        let mut combinations = 0;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for mnemonic in [
+                "beq", "bne", "blt", "bge", "bltu", "bgeu", "c.beqz", "c.bnez",
+            ] {
+                let asm = if mnemonic.starts_with("c.") {
+                    format!("{mnemonic} x8, . + 6")
+                } else {
+                    format!("{mnemonic} x8, x9, . + 8")
+                };
+                let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                    .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.register_operand_config.integer_register_number_range = (8, 20);
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_taken_probability = 0.0;
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_control_flow_scenarios =
+                    vec![ConditionalBranchControlFlowScenario::BackwardRedirectOnce];
+                config
+                    .control_flow_execution_config
+                    .conditional_branch_operand_scenarios =
+                    vec![ConditionalBranchOperandScenario::AlternatingBits];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(
+                        0x4241_434b_4252_0000 ^ u64::from(profile.xlen.bits()) ^ combinations,
+                    ),
+                    &config,
+                )
+                .unwrap_or_else(|error| panic!("build {context:?} backward `{mnemonic}`: {error}"));
+                assert!(
+                    sequence.instruction.to_string().ends_with(". + -4"),
+                    "{sequence:#?}"
+                );
+
+                let jumps = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Jump { label }) => {
+                            Some(label.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let pre_labels = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) => {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let continuation = sequence
+                    .post_instructions
+                    .iter()
+                    .find_map(|instruction| match instruction {
+                        RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) => {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .expect("backward capsule continuation label");
+                assert_eq!(jumps.len(), 2, "{sequence:#?}");
+                assert_eq!(pre_labels.len(), 2, "{sequence:#?}");
+                assert!(pre_labels[0].starts_with(".Lriscv_branch_back_"));
+                assert!(pre_labels[1].starts_with(".Lriscv_branch_main_"));
+                assert_eq!(jumps[0], pre_labels[1]);
+                assert_eq!(jumps[1], continuation);
+                assert!(continuation.starts_with(".Lriscv_branch_continue_"));
+                assert!(sequence.post_instructions.iter().any(|instruction| {
+                    matches!(
+                        instruction,
+                        RiscvInstruction::Pseudo(PseudoInstruction::Nop)
+                    )
+                }));
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                combinations += 1;
+            }
+        }
+        assert_eq!(combinations, 16);
+    }
+
+    #[test]
+    fn conditional_branch_control_flow_scenarios_reject_empty_or_duplicate_domains() {
+        let branch = || {
+            RiscvInstruction::decode_asm_with_context("bne x8, x9, . + 8", IsaDecodeContext::RV64)
+                .expect("decode branch target-shape contract")
+        };
+        let mut config = test_random_config();
+        config
+            .control_flow_execution_config
+            .conditional_branch_control_flow_scenarios
+            .clear();
+        let error = build_instruction_sequence(
+            branch(),
+            &mut StdRng::seed_from_u64(0x4241_434b_4552_0000),
+            &config,
+        )
+        .expect_err("empty branch target-shape domain must not fall back");
+        assert!(error.to_string().contains("requires a nonempty"), "{error}");
+
+        config
+            .control_flow_execution_config
+            .conditional_branch_control_flow_scenarios = vec![
+            ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
+            ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
+        ];
+        let error = build_instruction_sequence(
+            branch(),
+            &mut StdRng::seed_from_u64(0x4241_434b_4552_0001),
+            &config,
+        )
+        .expect_err("duplicate branch target shapes must not skew selection");
+        assert!(error.to_string().contains("duplicate entry"), "{error}");
     }
 
     #[test]
