@@ -1906,6 +1906,8 @@ mod test {
             };
             config.vector_execution_config.lmul_values = vec![lmul];
             config.vector_execution_config.active_element_count_range = (1, 8);
+            config.vector_execution_config.index_patterns =
+                vec![riscv_instruction_types::VectorIndexPattern::SingleElementZero];
             config.vector_execution_config.register_group_relationships = vec![relationship];
             let instruction =
                 RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
@@ -1973,6 +1975,21 @@ mod test {
         assert!(
             (data_start..data_start + 2).contains(&register(&source_overlap, "vs2")),
             "indexed source must occupy one register of the two-register data group"
+        );
+        let index_register = register(&source_overlap, "vs2");
+        let shared_load_position = source_overlap
+            .pre_instructions
+            .iter()
+            .position(|helper| helper.encode_asm() == format!("vl1re8.v v{index_register}, (x28)"))
+            .expect("shared data/index register must be staged");
+        let index_setup_position = source_overlap
+            .pre_instructions
+            .iter()
+            .position(|helper| helper.encode_asm() == format!("vmv.v.i v{index_register}, 0"))
+            .expect("safe indexed offset pattern must be installed");
+        assert!(
+            index_setup_position > shared_load_position,
+            "semantic index pattern must be the final write to shared source storage"
         );
 
         let destination_alias = build(

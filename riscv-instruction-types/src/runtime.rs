@@ -4580,6 +4580,19 @@ where
         .sequence_set_vector_masked(masked)
         .is_some();
     let uses_implicit_v0 = main_instruction.sequence_uses_implicit_vector_mask_register();
+    // Stage ordinary vector storage before indexed offsets. A legal
+    // source/source relationship can make an indexed-store data group share
+    // physical registers with its index group; installing the semantic index
+    // pattern last preserves both the requested alias and a safe address set.
+    append_vector_operand_setup(
+        pre_instructions,
+        main_instruction,
+        name,
+        context,
+        memory_strategy,
+        rng,
+        config,
+    )?;
     match memory_strategy {
         VectorMemoryStrategy::Index(pattern) => append_vector_index_setup(
             pre_instructions,
@@ -4600,15 +4613,6 @@ where
             )?);
         }
     }
-    append_vector_operand_setup(
-        pre_instructions,
-        main_instruction,
-        name,
-        context,
-        memory_strategy,
-        rng,
-        config,
-    )?;
     if (masked && mask_field_present) || uses_implicit_v0 {
         let initialization = vector_mask_initialization(name, rng, config)?;
         pre_instructions.push(decode_sequence_instruction(&initialization, config)?);
