@@ -1314,6 +1314,80 @@ where
     )
 }
 
+fn append_dynamic_floating_rounding_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    rng: &mut R,
+    config: &RandomConfig,
+    dynamic_modes: &[u8],
+    sequence_kind: &'static str,
+    contract_description: &str,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: AsmDecodeWithContext + InstructionSequenceHints + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    if !config.csr_execution_config.floating_state_enabled {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "{contract_description} requires csr_execution_config.floating_state_enabled=true so frm is accessible"
+            ),
+        ));
+    }
+    if dynamic_modes.is_empty() {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "{contract_description} requires a nonempty floating_point_execution_config.dynamic_rounding_modes contract"
+            ),
+        ));
+    }
+
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    if scratch_min <= operand_max && operand_min <= scratch_max {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for frm save/restore"
+            ),
+        ));
+    }
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let scratch_number = (scratch_min..=scratch_max.min(31))
+        .find(|number| *number != 0 && !used.contains(number))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                sequence_kind,
+                format!(
+                    "CSR scratch register range x{scratch_min}-x{scratch_max} has no nonzero register available for frm save/restore"
+                ),
+            )
+        })?;
+    let selected_frm = dynamic_modes[rng.random_range(0..dynamic_modes.len())];
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                sequence_kind,
+                format!("failed to build dynamic rounding helper `{asm}`: {error}"),
+            )
+        })
+    };
+    pre_instructions.push(decode(&format!("csrrs x{scratch_number}, frm, x0"))?);
+    pre_instructions.push(decode(&format!("csrrwi x0, frm, {selected_frm}"))?);
+    Ok(vec![decode(&format!("csrrw x0, frm, x{scratch_number}"))?])
+}
+
 fn append_scalar_floating_rounding_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &T,
@@ -1330,64 +1404,17 @@ where
     if rounding_mode != 7 {
         return Ok(Vec::new());
     }
-    if !config.csr_execution_config.floating_state_enabled {
-        return Err(RandomGenerationError::new(
-            "scalar floating-point sequence",
-            "rm=dyn requires csr_execution_config.floating_state_enabled=true so frm is accessible",
-        ));
-    }
-    let dynamic_modes = &config
-        .floating_point_execution_config
-        .dynamic_rounding_modes;
-    if dynamic_modes.is_empty() {
-        return Err(RandomGenerationError::new(
-            "scalar floating-point sequence",
-            "rm=dyn requires a nonempty floating_point_execution_config.dynamic_rounding_modes contract",
-        ));
-    }
-
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    if scratch_min <= operand_max && operand_min <= scratch_max {
-        return Err(RandomGenerationError::new(
-            "scalar floating-point sequence",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for frm save/restore"
-            ),
-        ));
-    }
-    let used = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let scratch_number = (scratch_min..=scratch_max.min(31))
-        .find(|number| *number != 0 && !used.contains(number))
-        .ok_or_else(|| {
-            RandomGenerationError::new(
-                "scalar floating-point sequence",
-                format!(
-                    "CSR scratch register range x{scratch_min}-x{scratch_max} has no nonzero register available for frm save/restore"
-                ),
-            )
-        })?;
-    let selected_frm = dynamic_modes[rng.random_range(0..dynamic_modes.len())];
-    let ctx = match config.isa_profile.xlen {
-        XLen::X32 => IsaDecodeContext::RV32,
-        XLen::X64 => IsaDecodeContext::RV64,
-    };
-    let decode = |asm: &str| {
-        T::decode_asm_with_context(asm, ctx).map_err(|error| {
-            RandomGenerationError::new(
-                "scalar floating-point sequence",
-                format!("failed to build dynamic rounding helper `{asm}`: {error}"),
-            )
-        })
-    };
-    pre_instructions.push(decode(&format!("csrrs x{scratch_number}, frm, x0"))?);
-    pre_instructions.push(decode(&format!("csrrwi x0, frm, {selected_frm}"))?);
-    Ok(vec![decode(&format!("csrrw x0, frm, x{scratch_number}"))?])
+    append_dynamic_floating_rounding_setup(
+        pre_instructions,
+        main_instruction,
+        rng,
+        config,
+        &config
+            .floating_point_execution_config
+            .dynamic_rounding_modes,
+        "scalar floating-point sequence",
+        "rm=dyn",
+    )
 }
 
 fn scalar_floating_format_for_vector_sew(
@@ -2151,16 +2178,7 @@ fn vector_context_for_instruction<R: rand::Rng>(
     // register-group contract.
     let _ = VectorTypeImmediate::random_with_rng(rng, config)?;
     let vector = &config.vector_execution_config;
-
     let is_float = vector_instruction_is_float(name);
-    if is_float && !vector.floating_rounding_mode_valid {
-        return Err(RandomGenerationError::new(
-            "vector instruction sequence",
-            format!(
-                "{name} requires vector_execution_config.floating_rounding_mode_valid=true so dynamic frm cannot contain a reserved encoding"
-            ),
-        ));
-    }
 
     if vector_memory_fixed_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
         || vector_whole_register_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
@@ -3533,11 +3551,25 @@ where
             ),
         ));
     }
-    if vector_instruction_is_float(name) && !config.csr_execution_config.floating_state_enabled {
+    let is_float = vector_instruction_is_float(name);
+    if is_float && !config.csr_execution_config.floating_state_enabled {
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
             format!(
                 "{name} requires csr_execution_config.floating_state_enabled=true; vector state alone does not enable the floating-point register file"
+            ),
+        ));
+    }
+    if is_float
+        && config
+            .floating_point_execution_config
+            .dynamic_rounding_modes
+            .is_empty()
+    {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} implicitly reads frm and requires a nonempty floating_point_execution_config.dynamic_rounding_modes contract"
             ),
         ));
     }
@@ -3698,16 +3730,31 @@ where
     }
 
     // VSET* and every helper vector instruction above reset vstart to zero on
-    // successful completion. Write the requested restart position last so it
-    // applies only to the generated main instruction and cannot truncate mask
-    // or indexed-offset initialization.
+    // successful completion. Write the requested restart position after the
+    // last vector helper so it applies only to the generated main instruction
+    // and cannot truncate mask or indexed-offset initialization. A following
+    // scalar CSR helper may select frm without changing vstart.
     let vstart = vector_vstart_value(name, context.vl, rng, config)?;
     pre_instructions.push(decode_sequence_instruction(
         &format!("csrrwi x0, vstart, {vstart}"),
         config,
     )?);
 
-    let mut post_instructions = Vec::new();
+    let mut post_instructions = if is_float {
+        append_dynamic_floating_rounding_setup(
+            pre_instructions,
+            main_instruction,
+            rng,
+            config,
+            &config
+                .floating_point_execution_config
+                .dynamic_rounding_modes,
+            "vector floating-point sequence",
+            name,
+        )?
+    } else {
+        Vec::new()
+    };
     if sets_vxsat && config.vector_execution_config.append_vxsat_readback {
         post_instructions.push(vector_vxsat_readback(main_instruction, config)?);
     }

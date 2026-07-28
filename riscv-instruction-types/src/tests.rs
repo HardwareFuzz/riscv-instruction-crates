@@ -1074,7 +1074,6 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
             VectorMaskPattern::SparseAlternating,
             VectorMaskPattern::DenseAlternating,
         ],
-        floating_rounding_mode_valid: true,
     };
 
     let error = VectorTypeImmediate::random_with_rng(&mut rng, &config)

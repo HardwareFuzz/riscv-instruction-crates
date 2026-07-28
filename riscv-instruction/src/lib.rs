@@ -143,7 +143,6 @@ mod test {
                 riscv_instruction_types::VectorMaskPattern::SparseAlternating,
                 riscv_instruction_types::VectorMaskPattern::DenseAlternating,
             ],
-            floating_rounding_mode_valid: true,
         };
         config
     }
@@ -1445,6 +1444,7 @@ mod test {
             indexed_memory: usize,
             strided_memory: usize,
             scalar_floating_sources: usize,
+            floating_frm_capsules: usize,
         }
         fn audit_vector_state(
             sequence: &InstructionSequence<RiscvInstruction>,
@@ -1455,6 +1455,8 @@ mod test {
                 .sequence_vector_instruction_name()
                 .expect("catalog vector variant must expose its mnemonic");
             let is_vset = matches!(name, "vsetivli" | "vsetvl" | "vsetvli");
+            let is_float =
+                (name.starts_with("vf") && name != "vfirst.m") || name.starts_with("vmf");
             if ["vlux", "vlox", "vsux", "vsox"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -1476,14 +1478,55 @@ mod test {
             assert_eq!(vstart, usize::from(!is_vset), "{name}");
             if !is_vset {
                 counts.vstart += 1;
+                let expected_index = sequence.pre_instructions.len() - if is_float { 3 } else { 1 };
+                assert!(
+                    sequence.pre_instructions[expected_index]
+                        .encode_asm()
+                        .starts_with("csrrwi x0, vstart, "),
+                    "{name} must write vstart after every vector helper and before any scalar frm capsule"
+                );
+            }
+            let frm_saves = sequence
+                .pre_instructions
+                .iter()
+                .filter(|instruction| instruction.encode_asm() == "csrrs x28, frm, x0")
+                .count();
+            let frm_selects = sequence
+                .pre_instructions
+                .iter()
+                .filter(|instruction| instruction.encode_asm().starts_with("csrrwi x0, frm, "))
+                .count();
+            let frm_restores = sequence
+                .post_instructions
+                .iter()
+                .filter(|instruction| instruction.encode_asm() == "csrrw x0, frm, x28")
+                .count();
+            assert_eq!(frm_saves, usize::from(is_float), "{name}");
+            assert_eq!(frm_selects, usize::from(is_float), "{name}");
+            assert_eq!(frm_restores, usize::from(is_float), "{name}");
+            if is_float {
+                counts.floating_frm_capsules += 1;
+                assert_eq!(
+                    sequence.pre_instructions[sequence.pre_instructions.len() - 2].encode_asm(),
+                    "csrrs x28, frm, x0",
+                    "{name} must save frm immediately before selecting a concrete mode"
+                );
                 assert!(
                     sequence
                         .pre_instructions
                         .last()
                         .is_some_and(|instruction| instruction
                             .encode_asm()
-                            .starts_with("csrrwi x0, vstart, ")),
-                    "{name} must write vstart after every vector helper"
+                            .starts_with("csrrwi x0, frm, ")),
+                    "{name} must select concrete frm immediately before the target"
+                );
+                assert_eq!(
+                    sequence
+                        .post_instructions
+                        .first()
+                        .map(AsmEncode::encode_asm),
+                    Some("csrrw x0, frm, x28".to_string()),
+                    "{name} must restore frm immediately after the target"
                 );
             }
             if sequence
@@ -1640,6 +1683,7 @@ mod test {
         assert_eq!(state_counts.indexed_memory, 256);
         assert_eq!(state_counts.strided_memory, 128);
         assert_eq!(state_counts.scalar_floating_sources, 80);
+        assert_eq!(state_counts.floating_frm_capsules, 210);
     }
 
     #[test]
@@ -2142,6 +2186,54 @@ mod test {
     }
 
     #[test]
+    fn every_vector_floating_instruction_saves_selects_and_restores_concrete_frm() {
+        let mut rng = StdRng::seed_from_u64(0x5646_524d_5f44_594e);
+        for frm in 0..=4 {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F64));
+            config
+                .floating_point_execution_config
+                .dynamic_rounding_modes = vec![frm];
+            config.vector_execution_config.sew_bits = vec![32];
+            config.vector_execution_config.floating_sew_bits = vec![32];
+            config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+            config.vector_execution_config.active_element_count_range = (1, 1);
+            config.vector_execution_config.vstart_strategies = vec![VectorStartStrategy::Zero];
+
+            // VFSGNJ is mathematically unaffected by rounding, but the V specification still
+            // reserves execution with an invalid frm. It therefore exercises the rule that the
+            // concrete-mode capsule applies to every vector floating-point instruction.
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vfsgnj.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode VFSGNJ.VV");
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build VFSGNJ.VV frm={frm}: {error}"));
+            let pre = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = sequence
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(pre[pre.len() - 3].starts_with("csrrwi x0, vstart, "));
+            assert_eq!(
+                &pre[pre.len() - 2..],
+                &[
+                    "csrrs x28, frm, x0".to_string(),
+                    format!("csrrwi x0, frm, {frm}"),
+                ]
+            );
+            assert_eq!(post, vec!["csrrw x0, frm, x28".to_string()]);
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
+    }
+
+    #[test]
     fn vector_scalar_floating_sources_follow_active_sew_and_box_bfloat_without_flh() {
         let mut rng = StdRng::seed_from_u64(0x5646_5352_435f_5345);
         for (sew, expected_store, expected_load) in [
@@ -2281,6 +2373,36 @@ mod test {
         let error = build_instruction_sequence(instruction(), &mut rng, &config)
             .expect_err("vector state must not imply an enabled floating register file");
         assert!(error.to_string().contains("floating_state_enabled=true"));
+
+        let rounding_insensitive = || {
+            RiscvInstruction::decode_asm_with_context(
+                "vfsgnj.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode VFSGNJ.VV")
+        };
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .dynamic_rounding_modes
+            .clear();
+        let error = build_instruction_sequence(rounding_insensitive(), &mut rng, &config)
+            .expect_err("every vector floating instruction needs a concrete frm domain");
+        assert!(
+            error.to_string().contains("implicitly reads frm"),
+            "{error}"
+        );
+
+        let mut config = test_random_config();
+        config.register_operand_config.integer_register_number_range = (13, 31);
+        let error = build_instruction_sequence(rounding_insensitive(), &mut rng, &config)
+            .expect_err("vector frm scratch range must be explicitly reserved");
+        assert!(
+            error
+                .to_string()
+                .contains("overlaps generated integer operand range"),
+            "{error}"
+        );
 
         let mut config = test_random_config();
         config

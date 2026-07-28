@@ -729,11 +729,14 @@ pub enum ScalarFloatingPointValuePattern {
 /// the instruction word.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FloatingPointExecutionConfig {
-    /// Legal concrete `frm` encodings available when an instruction selects `rm=dyn`.
+    /// Legal concrete `frm` encodings available whenever generated floating-point execution
+    /// reads the dynamic rounding mode.
     ///
-    /// Encodings 0..=4 correspond to RNE, RTZ, RDN, RUP, and RMM. Empty is an explicit missing
-    /// dynamic-rounding contract and causes an `rm=dyn` sequence to fail instead of rewriting the
-    /// instruction to a static rounding mode.
+    /// Encodings 0..=4 correspond to RNE, RTZ, RDN, RUP, and RMM. This covers scalar instructions
+    /// whose encoded `rm` is `dyn` and every vector floating-point instruction, because the vector
+    /// ISA implicitly reads `frm` even for operations mathematically unaffected by rounding. Empty
+    /// is an explicit missing contract and causes such a sequence to fail instead of rewriting the
+    /// instruction or trusting ambient CSR state.
     #[serde(default)]
     pub dynamic_rounding_modes: Vec<u8>,
     /// Raw-value classes used to initialize fixed-format scalar sources and vector-scalar
@@ -974,11 +977,6 @@ pub struct VectorExecutionConfig {
     /// instruction is generated; it is never replaced with an implicit mask.
     #[serde(default)]
     pub mask_patterns: Vec<VectorMaskPattern>,
-    /// The surrounding runtime guarantees that the dynamic floating-point
-    /// rounding mode (`frm`) contains a legal encoding before vector floating
-    /// instructions execute.
-    #[serde(default = "VectorExecutionConfig::default_floating_rounding_mode_valid")]
-    pub floating_rounding_mode_valid: bool,
 }
 
 impl VectorExecutionConfig {
@@ -1010,10 +1008,6 @@ impl VectorExecutionConfig {
         0.0
     }
 
-    const fn default_floating_rounding_mode_valid() -> bool {
-        false
-    }
-
     const fn default_append_vxsat_readback() -> bool {
         false
     }
@@ -1039,7 +1033,6 @@ impl Default for VectorExecutionConfig {
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),
             mask_patterns: Vec::new(),
-            floating_rounding_mode_valid: Self::default_floating_rounding_mode_valid(),
         }
     }
 }
