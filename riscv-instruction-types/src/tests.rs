@@ -1074,6 +1074,7 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
             VectorMaskPattern::SparseAlternating,
             VectorMaskPattern::DenseAlternating,
         ],
+        register_group_relationships: vec![crate::VectorRegisterGroupRelationship::Disjoint],
         operand_value_patterns: vec![
             crate::VectorOperandValuePattern::Zero,
             crate::VectorOperandValuePattern::One,

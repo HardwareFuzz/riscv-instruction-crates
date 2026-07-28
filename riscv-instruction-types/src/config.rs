@@ -967,6 +967,39 @@ pub enum VectorOperandValuePattern {
     RandomBits,
 }
 
+/// Explicit relationship requested between encoded vector register groups of
+/// one generated instruction.
+///
+/// Each non-disjoint strategy requires the named architectural relationship to
+/// be realizable for the selected instruction and EEW/EMUL context. The
+/// generator never substitutes `Disjoint` when the configured relationship
+/// domain has no legal member for a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorRegisterGroupRelationship {
+    /// Every encoded vector operand occupies a distinct physical group.
+    Disjoint,
+    /// Two source operands with the same EEW and group shape use the same
+    /// physical group.
+    SourcesAlias,
+    /// Two same-EEW source groups with different shapes, or different aligned
+    /// starts, share at least one physical register without being identical.
+    SourcesOverlap,
+    /// Every encoded vector operand has the same EEW/group shape and uses the
+    /// same physical group. Opcode-specific destination restrictions still
+    /// apply.
+    AllOperandsAlias,
+    /// A destination and source use the same group when EEW is equal. For an
+    /// instruction with the dedicated reduction rule, the scalar destination
+    /// may occupy any register in the selected source group.
+    DestinationAliasesSource,
+    /// A narrower destination begins at the lowest-numbered register of a
+    /// wider source, as required by the base vector overlap rule.
+    DestinationOverlapsLowSource,
+    /// A wider destination and narrower source end at the same
+    /// highest-numbered register, with source EMUL at least one.
+    DestinationOverlapsHighSource,
+}
+
 /// Explicit restart position strategy for a generated vector instruction.
 ///
 /// Strategies that require a nonzero active element are rejected when the
@@ -1082,6 +1115,11 @@ pub struct VectorExecutionConfig {
     /// instruction is generated; it is never replaced with an implicit mask.
     #[serde(default)]
     pub mask_patterns: Vec<VectorMaskPattern>,
+    /// Legal encoded-register relationship classes the caller wants to
+    /// exercise. Empty is a missing vector execution contract and is rejected
+    /// when a vector instruction with encoded vector operands is generated.
+    #[serde(default)]
+    pub register_group_relationships: Vec<VectorRegisterGroupRelationship>,
     /// Raw-value classes used to initialize all explicitly encoded vector
     /// register operands, including destinations whose undisturbed lanes or
     /// accumulator value can be observed. Indexed-offset operands keep using
@@ -1149,6 +1187,7 @@ impl Default for VectorExecutionConfig {
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),
             mask_patterns: Vec::new(),
+            register_group_relationships: Vec::new(),
             operand_value_patterns: Vec::new(),
             operand_scratch_memory_address_range: None,
         }
@@ -1684,6 +1723,14 @@ impl RandomConfig {
             if !unique_mask_patterns.insert(*pattern) {
                 return Err(invalid_config(format!(
                     "vector_execution_config.mask_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_register_group_relationships = std::collections::HashSet::new();
+        for relationship in &vector.register_group_relationships {
+            if !unique_register_group_relationships.insert(*relationship) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.register_group_relationships contains duplicate entry {relationship:?}"
                 )));
             }
         }

@@ -7,8 +7,9 @@ use crate::{
     IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
     RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
     ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
-    VectorOperandValuePattern, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
-    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
+    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
+    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -2403,6 +2404,14 @@ fn vector_context_for_instruction<R: rand::Rng>(
     let _ = VectorTypeImmediate::random_with_rng(rng, config)?;
     let vector = &config.vector_execution_config;
     let is_float = vector_instruction_is_float(name);
+    if !vector_operand_names.is_empty() && vector.register_group_relationships.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires a nonempty vector_execution_config.register_group_relationships domain"
+            ),
+        ));
+    }
 
     if vector_memory_fixed_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
         || vector_whole_register_element_bits(name).is_some_and(|eew| eew > vector.elen_bits)
@@ -2488,7 +2497,12 @@ fn vector_context_for_instruction<R: rand::Rng>(
             else {
                 continue;
             };
-            if !vector_group_layout_possible(&specs, register_range) {
+            if !vector_group_layout_possible(
+                name,
+                &specs,
+                &vector.register_group_relationships,
+                register_range,
+            ) {
                 continue;
             }
 
@@ -2514,10 +2528,11 @@ fn vector_context_for_instruction<R: rand::Rng>(
         return Err(RandomGenerationError::new(
             "vector instruction sequence",
             format!(
-                "{name} has no legal configured SEW/LMUL/VL and disjoint EEW/EMUL register-group layout; sew_bits={:?}, floating_sew_bits={:?}, lmul_values={:?}, VL={}..={}, vector_registers=v{}..v{}",
+                "{name} has no legal configured SEW/LMUL/VL and requested EEW/EMUL register-group relationship; sew_bits={:?}, floating_sew_bits={:?}, lmul_values={:?}, relationships={:?}, VL={}..={}, vector_registers=v{}..v{}",
                 vector.sew_bits,
                 vector.floating_sew_bits,
                 vector.lmul_values,
+                vector.register_group_relationships,
                 configured_min,
                 configured_max,
                 register_range.0,
@@ -2709,6 +2724,7 @@ fn vector_operand_is_mask_register(name: &str, operand_name: &str) -> bool {
 
 fn vector_operand_is_scalar_register(name: &str, operand_name: &str) -> bool {
     (vector_instruction_is_reduction(name) && matches!(operand_name, "vd" | "vs1"))
+        || (vector_instruction_is_crypto(name) && name.ends_with(".vs") && operand_name == "vs2")
         || (matches!(name, "vmv.x.s" | "vfmv.f.s") && operand_name == "vs2")
         || (matches!(name, "vmv.s.x" | "vfmv.s.f") && operand_name == "vd")
 }
@@ -2792,6 +2808,9 @@ struct VectorOperandGroupSpec {
     operand_name: &'static str,
     size: u8,
     alignment: u8,
+    element_bits: u16,
+    emul_at_least_one: bool,
+    is_destination: bool,
 }
 
 fn vector_data_operand_emul(
@@ -2845,13 +2864,13 @@ fn vector_operand_group_specs(
     let segment_count = vector_segment_field_count(name);
     let mut specs = Vec::with_capacity(operand_names.len());
     for &operand_name in operand_names {
-        let (size, alignment) = if let Some(count) = whole_count {
-            (count, count)
+        let (size, alignment, emul_at_least_one) = if let Some(count) = whole_count {
+            (count, count, true)
         } else if matches!(name, "vlm.v" | "vsm.v")
             || vector_operand_is_mask_register(name, operand_name)
             || vector_operand_is_scalar_register(name, operand_name)
         {
-            (1, 1)
+            (1, 1, true)
         } else {
             let emul = vector_data_operand_emul(name, operand_name, sew, lmul)?;
             let fields = if segment_count.is_some() && matches!(operand_name, "vd" | "vs3") {
@@ -2863,7 +2882,7 @@ fn vector_operand_group_specs(
                 return None;
             }
             let size = emul.physical_register_count()?.checked_mul(fields)?;
-            (size, emul.alignment()?)
+            (size, emul.alignment()?, emul.numerator >= emul.denominator)
         };
         if size == 0 || size > 8 || alignment == 0 || alignment > 8 {
             return None;
@@ -2872,6 +2891,9 @@ fn vector_operand_group_specs(
             operand_name,
             size,
             alignment,
+            element_bits: vector_operand_element_bits(name, operand_name, sew)?,
+            emul_at_least_one,
+            is_destination: operand_name == "vd",
         });
     }
     specs.sort_by(|left, right| {
@@ -2886,7 +2908,6 @@ fn vector_operand_group_specs(
 
 fn vector_group_candidates(
     spec: VectorOperandGroupSpec,
-    occupied: &[bool; 32],
     (configured_min, configured_max): (u8, u8),
 ) -> Vec<u8> {
     (configured_min.max(1)..=configured_max.min(31))
@@ -2896,44 +2917,346 @@ fn vector_group_candidates(
                 .checked_add(spec.size - 1)
                 .is_some_and(|end| end <= configured_max && end <= 31)
         })
-        .filter(|start| {
-            (*start..=*start + spec.size - 1).all(|number| !occupied[usize::from(number)])
-        })
         .collect()
 }
 
-fn mark_vector_group(occupied: &mut [bool; 32], spec: VectorOperandGroupSpec, start: u8) {
-    for number in start..=start + spec.size - 1 {
-        occupied[usize::from(number)] = true;
-    }
+fn vector_groups_overlap(
+    left: VectorOperandGroupSpec,
+    left_start: u8,
+    right: VectorOperandGroupSpec,
+    right_start: u8,
+) -> bool {
+    left_start <= right_start + right.size - 1 && right_start <= left_start + left.size - 1
 }
 
-fn vector_group_layout_possible_from(
-    specs: &[VectorOperandGroupSpec],
-    index: usize,
-    occupied: [bool; 32],
-    register_range: (u8, u8),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VectorGroupRelationshipPlan {
+    relationship: VectorRegisterGroupRelationship,
+    first: Option<usize>,
+    second: Option<usize>,
+    reduction_any_overlap: bool,
+    sources_partial_overlap: bool,
+    all_operands_alias: bool,
+}
+
+fn vector_destination_source_overlap_forbidden(
+    name: &str,
+    destination: VectorOperandGroupSpec,
+    source: VectorOperandGroupSpec,
 ) -> bool {
-    if index == specs.len() {
+    debug_assert!(destination.is_destination);
+    debug_assert!(!source.is_destination);
+
+    if vector_instruction_is_reduction(name) {
+        return false;
+    }
+    if vector_memory_is_indexed(name)
+        && vector_segment_field_count(name).is_some()
+        && name.starts_with("vl")
+    {
         return true;
     }
-    for start in vector_group_candidates(specs[index], &occupied, register_range) {
-        let mut next = occupied;
-        mark_vector_group(&mut next, specs[index], start);
-        if vector_group_layout_possible_from(specs, index + 1, next, register_range) {
+    if matches!(
+        name,
+        "vmsbf.m" | "vmsif.m" | "vmsof.m" | "viota.m" | "vcompress.vm"
+    ) || name.starts_with("vslideup")
+        || name.starts_with("vslide1up")
+        || name.starts_with("vfslide1up")
+        || name.starts_with("vrgather")
+    {
+        return true;
+    }
+    if vector_instruction_is_crypto(name) {
+        if name.ends_with(".vs") && source.operand_name == "vs2" {
+            return true;
+        }
+        if (name.starts_with("vsha2ch")
+            || name.starts_with("vsha2cl")
+            || name.starts_with("vsha2ms"))
+            && matches!(source.operand_name, "vs1" | "vs2")
+        {
+            return true;
+        }
+        if (name.starts_with("vsm3c") || name.starts_with("vsm3me")) && source.operand_name == "vs2"
+        {
             return true;
         }
     }
     false
 }
 
-fn vector_group_layout_possible(
+fn vector_group_relationship_plans(
+    name: &str,
     specs: &[VectorOperandGroupSpec],
+    configured: &[VectorRegisterGroupRelationship],
+) -> Vec<VectorGroupRelationshipPlan> {
+    let mut plans = Vec::new();
+    for &relationship in configured {
+        match relationship {
+            VectorRegisterGroupRelationship::Disjoint => {
+                plans.push(VectorGroupRelationshipPlan {
+                    relationship,
+                    first: None,
+                    second: None,
+                    reduction_any_overlap: false,
+                    sources_partial_overlap: false,
+                    all_operands_alias: false,
+                });
+            }
+            VectorRegisterGroupRelationship::SourcesAlias => {
+                for first in 0..specs.len() {
+                    for second in first + 1..specs.len() {
+                        let left = specs[first];
+                        let right = specs[second];
+                        if !left.is_destination
+                            && !right.is_destination
+                            && left.element_bits == right.element_bits
+                            && left.size == right.size
+                        {
+                            plans.push(VectorGroupRelationshipPlan {
+                                relationship,
+                                first: Some(first),
+                                second: Some(second),
+                                reduction_any_overlap: false,
+                                sources_partial_overlap: false,
+                                all_operands_alias: false,
+                            });
+                        }
+                    }
+                }
+            }
+            VectorRegisterGroupRelationship::SourcesOverlap => {
+                for first in 0..specs.len() {
+                    for second in first + 1..specs.len() {
+                        let left = specs[first];
+                        let right = specs[second];
+                        if !left.is_destination
+                            && !right.is_destination
+                            && left.element_bits == right.element_bits
+                        {
+                            plans.push(VectorGroupRelationshipPlan {
+                                relationship,
+                                first: Some(first),
+                                second: Some(second),
+                                reduction_any_overlap: false,
+                                sources_partial_overlap: true,
+                                all_operands_alias: false,
+                            });
+                        }
+                    }
+                }
+            }
+            VectorRegisterGroupRelationship::AllOperandsAlias => {
+                let Some(first) = specs.first().copied() else {
+                    continue;
+                };
+                let same_shape = specs
+                    .iter()
+                    .all(|spec| spec.element_bits == first.element_bits && spec.size == first.size);
+                let destination_rules_allow =
+                    specs
+                        .iter()
+                        .filter(|spec| spec.is_destination)
+                        .all(|destination| {
+                            specs
+                                .iter()
+                                .filter(|spec| !spec.is_destination)
+                                .all(|source| {
+                                    !vector_destination_source_overlap_forbidden(
+                                        name,
+                                        *destination,
+                                        *source,
+                                    )
+                                })
+                        });
+                if specs.len() >= 2 && same_shape && destination_rules_allow {
+                    plans.push(VectorGroupRelationshipPlan {
+                        relationship,
+                        first: None,
+                        second: None,
+                        reduction_any_overlap: false,
+                        sources_partial_overlap: false,
+                        all_operands_alias: true,
+                    });
+                }
+            }
+            VectorRegisterGroupRelationship::DestinationAliasesSource
+            | VectorRegisterGroupRelationship::DestinationOverlapsLowSource
+            | VectorRegisterGroupRelationship::DestinationOverlapsHighSource => {
+                for destination_index in 0..specs.len() {
+                    let destination = specs[destination_index];
+                    if !destination.is_destination {
+                        continue;
+                    }
+                    for source_index in 0..specs.len() {
+                        let source = specs[source_index];
+                        if source.is_destination
+                            || vector_destination_source_overlap_forbidden(
+                                name,
+                                destination,
+                                source,
+                            )
+                        {
+                            continue;
+                        }
+                        let relationship_is_legal = match relationship {
+                            VectorRegisterGroupRelationship::DestinationAliasesSource => {
+                                vector_instruction_is_reduction(name)
+                                    || (destination.element_bits == source.element_bits
+                                        && destination.size == source.size)
+                            }
+                            VectorRegisterGroupRelationship::DestinationOverlapsLowSource => {
+                                !vector_instruction_is_reduction(name)
+                                    && destination.element_bits < source.element_bits
+                                    && destination.size <= source.size
+                            }
+                            VectorRegisterGroupRelationship::DestinationOverlapsHighSource => {
+                                !vector_instruction_is_reduction(name)
+                                    && destination.element_bits > source.element_bits
+                                    && source.emul_at_least_one
+                                    && destination.size >= source.size
+                            }
+                            _ => unreachable!("destination/source relationship was matched"),
+                        };
+                        if relationship_is_legal {
+                            plans.push(VectorGroupRelationshipPlan {
+                                relationship,
+                                first: Some(destination_index),
+                                second: Some(source_index),
+                                reduction_any_overlap: relationship
+                                    == VectorRegisterGroupRelationship::DestinationAliasesSource
+                                    && vector_instruction_is_reduction(name),
+                                sources_partial_overlap: false,
+                                all_operands_alias: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    plans
+}
+
+fn vector_relationship_pair_starts_valid(
+    specs: &[VectorOperandGroupSpec],
+    starts: &[Option<u8>],
+    plan: VectorGroupRelationshipPlan,
+) -> bool {
+    let (Some(first), Some(second)) = (plan.first, plan.second) else {
+        if plan.all_operands_alias {
+            let mut assigned = starts.iter().flatten();
+            let Some(first_start) = assigned.next() else {
+                return true;
+            };
+            return assigned.all(|start| start == first_start);
+        }
+        return true;
+    };
+    let (Some(first_start), Some(second_start)) = (starts[first], starts[second]) else {
+        return true;
+    };
+    match plan.relationship {
+        VectorRegisterGroupRelationship::Disjoint => true,
+        VectorRegisterGroupRelationship::SourcesAlias
+        | VectorRegisterGroupRelationship::DestinationOverlapsLowSource => {
+            first_start == second_start
+        }
+        VectorRegisterGroupRelationship::SourcesOverlap => {
+            vector_groups_overlap(specs[first], first_start, specs[second], second_start)
+                && (!plan.sources_partial_overlap
+                    || first_start != second_start
+                    || specs[first].size != specs[second].size)
+        }
+        VectorRegisterGroupRelationship::AllOperandsAlias => {
+            unreachable!("all-operand alias has no selected pair")
+        }
+        VectorRegisterGroupRelationship::DestinationAliasesSource => {
+            if plan.reduction_any_overlap {
+                vector_groups_overlap(specs[first], first_start, specs[second], second_start)
+            } else {
+                first_start == second_start
+            }
+        }
+        VectorRegisterGroupRelationship::DestinationOverlapsHighSource => {
+            first_start + specs[first].size - 1 == second_start + specs[second].size - 1
+        }
+    }
+}
+
+fn vector_layout_candidate_is_legal(
+    specs: &[VectorOperandGroupSpec],
+    starts: &[Option<u8>],
+    index: usize,
+    start: u8,
+    plan: VectorGroupRelationshipPlan,
+) -> bool {
+    let mut next = starts.to_vec();
+    next[index] = Some(start);
+    if !vector_relationship_pair_starts_valid(specs, &next, plan) {
+        return false;
+    }
+    for other in 0..specs.len() {
+        let Some(other_start) = next[other] else {
+            continue;
+        };
+        if other == index || !vector_groups_overlap(specs[index], start, specs[other], other_start)
+        {
+            continue;
+        }
+        let is_selected_pair = plan.all_operands_alias
+            || matches!((plan.first, plan.second), (Some(first), Some(second)) if (index == first && other == second) || (index == second && other == first));
+        if !is_selected_pair {
+            return false;
+        }
+    }
+    true
+}
+
+fn vector_group_layout_possible_from(
+    specs: &[VectorOperandGroupSpec],
+    index: usize,
+    starts: &mut [Option<u8>],
+    plan: VectorGroupRelationshipPlan,
     register_range: (u8, u8),
 ) -> bool {
-    let mut occupied = [false; 32];
-    occupied[0] = true;
-    vector_group_layout_possible_from(specs, 0, occupied, register_range)
+    if index == specs.len() {
+        return vector_relationship_pair_starts_valid(specs, starts, plan);
+    }
+    for start in vector_group_candidates(specs[index], register_range) {
+        if !vector_layout_candidate_is_legal(specs, starts, index, start, plan) {
+            continue;
+        }
+        starts[index] = Some(start);
+        if vector_group_layout_possible_from(specs, index + 1, starts, plan, register_range) {
+            starts[index] = None;
+            return true;
+        }
+        starts[index] = None;
+    }
+    false
+}
+
+fn vector_group_layout_possible(
+    name: &str,
+    specs: &[VectorOperandGroupSpec],
+    relationships: &[VectorRegisterGroupRelationship],
+    register_range: (u8, u8),
+) -> bool {
+    if specs.is_empty() {
+        return true;
+    }
+    vector_group_relationship_plans(name, specs, relationships)
+        .into_iter()
+        .any(|plan| {
+            vector_group_layout_possible_from(
+                specs,
+                0,
+                &mut vec![None; specs.len()],
+                plan,
+                register_range,
+            )
+        })
 }
 
 fn allocate_vector_register_groups<T, R>(
@@ -2980,22 +3303,48 @@ where
         )
     })?;
 
-    let mut occupied = [false; 32];
-    // v0 is reserved even for currently unmasked instructions. This keeps the
-    // allocation valid for implicit carry/mask users and lets masked strategy
-    // changes initialize v0 without rewriting every other operand.
-    occupied[0] = true;
-    let mut assignments = Vec::new();
-    for (index, &spec) in specs.iter().enumerate() {
-        let candidates = vector_group_candidates(spec, &occupied, (configured_min, configured_max))
+    let plans = vector_group_relationship_plans(
+        name,
+        &specs,
+        &config.vector_execution_config.register_group_relationships,
+    )
+    .into_iter()
+    .filter(|&plan| {
+        vector_group_layout_possible_from(
+            &specs,
+            0,
+            &mut vec![None; specs.len()],
+            plan,
+            (configured_min, configured_max),
+        )
+    })
+    .collect::<Vec<_>>();
+    if plans.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector register groups",
+            format!(
+                "cannot realize any configured vector register relationship {:?} for {name} inside v{configured_min}-v{configured_max}",
+                config.vector_execution_config.register_group_relationships
+            ),
+        ));
+    }
+    let plan = plans[choose_vector_state_index(plans.len(), rng, config)];
+
+    let mut starts = vec![None; specs.len()];
+    for index in 0..specs.len() {
+        let candidates = vector_group_candidates(specs[index], (configured_min, configured_max))
             .into_iter()
             .filter(|start| {
-                let mut next = occupied;
-                mark_vector_group(&mut next, spec, *start);
+                if !vector_layout_candidate_is_legal(&specs, &starts, index, *start, plan) {
+                    return false;
+                }
+                let mut next = starts.clone();
+                next[index] = Some(*start);
                 vector_group_layout_possible_from(
                     &specs,
                     index + 1,
-                    next,
+                    &mut next,
+                    plan,
                     (configured_min, configured_max),
                 )
             })
@@ -3004,8 +3353,8 @@ where
             return Err(RandomGenerationError::new(
                 "vector register groups",
                 format!(
-                    "cannot allocate disjoint aligned {}-register EEW/EMUL group for {name}.{} inside configured v{configured_min}-v{configured_max} while reserving v0",
-                    spec.size, spec.operand_name
+                    "cannot allocate relationship {:?} for aligned {}-register EEW/EMUL group {name}.{} inside configured v{configured_min}-v{configured_max} while reserving v0",
+                    plan.relationship, specs[index].size, specs[index].operand_name
                 ),
             ));
         }
@@ -3018,14 +3367,14 @@ where
         } else {
             candidates[rng.random_range(0..candidates.len())]
         };
-        mark_vector_group(&mut occupied, spec, start);
-        assignments.push((spec.operand_name, start));
+        starts[index] = Some(start);
     }
 
-    for (operand_name, number) in assignments {
+    for (spec, number) in specs.iter().zip(starts.into_iter()) {
+        let number = number.expect("every vector group received an assignment");
         main_instruction
             .set_register_operand(
-                operand_name,
+                spec.operand_name,
                 RuntimeRegisterAssignment {
                     bank: RegisterBank::Vector,
                     number,
@@ -3035,7 +3384,10 @@ where
             .map_err(|error| {
                 RandomGenerationError::new(
                     "vector register groups",
-                    format!("failed to assign {name}.{operand_name}=v{number}: {error}"),
+                    format!(
+                        "failed to assign {name}.{}=v{number}: {error}",
+                        spec.operand_name
+                    ),
                 )
             })?;
     }
@@ -3061,6 +3413,11 @@ fn vector_operand_element_bits(name: &str, operand_name: &str, sew: u16) -> Opti
         return sew.checked_div(u16::from(factor));
     }
     if vector_instruction_is_narrowing(name) && operand_name == "vs2" {
+        return sew.checked_mul(2);
+    }
+    if (name.starts_with("vwred") || name.starts_with("vfwred"))
+        && matches!(operand_name, "vd" | "vs1")
+    {
         return sew.checked_mul(2);
     }
     if vector_instruction_is_widening(name) {
@@ -3293,6 +3650,7 @@ where
         })
     };
 
+    let mut initialized_registers = [false; 32];
     for spec in specs {
         if matches!(memory_strategy, VectorMemoryStrategy::Index(_)) && spec.operand_name == "vs2" {
             // Indexed offsets have their own semantic pattern and setup.
@@ -3334,6 +3692,15 @@ where
                 })?;
 
         for physical_index in 0..spec.size {
+            let register = operand.register.physical_number + physical_index;
+            if initialized_registers[usize::from(register)] {
+                // Legal alias/overlap relationships name the same physical
+                // storage through multiple operands. One raw register image
+                // must be established, not overwritten by an independently
+                // sampled second image.
+                continue;
+            }
+            initialized_registers[usize::from(register)] = true;
             let bytes = if let Some(mask_pattern) = mask_pattern {
                 vec![mask_pattern.raw_byte(); register_bytes as usize]
             } else {
@@ -3386,7 +3753,6 @@ where
             if loaded_window != Some(0) {
                 pre_instructions.push(make_address(scratch_start));
             }
-            let register = operand.register.physical_number + physical_index;
             pre_instructions.push(decode_sequence_instruction(
                 &format!("vl1re8.v v{register}, ({})", base_register.encode_asm()),
                 config,

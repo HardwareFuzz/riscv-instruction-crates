@@ -160,6 +160,9 @@ mod test {
                 riscv_instruction_types::VectorMaskPattern::SparseAlternating,
                 riscv_instruction_types::VectorMaskPattern::DenseAlternating,
             ],
+            register_group_relationships: vec![
+                riscv_instruction_types::VectorRegisterGroupRelationship::Disjoint,
+            ],
             operand_value_patterns: vec![
                 riscv_instruction_types::VectorOperandValuePattern::Zero,
                 riscv_instruction_types::VectorOperandValuePattern::One,
@@ -1881,6 +1884,240 @@ mod test {
     }
 
     #[test]
+    fn vector_register_relationships_cover_legal_alias_low_high_and_reserved_boundaries() {
+        use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
+
+        fn build(
+            asm: &str,
+            relationship: Relationship,
+            sew: u16,
+            lmul: riscv_instruction_types::VectorLmul,
+            seed: u64,
+        ) -> Result<InstructionSequence<RiscvInstruction>, RandomGenerationError> {
+            let mut config = test_random_config();
+            config.vector_execution_config.sew_bits = vec![sew];
+            config.vector_execution_config.floating_sew_bits = if (asm.starts_with("vf")
+                && !asm.starts_with("vfirst"))
+                || asm.starts_with("vmf")
+            {
+                vec![sew]
+            } else {
+                Vec::new()
+            };
+            config.vector_execution_config.lmul_values = vec![lmul];
+            config.vector_execution_config.active_element_count_range = (1, 8);
+            config.vector_execution_config.register_group_relationships = vec![relationship];
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            build_instruction_sequence(instruction, &mut StdRng::seed_from_u64(seed), &config)
+        }
+
+        fn register(sequence: &InstructionSequence<RiscvInstruction>, operand_name: &str) -> u8 {
+            sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == operand_name)
+                .unwrap_or_else(|| panic!("missing vector operand {operand_name}"))
+                .register
+                .physical_number
+        }
+
+        let source_alias = build(
+            "vadd.vv v1, v2, v3",
+            Relationship::SourcesAlias,
+            32,
+            VectorLmul::M2,
+            1,
+        )
+        .expect("equal-EEW vector sources may alias");
+        assert_eq!(
+            register(&source_alias, "vs1"),
+            register(&source_alias, "vs2")
+        );
+        assert_ne!(
+            register(&source_alias, "vd"),
+            register(&source_alias, "vs1")
+        );
+
+        let all_alias = build(
+            "vadd.vv v1, v2, v3",
+            Relationship::AllOperandsAlias,
+            32,
+            VectorLmul::M2,
+            13,
+        )
+        .expect("all equal-EEW groups may use one physical group");
+        assert_eq!(register(&all_alias, "vd"), register(&all_alias, "vs1"));
+        assert_eq!(register(&all_alias, "vd"), register(&all_alias, "vs2"));
+        assert_eq!(
+            all_alias
+                .pre_instructions
+                .iter()
+                .filter(|helper| helper.encode_asm().starts_with("vl1re8.v "))
+                .count(),
+            2,
+            "one M2 physical group must be staged once, not once per operand"
+        );
+
+        let source_overlap = build(
+            "vsuxseg2ei32.v v1, (x8), v3",
+            Relationship::SourcesOverlap,
+            32,
+            VectorLmul::M1,
+            11,
+        )
+        .expect("same-EEW indexed-store data and index sources may partially overlap");
+        let data_start = register(&source_overlap, "vs3");
+        assert!(
+            (data_start..data_start + 2).contains(&register(&source_overlap, "vs2")),
+            "indexed source must occupy one register of the two-register data group"
+        );
+
+        let destination_alias = build(
+            "vadd.vv v1, v2, v3",
+            Relationship::DestinationAliasesSource,
+            32,
+            VectorLmul::M2,
+            2,
+        )
+        .expect("equal-EEW destination/source groups may alias");
+        let vd = register(&destination_alias, "vd");
+        assert!(
+            vd == register(&destination_alias, "vs1") || vd == register(&destination_alias, "vs2")
+        );
+
+        let narrowing = build(
+            "vnsrl.wv v1, v2, v3",
+            Relationship::DestinationOverlapsLowSource,
+            32,
+            VectorLmul::M2,
+            3,
+        )
+        .expect("narrow destination may occupy the low part of the wide source");
+        assert_eq!(register(&narrowing, "vd"), register(&narrowing, "vs2"));
+
+        let widening = build(
+            "vwadd.vv v1, v2, v3",
+            Relationship::DestinationOverlapsHighSource,
+            32,
+            VectorLmul::M2,
+            4,
+        )
+        .expect("wide destination may end with an EMUL>=1 narrow source");
+        let wide_end = register(&widening, "vd") + 3;
+        assert!(
+            wide_end == register(&widening, "vs1") + 1
+                || wide_end == register(&widening, "vs2") + 1
+        );
+
+        let reduction = build(
+            "vredsum.vs v1, v2, v3",
+            Relationship::DestinationAliasesSource,
+            32,
+            VectorLmul::M4,
+            5,
+        )
+        .expect("reduction destination may overlap either source");
+        let reduction_vd = register(&reduction, "vd");
+        let reduction_vs2 = register(&reduction, "vs2");
+        assert!(
+            reduction_vd == register(&reduction, "vs1")
+                || (reduction_vs2..reduction_vs2 + 4).contains(&reduction_vd)
+        );
+
+        let extension = build(
+            "vsext.vf2 v1, v2",
+            Relationship::DestinationOverlapsHighSource,
+            32,
+            VectorLmul::M2,
+            6,
+        )
+        .expect("extension source with EMUL=1 may occupy the high destination register");
+        assert_eq!(register(&extension, "vd") + 1, register(&extension, "vs2"));
+
+        let fractional_error = build(
+            "vsext.vf2 v1, v2",
+            Relationship::DestinationOverlapsHighSource,
+            32,
+            VectorLmul::M1,
+            7,
+        )
+        .expect_err("high overlap requires source EMUL at least one");
+        assert!(fractional_error.to_string().contains("no legal configured"));
+
+        for asm in [
+            "vslideup.vi v1, v2, 1",
+            "vfslide1up.vf v1, v2, f3",
+            "vrgather.vv v1, v2, v3",
+            "vcompress.vm v1, v2, v3",
+            "vmsbf.m v1, v2",
+            "vluxseg2ei32.v v1, (x8), v2",
+            "vaesdf.vs v1, v2",
+            "vsha2ch.vv v1, v2, v3",
+        ] {
+            let error = build(
+                asm,
+                Relationship::DestinationAliasesSource,
+                32,
+                VectorLmul::M1,
+                8,
+            )
+            .expect_err("reserved destination/source overlap must not be emitted");
+            assert!(
+                error.to_string().contains("no legal configured"),
+                "{asm}: {error}"
+            );
+        }
+
+        let crypto_alias = build(
+            "vaesdf.vv v1, v2",
+            Relationship::DestinationAliasesSource,
+            32,
+            VectorLmul::M1,
+            9,
+        )
+        .expect("vector-vector AES follows the equal-EEW base overlap rule");
+        assert_eq!(
+            register(&crypto_alias, "vd"),
+            register(&crypto_alias, "vs2")
+        );
+
+        let crypto_scalar = build(
+            "vaesdf.vs v1, v2",
+            Relationship::Disjoint,
+            32,
+            VectorLmul::M4,
+            12,
+        )
+        .expect("vector-scalar crypto source is one 128-bit scalar element group");
+        assert_eq!(
+            crypto_scalar
+                .pre_instructions
+                .iter()
+                .filter(|helper| helper.encode_asm().starts_with("vl1re8.v "))
+                .count(),
+            5,
+            "M4 destination uses four registers while the scalar vs2 uses one"
+        );
+
+        let different_source_eew = build(
+            "vrgatherei16.vv v1, v2, v3",
+            Relationship::SourcesAlias,
+            32,
+            VectorLmul::M1,
+            10,
+        )
+        .expect_err("one register cannot supply two source EEWs");
+        assert!(
+            different_source_eew
+                .to_string()
+                .contains("no legal configured")
+        );
+    }
+
+    #[test]
     fn vector_operand_patterns_materialize_exact_whole_register_bytes() {
         use riscv_instruction_types::VectorOperandValuePattern as Pattern;
 
@@ -1989,12 +2226,108 @@ mod test {
     }
 
     #[test]
+    fn widening_reduction_scalar_operands_use_double_eew_storage() {
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![32];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (4, 4);
+        config.vector_execution_config.operand_value_patterns =
+            vec![riscv_instruction_types::VectorOperandValuePattern::SignedMinimum];
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "vwredsum.vs v1, v2, v3",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode widening reduction");
+        let sequence = build_instruction_sequence(
+            instruction,
+            &mut StdRng::seed_from_u64(0x5657_5245_445f_4545),
+            &config,
+        )
+        .expect("build widening reduction");
+
+        let operand_register = |name| {
+            sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .find(|operand| operand.name == name)
+                .unwrap_or_else(|| panic!("missing operand {name}"))
+                .register
+                .physical_number
+        };
+        let mut pending = Vec::new();
+        let mut images = std::collections::BTreeMap::<u8, Vec<u64>>::new();
+        for helper in &sequence.pre_instructions {
+            match helper {
+                RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                    immediate,
+                    purpose: LoadImmediatePurpose::Generic,
+                    ..
+                }) => pending.push(match immediate {
+                    XLenImmediate::X32(value) => u64::from(*value as u32),
+                    XLenImmediate::X64(value) => *value as u64,
+                }),
+                _ => {
+                    let asm = helper.encode_asm();
+                    if let Some(register) = asm
+                        .strip_prefix("vl1re8.v v")
+                        .and_then(|rest| rest.split_once(',').map(|(number, _)| number))
+                        .and_then(|number| number.parse::<u8>().ok())
+                    {
+                        assert!(
+                            images
+                                .insert(register, std::mem::take(&mut pending))
+                                .is_none()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(pending.is_empty());
+        assert_eq!(
+            images[&operand_register("vd")],
+            vec![0x8000_0000_0000_0000; 2],
+            "widened scalar destination is 2*SEW"
+        );
+        assert_eq!(
+            images[&operand_register("vs1")],
+            vec![0x8000_0000_0000_0000; 2],
+            "widened scalar accumulator is 2*SEW"
+        );
+        assert_eq!(
+            images[&operand_register("vs2")],
+            vec![0x8000_0000_8000_0000; 2],
+            "reduced vector source remains SEW"
+        );
+    }
+
+    #[test]
     fn vector_operand_contract_rejects_missing_duplicate_or_unsafe_domains() {
         let instruction = || {
             RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
                 .expect("decode vector add")
         };
         let mut rng = StdRng::seed_from_u64(0x564f_505f_4552_524f);
+
+        let mut config = test_random_config();
+        config
+            .vector_execution_config
+            .register_group_relationships
+            .clear();
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("empty vector register relationship domain must not imply disjoint");
+        assert!(error.to_string().contains("register_group_relationships"));
+
+        let mut config = test_random_config();
+        config.vector_execution_config.register_group_relationships = vec![
+            riscv_instruction_types::VectorRegisterGroupRelationship::Disjoint,
+            riscv_instruction_types::VectorRegisterGroupRelationship::Disjoint,
+        ];
+        let error = config
+            .validate()
+            .expect_err("duplicate relationships must not silently change sampling weight");
+        assert!(error.to_string().contains("duplicate entry Disjoint"));
 
         let mut config = test_random_config();
         config
@@ -2497,6 +2830,68 @@ mod test {
         assert_eq!(state_counts.vector_operand_initializations, 2_306);
         assert_eq!(state_counts.floating_frm_capsules, 210);
         assert_eq!(state_counts.floating_fflags_capsules, 210);
+    }
+
+    #[test]
+    fn catalog_vector_relationship_domains_have_explicit_nonzero_denominators() {
+        use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
+
+        const VECTOR_OWNERS: [&str; 11] = [
+            "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks", "Zvksed",
+            "Zvksh", "Zvl32b",
+        ];
+        let relationships = [
+            (Relationship::SourcesAlias, 262usize),
+            (Relationship::SourcesOverlap, 142),
+            (Relationship::AllOperandsAlias, 438),
+            (Relationship::DestinationAliasesSource, 452),
+            (Relationship::DestinationOverlapsLowSource, 140),
+            (Relationship::DestinationOverlapsHighSource, 138),
+        ];
+
+        for (relationship, expected_successful) in relationships {
+            let mut rng = StdRng::seed_from_u64(0x5245_4c41_5449_4f4e ^ relationship as u64);
+            let mut successful = 0usize;
+            let mut rejected = 0usize;
+            for extension in all::<RV32Extensions>()
+                .filter(|extension| VECTOR_OWNERS.contains(&extension.to_string().as_str()))
+            {
+                let mut config = rv32_test_random_config(extension);
+                config.vector_execution_config.register_group_relationships = vec![relationship];
+                for result in extension.all_instruction_sequences_for_test(&mut rng, &config, 1) {
+                    match result {
+                        Ok(_) => successful += 1,
+                        Err(error) => {
+                            rejected += 1;
+                            assert!(
+                                error.to_string().contains("no legal configured"),
+                                "RV32 {extension} {relationship:?}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            for extension in all::<RV64Extensions>()
+                .filter(|extension| VECTOR_OWNERS.contains(&extension.to_string().as_str()))
+            {
+                let mut config = rv64_test_random_config(extension);
+                config.vector_execution_config.register_group_relationships = vec![relationship];
+                for result in extension.all_instruction_sequences_for_test(&mut rng, &config, 1) {
+                    match result {
+                        Ok(_) => successful += 1,
+                        Err(error) => {
+                            rejected += 1;
+                            assert!(
+                                error.to_string().contains("no legal configured"),
+                                "RV64 {extension} {relationship:?}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert_eq!(successful + rejected, 1_344, "{relationship:?}");
+            assert_eq!(successful, expected_successful, "{relationship:?}");
+        }
     }
 
     #[test]
