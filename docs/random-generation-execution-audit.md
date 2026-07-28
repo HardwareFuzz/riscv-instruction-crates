@@ -88,9 +88,14 @@
 - fixed-format 标量浮点 source 支持 13 类显式 raw-bit pattern：正负零、正负一、正负无穷、最小/最大
   subnormal、最小 normal、最大 finite、quiet/signaling NaN 和 RandomBits；NaN-boxing 另有
   `Valid`、`InvalidUpperZero`、`InvalidUpperAlternating`、`InvalidUpperRandom` 四种独立策略。
-  value/boxing/scratch 必须同时启用，或以 `values=[] + boxing=[] + scratch=None` 显式 opt-out；
-  缺失、重复 pattern、FS 关闭、scratch 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory
-  envelope 相交、或 scratch register 与普通 integer/memory-base range 冲突都会返回错误，不会静默回退。
+  quiet/signaling NaN 不再固定成正号最低 payload：quiet/signaling discriminator、
+  `Minimum/Maximum/Alternating/Random` 四种低 payload 策略和 `Positive/Negative` sign 是三个独立轴。
+  H/BF16/S/D/Q 共 80 个“格式 × NaN class × payload × sign”组合逐一验证 exponent、quiet bit、
+  payload 边界和 sign；`Minimum` 的 qNaN 是 canonical encoding，sNaN 强制 payload bit 0，随机 sNaN
+  也强制非零，不能退化成 infinity。directed NaN 缺 payload/sign 域或任一域有重复项都会返回错误。
+  value/boxing/scratch 必须同时启用；完整 opt-out 还必须同时清空 NaN payload/sign 域。缺失、重复
+  pattern、FS 关闭、scratch 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory envelope 相交、
+  或 scratch register 与普通 integer/memory-base range 冲突都会返回错误，不会静默回退。
 - `Valid` 的 H 使用 `SH + FLH`，BF16 先构造 32-bit NaN-box 后使用 `SW + FLW`，S/D/Q 分别使用
   `FLW/FLD/FLQ`。BF16 不再错误依赖 `FLH/Zfhmin`，而只使用其正式依赖 F 提供的 FLW。RV32 D 使用
   2 × `SW`，RV32 Q 使用 4 × `SW`，RV64 Q 使用 2 × `SD`，因此不假定 Zfa pair-move，也不把
@@ -111,6 +116,11 @@
   `FCLASS=512`，即 canonical quiet NaN；full-FLEN store/load、原始目标和 continuation marker
   trace multiset 完整、无异常且 Spike 正常退出。这 8 个“XLEN × 格式”场景不代表全部 value/boxing
   组合或 214 条浮点指令都已经动态执行。
+- fuzz 侧还在 RV32/RV64、FLEN=128 下逐一执行 H/S/D/Q 的 quiet/signaling × 4 payload × 2 sign，
+  即每个 XLEN 64 个、合计 128 个 NaN source 场景。生成前逐项重建 scratch raw bits 并验证配置轴，
+  Spike 中每条窄 load、`FCLASS.*` 和唯一 continuation marker 的 trace multiset 完整；qNaN 均返回
+  `FCLASS=512`，sNaN 均返回 `FCLASS=256`，无异常并正常退出。BF16 的五格式 sampler 静态矩阵已
+  覆盖，但本组 128 个动态场景不包含 BF16，也不能外推成全部浮点指令的结果/`fflags` 证明。
 - 39 个 VectorSew source 现在按选定的 active SEW 严格映射为 e16/H、e32/S、e64/D；其他 SEW
   直接返回错误，不猜测格式。e16 使用 `SH + FLH`，e32 使用 `SW + FLW`，e64 在 RV32 使用
   `2 × SW + FLD`、在 RV64 使用 `SD + FLD`。`vfwmaccbf16.vf` 的 fixed BF16 source 同样使用 boxed
@@ -233,8 +243,9 @@
   也已有结构化策略与代表性 Spike 证据。Q 因格式宽度等于最大 FLEN，不存在 invalid NaN-box 编码。
 - 显式 `rm=dyn` scalar 与隐式读取 `frm` 的全部 vector FP 已有逐指令 concrete-mode 保存恢复合同；
   尚未完成的是逐运算/逐模式的精确数值和 `fflags` 预期，而不是 CSR 线性化本身。
-- 13 类 source raw-bit pattern 已可配置；但 signaling/quiet NaN payload 多样化比例、逐指令精确结果、
-  overflow/underflow/inexact/div-by-zero/invalid 与 `fflags` 组合仍未完成。
+- 13 类 source raw-bit pattern、quiet/signaling NaN 的 4 种 payload 和正负 sign 已可配置；尚未完成的是
+  各组合在全 catalog 中的覆盖比例、逐指令精确结果，以及 overflow/underflow/inexact/div-by-zero/
+  invalid 与 `fflags` 组合。
 - 尚未建立全部 214 条含浮点寄存器指令、396 个 operand 的逐条 RV32/RV64 动态矩阵；代表性 H、
   BF16、S、D、Q 路径不能外推为全量覆盖。
 - fuzz 顶层 `FloatExtension` 目前只有 None/F/FD，尚不能选择 Q；已有 FLEN 合同不等于 fuzz 已能随机
