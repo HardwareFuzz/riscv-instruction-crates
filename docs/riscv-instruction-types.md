@@ -612,6 +612,7 @@ let vector_config = RandomConfig {
             VectorRegisterGroupRelationship::DestinationAliasesSource,
             VectorRegisterGroupRelationship::DestinationOverlapsLowSource,
             VectorRegisterGroupRelationship::DestinationOverlapsHighSource,
+            VectorRegisterGroupRelationship::DestinationIsV0,
         ],
         operand_value_patterns: vec![
             VectorOperandValuePattern::Zero,
@@ -645,6 +646,8 @@ indexed offset operand 仍由 `index_patterns` 初始化，mask operand 仍由 `
 narrow destination 与 wide source 同低端、wide destination 与 EMUL≥1 source 同高端三条基础规则。
 slide-up、gather、compress、indexed segment load、部分 mask 指令和 vector crypto 的额外 reserved encoding
 会逐 opcode 拒绝。某种关系对目标没有合法布局时直接返回错误，不会退回 `Disjoint`。
+`DestinationIsV0` 额外区分 concrete `vm`：unmasked data destination 可以从 `v0` 开始；读取 `v0`
+source mask 时只有 mask result 或 reduction scalar result 允许覆盖它，更具体的 opcode 禁止规则优先。
 
 跨指令标量和向量依赖使用两个独立的 `RegisterDependencyConfig`。二者都要求显式的 pattern、比例和
 chain range，不能互相补默认值。向量 testcase pipeline 可通过

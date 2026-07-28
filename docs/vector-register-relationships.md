@@ -28,6 +28,7 @@ AllOperandsAlias
 DestinationAliasesSource
 DestinationOverlapsLowSource
 DestinationOverlapsHighSource
+DestinationIsV0
 ```
 
 这些名字描述必须真正出现在目标 encoding 中的关系，不是 preference。生成器会先对目标的每个
@@ -52,6 +53,15 @@ destination/source：
 - destination EEW 更大：source EMUL 必须至少为 1，且 destination/source 的最高编号寄存器必须相同。
 - reduction 使用规范的专用例外：scalar destination 可以占用任一 source group 中的物理寄存器。
 - 非端点 partial overlap 没有策略表示；它是 reserved encoding，不会被随机数碰巧生成。
+
+destination=`v0`：
+
+- `DestinationIsV0` 显式要求 destination group 从 `v0` 开始；
+- 普通 data destination 只在 unmasked 执行时允许这样做；
+- target 读取 `v0` source mask 时，只有 mask result 或 reduction scalar result 可写 `v0`；
+- `vmsbf.m/vmsif.m/vmsof.m` 的 masked 形式仍按更具体规则拒绝；
+- `vadc/vsbc/vmerge` 等隐式读取 `v0` 且产生 data result 的形式同样拒绝；
+- 配置的 vector register range 必须实际包含 `v0`，生成器不会自动扩大范围。
 
 所有 group 仍验证：
 
@@ -106,6 +116,7 @@ checked-in catalog 的 RV32/RV64 展开共有 1344 个 vector variants。对每�
 | `DestinationAliasesSource` | 452 | 892 |
 | `DestinationOverlapsLowSource` | 140 | 1204 |
 | `DestinationOverlapsHighSource` | 138 | 1206 |
+| `DestinationIsV0` | 1052 | 292 |
 
 定向回归还逐一检查 narrowing low-end、widening high-end、reduction 任意 source overlap、extension
 source EMUL≥1、不同 source EEW、slide/gather/compress/mask/indexed-segment/crypto reserved cases，
@@ -113,9 +124,9 @@ source EMUL≥1、不同 source EEW、slide/gather/compress/mask/indexed-segment
 
 ## 尚未完成的关系
 
-当前 encoded operand allocator 仍保留 `v0` 给显式或隐式 source mask。规范允许 mask-producing
-destination 或 reduction scalar destination 在特定条件下写 `v0`；这一例外尚未加入策略域。
+encoded source groups 仍避让 `v0`，但 `DestinationIsV0` 已覆盖 unmasked data destination 以及 masked
+mask-result/reduction-scalar 例外，并显式拒绝 opcode-specific reserved cases。
 instruction crates 现已暴露 typed `vtypei`、EEW/EMUL group reconstruction 和 concrete layout
 validator；`riscv_fuzz_test` 使用它们为非 memory、单 destination target 建立跨指令 vector
 RAW/WAR/WAW/result-feedback，并移除会覆盖 carried group 的后继 staging load。Vector memory、跨 hart
-依赖和 `v0` destination 仍需单独完成，不会通过非法 overlap、删除 target 或跳过 helper 来替代。
+依赖仍需单独完成，不会通过非法 overlap、删除 target 或跳过 helper 来替代。
