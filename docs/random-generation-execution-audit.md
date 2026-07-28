@@ -173,11 +173,23 @@
 - 向量寄存器分配已经按逐操作数 EEW/EMUL 处理普通、widening、narrowing、mask、reduction、
   indexed/fixed-EEW memory、segment 和 whole-register 组；检查 `[1/8,8]`、对齐、尾界、
   `NFIELDS × EMUL <= 8` 和 disjoint layout，并永久避让 `v0`。
+- 过去普通 vector operand 只分配寄存器组，不初始化逐目标数值，因而实际输入来自前序程序状态。
+  现在 `VectorExecutionConfig.operand_value_patterns` 显式提供 12 种 raw-element 域：zero、one、
+  all-ones、signed min/max、两种交替位、正/反 lane index、walking-one、rounding-tie 和 random。
+  生成器按每个 operand 的实际 EEW 与全部物理 group register 构造字节，借助调用者提供的私有
+  `operand_scratch_memory_address_range` 和 `vl1re8.v` 在目标前初始化；destination 也初始化，以便
+  accumulator、mask/tail-undisturbed 和部分写结果可观察。indexed `vs2` 继续由专用 offset pattern
+  初始化，mask operand 继续使用 `mask_patterns`，不会被普通 raw-value 策略覆盖。
+- 空 value 域、重复策略、缺 scratch、scratch 小于一个 VLEN register、VLEN 超出架构上限 65536、
+  scratch 与普通 memory envelope 重叠、或没有两个与 integer/memory-base range 隔离的 scratch
+  register 都直接返回错误。`VectorOperandSourceAddress { hart_stride_bytes }` 把 VLEN slice 大小带给
+  harness，不从扩展名字猜测，也不让双 hart 共用 staging 数据。
 - 586 条带 `vm` 的 catalog 记录会明确选择 masked/unmasked。masked 以及 14 条固定读取 `v0`
   的 carry/merge 指令必须从显式 `mask_patterns` 初始化 `v0`；空 pattern 集返回错误。
 - checked-in 回归逐一生成 1344 个 RV32/RV64 向量变体（669 条向量寄存器/状态记录加 3 条
   vset 指令的双 XLEN 展开），其中 1172 个 `vm` 变体逐一证明 `v0.t`、mask 初始化和 `v0`
-  operand 避让，不是随机抽样。
+  operand 避让，不是随机抽样；同一矩阵还逐一证明 2306 个非 indexed-offset encoded vector
+  operands 各有唯一 whole-register staging load，且所有更宽 group 的后续物理寄存器也逐一装载。
 - 1338 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
   指令（44 个双 XLEN 变体）显式选择 `vxrm=0..3`；18 条可能设置 VXSAT 的指令（36 个变体）
   显式初始化 sticky bit，并可立即读回到调用者预留的 CSR scratch register。
@@ -219,13 +231,20 @@
 `vmv.x.s`、后续 marker 和正常退出路径能够执行且不产生异常。这个回归只证明该基础链，
 不能把 1344 个变体的静态 sequence 构造证明外推成 1344 个变体都已经在 Spike 动态执行。
 
+新增 Spike 回归在 RV32/RV64 × 12 种 operand pattern 的 24 个场景中使用 e32,m1、VL=4，逐字节
+比较 staging 后由 `vse32.v` 观察到的三个 operand register；全部 staging store、whole-register load、
+观察 store、原始 `vadd.vv` 和 continuation marker 无异常并正常退出。高 LMUL、wide/narrow、mask、
+indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也按小批次分别到达正常退出，避免
+把扩大的 helper 序列截断在单个 Spike trace ceiling。24 个数值场景证明 raw storage 与执行胶囊，
+不是 1344 个 target 的逐条动态数值结果矩阵。
+
 向量侧剩余缺口：
 
 - 当前先采用完全 disjoint 的保守布局；还没有把 ISA 允许的同组 alias、低端/高端 overlap、
   RAW/WAR/WAW 与 ISA 禁止的 partial overlap 分成显式可选策略。
 - crypto EGS/EGW 已有安全的固定 VL、零 vstart 和最小 group-bit 约束，但还没有覆盖所有
   SHA-256/SHA-512 双宽组合；VXSAT 目前读回 sticky result，尚未为每条饱和指令构造必饱和与
-  必不饱和的源操作数关系。
+  必不饱和的跨 operand 关系。12 种独立 raw-value pattern 不等价于这些逐 opcode 关系。
 - 627 条指令当前由上游记录为 `Zvl32b`。`Zvl32b` 只是最小 VLEN property，不足以证明这些
   整数、浮点、64-bit element 或 memory/vector-crypto 指令都存在；必须继续区分 instruction
   ownership、最低 capability extension 与 software profile。
@@ -283,7 +302,7 @@
 
 - vector execution contract：VLEN、ELEN、合法 SEW/LMUL 集合、VL 范围、mask/tail policy、
   vstart 策略、VXRM 值、VXSAT 初值/读回、indexed offset pattern、strided signed pattern、
-  register-group allocator 和 crypto EGS/EGW。
+  operand raw-value 与 per-hart scratch、register-group relationship allocator 和 crypto EGS/EGW。
 - memory scenario：普通安全窗口、cache-line/page 边界、故意 fault、wraparound、alias、共享/竞争。
 - register relationship：独立、全 alias、部分 alias、RAW/WAR/WAW、特殊寄存器边界。
 - arithmetic scenario：零、单位元、最大/最小、进位链、除数零、商溢出、饱和和舍入边界。

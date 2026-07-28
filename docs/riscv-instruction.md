@@ -669,15 +669,21 @@ fn floating_point_flags_capture() -> Result<(), Box<dyn std::error::Error>> {
 use riscv_instruction_types::*;
 
 fn analyze_pseudo_instructions() {
-    // PseudoInstruction 可能包含 purpose 字段
-    // purpose: Option<LoadImmediatePurpose>
+    // PseudoInstruction::LoadImmediate 包含非可选的 purpose: LoadImmediatePurpose。
 
     // LoadImmediatePurpose 的可能值:
     // - BaseAddress: 用于设置内存访问的基址寄存器
+    // - FloatingPointSourceAddress: 可按 hart 重定位的浮点源 scratch 地址
+    // - VectorOperandSourceAddress { hart_stride_bytes }:
+    //   暂存一个完整物理 vector register，并显式携带每 hart stride
     // - CsrValue: 用于设置 CSR 写入的值
     // - Generic: 通用立即数加载
 }
 ```
+
+向量序列会按 operand 的 EEW/EMUL，把所选 raw-value pattern 写入调用者提供的私有 scratch，
+再以 `vl1re8.v` 初始化每个物理 vector register。空 pattern 域、缺失/过小或与普通访存窗口
+重叠的 scratch，以及无法隔离两个整数 scratch register 的配置都会返回错误，不会自动补全。
 
 **序列生成的特点**：
 - **前置指令**: 自动生成设置基址寄存器、CSR 值等必要的伪指令

@@ -555,16 +555,77 @@ let config_with_fflags = RandomConfig {
     ..RandomConfig::new()
 };
 
-// 完整的 RandomConfig 结构
+// 与本节相关的 RandomConfig 字段摘录
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RandomConfig {
+    pub isa_profile: IsaProfile,
     pub memory_access_config: MemoryAccessConfig,
     pub register_operand_config: RegisterOperandConfig,
     pub floating_point_execution_config: FloatingPointExecutionConfig,
+    pub vector_execution_config: VectorExecutionConfig,
     pub csr_selection_config: CsrSelectionConfig,        // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
     pub edge_case_probability: f64,                      // 让完整指令更偏向边界操作数的概率
 }
 ```
+
+### 向量操作数初始化配置
+
+`VectorExecutionConfig` 不仅声明 VLEN/ELEN、SEW/LMUL 和运行时 vector state，还必须显式声明
+vector operand 的原始值域。生成器会按每个 operand 的 EEW/EMUL 构造整个物理 register group，
+先把字节写到私有 scratch，再用 `vl1re8.v` 在目标前逐寄存器装载；destination 同样初始化，
+使 accumulator、tail-undisturbed、mask-undisturbed 和部分写结果不再继承前一条指令的状态。
+
+```rust
+use riscv_instruction_types::{
+    MemoryAccessConfig, RandomConfig, RegisterOperandConfig, VectorExecutionConfig, VectorLmul,
+    VectorMaskPattern, VectorOperandValuePattern, VectorStartStrategy,
+};
+
+let vector_config = RandomConfig {
+    // 给 vector staging helper 留出至少两个非零、且不属于普通 operand/base 域的整数寄存器。
+    register_operand_config: RegisterOperandConfig {
+        integer_register_number_range: (1, 20),
+        ..RegisterOperandConfig::new()
+    },
+    memory_access_config: MemoryAccessConfig {
+        memory_base_address_range: (0x1000_0000, 0x2000_0000),
+        ..MemoryAccessConfig::new()
+    },
+    vector_execution_config: VectorExecutionConfig {
+        state_enabled: true,
+        vlen_bits: 128,
+        elen_bits: 64,
+        sew_bits: vec![8, 16, 32, 64],
+        lmul_values: vec![VectorLmul::M1, VectorLmul::M2, VectorLmul::M4],
+        active_element_count_range: (1, 8),
+        vstart_strategies: vec![VectorStartStrategy::Zero],
+        mask_patterns: vec![VectorMaskPattern::AllActive,
+                            VectorMaskPattern::SparseAlternating],
+        operand_value_patterns: vec![
+            VectorOperandValuePattern::Zero,
+            VectorOperandValuePattern::One,
+            VectorOperandValuePattern::AllOnes,
+            VectorOperandValuePattern::SignedMinimum,
+            VectorOperandValuePattern::SignedMaximum,
+            VectorOperandValuePattern::AlternatingBitsLow,
+            VectorOperandValuePattern::AlternatingBitsHigh,
+            VectorOperandValuePattern::LaneIndex,
+            VectorOperandValuePattern::ReverseLaneIndex,
+            VectorOperandValuePattern::WalkingOne,
+            VectorOperandValuePattern::RoundingTie,
+            VectorOperandValuePattern::RandomBits,
+        ],
+        // 128-bit VLEN 至少需要 16 字节；该区间不得与普通 memory envelope 重叠。
+        operand_scratch_memory_address_range: Some((0x8000_4000, 0x8000_400f)),
+        ..VectorExecutionConfig::default()
+    },
+    ..RandomConfig::new()
+};
+```
+
+空 `operand_value_patterns`、重复策略、缺失或过小的 scratch、非法 VLEN、scratch 与普通 memory
+envelope 重叠、或找不到两个隔离的整数 scratch register 都会返回错误，不会自动补策略或改写调用者配置。
+indexed offset operand 仍由 `index_patterns` 初始化，mask operand 仍由 `mask_patterns` 初始化。
 
 ## 特殊类型
 
@@ -1105,19 +1166,19 @@ RISC-V 伪指令用于简化常见操作，会被展开为一个或多个实际�
 ```rust
 use riscv_instruction_types::PseudoInstruction;
 
-// 伪指令类型定义
+// 与地址/立即数装载相关的枚举成员摘录；完整枚举还包含 label、跳转、汇编器选项等成员。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PseudoInstruction {
     /// Load address - la rd, symbol (expands to auipc + addi)
     LoadAddress {
         rd: IntegerRegister,
-        address: u64,
+        address: XLenAddress,
     },
     /// Load immediate - li rd, imm (expands to lui + addi or just addi)
     LoadImmediate {
         rd: IntegerRegister,
-        immediate: i64,
-        purpose: Option<LoadImmediatePurpose>,  // 用途标记
+        immediate: XLenImmediate,
+        purpose: LoadImmediatePurpose,
     },
     /// Load address of label - lla rd, label (expands to auipc + addi)
     LoadLabelAddress {
@@ -1131,26 +1192,26 @@ let rd = IntegerRegister::new(1)?;
 
 let la = PseudoInstruction::LoadAddress {
     rd,
-    address: 0x10000000
+    address: XLenAddress::X64(0x10000000),
 };
 
 // 带用途标记的 LoadImmediate
 let li_base = PseudoInstruction::LoadImmediate {
     rd,
-    immediate: 0x1000,
-    purpose: Some(LoadImmediatePurpose::BaseAddress),  // 用于设置基址
+    immediate: XLenImmediate::X64(0x1000),
+    purpose: LoadImmediatePurpose::BaseAddress,
 };
 
 let li_csr = PseudoInstruction::LoadImmediate {
     rd,
-    immediate: 0x300,
-    purpose: Some(LoadImmediatePurpose::CsrValue),  // 用于设置 CSR 值
+    immediate: XLenImmediate::X64(0x300),
+    purpose: LoadImmediatePurpose::CsrValue,
 };
 
 let li_generic = PseudoInstruction::LoadImmediate {
     rd,
-    immediate: 42,
-    purpose: Some(LoadImmediatePurpose::Generic),  // 通用立即数
+    immediate: XLenImmediate::X64(42),
+    purpose: LoadImmediatePurpose::Generic,
 };
 
 let lla = PseudoInstruction::LoadLabelAddress {
@@ -1181,6 +1242,10 @@ use riscv_instruction_types::LoadImmediatePurpose;
 pub enum LoadImmediatePurpose {
     /// 用于设置内存访问的基址寄存器
     BaseAddress,
+    /// 用于构造固定格式浮点源值的、可按 hart 重定位的私有 scratch 地址
+    FloatingPointSourceAddress,
+    /// 用于暂存一个物理 vector register；stride 让 harness 无需猜测 VLEN 即可按 hart 重定位
+    VectorOperandSourceAddress { hart_stride_bytes: u32 },
     /// 用于设置 CSR 写入的值
     CsrValue,
     /// 通用立即数加载（默认）
@@ -1191,17 +1256,20 @@ pub enum LoadImmediatePurpose {
 fn analyze_pseudo_instruction(pseudo: &PseudoInstruction) {
     if let PseudoInstruction::LoadImmediate { rd, immediate, purpose } = pseudo {
         match purpose {
-            Some(LoadImmediatePurpose::BaseAddress) => {
-                println!("设置基址寄存器 {} = 0x{:x}", rd, immediate);
+            LoadImmediatePurpose::BaseAddress => {
+                println!("设置基址寄存器 {} = {}", rd, immediate);
             }
-            Some(LoadImmediatePurpose::CsrValue) => {
-                println!("设置 CSR 值到寄存器 {} = 0x{:x}", rd, immediate);
+            LoadImmediatePurpose::FloatingPointSourceAddress => {
+                println!("设置浮点源 scratch 地址 {} = {}", rd, immediate);
             }
-            Some(LoadImmediatePurpose::Generic) => {
+            LoadImmediatePurpose::VectorOperandSourceAddress { hart_stride_bytes } => {
+                println!("设置向量源 scratch 地址 {} = {}，hart stride = {}", rd, immediate, hart_stride_bytes);
+            }
+            LoadImmediatePurpose::CsrValue => {
+                println!("设置 CSR 值到寄存器 {} = {}", rd, immediate);
+            }
+            LoadImmediatePurpose::Generic => {
                 println!("加载立即数 {} = {}", rd, immediate);
-            }
-            None => {
-                println!("加载立即数（未指定用途） {} = {}", rd, immediate);
             }
         }
     }
@@ -1210,6 +1278,8 @@ fn analyze_pseudo_instruction(pseudo: &PseudoInstruction) {
 
 **用途说明**：
 - **BaseAddress**: 在内存访问指令序列的前置指令中，用于设置基址寄存器的值
+- **FloatingPointSourceAddress**: 指向浮点源 staging scratch；harness 可按 hart 重定位
+- **VectorOperandSourceAddress**: 指向一个完整物理 vector register 的 staging scratch，并携带每 hart stride
 - **CsrValue**: 在 CSR 写入指令序列的前置指令中，用于设置要写入 CSR 的值
 - **Generic**: 通用的立即数加载，没有特定用途
 
@@ -1240,12 +1310,12 @@ assert!(simple_sequence.post_instructions.is_empty());
 let pre_instructions = vec![
     PseudoInstruction::LoadImmediate {
         rd: IntegerRegister::new(1)?,
-        immediate: 0x1000,
-        purpose: Some(LoadImmediatePurpose::BaseAddress),
+        immediate: XLenImmediate::X64(0x1000),
+        purpose: LoadImmediatePurpose::BaseAddress,
     },
     PseudoInstruction::LoadAddress {
         rd: IntegerRegister::new(2)?,
-        address: 0x2000,
+        address: XLenAddress::X64(0x2000),
     },
 ];
 
@@ -1262,8 +1332,8 @@ let sequence_with_post = InstructionSequence {
     post_instructions: vec![
         PseudoInstruction::LoadImmediate {
             rd: IntegerRegister::new(10)?,
-            immediate: 0,
-            purpose: Some(LoadImmediatePurpose::Generic),
+            immediate: XLenImmediate::X64(0),
+            purpose: LoadImmediatePurpose::Generic,
         },
     ],
 };

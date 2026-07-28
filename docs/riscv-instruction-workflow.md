@@ -9,6 +9,10 @@
 
 这份文档关注的是“端到端工作流”，也就是数据如何流动、在哪一层被增强，以及最后以什么 API 暴露给用户。
 
+向量指令的运行序列还会消费调用者提供的显式 execution contract：生成器按每个 operand 的
+EEW/EMUL 构造 raw bytes，通过私有 scratch 和 `vl1re8.v` 初始化整个物理 register group。
+这些 staging helper 是目标语义的一部分；缺少 value pattern、scratch 或合法寄存器域时直接返回错误。
+
 ## 1. 仓库中的角色分工
 
 整个 workspace 由 4 个 crate 组成：
