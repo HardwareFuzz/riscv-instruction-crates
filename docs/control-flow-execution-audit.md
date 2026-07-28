@@ -178,7 +178,9 @@ fingerprint。空域、重复域和不可用寄存器均有负例。
 - `BackwardRedirectOnce`：强制构造满足当前 opcode 的 taken operand，把原始 branch immediate 改为
   `-4`，从主指令 PC 跳到 `PC-4` 的 backward trampoline，再由 trampoline 前跳到共同 continuation；
 - `BackwardLoopCounted`：强制构造 taken operand，把原始 branch immediate 改为 `-12`，通过独立、
-  不与 branch source alias 的显式 counter 重复执行原始 branch，再由 counter helper 退出。
+  不与 branch source alias 的显式 counter 重复执行原始 branch，再由 counter helper 退出；
+- `BackwardLoopOperandExit`：前 N-1 次执行 taken 原始 branch，最后修改原始 source relationship，
+  由同一个原始 opcode 的 not-taken 结果直接结束循环。
 
 backward capsule 先在 `.option norvc` 下放置两个固定 32-bit trampoline jump，因此标准和压缩 branch
 都能精确使用 `-4`。压缩主指令只在自己的局部作用域重新打开 RVC。正确路径不会执行主指令后的
@@ -232,6 +234,54 @@ Spike commit log 逐次证明 `branch PC → PC-12 ADDI → PC-8 BNEZ`，counter
 非末次回到原始 branch，末次进入 `PC-4 J` 和唯一 marker。16 个 loop 均为零 sentinel、无异常并正常
 退出。框架的汇总输出按静态 PC 合并重复 retirement，因此动态次数必须以原始 Spike commit log 为准，
 不能把一个汇总 row 错当成一次执行。
+
+### 由原始 branch operand 结束的 loop
+
+`BackwardLoopOperandExit` 复用同一显式 iteration range，但 counter 初始化为 `N-1`。固定结构是：
+
+```asm
+.option push
+.option norvc
+li counter, N-1
+j main
+back:
+addi counter, counter, -1
+bnez counter, main
+<mutate original branch source relation to not-taken>
+main:
+<original branch> ..., . + -12/-16
+j continuation             # 只有最终 not-taken 才执行
+nop                        # exit J 错误时才执行
+continuation:
+.option pop
+```
+
+前 N-1 次原始 branch 都 taken 并跳到 `back`。counter 非零时 helper `BNEZ` 直接回到 main，不修改
+原始 source；counter 变为 0 时才执行一次关系变异，然后再次执行原始 branch。最终循环退出必须来自
+原始 branch 自身 not-taken，而不是 helper 绕过原始指令。
+
+对五种既有 operand scenario，标准分支保留所选初始 taken bit pattern；压缩零比较仍服从其固定的
+zero/nonzero 关系。最终使用以下精确转换：
+
+| 原始 opcode | 最终 not-taken 转换 |
+| --- | --- |
+| `BEQ/C.BEQZ` | `xs1 += 1`，从 equal/zero 变成 unequal/nonzero |
+| `BNE` | `xs1 = xs2` |
+| `BLT/BLTU` | `xs1 = xs2`，从 less 变成 equal |
+| `BGE/BGEU` | 通常先令 `xs1 = xs2`，再令 `xs2 += 1`；上界特例改为 `xs1 -= 1` |
+| `C.BNEZ` | `xs1 = x0` |
+
+变异 helper 全部固定为 32-bit，因此一条 helper 时原始 branch offset 为 `-12`，两条 helper 时为
+`-16`。生成时还会按当前 XLEN 重新计算最终关系；如果构造结果仍 taken，会直接返回内部合同错误，
+不会发出可能不终止的 sequence。counter 继续要求与 branch source 分离，缺寄存器或非法 iteration
+range 直接报错。
+
+静态矩阵覆盖 `2 XLEN × 5 operand scenarios × 8 opcodes = 80` 个 sequence，逐项验证初始关系 taken、
+最终关系 not-taken、变异 helper、counter/source 分离、`-12/-16` typed offset、exit jump、sentinel 和
+round-trip。Spike-only 动态矩阵覆盖两个 XLEN 的 16 个 loop，迭代次数同样为每 XLEN
+`2/3/4/5/2/3/4/5`，共 56 次原始 branch retirement；五种 operand scenario 在每个 XLEN 的 opcode
+集合中轮换。原始 Spike commit log 逐项证明前 N-1 次 branch 后下一 PC 是 backward helper，最后一次
+branch 后下一 PC 是顺序 exit `J`，再到唯一 marker；所有 loop 均为零 sentinel、无异常并正常退出。
 
 ## 当前间接、返回和表跳转胶囊
 
@@ -289,6 +339,8 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 的 8 条条件分支各执行一次 `-4` backward redirect，共 16 条负偏移 target；
 - RV32/RV64 的 8 条条件分支各执行一个 2..5 次的显式 counted backward loop，共 16 个 loop、56 次
   原始 `-12` branch retirement；
+- RV32/RV64 的 8 条条件分支各执行一个 operand-exit loop，共 16 个 loop、56 次原始 branch
+  retirement，并证明每条 branch 最后一次从 taken 转为 not-taken；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
 - 直接跳转 link 矩阵在 RV32 执行 7 个、RV64 执行 6 个合法场景，精确验证 `PC+4/PC+2` link；
 - 直接跳转 call/return 矩阵在 RV32 执行 5 个、RV64 执行 4 个合法场景，证明 9 条 link 都被真实
@@ -311,6 +363,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
 spike_backward_branch_redirects_execute_negative_offsets_and_normal_exit
 spike_counted_backward_branch_loops_execute_exact_iterations_and_normal_exit
+spike_operand_exit_backward_loops_transition_branches_and_normal_exit
 spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
 spike_direct_jump_call_and_return_consumes_links_and_reaches_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
@@ -326,8 +379,8 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 还缺原始 branch 自身从 taken 过渡到 not-taken 的 data-dependent loop、嵌套 loop、嵌套
-  call/return，以及多级 return-address 保存、覆盖和恢复；
+- 还缺嵌套 loop、跨多条原始 branch 的复杂退出条件、嵌套 call/return，以及多级 return-address
+  保存、覆盖和恢复；
 - 当前 direct call/return 只有一层本地 callee；它证明单个 link 被后续真实 return 消费，不能外推为
   嵌套调用链或 ABI 栈帧行为；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，

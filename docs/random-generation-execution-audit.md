@@ -96,7 +96,16 @@
   round-trip。Spike-only 动态回归为每个 XLEN 的 8 个 opcode 配置 2/3/4/5 次并重复一轮，从原始
   commit log 证明两个 XLEN 共 56 次 target retirement、每次 `PC→PC-12→PC-8`、counter 逐次降到 0、
   末次经 `PC-4 J` 到 marker，且零 sentinel、无异常并正常退出。该场景尚不覆盖原始 branch 自身由
-  taken 变为 not-taken 的 data-dependent exit 或嵌套 loop。
+  taken 变为 not-taken 的 data-dependent exit；后者现在由下面的独立 topology 覆盖。
+- `BackwardLoopOperandExit` 让前 N-1 次原始 branch taken，counter 归零时才修改原始 source relation，
+  最后一次由同一个原始 opcode not-taken 结束循环。BEQ/C.BEQZ 使用非零偏移破坏 equal/zero，BNE、
+  BLT/BLTU 将 `xs1` 变为 `xs2`，BGE/BGEU 构造 `xs1<xs2`，C.BNEZ 清零 source；一或两条固定 32-bit
+  mutation helper 对应 typed `-12/-16` offset。生成器按 XLEN 验证最终关系确为 not-taken；counter
+  必须与 source 分离，缺寄存器或非法 range 直接报错。`2 XLEN × 5 operand scenarios × 8 opcodes = 80`
+  个静态 sequence 逐一验证初始/final outcome、helper 和 round-trip。Spike-only 回归覆盖 16 个 loop、
+  56 次原始 retirement，从原始 commit log 证明前 N-1 次下一 PC 为 backward helper、最后一次下一 PC
+  为顺序 exit `J`，随后到 marker、零 sentinel、无异常并正常退出。该证据尚不代表嵌套或多 branch
+  组合退出条件。
 - `jal/c.j/c.jal` 的 link destination 也有显式场景域：discard `x0`、return-address `x1`、配置范围
   中最低/最高/seed-random 的 alternate link。JAL 五种场景在两个 XLEN 下都覆盖，C.J 固定 discard，
   C.JAL 仅 RV32 固定 `x1`，共 13 个合法实例。静态回归检查精确 link 与 bounded capsule；Spike-only
