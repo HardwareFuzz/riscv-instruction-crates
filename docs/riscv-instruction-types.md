@@ -561,6 +561,8 @@ pub struct RandomConfig {
     pub isa_profile: IsaProfile,
     pub memory_access_config: MemoryAccessConfig,
     pub register_operand_config: RegisterOperandConfig,
+    pub register_dependency_config: RegisterDependencyConfig,
+    pub vector_register_dependency_config: RegisterDependencyConfig,
     pub floating_point_execution_config: FloatingPointExecutionConfig,
     pub vector_execution_config: VectorExecutionConfig,
     pub csr_selection_config: CsrSelectionConfig,        // 控制 `csrrw x10, <csr>, x11` 里的 `<csr>`
@@ -643,6 +645,13 @@ indexed offset operand 仍由 `index_patterns` 初始化，mask operand 仍由 `
 narrow destination 与 wide source 同低端、wide destination 与 EMUL≥1 source 同高端三条基础规则。
 slide-up、gather、compress、indexed segment load、部分 mask 指令和 vector crypto 的额外 reserved encoding
 会逐 opcode 拒绝。某种关系对目标没有合法布局时直接返回错误，不会退回 `Disjoint`。
+
+跨指令标量和向量依赖使用两个独立的 `RegisterDependencyConfig`。二者都要求显式的 pattern、比例和
+chain range，不能互相补默认值。向量 testcase pipeline 可通过
+`InstructionSequenceHints::sequence_vector_type_immediate` 读取 VSET helper 的 typed `vtypei`，再调用
+`vector_register_group_operands` 重建 encoded group，或调用
+`vector_register_group_layout_is_legal` 以同一套 EEW/EMUL 和 reserved-overlap 规则验证改写后的布局。
+这些接口避免 downstream 从汇编字符串猜测 SEW/LMUL。
 
 ## 特殊类型
 

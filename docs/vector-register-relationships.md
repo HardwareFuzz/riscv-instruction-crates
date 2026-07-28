@@ -115,5 +115,7 @@ source EMUL≥1、不同 source EEW、slide/gather/compress/mask/indexed-segment
 
 当前 encoded operand allocator 仍保留 `v0` 给显式或隐式 source mask。规范允许 mask-producing
 destination 或 reduction scalar destination 在特定条件下写 `v0`；这一例外尚未加入策略域。
-跨指令 vector RAW/WAR/WAW/result-feedback 也仍需与 staging helper 联动实现。它们是后续明确工作，
-不会通过非法 overlap、删除 target、跳过 helper 或声称普通同指令 alias 已经等价覆盖来替代。
+instruction crates 现已暴露 typed `vtypei`、EEW/EMUL group reconstruction 和 concrete layout
+validator；`riscv_fuzz_test` 使用它们为非 memory、单 destination target 建立跨指令 vector
+RAW/WAR/WAW/result-feedback，并移除会覆盖 carried group 的后继 staging load。Vector memory、跨 hart
+依赖和 `v0` destination 仍需单独完成，不会通过非法 overlap、删除 target 或跳过 helper 来替代。

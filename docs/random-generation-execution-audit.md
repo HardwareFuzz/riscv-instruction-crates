@@ -249,8 +249,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 - 单指令 encoded operands 已覆盖 disjoint、source alias/partial overlap、all-operands alias 和 destination 的合法同组、
   低端、高端关系；checked-in 1344 variants 的精确可实现分母分别为
   1344、262、142、438、452、140、138，并由 catalog 回归逐项固定。
-  仍需补齐 destination=`v0` 与 source mask 的规范例外，以及跨指令 vector RAW/WAR/WAW/result-feedback；
-  当前普通 encoded groups 仍避让 `v0`，不会用非法 encoding 冒充覆盖。
+  仍需补齐 destination=`v0` 与 source mask 的规范例外。非 memory、单 destination target 的跨指令
+  vector RAW/WAR/WAW/result-feedback 已由 fuzz testcase engine 使用 typed vtype/group metadata 实现；
+  vector memory、跨 hart dependency 与多 destination 仍未完成。当前普通 encoded groups 仍避让
+  `v0`，不会用非法 encoding 冒充覆盖。
 - crypto EGS/EGW 已有安全的固定 VL、零 vstart 和最小 group-bit 约束，但还没有覆盖所有
   SHA-256/SHA-512 双宽组合；VXSAT 目前读回 sticky result，尚未为每条饱和指令构造必饱和与
   必不饱和的跨 operand 关系。12 种独立 raw-value pattern 不等价于这些逐 opcode 关系。
@@ -298,8 +300,9 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 
 - 通用 `DeriveRandom` 仍主要逐字段独立生成，不能表达所有 `rd != rs*`、允许/禁止 alias、
   register pair、group overlap 等跨操作数约束。
-- 普通标量整数白名单已有显式 RAW/WAR/WAW/result-feedback 和 2..N 长依赖链；尚未扩展到浮点、
-  向量、memory dependency、CSR dependency、允许/禁止 alias 的全 catalog 精确分类。
+- 普通标量整数白名单已有显式 RAW/WAR/WAW/result-feedback 和 2..N 长依赖链；非 memory、单
+  destination 向量 target 也已有完整 physical-group dependency 与 staging-clobber 验证。尚未扩展到
+  浮点、vector memory、跨 hart vector、CSR dependency、允许/禁止 alias 的全 catalog 精确分类。
 - LR/SC 尚缺 reservation 成功路径、必然失败路径、同 hart 干扰和跨 hart 干扰的独立策略。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界和 multiply high-half 已有可复现
   relationship profile。剩余工作是为 shift/rotate、bitmanip、crypto、saturating/rounding 等指令
