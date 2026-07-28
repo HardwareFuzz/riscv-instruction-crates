@@ -66982,15 +66982,7 @@
         },
         "name": "xd"
       }
-    ],
-    "required_extensions": {
-      "RV32": [
-        "Zbb"
-      ],
-      "RV64": [
-        "Zbb"
-      ]
-    }
+    ]
   },
   {
     "assembly_syntax": {
@@ -67049,7 +67041,7 @@
     ],
     "required_extensions": {
       "RV64": [
-        "Zbb"
+        "Zba"
       ]
     }
   },

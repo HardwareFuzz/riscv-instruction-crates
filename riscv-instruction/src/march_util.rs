@@ -1439,6 +1439,28 @@ mod tests {
     }
 
     #[test]
+    fn zcb_instruction_prerequisites_match_the_latest_unified_db_contracts() {
+        let zext_b = lookup_instruction_metadata("c.zext.b").expect("metadata for c.zext.b");
+        assert_eq!(zext_b.extension_name(), "Zcb");
+        assert!(
+            zext_b
+                .required_extensions_for(InstructionBase::RV32)
+                .is_empty()
+        );
+        assert!(
+            zext_b
+                .required_extensions_for(InstructionBase::RV64)
+                .is_empty()
+        );
+
+        let zext_w = lookup_instruction_metadata("c.zext.w").expect("metadata for c.zext.w");
+        assert_eq!(
+            zext_w.required_extensions_for(InstructionBase::RV64),
+            &["Zba".to_string()]
+        );
+    }
+
+    #[test]
     fn instruction_metadata_lookup_uses_generated_instruction_values() {
         let instruction = crate::RiscvInstruction::RV64(crate::RV64Instruction::D(
             crate::RV64DInstructions::FLI_D(crate::RV64_D_FLI_D {

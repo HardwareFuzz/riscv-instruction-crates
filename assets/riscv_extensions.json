@@ -3967,7 +3967,7 @@
   ],
   "source": {
     "branch": "main",
-    "commit": "7d567238c8380fe4e6543abc7086b16459f38080",
+    "commit": "f86f4e5cf529a9aa0df2dc48c24e03b178f612b3",
     "repository": "https://github.com/riscv/riscv-unified-db.git"
   }
 }
