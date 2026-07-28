@@ -82,6 +82,12 @@
   extremes、交替位和 seed 可复现高熵值。RV32/RV64 × 5 场景 × taken/not-taken × 8 opcode 的
   160 个组合逐一静态验证实际比较结果，并全部进入 Spike；每个 XLEN 的 40 个 not-taken sentinel、
   所有原始 branch、continuation marker、无异常和正常退出均已验证。场景空域或重复项直接报错。
+- 条件分支 target shape 现在独立支持 forward outcome 和 taken `-4` backward redirect。backward
+  capsule 保留原始 branch opcode，把 offset typed field 改为负值，命中 `PC-4` 的固定 32-bit
+  trampoline，再前跳到共同 continuation。RV32/RV64 × 8 opcode 的 16 条静态 sequence 检查 offset、
+  label/jump 引用和 round-trip；Spike-only 回归逐条证明下一条执行 PC 确为 branch PC-4、16 个原始
+  target/marker 完整、零 sentinel、无异常并正常退出。它是一次 backward redirect，尚不是带计数器的
+  多次迭代 loop。target-shape 空域或重复项直接报错。
 - `jal/c.j/c.jal` 的 link destination 也有显式场景域：discard `x0`、return-address `x1`、配置范围
   中最低/最高/seed-random 的 alternate link。JAL 五种场景在两个 XLEN 下都覆盖，C.J 固定 discard，
   C.JAL 仅 RV32 固定 `x1`，共 13 个合法实例。静态回归检查精确 link 与 bounded capsule；Spike-only

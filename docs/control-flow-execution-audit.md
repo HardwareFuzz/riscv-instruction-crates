@@ -132,6 +132,25 @@ taken/not-taken 比例，必须是有限的 `[0, 1]` 值。另一个显式非空
 按当前 XLEN 重新计算 signed/unsigned architectural result，并固定四个 directed 场景的真实 bit
 fingerprint。空域、重复域和不可用寄存器均有负例。
 
+### 条件分支 target shape
+
+`conditional_branch_control_flow_scenarios` 把目标方向与 operand 数值关系分开：
+
+- `ForwardOutcome`：使用前述 `+8/+6` capsule，并由 taken probability 选择 taken/not-taken；
+- `BackwardRedirectOnce`：强制构造满足当前 opcode 的 taken operand，把原始 branch immediate 改为
+  `-4`，从主指令 PC 跳到 `PC-4` 的 backward trampoline，再由 trampoline 前跳到共同 continuation。
+
+backward capsule 先在 `.option norvc` 下放置两个固定 32-bit trampoline jump，因此标准和压缩 branch
+都能精确使用 `-4`。压缩主指令只在自己的局部作用域重新打开 RVC。正确路径不会执行主指令后的
+fallthrough sentinel；如果 CPU 错误地把 branch 当作 not-taken，仍会汇入 continuation，但 trace 会
+暴露 sentinel。空 target-shape 域或重复项直接报错，不回退到 forward。
+
+静态矩阵覆盖 RV32/RV64 × 8 个条件 branch opcode 的 16 条 negative-offset sequence，检查 typed
+offset mutation、两条 trampoline jump、三个 label 的引用关系、sentinel 和 round-trip。Spike-only
+回归进一步逐条证明原始 branch 的下一条已执行指令位于 `branch PC-4`、该指令确为 backward
+trampoline `j`，随后 16 个 marker 全部执行、sentinel 为零、无异常且正常退出。这个场景是一次真实
+backward redirect，不是多次迭代 loop；后者仍需独立计数器与终止合同。
+
 ## 当前间接、返回和表跳转胶囊
 
 所有通过寄存器、保存的返回地址、CSR 或 JVT 取得目标的指令采用同一条可观察不变量：
@@ -185,6 +204,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 六种标准条件分支，分别强制 taken 和 not-taken；
 - RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
 - 上述 8 条条件分支的 5 种 operand scenario 全部在两个 XLEN 下执行，共 160 个原始 branch target；
+- RV32/RV64 的 8 条条件分支各执行一次 `-4` backward redirect，共 16 条负偏移 target；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
 - 直接跳转 link 矩阵在 RV32 执行 7 个、RV64 执行 6 个合法场景，精确验证 `PC+4/PC+2` link；
 - RV32/RV64 各 7 个合法间接跳转场景：14 条原始 target 和 14 个唯一 continuation marker 均执行；
@@ -203,6 +223,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 
 ```text
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
+spike_backward_branch_redirects_execute_negative_offsets_and_normal_exit
 spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
@@ -217,7 +238,7 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
+- 还缺带显式迭代次数的多次 backward loop、嵌套 call/return、return-address dependency chain；
 - 当前 link 场景逐条独立汇入 continuation；尚未构造一个 link 写入被后续真实 return 消费的嵌套调用链；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
   并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
