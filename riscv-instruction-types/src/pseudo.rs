@@ -213,6 +213,10 @@ pub enum LoadImmediatePurpose {
     /// source. Harnesses may relocate this purpose per hart independently of target-memory
     /// sharing decisions.
     FloatingPointSourceAddress,
+    /// Prepare the private scratch address used to stage one whole physical
+    /// vector register. The stride is carried with the pseudo so a harness can
+    /// relocate each hart without inferring VLEN from an extension name.
+    VectorOperandSourceAddress { hart_stride_bytes: u32 },
     /// Seed the source register value consumed by a CSR write instruction.
     CsrValue,
     /// Generic/unspecified `li` usage.

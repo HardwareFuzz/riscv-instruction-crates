@@ -1074,6 +1074,21 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
             VectorMaskPattern::SparseAlternating,
             VectorMaskPattern::DenseAlternating,
         ],
+        operand_value_patterns: vec![
+            crate::VectorOperandValuePattern::Zero,
+            crate::VectorOperandValuePattern::One,
+            crate::VectorOperandValuePattern::AllOnes,
+            crate::VectorOperandValuePattern::SignedMinimum,
+            crate::VectorOperandValuePattern::SignedMaximum,
+            crate::VectorOperandValuePattern::AlternatingBitsLow,
+            crate::VectorOperandValuePattern::AlternatingBitsHigh,
+            crate::VectorOperandValuePattern::LaneIndex,
+            crate::VectorOperandValuePattern::ReverseLaneIndex,
+            crate::VectorOperandValuePattern::WalkingOne,
+            crate::VectorOperandValuePattern::RoundingTie,
+            crate::VectorOperandValuePattern::RandomBits,
+        ],
+        operand_scratch_memory_address_range: Some((0x1000, 0x100f)),
     };
 
     let error = VectorTypeImmediate::random_with_rng(&mut rng, &config)

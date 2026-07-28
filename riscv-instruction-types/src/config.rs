@@ -933,6 +933,38 @@ impl VectorMaskPattern {
             Self::DenseAlternating => -6,
         }
     }
+
+    /// Raw byte repeated across a whole physical vector register when the
+    /// register is an explicit mask operand rather than implicit `v0`.
+    pub const fn raw_byte(self) -> u8 {
+        self.vmv_immediate() as u8
+    }
+}
+
+/// Raw element patterns used to initialize every explicitly encoded vector
+/// register operand before its generated target executes.
+///
+/// These are storage patterns, not expected-result claims. Arithmetic
+/// relationship strategies may later pair a pattern with a particular shift,
+/// narrowing width, or second source; this domain makes the source state
+/// concrete and reproducible without silently inheriting a previous target's
+/// vector-register contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VectorOperandValuePattern {
+    Zero,
+    One,
+    AllOnes,
+    SignedMinimum,
+    SignedMaximum,
+    AlternatingBitsLow,
+    AlternatingBitsHigh,
+    LaneIndex,
+    ReverseLaneIndex,
+    WalkingOne,
+    /// Sets a high data bit and bit zero. The low one is an exact discarded
+    /// half-bit when a paired fixed-point strategy selects a one-bit shift.
+    RoundingTie,
+    RandomBits,
 }
 
 /// Explicit restart position strategy for a generated vector instruction.
@@ -1050,6 +1082,17 @@ pub struct VectorExecutionConfig {
     /// instruction is generated; it is never replaced with an implicit mask.
     #[serde(default)]
     pub mask_patterns: Vec<VectorMaskPattern>,
+    /// Raw-value classes used to initialize all explicitly encoded vector
+    /// register operands, including destinations whose undisturbed lanes or
+    /// accumulator value can be observed. Indexed-offset operands keep using
+    /// `index_patterns`, and mask operands keep using `mask_patterns`.
+    #[serde(default)]
+    pub operand_value_patterns: Vec<VectorOperandValuePattern>,
+    /// Private writable byte range used to stage one complete physical vector
+    /// register before a whole-register load. Harnesses may relocate this
+    /// range per hart. Empty patterns and `None` are the explicit opt-out.
+    #[serde(default)]
+    pub operand_scratch_memory_address_range: Option<(u64, u64)>,
 }
 
 impl VectorExecutionConfig {
@@ -1106,6 +1149,8 @@ impl Default for VectorExecutionConfig {
             mask_agnostic_probability: Self::default_mask_agnostic_probability(),
             masked_operation_probability: Self::default_masked_operation_probability(),
             mask_patterns: Vec::new(),
+            operand_value_patterns: Vec::new(),
+            operand_scratch_memory_address_range: None,
         }
     }
 }
@@ -1511,9 +1556,13 @@ impl RandomConfig {
                 "vector_execution_config.active_element_count_range must satisfy 1 <= min <= max, got {active_min}..={active_max}"
             )));
         }
-        if vector.vlen_bits != 0 && (vector.vlen_bits < 32 || !vector.vlen_bits.is_power_of_two()) {
+        if vector.vlen_bits != 0
+            && (vector.vlen_bits < 32
+                || vector.vlen_bits > 65_536
+                || !vector.vlen_bits.is_power_of_two())
+        {
             return Err(invalid_config(format!(
-                "vector_execution_config.vlen_bits must be zero (unconfigured) or a power of two of at least 32, got {}",
+                "vector_execution_config.vlen_bits must be zero (unconfigured) or an architectural power of two in 32..=65536, got {}",
                 vector.vlen_bits
             )));
         }
@@ -1545,6 +1594,15 @@ impl RandomConfig {
                 )));
             }
         }
+        let mut unique_sews = std::collections::HashSet::new();
+        for &sew in &vector.sew_bits {
+            if !unique_sews.insert(sew) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.sew_bits contains duplicate SEW {sew}"
+                )));
+            }
+        }
+        let mut unique_floating_sews = std::collections::HashSet::new();
         for &sew in &vector.floating_sew_bits {
             if !matches!(sew, 16 | 32 | 64) {
                 return Err(invalid_config(format!(
@@ -1562,11 +1620,127 @@ impl RandomConfig {
                     vector.elen_bits
                 )));
             }
+            if !unique_floating_sews.insert(sew) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.floating_sew_bits contains duplicate SEW {sew}"
+                )));
+            }
         }
+        let mut unique_lmuls = std::collections::HashSet::new();
+        for &lmul in &vector.lmul_values {
+            if !unique_lmuls.insert(lmul) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.lmul_values contains duplicate entry {lmul:?}"
+                )));
+            }
+        }
+        let mut unique_vxrm_values = std::collections::HashSet::new();
         for &vxrm in &vector.vxrm_values {
             if vxrm > 3 {
                 return Err(invalid_config(format!(
                     "vector_execution_config.vxrm_values contains reserved VXRM encoding {vxrm}; expected 0..=3"
+                )));
+            }
+            if !unique_vxrm_values.insert(vxrm) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.vxrm_values contains duplicate encoding {vxrm}"
+                )));
+            }
+        }
+        let mut unique_vxsat_values = std::collections::HashSet::new();
+        for &vxsat in &vector.vxsat_values {
+            if !unique_vxsat_values.insert(vxsat) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.vxsat_values contains duplicate value {vxsat}"
+                )));
+            }
+        }
+        let mut unique_vstart_strategies = std::collections::HashSet::new();
+        for strategy in &vector.vstart_strategies {
+            if !unique_vstart_strategies.insert(*strategy) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.vstart_strategies contains duplicate entry {strategy:?}"
+                )));
+            }
+        }
+        let mut unique_index_patterns = std::collections::HashSet::new();
+        for pattern in &vector.index_patterns {
+            if !unique_index_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.index_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_stride_patterns = std::collections::HashSet::new();
+        for pattern in &vector.stride_patterns {
+            if !unique_stride_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.stride_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_mask_patterns = std::collections::HashSet::new();
+        for pattern in &vector.mask_patterns {
+            if !unique_mask_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.mask_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_operand_patterns = std::collections::HashSet::new();
+        for pattern in &vector.operand_value_patterns {
+            if !unique_operand_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.operand_value_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        match (
+            vector.operand_value_patterns.is_empty(),
+            vector.operand_scratch_memory_address_range,
+        ) {
+            (true, None) | (false, Some(_)) => {}
+            (true, Some(_)) => {
+                return Err(invalid_config(
+                    "vector_execution_config.operand_scratch_memory_address_range is configured while operand_value_patterns is empty; use both empty/None to opt out",
+                ));
+            }
+            (false, None) => {
+                return Err(invalid_config(
+                    "vector_execution_config.operand_value_patterns is nonempty but operand_scratch_memory_address_range is missing",
+                ));
+            }
+        }
+        if let Some((scratch_min, scratch_max)) = vector.operand_scratch_memory_address_range {
+            let scratch_bytes = scratch_max
+                .checked_sub(scratch_min)
+                .and_then(|difference| difference.checked_add(1));
+            let required_bytes = u64::from(vector.vlen_bits / 8);
+            if scratch_bytes.is_none_or(|bytes| bytes < required_bytes.max(1)) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.operand_scratch_memory_address_range must provide one complete VLEN-sized register ({required_bytes} bytes when configured), got {scratch_min:#x}..={scratch_max:#x}"
+                )));
+            }
+            let store_alignment = u64::from(self.xlen_bits() / 8);
+            if !scratch_min.is_multiple_of(store_alignment) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.operand_scratch_memory_address_range must start on an XLEN-store ({store_alignment}-byte) boundary, got {scratch_min:#x}"
+                )));
+            }
+            if self.is_rv32() && scratch_max > u64::from(u32::MAX) {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.operand_scratch_memory_address_range maximum {scratch_max:#x} exceeds RV32 address space"
+                )));
+            }
+            let (ordinary_min, ordinary_max) = self.memory_access_config.memory_base_address_range;
+            let (offset_min, offset_max) = self.memory_access_config.memory_offset_immediate_range;
+            let ordinary_touched_min = i128::from(ordinary_min) + i128::from(offset_min);
+            let ordinary_touched_max = i128::from(ordinary_max) + i128::from(offset_max) + 15;
+            if i128::from(scratch_min) <= ordinary_touched_max
+                && ordinary_touched_min <= i128::from(scratch_max)
+            {
+                return Err(invalid_config(format!(
+                    "vector_execution_config.operand_scratch_memory_address_range {scratch_min:#x}..={scratch_max:#x} overlaps ordinary memory access envelope {ordinary_touched_min:#x}..={ordinary_touched_max:#x}"
                 )));
             }
         }

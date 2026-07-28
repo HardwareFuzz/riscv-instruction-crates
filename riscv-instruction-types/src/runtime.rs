@@ -7,8 +7,8 @@ use crate::{
     IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
     RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
     ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
-    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
-    sample_scalar_floating_point_bits_with_nan_strategy,
+    VectorOperandValuePattern, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
+    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -3042,6 +3042,349 @@ where
     Ok(())
 }
 
+fn vector_operand_element_bits(name: &str, operand_name: &str, sew: u16) -> Option<u16> {
+    if vector_operand_is_mask_register(name, operand_name) {
+        return Some(1);
+    }
+    if vector_memory_is_indexed(name) && operand_name == "vs2" {
+        return vector_index_element_bits(name);
+    }
+    if let Some(eew) = vector_memory_fixed_element_bits(name) {
+        return Some(eew);
+    }
+    if name == "vrgatherei16.vv" && operand_name == "vs1" {
+        return Some(16);
+    }
+    if let Some(factor) = vector_extension_source_factor(name)
+        && operand_name == "vs2"
+    {
+        return sew.checked_div(u16::from(factor));
+    }
+    if vector_instruction_is_narrowing(name) && operand_name == "vs2" {
+        return sew.checked_mul(2);
+    }
+    if vector_instruction_is_widening(name) {
+        if operand_name == "vd" {
+            return sew.checked_mul(2);
+        }
+        let form = name.split_once('.').map(|(_, form)| form).unwrap_or("");
+        if operand_name == "vs2" && form.starts_with('w') {
+            return sew.checked_mul(2);
+        }
+    }
+    Some(sew)
+}
+
+fn vector_operand_pattern_value<R: rand::Rng>(
+    pattern: VectorOperandValuePattern,
+    element_bits: u16,
+    lane: u64,
+    lane_count: u64,
+    rng: &mut R,
+) -> u128 {
+    debug_assert!((1..=128).contains(&element_bits));
+    let mask = if element_bits == 128 {
+        u128::MAX
+    } else {
+        (1u128 << element_bits) - 1
+    };
+    let high_bit = 1u128 << (element_bits - 1);
+    let value = match pattern {
+        VectorOperandValuePattern::Zero => 0,
+        VectorOperandValuePattern::One => 1,
+        VectorOperandValuePattern::AllOnes => mask,
+        VectorOperandValuePattern::SignedMinimum => high_bit,
+        VectorOperandValuePattern::SignedMaximum => high_bit - 1,
+        VectorOperandValuePattern::AlternatingBitsLow => 0x5555_5555_5555_5555_5555_5555_5555_5555,
+        VectorOperandValuePattern::AlternatingBitsHigh => 0xaaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa,
+        VectorOperandValuePattern::LaneIndex => u128::from(lane),
+        VectorOperandValuePattern::ReverseLaneIndex => {
+            u128::from(lane_count.saturating_sub(1).saturating_sub(lane))
+        }
+        VectorOperandValuePattern::WalkingOne => 1u128 << (lane % u64::from(element_bits)),
+        VectorOperandValuePattern::RoundingTie => (1u128 << u32::from(element_bits / 2).max(1)) | 1,
+        VectorOperandValuePattern::RandomBits => rng.random::<u128>(),
+    };
+    value & mask
+}
+
+fn vector_operand_register_bytes<R: rand::Rng>(
+    pattern: VectorOperandValuePattern,
+    element_bits: u16,
+    physical_register_index: u8,
+    physical_register_count: u8,
+    vlen_bits: u32,
+    rng: &mut R,
+) -> Result<Vec<u8>, RandomGenerationError> {
+    if element_bits == 0 || element_bits > 128 || !element_bits.is_multiple_of(8) {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!("unsupported vector operand EEW {element_bits}; expected 8..=128 in bytes"),
+        ));
+    }
+    if vlen_bits == 0 || !vlen_bits.is_multiple_of(u32::from(element_bits)) {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!("VLEN {vlen_bits} is not a nonzero multiple of operand EEW {element_bits}"),
+        ));
+    }
+    let register_bytes = usize::try_from(vlen_bits / 8).map_err(|_| {
+        RandomGenerationError::new(
+            "vector operand initialization",
+            format!("VLEN {vlen_bits} byte count does not fit usize"),
+        )
+    })?;
+    let element_bytes = usize::from(element_bits / 8);
+    let lanes_per_register = u64::from(vlen_bits / u32::from(element_bits));
+    let lane_count = lanes_per_register * u64::from(physical_register_count);
+    let first_lane = lanes_per_register * u64::from(physical_register_index);
+    let mut bytes = vec![0u8; register_bytes];
+    for (local_lane, element) in bytes.chunks_exact_mut(element_bytes).enumerate() {
+        let lane = first_lane + local_lane as u64;
+        let value = vector_operand_pattern_value(pattern, element_bits, lane, lane_count, rng);
+        let encoded = value.to_le_bytes();
+        element.copy_from_slice(&encoded[..element_bytes]);
+    }
+    Ok(bytes)
+}
+
+fn vector_operand_setup_scratch_registers<T>(
+    main_instruction: &T,
+    config: &RandomConfig,
+) -> Result<(IntegerRegister, IntegerRegister), RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+{
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    let (memory_min, memory_max) = config
+        .memory_access_config
+        .memory_base_register_number_range;
+    if (scratch_min <= operand_max && operand_min <= scratch_max)
+        || (scratch_min <= memory_max && memory_min <= scratch_max)
+    {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from ordinary integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max}"
+            ),
+        ));
+    }
+    let used = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let registers = (scratch_min..=scratch_max.min(31))
+        .filter(|number| *number != 0 && !used.contains(number))
+        .take(2)
+        .map(IntegerRegister::new)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "vector operand initialization",
+                format!("invalid CSR scratch register: {error}"),
+            )
+        })?;
+    if registers.len() != 2 {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!(
+                "CSR scratch register range x{scratch_min}-x{scratch_max} does not provide two nonzero registers outside the target's integer operands"
+            ),
+        ));
+    }
+    Ok((registers[0], registers[1]))
+}
+
+fn append_vector_operand_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    name: &str,
+    context: VectorSequenceContext,
+    memory_strategy: VectorMemoryStrategy,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess + AsmDecodeWithContext,
+    R: rand::Rng,
+{
+    let operands = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Vector)
+        .collect::<Vec<_>>();
+    if operands.is_empty() {
+        return Ok(());
+    }
+    let operand_names = operands
+        .iter()
+        .map(|operand| operand.name)
+        .collect::<Vec<_>>();
+    let specs = vector_operand_group_specs(
+        name,
+        &operand_names,
+        context.vtype.sew_bits(),
+        context.vtype.lmul(),
+    )
+    .ok_or_else(|| {
+        RandomGenerationError::new(
+            "vector operand initialization",
+            format!(
+                "{name} has no legal operand group specification under SEW={} and LMUL={}",
+                context.vtype.sew_bits(),
+                context.vtype.lmul().mnemonic()
+            ),
+        )
+    })?;
+    let vector = &config.vector_execution_config;
+    if vector.operand_value_patterns.is_empty() {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!(
+                "{name} has explicit vector operands but vector_execution_config.operand_value_patterns is empty"
+            ),
+        ));
+    }
+    let (scratch_start, scratch_end) =
+        vector.operand_scratch_memory_address_range.ok_or_else(|| {
+            RandomGenerationError::new(
+                "vector operand initialization",
+                format!(
+                    "{name} requires vector_execution_config.operand_scratch_memory_address_range"
+                ),
+            )
+        })?;
+    let register_bytes = u64::from(vector.vlen_bits / 8);
+    if register_bytes == 0
+        || scratch_end
+            .checked_sub(scratch_start)
+            .and_then(|difference| difference.checked_add(1))
+            .is_none_or(|available| available < register_bytes)
+    {
+        return Err(RandomGenerationError::new(
+            "vector operand initialization",
+            format!(
+                "{name} requires one VLEN-sized ({register_bytes}-byte) scratch slice, got {scratch_start:#x}..={scratch_end:#x}"
+            ),
+        ));
+    }
+    let (base_register, value_register) =
+        vector_operand_setup_scratch_registers(main_instruction, config)?;
+    let store_bytes = match config.isa_profile.xlen {
+        XLen::X32 => 4usize,
+        XLen::X64 if register_bytes >= 8 => 8,
+        XLen::X64 => 4,
+    };
+    let store = if store_bytes == 8 { "sd" } else { "sw" };
+    let hart_stride_bytes = u32::try_from(register_bytes).map_err(|_| {
+        RandomGenerationError::new(
+            "vector operand initialization",
+            format!("VLEN scratch stride {register_bytes} does not fit u32"),
+        )
+    })?;
+    let make_address = |address| {
+        T::from(PseudoInstruction::LoadImmediate {
+            rd: base_register,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, address),
+            purpose: LoadImmediatePurpose::VectorOperandSourceAddress { hart_stride_bytes },
+        })
+    };
+
+    for spec in specs {
+        if matches!(memory_strategy, VectorMemoryStrategy::Index(_)) && spec.operand_name == "vs2" {
+            // Indexed offsets have their own semantic pattern and setup.
+            continue;
+        }
+        let operand = operands
+            .iter()
+            .find(|operand| operand.name == spec.operand_name)
+            .expect("group spec came from this instruction's vector operands");
+        let is_mask = vector_operand_is_mask_register(name, spec.operand_name);
+        let mask_pattern = if is_mask {
+            if vector.mask_patterns.is_empty() {
+                return Err(RandomGenerationError::new(
+                    "vector operand initialization",
+                    format!(
+                        "{name}.{} is a mask operand but vector_execution_config.mask_patterns is empty",
+                        spec.operand_name
+                    ),
+                ));
+            }
+            Some(
+                vector.mask_patterns
+                    [choose_vector_state_index(vector.mask_patterns.len(), rng, config)],
+            )
+        } else {
+            None
+        };
+        let value_pattern = (!is_mask).then(|| {
+            vector.operand_value_patterns
+                [choose_vector_state_index(vector.operand_value_patterns.len(), rng, config)]
+        });
+        let element_bits =
+            vector_operand_element_bits(name, spec.operand_name, context.vtype.sew_bits())
+                .ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "vector operand initialization",
+                        format!("cannot determine {name}.{} EEW", spec.operand_name),
+                    )
+                })?;
+
+        for physical_index in 0..spec.size {
+            let bytes = if let Some(mask_pattern) = mask_pattern {
+                vec![mask_pattern.raw_byte(); register_bytes as usize]
+            } else {
+                vector_operand_register_bytes(
+                    value_pattern.expect("non-mask operand has a value pattern"),
+                    element_bits,
+                    physical_index,
+                    spec.size,
+                    vector.vlen_bits,
+                    rng,
+                )?
+            };
+            for (chunk_index, chunk) in bytes.chunks_exact(store_bytes).enumerate() {
+                let offset = u64::try_from(chunk_index * store_bytes).expect("chunk offset fits");
+                let address = scratch_start.checked_add(offset).ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "vector operand initialization",
+                        format!("{name} scratch address overflowed"),
+                    )
+                })?;
+                pre_instructions.push(make_address(address));
+                let mut raw = [0u8; 8];
+                raw[..store_bytes].copy_from_slice(chunk);
+                pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                    rd: value_register,
+                    immediate: XLenImmediate::from_unsigned_bits_for(
+                        config.isa_profile,
+                        u64::from_le_bytes(raw),
+                    ),
+                    purpose: LoadImmediatePurpose::Generic,
+                }));
+                pre_instructions.push(decode_sequence_instruction(
+                    &format!(
+                        "{store} {}, 0({})",
+                        value_register.encode_asm(),
+                        base_register.encode_asm()
+                    ),
+                    config,
+                )?);
+            }
+            pre_instructions.push(make_address(scratch_start));
+            let register = operand.register.physical_number + physical_index;
+            pre_instructions.push(decode_sequence_instruction(
+                &format!("vl1re8.v v{register}, ({})", base_register.encode_asm()),
+                config,
+            )?);
+        }
+    }
+    Ok(())
+}
+
 fn vector_memory_is_indexed(name: &str) -> bool {
     ["vlux", "vlox", "vsux", "vsox"]
         .iter()
@@ -3880,6 +4223,15 @@ where
             )?);
         }
     }
+    append_vector_operand_setup(
+        pre_instructions,
+        main_instruction,
+        name,
+        context,
+        memory_strategy,
+        rng,
+        config,
+    )?;
     if (masked && mask_field_present) || uses_implicit_v0 {
         let initialization = vector_mask_initialization(name, rng, config)?;
         pre_instructions.push(decode_sequence_instruction(&initialization, config)?);

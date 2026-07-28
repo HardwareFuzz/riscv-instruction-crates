@@ -160,6 +160,21 @@ mod test {
                 riscv_instruction_types::VectorMaskPattern::SparseAlternating,
                 riscv_instruction_types::VectorMaskPattern::DenseAlternating,
             ],
+            operand_value_patterns: vec![
+                riscv_instruction_types::VectorOperandValuePattern::Zero,
+                riscv_instruction_types::VectorOperandValuePattern::One,
+                riscv_instruction_types::VectorOperandValuePattern::AllOnes,
+                riscv_instruction_types::VectorOperandValuePattern::SignedMinimum,
+                riscv_instruction_types::VectorOperandValuePattern::SignedMaximum,
+                riscv_instruction_types::VectorOperandValuePattern::AlternatingBitsLow,
+                riscv_instruction_types::VectorOperandValuePattern::AlternatingBitsHigh,
+                riscv_instruction_types::VectorOperandValuePattern::LaneIndex,
+                riscv_instruction_types::VectorOperandValuePattern::ReverseLaneIndex,
+                riscv_instruction_types::VectorOperandValuePattern::WalkingOne,
+                riscv_instruction_types::VectorOperandValuePattern::RoundingTie,
+                riscv_instruction_types::VectorOperandValuePattern::RandomBits,
+            ],
+            operand_scratch_memory_address_range: Some((0x4000, 0x400f)),
         };
         config
     }
@@ -1866,6 +1881,190 @@ mod test {
     }
 
     #[test]
+    fn vector_operand_patterns_materialize_exact_whole_register_bytes() {
+        use riscv_instruction_types::VectorOperandValuePattern as Pattern;
+
+        let cases = [
+            (Pattern::Zero, [0, 0]),
+            (Pattern::One, [0x0000_0001_0000_0001, 0x0000_0001_0000_0001]),
+            (Pattern::AllOnes, [u64::MAX, u64::MAX]),
+            (
+                Pattern::SignedMinimum,
+                [0x8000_0000_8000_0000, 0x8000_0000_8000_0000],
+            ),
+            (
+                Pattern::SignedMaximum,
+                [0x7fff_ffff_7fff_ffff, 0x7fff_ffff_7fff_ffff],
+            ),
+            (
+                Pattern::AlternatingBitsLow,
+                [0x5555_5555_5555_5555, 0x5555_5555_5555_5555],
+            ),
+            (
+                Pattern::AlternatingBitsHigh,
+                [0xaaaa_aaaa_aaaa_aaaa, 0xaaaa_aaaa_aaaa_aaaa],
+            ),
+            (
+                Pattern::LaneIndex,
+                [0x0000_0001_0000_0000, 0x0000_0003_0000_0002],
+            ),
+            (
+                Pattern::ReverseLaneIndex,
+                [0x0000_0002_0000_0003, 0x0000_0000_0000_0001],
+            ),
+            (
+                Pattern::WalkingOne,
+                [0x0000_0002_0000_0001, 0x0000_0008_0000_0004],
+            ),
+            (
+                Pattern::RoundingTie,
+                [0x0001_0001_0001_0001, 0x0001_0001_0001_0001],
+            ),
+        ];
+        for (pattern, expected_chunks) in cases {
+            let mut config = test_random_config();
+            config.vector_execution_config.sew_bits = vec![32];
+            config.vector_execution_config.floating_sew_bits.clear();
+            config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+            config.vector_execution_config.active_element_count_range = (4, 4);
+            config.vector_execution_config.operand_value_patterns = vec![pattern];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "vadd.vv v1, v2, v3",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode vector add");
+            let mut rng = StdRng::seed_from_u64(0x564f_505f_5041_5454);
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {pattern:?}: {error}"));
+            let chunks = sequence
+                .pre_instructions
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        immediate,
+                        purpose: LoadImmediatePurpose::Generic,
+                        ..
+                    }) => Some(match immediate {
+                        XLenImmediate::X32(value) => u64::from(*value as u32),
+                        XLenImmediate::X64(value) => *value as u64,
+                    }),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(chunks.len(), 6, "{pattern:?}: {sequence:#?}");
+            for operand_chunks in chunks.chunks_exact(2) {
+                assert_eq!(operand_chunks, expected_chunks, "{pattern:?}");
+            }
+            assert_eq!(
+                sequence
+                    .pre_instructions
+                    .iter()
+                    .filter(|instruction| instruction.encode_asm().starts_with("vl1re8.v "))
+                    .count(),
+                3,
+                "{pattern:?}"
+            );
+        }
+
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![32];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M1];
+        config.vector_execution_config.active_element_count_range = (4, 4);
+        config.vector_execution_config.operand_value_patterns = vec![Pattern::RandomBits];
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vector add");
+        let build = |seed| {
+            let mut rng = StdRng::seed_from_u64(seed);
+            build_instruction_sequence(instruction.clone(), &mut rng, &config)
+                .expect("random vector operand pattern must build")
+        };
+        assert_eq!(build(7), build(7), "same seed must replay raw vector bytes");
+        assert_ne!(
+            build(7),
+            build(8),
+            "different seeds must change raw vector bytes"
+        );
+    }
+
+    #[test]
+    fn vector_operand_contract_rejects_missing_duplicate_or_unsafe_domains() {
+        let instruction = || {
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vector add")
+        };
+        let mut rng = StdRng::seed_from_u64(0x564f_505f_4552_524f);
+
+        let mut config = test_random_config();
+        config
+            .vector_execution_config
+            .operand_value_patterns
+            .clear();
+        config
+            .vector_execution_config
+            .operand_scratch_memory_address_range = None;
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("empty vector operand domain must not inherit ambient registers");
+        assert!(
+            error
+                .to_string()
+                .contains("operand_value_patterns is empty")
+        );
+
+        let mut config = test_random_config();
+        config
+            .vector_execution_config
+            .operand_scratch_memory_address_range = None;
+        let error = config
+            .validate()
+            .expect_err("a nonempty vector operand domain requires scratch memory");
+        assert!(
+            error
+                .to_string()
+                .contains("scratch_memory_address_range is missing")
+        );
+
+        let mut config = test_random_config();
+        config.vector_execution_config.operand_value_patterns = vec![Pattern::Zero, Pattern::Zero];
+        let error = config
+            .validate()
+            .expect_err("duplicates must not change vector pattern weight");
+        assert!(error.to_string().contains("duplicate entry Zero"));
+
+        let mut config = test_random_config();
+        config
+            .vector_execution_config
+            .operand_scratch_memory_address_range = Some((0x4000, 0x4007));
+        let error = config
+            .validate()
+            .expect_err("scratch must hold a complete VLEN register");
+        assert!(error.to_string().contains("VLEN-sized"));
+
+        let mut config = test_random_config();
+        config
+            .vector_execution_config
+            .operand_scratch_memory_address_range = Some((0x1000_0000, 0x1000_000f));
+        let error = config
+            .validate()
+            .expect_err("vector scratch and ordinary memory must be disjoint");
+        assert!(error.to_string().contains("overlaps ordinary"));
+
+        let mut config = test_random_config();
+        config.csr_execution_config.scratch_register_number_range = (28, 28);
+        let error = build_instruction_sequence(instruction(), &mut rng, &config)
+            .expect_err("two vector setup scratch registers are mandatory");
+        assert!(error.to_string().contains("does not provide two"));
+
+        let mut config = test_random_config();
+        config.vector_execution_config.vlen_bits = 131_072;
+        let error = config
+            .validate()
+            .expect_err("VLEN above the architectural maximum must fail");
+        assert!(error.to_string().contains("32..=65536"));
+    }
+
+    #[test]
     fn masked_vector_sequences_initialize_v0_without_operand_aliases() {
         let instruction =
             RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
@@ -1983,6 +2182,8 @@ mod test {
             indexed_memory: usize,
             strided_memory: usize,
             scalar_floating_sources: usize,
+            vector_operands_requiring_initialization: usize,
+            vector_operand_initializations: usize,
             floating_frm_capsules: usize,
             floating_fflags_capsules: usize,
         }
@@ -2139,6 +2340,49 @@ mod test {
                     operand.name
                 );
             }
+            let indexed = ["vlux", "vlox", "vsux", "vsox"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            for operand in sequence
+                .instruction
+                .register_operands()
+                .into_iter()
+                .filter(|operand| operand.register.bank == RegisterBank::Vector)
+            {
+                if indexed && operand.name == "vs2" {
+                    continue;
+                }
+                counts.vector_operands_requiring_initialization += 1;
+                let register = operand.register.physical_number;
+                let expected = format!("vl1re8.v v{register}, (x28)");
+                let matching_loads = sequence
+                    .pre_instructions
+                    .iter()
+                    .filter(|instruction| instruction.encode_asm() == expected)
+                    .count();
+                assert_eq!(
+                    matching_loads, 1,
+                    "{name} operand {}=v{register} must have exactly one whole-register scratch initialization",
+                    operand.name
+                );
+                counts.vector_operand_initializations += matching_loads;
+            }
+            if !is_vset {
+                assert!(
+                    sequence.pre_instructions.iter().any(|instruction| {
+                        matches!(
+                            instruction,
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                                purpose: LoadImmediatePurpose::VectorOperandSourceAddress {
+                                    hart_stride_bytes: 16
+                                },
+                                ..
+                            })
+                        )
+                    }),
+                    "{name} must carry relocatable VLEN-sized vector operand scratch metadata"
+                );
+            }
         }
 
         let mut rng = StdRng::seed_from_u64(0x564d_5f43_4154_414c);
@@ -2243,6 +2487,11 @@ mod test {
         assert_eq!(state_counts.indexed_memory, 256);
         assert_eq!(state_counts.strided_memory, 128);
         assert_eq!(state_counts.scalar_floating_sources, 80);
+        assert_eq!(
+            state_counts.vector_operand_initializations,
+            state_counts.vector_operands_requiring_initialization
+        );
+        assert!(state_counts.vector_operand_initializations > 1_000);
         assert_eq!(state_counts.floating_frm_capsules, 210);
         assert_eq!(state_counts.floating_fflags_capsules, 210);
     }
