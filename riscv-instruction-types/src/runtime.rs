@@ -5493,7 +5493,6 @@ where
     let suffix = rng.random::<u64>();
     let main_label = format!(".Lriscv_fetch_fault_main_{suffix:016x}");
     let handler_label = format!(".Lriscv_fetch_fault_handler_{suffix:016x}");
-    let check_page_fault_label = format!(".Lriscv_fetch_fault_check_page_{suffix:016x}");
     let handler_resume_label = format!(".Lriscv_fetch_fault_handler_resume_{suffix:016x}");
     let delegate_label = format!(".Lriscv_fetch_fault_delegate_{suffix:016x}");
     let continuation_label = format!(".Lriscv_fetch_fault_continue_{suffix:016x}");
@@ -5541,21 +5540,6 @@ where
     ))?);
     pre_instructions.push(decode(&format!(
         "addi {}, {}, -1",
-        temporary.encode_asm(),
-        cause.encode_asm()
-    ))?);
-    pre_instructions.push(T::from(PseudoInstruction::BranchNotZero {
-        rs: temporary,
-        label: check_page_fault_label.clone(),
-    }));
-    pre_instructions.push(T::from(PseudoInstruction::Jump {
-        label: handler_resume_label.clone(),
-    }));
-    pre_instructions.push(T::from(PseudoInstruction::Label {
-        name: check_page_fault_label,
-    }));
-    pre_instructions.push(decode(&format!(
-        "addi {}, {}, -12",
         temporary.encode_asm(),
         cause.encode_asm()
     ))?);

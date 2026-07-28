@@ -8273,9 +8273,10 @@ mod test {
                         pre.iter()
                             .any(|line| { line.starts_with("addi x") && line.ends_with(", -1") })
                     );
-                    assert!(
-                        pre.iter()
-                            .any(|line| { line.starts_with("addi x") && line.ends_with(", -12") })
+                    assert_eq!(
+                        pre.iter().filter(|line| line.starts_with("bnez x")).count(),
+                        1,
+                        "only mcause=1 may enter the private resume path"
                     );
                     assert!(pre.iter().any(|line| {
                         line.starts_with(".Lriscv_fetch_fault_delegate_") && line.ends_with(':')
