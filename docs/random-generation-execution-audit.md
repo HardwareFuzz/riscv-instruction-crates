@@ -78,6 +78,10 @@
   cache-block-size 平台合同会直接返回错误。
 - 直接分支、JAL/JALR、压缩跳转、Zcmp return、Zcmt table jump、MRET/SRET/MNRET/DRET、
   WFI/WRS 已有局部 continuation 或受控特权态胶囊，不再依靠删除指令维持程序结束。
+- 8 条条件分支另有 5 种显式 XLEN-wide operand scenario：小值、signed extremes、unsigned
+  extremes、交替位和 seed 可复现高熵值。RV32/RV64 × 5 场景 × taken/not-taken × 8 opcode 的
+  160 个组合逐一静态验证实际比较结果，并全部进入 Spike；每个 XLEN 的 40 个 not-taken sentinel、
+  所有原始 branch、continuation marker、无异常和正常退出均已验证。场景空域或重复项直接报错。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format

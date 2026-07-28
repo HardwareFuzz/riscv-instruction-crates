@@ -86,25 +86,29 @@ assembler option 作用域。
 ## 条件分支结果策略
 
 `RandomConfig.control_flow_execution_config.conditional_branch_taken_probability` 显式控制
-taken/not-taken 比例，必须是有限的 `[0, 1]` 值。生成器重分配可写源寄存器并初始化精确关系：
+taken/not-taken 比例，必须是有限的 `[0, 1]` 值。另一个显式非空域
+`conditional_branch_operand_scenarios` 控制 source 数值关系：
 
-| 指令 | taken 关系示例 | not-taken 关系示例 |
-| --- | --- | --- |
-| `beq` | `xs1=-1, xs2=-1` | `xs1=0, xs2=1` |
-| `bne` | `xs1=0, xs2=1` | `xs1=-1, xs2=-1` |
-| `blt` | `xs1=-1, xs2=1` | `xs1=1, xs2=-1` |
-| `bge` | `xs1=1, xs2=-1` | `xs1=-1, xs2=1` |
-| `bltu` | `xs1=0, xs2=1` | `xs1=1, xs2=0` |
-| `bgeu` | `xs1=1, xs2=0` | `xs1=0, xs2=1` |
-| `c.beqz` | `xs1=0` | `xs1=1` |
-| `c.bnez` | `xs1=1` | `xs1=0` |
+| 场景 | XLEN-wide source 关系 |
+| --- | --- |
+| `SmallConstants` | `0/1/-1`，保留原来的小值基础场景 |
+| `SignedExtremes` | `INT_MIN/INT_MAX`，覆盖符号位相反和 signed 极值 |
+| `UnsignedExtremes` | `0/UINT_MAX`，signed 与 unsigned 顺序相反 |
+| `AlternatingBits` | `0xaaaa.../0x5555...`，覆盖密集交替位与相反最高位 |
+| `RandomHighEntropy` | seed 可复现的 XLEN-wide 随机值，保持高熵同时精确排列结果 |
+
+对 `beq/bne`，生成器根据 requested outcome 选择相等或不相等 pair；对
+`blt/bge/bltu/bgeu`，按 signed/unsigned 比较解释同一 bit pattern，并在需要时交换 pair；对
+`c.beqz/c.bnez`，zero 一侧固定为零，非零一侧来自所选场景。场景选择发生在 target 执行胶囊构造
+阶段，不会把不满足 outcome 的值当成普通随机 fallback。场景域为空或存在重复项时返回错误。
 
 标准双源分支要求配置范围内至少有两个不同的可写整数寄存器；压缩分支要求至少有一个
 `x8..x15` 可写寄存器。缺少寄存器资源时直接返回生成错误，不把 `x0` 当成可写寄存器，
 也不自动扩大调用者配置的寄存器范围。
 
-当前固定关系用于证明 taken/not-taken 路径。后续 arithmetic/register relationship 审计还需把
-同一结果扩展为更多边界组合，例如 `INT_MIN/INT_MAX`、符号位相反、相等边界和随机高熵同关系值。
+静态回归逐一构造 RV32/RV64 × 5 场景 × taken/not-taken × 8 条条件分支，共 160 个精确组合，
+按当前 XLEN 重新计算 signed/unsigned architectural result，并固定四个 directed 场景的真实 bit
+fingerprint。空域、重复域和不可用寄存器均有负例。
 
 ## 当前间接、返回和表跳转胶囊
 
@@ -137,6 +141,7 @@ nop                         # 错误 fallthrough 才会执行
 
 - RV32/RV64 六种标准条件分支，分别强制 taken 和 not-taken；
 - RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
+- 上述 8 条条件分支的 5 种 operand scenario 全部在两个 XLEN 下执行，共 160 个原始 branch target；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
 - `cm.popret/cm.popretz`；
 - `cm.jt/cm.jalt`；
@@ -144,10 +149,12 @@ nop                         # 错误 fallthrough 才会执行
 - 每批原始 PC-changing 指令、后续唯一 marker 和最终正常退出；
 - taken/unconditional/return/table-jump 路径不执行 fallthrough sentinel；
 - not-taken 条件分支精确执行八个 sentinel。
+- 五种场景的 not-taken 批次在每个 XLEN 精确执行 40 个 sentinel，taken 批次不执行 sentinel。
 
 对应测试入口是：
 
 ```text
+spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
 spike_zcmp_stack_returns_reach_the_following_instruction
 spike_zcmt_table_jumps_reach_their_local_continuations
@@ -160,7 +167,6 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 条件分支目前只有 taken/not-taken 的确定性小值关系，还缺高熵边界关系 profile；
 - 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
 - link register 与 source/target register 的 alias 组合尚未形成显式策略矩阵；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
