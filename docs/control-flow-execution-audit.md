@@ -125,8 +125,8 @@ nop                         # 错误 fallthrough 才会执行
 
 适用范围包括：
 
-- `jalr/c.jr/c.jalr`：目标寄存器装入 continuation label；`x0` 目标会在调用者允许范围内改写为
-  非零寄存器，否则报错；
+- `jalr/c.jr/c.jalr`：catalog 分别记录可写/fixed link destination 与 target operand，目标寄存器装入
+  continuation label，并按显式关系策略分配 target/link；
 - `cm.popret/cm.popretz`：构造对齐栈帧，把 continuation 地址写入真实 saved-`ra` slot；
 - `cm.jt/cm.jalt`：在显式 writable-JVT 合同下安装所选表项，跳转后恢复 JVT；
 - `mret/sret/mnret`：保存相关 CSR，构造目标 privilege/RNMI 状态，返回后恢复；
@@ -134,6 +134,27 @@ nop                         # 错误 fallthrough 才会执行
 
 目标 label 放在 sentinel 之后，所以正确实现不会执行 sentinel；即使错误实现 fall through，程序仍会
 继续到同一 continuation，而 Spike 回归会通过 sentinel trace 把错误路径识别出来。
+
+### 间接跳转 target/link 关系
+
+`ControlFlowExecutionConfig.indirect_jump_register_scenarios` 是一个显式非空场景域：
+
+| 场景 | 寄存器关系 | 可用 opcode |
+| --- | --- | --- |
+| `DiscardLinkDistinctTarget` | link=`x0`，target 非零且不同 | `jalr/c.jr` |
+| `ReturnAddressLinkDistinctTarget` | link=`x1`，target 非零且不同 | `jalr/c.jalr` |
+| `AlternateLinkDistinctTarget` | link 为配置范围内非零且非 `x1` 的寄存器，target 与其不同 | `jalr` |
+| `LinkAliasesTarget` | 同一个非零寄存器同时作为旧 target source 和 link destination | `jalr/c.jalr` |
+
+`jalr` 的 `xd/xs1` 都是可写 operand；`c.jr` 的 link 固定为 `x0`；`c.jalr` 的 link 固定为
+`x1`。生成器先按 opcode 和调用者给出的整数寄存器范围求场景的精确可实现域，再从可实现场景中
+采样。如果配置场景为空、有重复项、全部与 opcode 不兼容，或目标/link 关系在寄存器范围内无解，
+生成直接返回错误；不会扩大寄存器范围、改 opcode 或换成未配置的关系。
+
+alias 场景保留真实 `rd == rs1`：跳转必须读取写回前的旧 target 地址，而执行后同一寄存器必须变成
+architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × 场景”组合，共 14 个 sequence，
+并检查真实 target/link 编号、label load、fallthrough sentinel、continuation label 和 asm round-trip。
+负例覆盖空域、重复域、opcode 不兼容和寄存器范围无解。
 
 ## 当前真实执行证据
 
@@ -143,6 +164,9 @@ nop                         # 错误 fallthrough 才会执行
 - RV32/RV64 两种压缩条件分支，分别强制 taken 和 not-taken；
 - 上述 8 条条件分支的 5 种 operand scenario 全部在两个 XLEN 下执行，共 160 个原始 branch target；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
+- RV32/RV64 各 7 个合法间接跳转场景：14 条原始 target 和 14 个唯一 continuation marker 均执行；
+- 所有非 discard link 在 Spike commit trace 中精确等于 JALR 的 `PC+4` 或 C.JALR 的 `PC+2`；
+- target/link alias 场景既到达旧 target 指向的 continuation，又在跳转后写回精确 link；
 - `cm.popret/cm.popretz`；
 - `cm.jt/cm.jalt`；
 - RV32/RV64 的 `mret/sret/mnret/dret` 及受控 wait 胶囊；
@@ -150,11 +174,13 @@ nop                         # 错误 fallthrough 才会执行
 - taken/unconditional/return/table-jump 路径不执行 fallthrough sentinel；
 - not-taken 条件分支精确执行八个 sentinel。
 - 五种场景的 not-taken 批次在每个 XLEN 精确执行 40 个 sentinel，taken 批次不执行 sentinel。
+- 间接跳转场景的 fallthrough sentinel 执行数为 0，且两个 XLEN 都正常退出。
 
 对应测试入口是：
 
 ```text
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
+spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
 spike_zcmp_stack_returns_reach_the_following_instruction
 spike_zcmt_table_jumps_reach_their_local_continuations
@@ -168,7 +194,7 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
 - 还缺有界 backward branch/loop、嵌套 call/return、return-address dependency chain；
-- link register 与 source/target register 的 alias 组合尚未形成显式策略矩阵；
+- 直接 `jal/c.jal` 的 link register 边界/alias 场景尚未形成与间接跳转同等级的显式矩阵；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
   并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
 - instruction access/page fault 的 `mepc` 是不可取指目标，仍必须由生成端提供显式 resume

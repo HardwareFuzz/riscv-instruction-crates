@@ -82,6 +82,13 @@
   extremes、交替位和 seed 可复现高熵值。RV32/RV64 × 5 场景 × taken/not-taken × 8 opcode 的
   160 个组合逐一静态验证实际比较结果，并全部进入 Spike；每个 XLEN 的 40 个 not-taken sentinel、
   所有原始 branch、continuation marker、无异常和正常退出均已验证。场景空域或重复项直接报错。
+- `jalr/c.jr/c.jalr` 的 target/link 不再只是独立随机寄存器。catalog→schema→宏→runtime 链路显式
+  携带 target operand、可写/fixed link destination 和 typed opcode form；四种场景分别覆盖 discard
+  link、`x1` return-address link、alternate nonzero link 和 target/link alias。RV32/RV64 各 7 个合法
+  “opcode × 场景”组合逐一静态检查寄存器关系与 continuation capsule，并只用 Spike 验证 14 条原始
+  target、14 个 marker、零 fallthrough sentinel、无异常与正常退出。Spike commit write 还逐条证明
+  JALR=`PC+4`、C.JALR=`PC+2`；alias 场景同时证明跳转使用旧 target、随后同寄存器收到 link。
+  空域、重复项、opcode 不兼容或配置寄存器范围无解均直接报错，不扩大范围或替换场景/opcode。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
   缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
 - 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format
