@@ -93,6 +93,13 @@
   C.JAL 仅 RV32 固定 `x1`，共 13 个合法实例。静态回归检查精确 link 与 bounded capsule；Spike-only
   回归证明全部 13 条 target/marker、零 sentinel、无异常和正常退出，并从 commit write 精确验证
   JAL=`PC+4`、C.JAL=`PC+2`。空域、重复、opcode 不兼容或寄存器范围无解直接报错。
+- 直接跳转 continuation topology 另有显式 `SkipFallthroughSentinel/CallAndReturn` 域。
+  `CallAndReturn` 必须与非零 link 联合可实现：标准 JAL 跳到本地 callee，由 `JR link` 返回到
+  `PC+4` 的 return-site `J`；RV32 C.JAL 固定 `x1`，返回到 `PC+2`。无 link 的 C.J、discard link、
+  空域、重复项或配置范围无解都报错，不换 opcode/场景或扩大范围。RV32 5 个、RV64 4 个合法实例
+  已逐一静态检查；Spike-only 回归证明 9 条执行链均按
+  `JAL/C.JAL → callee JALR(JR) → return-site J → marker` 前进，link 精确、无异常并正常退出。
+  该证据只有一层 call/return，不代表嵌套调用或多级 return-address 保存/覆盖/恢复。
 - `jalr/c.jr/c.jalr` 的 target/link 不再只是独立随机寄存器。catalog→schema→宏→runtime 链路显式
   携带 target operand、可写/fixed link destination 和 typed opcode form；四种场景分别覆盖 discard
   link、`x1` return-address link、alternate nonzero link 和 target/link alias。RV32/RV64 各 7 个合法

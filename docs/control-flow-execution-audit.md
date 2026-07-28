@@ -41,10 +41,12 @@ JALR、Zcmp return、Zcmt table jump 和特权返回的 continuation label 也�
 
 ## 当前直接控制流胶囊
 
-所有随机生成的直接 PC-relative 指令都必须跳过一个真实的 32-bit fallthrough sentinel，之后
-重新汇入顺序主程序。生成器不再接受把目标设为顺序下一条的旧中性 offset。
+所有随机生成的直接 PC-relative 指令都必须从显式 continuation topology 域中选择。条件分支以及
+`SkipFallthroughSentinel` 直接跳转场景会跳过一个真实的 32-bit fallthrough sentinel，之后重新汇入
+顺序主程序；`CallAndReturn` 场景则进入本地 callee，并通过跳转指令写出的真实 link 返回。
+生成器不再接受把目标设为顺序下一条的旧中性 offset。
 
-标准 32-bit branch/JAL 使用：
+标准 32-bit branch 和 `SkipFallthroughSentinel` JAL 使用：
 
 ```asm
 .option push
@@ -55,7 +57,7 @@ nop                         # 强制为 32-bit fallthrough sentinel
 <next logical instruction>
 ```
 
-压缩 branch/jump 使用：
+压缩 branch 和 `SkipFallthroughSentinel` jump 使用：
 
 ```asm
 .option push
@@ -104,6 +106,42 @@ fixed compressed link 则保留架构定义。场景域为空、重复、与 opc
 `x0/x1` 外，还精确验证配置范围 `x5..x10` 的最低、最高和随机 alternate link。Spike-only 动态矩阵
 保留同样 13 条原始 target 和 13 个唯一 marker，逐条检查 JAL=`PC+4`、C.JAL=`PC+2`、discard 不改变
 `x0`、fallthrough sentinel 为零、无异常并正常退出。
+
+### 直接跳转 continuation 拓扑
+
+`ControlFlowExecutionConfig.direct_jump_control_flow_scenarios` 是独立于 link destination 的显式非空域：
+
+| 场景 | 执行拓扑 |
+| --- | --- |
+| `SkipFallthroughSentinel` | 跳过真实 sentinel 后直接汇入 continuation |
+| `CallAndReturn` | 进入本地 callee，由 `JR link` 返回到 return site，再由 `J` 汇入 continuation |
+
+标准 JAL call/return 胶囊是：
+
+```asm
+.option push
+.option norvc
+jal link, . + 8             # link = PC + 4
+j continuation             # return site
+callee:
+jr link                     # 消费上面的真实 link
+continuation:
+.option pop
+```
+
+RV32 C.JAL 使用同一关系，但 link 固定为 `x1`，主指令为 16-bit，callee 位于 `PC+6`，return site
+位于 `PC+2`。return-site `J` 和 callee `JR` 固定以 32-bit 编码，避免 RVC 重写破坏精确偏移。
+
+`jal` 支持两个 topology；RV32 `c.jal` 也支持两个；没有 link 的 `c.j` 只支持
+`SkipFallthroughSentinel`。`CallAndReturn` 与 link 场景联合求可实现域，必须得到非零 link；因此
+`CallAndReturn + DiscardLink`、`c.j + CallAndReturn`、空域、重复项或配置寄存器范围无解都直接返回
+错误，不改 opcode、不换场景、不扩大寄存器范围。
+
+静态回归覆盖 RV32 的 `JAL × 4` 个非零 link 场景和固定 `C.JAL x1`，以及 RV64 的
+`JAL × 4`，共 9 个合法 sequence。Spike-only 动态回归逐项证明主跳转只执行一次，link 精确等于
+JAL 的 `PC+4` 或 C.JAL 的 `PC+2`，实际顺序为
+`JAL/C.JAL → callee JALR(JR) → return-site J → marker`，所有 marker 无异常且两个 XLEN 均正常退出。
+这是单层 call/return dependency chain，不是嵌套调用或多级 return-address 保存/恢复证明。
 
 ## 条件分支结果策略
 
@@ -207,6 +245,8 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 - RV32/RV64 的 8 条条件分支各执行一次 `-4` backward redirect，共 16 条负偏移 target；
 - `jal/c.j/c.jal`、`jalr/c.jr/c.jalr`；
 - 直接跳转 link 矩阵在 RV32 执行 7 个、RV64 执行 6 个合法场景，精确验证 `PC+4/PC+2` link；
+- 直接跳转 call/return 矩阵在 RV32 执行 5 个、RV64 执行 4 个合法场景，证明 9 条 link 都被真实
+  callee return 消费，并经 return-site jump 到达唯一 marker；
 - RV32/RV64 各 7 个合法间接跳转场景：14 条原始 target 和 14 个唯一 continuation marker 均执行；
 - 所有非 discard link 在 Spike commit trace 中精确等于 JALR 的 `PC+4` 或 C.JALR 的 `PC+2`；
 - target/link alias 场景既到达旧 target 指向的 continuation，又在跳转后写回精确 link；
@@ -225,6 +265,7 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 spike_conditional_branch_operand_scenarios_preserve_outcomes_and_normal_exit
 spike_backward_branch_redirects_execute_negative_offsets_and_normal_exit
 spike_direct_jump_link_scenarios_preserve_links_redirects_and_normal_exit
+spike_direct_jump_call_and_return_consumes_links_and_reaches_normal_exit
 spike_indirect_jump_register_scenarios_preserve_links_redirects_and_normal_exit
 spike_nontrivial_direct_and_indirect_control_flow_reconverges_on_rv32_and_rv64
 spike_zcmp_stack_returns_reach_the_following_instruction
@@ -238,8 +279,10 @@ spike_dret_executes_in_debug_mode_and_reaches_following_instructions
 
 本批证明了上述有限控制流胶囊，但总体控制流/异常目标仍未完成：
 
-- 还缺带显式迭代次数的多次 backward loop、嵌套 call/return、return-address dependency chain；
-- 当前 link 场景逐条独立汇入 continuation；尚未构造一个 link 写入被后续真实 return 消费的嵌套调用链；
+- 还缺带显式迭代次数的多次 backward loop、嵌套 call/return，以及多级 return-address
+  保存、覆盖和恢复；
+- 当前 direct call/return 只有一层本地 callee；它证明单个 link 被后续真实 return 消费，不能外推为
+  嵌套调用链或 ABI 栈帧行为；
 - `riscv_fuzz_test` 的 Spike handler 已在 illegal-instruction `mtval=0` 时回读 faulting halfword，
   并按 16/32/48/64/80+ 前缀计算精确边界，同时保存 `t0..t6`；
 - instruction access/page fault 的 `mepc` 是不可取指目标，仍必须由生成端提供显式 resume
