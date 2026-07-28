@@ -707,7 +707,7 @@ impl Default for RegisterDependencyConfig {
     }
 }
 
-/// Directed raw-value class for one validly NaN-boxed scalar floating-point source.
+/// Directed raw-value class for one scalar floating-point source before NaN-boxing is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScalarFloatingPointValuePattern {
     PositiveZero,
@@ -723,6 +723,37 @@ pub enum ScalarFloatingPointValuePattern {
     QuietNan,
     SignalingNan,
     RandomBits,
+}
+
+impl ScalarFloatingPointValuePattern {
+    /// Whether this value class needs the separately configured NaN payload and sign domains.
+    pub const fn is_nan(self) -> bool {
+        matches!(self, Self::QuietNan | Self::SignalingNan)
+    }
+}
+
+/// Payload bits below the quiet/signaling discriminator for a directed NaN source.
+///
+/// The quiet bit itself is selected by [`ScalarFloatingPointValuePattern::QuietNan`] versus
+/// [`ScalarFloatingPointValuePattern::SignalingNan`]. These strategies cover every remaining
+/// fraction bit without conflating payload diversity with NaN class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarFloatingPointNanPayloadPattern {
+    /// Smallest valid encoding: zero lower payload for qNaN, bit zero for sNaN.
+    Minimum,
+    /// Set every payload bit below the quiet/signaling discriminator.
+    Maximum,
+    /// Use an alternating payload containing both zero and one bits.
+    Alternating,
+    /// Randomize the payload; signaling NaNs are forced to remain nonzero.
+    Random,
+}
+
+/// Sign bit used for a directed quiet or signaling NaN source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScalarFloatingPointNanSign {
+    Positive,
+    Negative,
 }
 
 /// NaN-boxing state used when a scalar floating-point source is placed in an `f` register.
@@ -757,6 +788,17 @@ pub struct FloatingPointExecutionConfig {
     /// causes a sequence with such a source to fail.
     #[serde(default)]
     pub source_value_patterns: Vec<ScalarFloatingPointValuePattern>,
+    /// Payload strategies used when `source_value_patterns` selects quiet or signaling NaN.
+    ///
+    /// This must be nonempty whenever either directed NaN value class is configured. Keeping the
+    /// domain separate ensures payloads are not silently fixed to a single encoding.
+    #[serde(default)]
+    pub source_nan_payload_patterns: Vec<ScalarFloatingPointNanPayloadPattern>,
+    /// NaN sign choices used when `source_value_patterns` selects quiet or signaling NaN.
+    ///
+    /// This must be nonempty whenever either directed NaN value class is configured.
+    #[serde(default)]
+    pub source_nan_signs: Vec<ScalarFloatingPointNanSign>,
     /// NaN-boxing states available for scalar `f`-register sources.
     ///
     /// Invalid patterns are legal only when the operand format is narrower than the configured
@@ -772,7 +814,8 @@ pub struct FloatingPointExecutionConfig {
     /// a full-FLEN transfer to preserve deliberately malformed upper bits. Valid BF16 uses an
     /// explicitly boxed 32-bit payload with SW/FLW, avoiding a false Zfhmin dependency. This range
     /// must be 16-byte aligned, disjoint from ordinary generated memory accesses, and paired with
-    /// nonempty value and boxing pattern lists.
+    /// nonempty value and boxing pattern lists. Directed NaN values additionally require nonempty
+    /// payload and sign domains.
     #[serde(default)]
     pub source_scratch_memory_address_range: Option<(u64, u64)>,
 }
@@ -1311,6 +1354,46 @@ impl RandomConfig {
             if !unique_source_patterns.insert(*pattern) {
                 return Err(invalid_config(format!(
                     "floating_point_execution_config.source_value_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        if floating.source_value_patterns.is_empty()
+            && (!floating.source_nan_payload_patterns.is_empty()
+                || !floating.source_nan_signs.is_empty())
+        {
+            return Err(invalid_config(
+                "floating_point_execution_config NaN payload/sign domains are configured while source_value_patterns is empty; clear source_nan_payload_patterns and source_nan_signs when opting out",
+            ));
+        }
+        if floating
+            .source_value_patterns
+            .iter()
+            .any(|pattern| pattern.is_nan())
+        {
+            if floating.source_nan_payload_patterns.is_empty() {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_value_patterns contains a directed NaN while source_nan_payload_patterns is empty",
+                ));
+            }
+            if floating.source_nan_signs.is_empty() {
+                return Err(invalid_config(
+                    "floating_point_execution_config.source_value_patterns contains a directed NaN while source_nan_signs is empty",
+                ));
+            }
+        }
+        let mut unique_nan_payload_patterns = std::collections::HashSet::new();
+        for pattern in &floating.source_nan_payload_patterns {
+            if !unique_nan_payload_patterns.insert(*pattern) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_nan_payload_patterns contains duplicate entry {pattern:?}"
+                )));
+            }
+        }
+        let mut unique_nan_signs = std::collections::HashSet::new();
+        for sign in &floating.source_nan_signs {
+            if !unique_nan_signs.insert(*sign) {
+                return Err(invalid_config(format!(
+                    "floating_point_execution_config.source_nan_signs contains duplicate entry {sign:?}"
                 )));
             }
         }

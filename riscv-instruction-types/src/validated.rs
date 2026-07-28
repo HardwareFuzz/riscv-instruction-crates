@@ -2,6 +2,7 @@ use rand::seq::IndexedRandom as _;
 
 use crate::{
     NumericOperandMutation, RandomConfig, RandomGenerationError, ScalarFloatingPointFormat,
+    ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
     ScalarFloatingPointValuePattern,
 };
 
@@ -448,6 +449,65 @@ pub fn sample_scalar_floating_point_bits<R: rand::Rng>(
         ScalarFloatingPointValuePattern::SignalingNan => exponent_mask | 1,
         ScalarFloatingPointValuePattern::RandomBits => rng.random::<u128>() & width_mask,
     }
+}
+
+/// Sample one raw scalar floating-point value with an explicit directed-NaN payload and sign.
+///
+/// For non-NaN value classes this is identical to [`sample_scalar_floating_point_bits`]. For
+/// `QuietNan` and `SignalingNan`, the payload is the fraction field below the quiet/signaling
+/// discriminator. `Minimum` therefore produces the architectural canonical qNaN, while an sNaN
+/// uses payload bit zero so it cannot collapse into infinity.
+pub fn sample_scalar_floating_point_bits_with_nan_strategy<R: rand::Rng>(
+    rng: &mut R,
+    format: ScalarFloatingPointFormat,
+    pattern: ScalarFloatingPointValuePattern,
+    payload_pattern: ScalarFloatingPointNanPayloadPattern,
+    nan_sign: ScalarFloatingPointNanSign,
+) -> u128 {
+    if !pattern.is_nan() {
+        return sample_scalar_floating_point_bits(rng, format, pattern);
+    }
+
+    let (width, exponent_bits, fraction_bits) = match format {
+        ScalarFloatingPointFormat::Binary16 => (16u32, 5u32, 10u32),
+        ScalarFloatingPointFormat::BFloat16 => (16, 8, 7),
+        ScalarFloatingPointFormat::Binary32 => (32, 8, 23),
+        ScalarFloatingPointFormat::Binary64 => (64, 11, 52),
+        ScalarFloatingPointFormat::Binary128 => (128, 15, 112),
+    };
+    let sign_bit = 1u128 << (width - 1);
+    let exponent_mask = ((1u128 << exponent_bits) - 1) << fraction_bits;
+    let quiet_bit = 1u128 << (fraction_bits - 1);
+    let payload_mask = quiet_bit - 1;
+    let mut payload = match payload_pattern {
+        ScalarFloatingPointNanPayloadPattern::Minimum => {
+            if pattern == ScalarFloatingPointValuePattern::SignalingNan {
+                1
+            } else {
+                0
+            }
+        }
+        ScalarFloatingPointNanPayloadPattern::Maximum => payload_mask,
+        ScalarFloatingPointNanPayloadPattern::Alternating => {
+            0xaaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaau128 & payload_mask
+        }
+        ScalarFloatingPointNanPayloadPattern::Random => rng.random::<u128>() & payload_mask,
+    };
+    if pattern == ScalarFloatingPointValuePattern::SignalingNan && payload == 0 {
+        payload = 1;
+    }
+
+    let class_bit = if pattern == ScalarFloatingPointValuePattern::QuietNan {
+        quiet_bit
+    } else {
+        0
+    };
+    let sign = if nan_sign == ScalarFloatingPointNanSign::Negative {
+        sign_bit
+    } else {
+        0
+    };
+    sign | exponent_mask | class_bit | payload
 }
 
 pub fn sample_vector_pattern<R: rand::Rng>(

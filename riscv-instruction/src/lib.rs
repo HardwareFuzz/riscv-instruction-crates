@@ -27,7 +27,8 @@ mod test {
         Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
         RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
         RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-        ScalarFloatingPointFormat, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
+        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
+        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
         ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -96,6 +97,18 @@ mod test {
             .dynamic_rounding_modes = vec![0, 1, 2, 3, 4];
         config.floating_point_execution_config.source_value_patterns =
             all_scalar_floating_source_patterns();
+        config
+            .floating_point_execution_config
+            .source_nan_payload_patterns = vec![
+            ScalarFloatingPointNanPayloadPattern::Minimum,
+            ScalarFloatingPointNanPayloadPattern::Maximum,
+            ScalarFloatingPointNanPayloadPattern::Alternating,
+            ScalarFloatingPointNanPayloadPattern::Random,
+        ];
+        config.floating_point_execution_config.source_nan_signs = vec![
+            ScalarFloatingPointNanSign::Positive,
+            ScalarFloatingPointNanSign::Negative,
+        ];
         config
             .floating_point_execution_config
             .source_boxing_patterns = vec![ScalarFloatingPointBoxingPattern::Valid];
@@ -1088,6 +1101,80 @@ mod test {
     }
 
     #[test]
+    fn scalar_floating_nan_sampler_covers_payload_boundaries_classes_and_signs() {
+        let mut rng = StdRng::seed_from_u64(0x4e41_4e50_4159_4c44);
+        for (format, width, exponent_bits, fraction_bits) in [
+            (ScalarFloatingPointFormat::Binary16, 16u32, 5u32, 10u32),
+            (ScalarFloatingPointFormat::BFloat16, 16, 8, 7),
+            (ScalarFloatingPointFormat::Binary32, 32, 8, 23),
+            (ScalarFloatingPointFormat::Binary64, 64, 11, 52),
+            (ScalarFloatingPointFormat::Binary128, 128, 15, 112),
+        ] {
+            let sign_bit = 1u128 << (width - 1);
+            let exponent_mask = ((1u128 << exponent_bits) - 1) << fraction_bits;
+            let quiet_bit = 1u128 << (fraction_bits - 1);
+            let payload_mask = quiet_bit - 1;
+            for class in [
+                ScalarFloatingPointValuePattern::QuietNan,
+                ScalarFloatingPointValuePattern::SignalingNan,
+            ] {
+                for payload_pattern in [
+                    ScalarFloatingPointNanPayloadPattern::Minimum,
+                    ScalarFloatingPointNanPayloadPattern::Maximum,
+                    ScalarFloatingPointNanPayloadPattern::Alternating,
+                    ScalarFloatingPointNanPayloadPattern::Random,
+                ] {
+                    for sign in [
+                        ScalarFloatingPointNanSign::Positive,
+                        ScalarFloatingPointNanSign::Negative,
+                    ] {
+                        let bits = riscv_instruction_types::sample_scalar_floating_point_bits_with_nan_strategy(
+                            &mut rng,
+                            format,
+                            class,
+                            payload_pattern,
+                            sign,
+                        );
+                        assert_eq!(bits & exponent_mask, exponent_mask);
+                        assert_eq!(
+                            bits & sign_bit != 0,
+                            sign == ScalarFloatingPointNanSign::Negative
+                        );
+                        assert_eq!(
+                            bits & quiet_bit != 0,
+                            class == ScalarFloatingPointValuePattern::QuietNan
+                        );
+                        let payload = bits & payload_mask;
+                        match payload_pattern {
+                            ScalarFloatingPointNanPayloadPattern::Minimum => assert_eq!(
+                                payload,
+                                if class == ScalarFloatingPointValuePattern::QuietNan {
+                                    0
+                                } else {
+                                    1
+                                }
+                            ),
+                            ScalarFloatingPointNanPayloadPattern::Maximum => {
+                                assert_eq!(payload, payload_mask)
+                            }
+                            ScalarFloatingPointNanPayloadPattern::Alternating => assert_eq!(
+                                payload,
+                                0xaaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaau128 & payload_mask
+                            ),
+                            ScalarFloatingPointNanPayloadPattern::Random => {
+                                assert_eq!(payload & !payload_mask, 0)
+                            }
+                        }
+                        if class == ScalarFloatingPointValuePattern::SignalingNan {
+                            assert_ne!(payload, 0, "sNaN must not collapse into infinity");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scalar_floating_sources_use_format_specific_scratch_load_capsules() {
         for (context, profile, asm, expected_stores, expected_load) in [
             (
@@ -1218,6 +1305,63 @@ mod test {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn scalar_floating_source_sequence_honors_nan_payload_and_sign_domains() {
+        for (class, payload, sign, expected_raw) in [
+            (
+                ScalarFloatingPointValuePattern::QuietNan,
+                ScalarFloatingPointNanPayloadPattern::Minimum,
+                ScalarFloatingPointNanSign::Positive,
+                0x7fc0_0000u128,
+            ),
+            (
+                ScalarFloatingPointValuePattern::QuietNan,
+                ScalarFloatingPointNanPayloadPattern::Maximum,
+                ScalarFloatingPointNanSign::Negative,
+                0xffff_ffff,
+            ),
+            (
+                ScalarFloatingPointValuePattern::SignalingNan,
+                ScalarFloatingPointNanPayloadPattern::Minimum,
+                ScalarFloatingPointNanSign::Negative,
+                0xff80_0001,
+            ),
+        ] {
+            let mut config = test_random_config();
+            config.isa_profile = IsaProfile::new(XLen::X64, Some(FLen::F128));
+            config.floating_point_execution_config.source_value_patterns = vec![class];
+            config
+                .floating_point_execution_config
+                .source_nan_payload_patterns = vec![payload];
+            config.floating_point_execution_config.source_nan_signs = vec![sign];
+            config
+                .floating_point_execution_config
+                .source_boxing_patterns = vec![ScalarFloatingPointBoxingPattern::Valid];
+            let instruction = RiscvInstruction::decode_asm_with_context(
+                "fclass.s x13, f2",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode FCLASS.S");
+            let mut rng = StdRng::seed_from_u64(0x4e41_4e53_4551_5545);
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build {class:?}/{payload:?}/{sign:?}: {error}"));
+            let rendered = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(
+                rendered
+                    .iter()
+                    .any(|helper| helper == &format!("li x29, {expected_raw}")),
+                "wrong S raw NaN for {class:?}/{payload:?}/{sign:?}: {rendered:?}"
+            );
+            assert!(rendered.iter().any(|helper| helper == "sw x29, 0(x28)"));
+            assert!(rendered.iter().any(|helper| helper == "flw f2, 0(x28)"));
+            assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+        }
     }
 
     #[test]
@@ -1449,6 +1593,14 @@ mod test {
             .clear();
         config
             .floating_point_execution_config
+            .source_nan_payload_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_nan_signs
+            .clear();
+        config
+            .floating_point_execution_config
             .source_scratch_memory_address_range = None;
         let error = build_instruction_sequence(instruction(), &mut rng, &config)
             .expect_err("a source without a value-pattern contract must fail");
@@ -1476,6 +1628,52 @@ mod test {
             .validate()
             .expect_err("duplicate patterns must not silently change selection weight");
         assert!(error.to_string().contains("duplicate entry PositiveZero"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_nan_payload_patterns
+            .clear();
+        let error = config
+            .validate()
+            .expect_err("directed NaNs require an explicit payload domain");
+        assert!(
+            error
+                .to_string()
+                .contains("source_nan_payload_patterns is empty")
+        );
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_nan_signs
+            .clear();
+        let error = config
+            .validate()
+            .expect_err("directed NaNs require an explicit sign domain");
+        assert!(error.to_string().contains("source_nan_signs is empty"));
+
+        let mut config = test_random_config();
+        config
+            .floating_point_execution_config
+            .source_nan_payload_patterns = vec![
+            ScalarFloatingPointNanPayloadPattern::Minimum,
+            ScalarFloatingPointNanPayloadPattern::Minimum,
+        ];
+        let error = config
+            .validate()
+            .expect_err("duplicate NaN payload patterns must not change selection weight");
+        assert!(error.to_string().contains("duplicate entry Minimum"));
+
+        let mut config = test_random_config();
+        config.floating_point_execution_config.source_nan_signs = vec![
+            ScalarFloatingPointNanSign::Positive,
+            ScalarFloatingPointNanSign::Positive,
+        ];
+        let error = config
+            .validate()
+            .expect_err("duplicate NaN signs must not change selection weight");
+        assert!(error.to_string().contains("duplicate entry Positive"));
 
         let mut config = test_random_config();
         config
@@ -2651,6 +2849,18 @@ mod test {
             .clear();
         config
             .floating_point_execution_config
+            .source_boxing_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_nan_payload_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_nan_signs
+            .clear();
+        config
+            .floating_point_execution_config
             .source_scratch_memory_address_range = None;
         let error = build_instruction_sequence(instruction(), &mut rng, &config)
             .expect_err("a VectorSew source without patterns must fail");
@@ -2678,6 +2888,14 @@ mod test {
         config
             .floating_point_execution_config
             .source_boxing_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_nan_payload_patterns
+            .clear();
+        config
+            .floating_point_execution_config
+            .source_nan_signs
             .clear();
         config
             .floating_point_execution_config

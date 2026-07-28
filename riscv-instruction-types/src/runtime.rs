@@ -8,6 +8,7 @@ use crate::{
     RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
     ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
     VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -1717,7 +1718,33 @@ where
         }
         let pattern: ScalarFloatingPointValuePattern = floating.source_value_patterns
             [rng.random_range(0..floating.source_value_patterns.len())];
-        let raw_bits = sample_scalar_floating_point_bits(rng, format, pattern);
+        let raw_bits = if pattern.is_nan() {
+            if floating.source_nan_payload_patterns.is_empty() {
+                return Err(RandomGenerationError::new(
+                    sequence_kind,
+                    "directed NaN source selected but floating_point_execution_config.source_nan_payload_patterns is empty",
+                ));
+            }
+            if floating.source_nan_signs.is_empty() {
+                return Err(RandomGenerationError::new(
+                    sequence_kind,
+                    "directed NaN source selected but floating_point_execution_config.source_nan_signs is empty",
+                ));
+            }
+            let payload_pattern = floating.source_nan_payload_patterns
+                [rng.random_range(0..floating.source_nan_payload_patterns.len())];
+            let nan_sign =
+                floating.source_nan_signs[rng.random_range(0..floating.source_nan_signs.len())];
+            sample_scalar_floating_point_bits_with_nan_strategy(
+                rng,
+                format,
+                pattern,
+                payload_pattern,
+                nan_sign,
+            )
+        } else {
+            sample_scalar_floating_point_bits(rng, format, pattern)
+        };
         let boxing_pattern =
             compatible_boxing_patterns[rng.random_range(0..compatible_boxing_patterns.len())];
         let (storage_bits, (chunk_bits, store, chunk_count, load)) =
