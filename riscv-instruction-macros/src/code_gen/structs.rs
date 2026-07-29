@@ -235,6 +235,34 @@ impl CodeGenerator {
             args.push(quote! { integer_shamt = #operation });
             args.push(quote! { integer_shamt_operand = "shamt" });
         }
+        let integer_bitmanip = match instruction.name.as_str() {
+            "and" => Some("and"),
+            "or" => Some("or"),
+            "xor" => Some("xor"),
+            "andn" => Some("and_not"),
+            "orn" => Some("or_not"),
+            "xnor" => Some("xnor"),
+            "add.uw" => Some("add_unsigned_word"),
+            "sh1add" => Some("shift_one_add"),
+            "sh1add.uw" => Some("shift_one_add_unsigned_word"),
+            "sh2add" => Some("shift_two_add"),
+            "sh2add.uw" => Some("shift_two_add_unsigned_word"),
+            "sh3add" => Some("shift_three_add"),
+            "sh3add.uw" => Some("shift_three_add_unsigned_word"),
+            "max" => Some("maximum_signed"),
+            "maxu" => Some("maximum_unsigned"),
+            "min" => Some("minimum_signed"),
+            "minu" => Some("minimum_unsigned"),
+            "clmul" => Some("carryless_multiply_low"),
+            "clmulh" => Some("carryless_multiply_high"),
+            "clmulr" => Some("carryless_multiply_reversed"),
+            "czero.eqz" => Some("conditional_zero_if_equal_zero"),
+            "czero.nez" => Some("conditional_zero_if_not_equal_zero"),
+            _ => None,
+        };
+        if let Some(operation) = integer_bitmanip {
+            args.push(quote! { integer_bitmanip = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),

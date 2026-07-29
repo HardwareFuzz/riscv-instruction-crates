@@ -737,6 +737,51 @@ pub enum IntegerShamtRegisterScenario {
     SourceAliasesDestination,
 }
 
+/// Directed value relationships for plain two-source logical, address-generation,
+/// min/max, carry-less multiply, and conditional-zero instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerBitManipScenario {
+    /// Operation-specific zero boundary or identity/annihilator case.
+    ZeroBoundary,
+    /// Operation-specific all-ones boundary or identity/annihilator case.
+    OnesBoundary,
+    /// Distinct dense alternating inputs.
+    AlternatingBits,
+    /// Both sources contain three, permitting explicit physical source aliasing.
+    EqualNonzero,
+    /// Signed minimum versus signed maximum; only signed min/max operations accept it.
+    SignedExtremes,
+    /// Unsigned maximum versus zero; only unsigned min/max operations accept it.
+    UnsignedExtremes,
+    /// A carry-less product with nonzero terms on both sides of the XLEN split.
+    CarrylessCrossHalf,
+    /// Conditional-zero predicate source is exactly zero.
+    ConditionalZero,
+    /// Conditional-zero predicate source is nonzero.
+    ConditionalNonzero,
+    /// RV64 `.uw` source has unrelated upper 32-bit noise.
+    WordHighBitsNoise,
+}
+
+/// Exact physical-register relationship for directed two-source integer operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerBitManipRegisterScenario {
+    /// `xs1`, `xs2`, and `xd` are three distinct nonzero registers.
+    AllDistinct,
+    /// `xd` overwrites the same physical register read as `xs1`.
+    DestinationAliasesSource1,
+    /// `xd` overwrites the same physical register read as `xs2`.
+    DestinationAliasesSource2,
+    /// Equal-valued sources share one register while `xd` remains distinct.
+    SourcesAliasDestinationDistinct,
+    /// Equal-valued `xs1`, `xs2`, and `xd` all use one physical register.
+    AllAlias,
+    /// A zero-valued `xs1` is the architectural `x0`; other operands are distinct.
+    Source1IsZeroRegister,
+    /// A zero-valued `xs2` is the architectural `x0`; other operands are distinct.
+    Source2IsZeroRegister,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -757,6 +802,10 @@ pub struct ScalarIntegerExecutionConfig {
     pub shamt_scenarios: Vec<IntegerShamtScenario>,
     #[serde(default)]
     pub shamt_register_scenarios: Vec<IntegerShamtRegisterScenario>,
+    #[serde(default)]
+    pub bitmanip_scenarios: Vec<IntegerBitManipScenario>,
+    #[serde(default)]
+    pub bitmanip_register_scenarios: Vec<IntegerBitManipRegisterScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -1887,6 +1936,29 @@ impl RandomConfig {
         {
             return Err(invalid_config(
                 "scalar_integer_execution_config.shamt_scenarios and shamt_register_scenarios must either both be nonempty or both be empty to opt out",
+            ));
+        }
+        validate_unique_entries(
+            "scalar_integer_execution_config.bitmanip_scenarios",
+            &self.scalar_integer_execution_config.bitmanip_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.bitmanip_register_scenarios",
+            &self
+                .scalar_integer_execution_config
+                .bitmanip_register_scenarios,
+        )?;
+        if self
+            .scalar_integer_execution_config
+            .bitmanip_scenarios
+            .is_empty()
+            != self
+                .scalar_integer_execution_config
+                .bitmanip_register_scenarios
+                .is_empty()
+        {
+            return Err(invalid_config(
+                "scalar_integer_execution_config.bitmanip_scenarios and bitmanip_register_scenarios must either both be nonempty or both be empty to opt out",
             ));
         }
         let lr_sc = &self.lr_sc_execution_config;

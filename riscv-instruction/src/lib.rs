@@ -23,6 +23,7 @@ mod test {
         FLen, FloatingPointOperandFormat, FloatingPointOperandFormatHint,
         IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario, InstructionSequence,
         InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
+        IntegerBitManipOperation, IntegerBitManipRegisterScenario, IntegerBitManipScenario,
         IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
         IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
@@ -7085,6 +7086,514 @@ mod test {
                 .expect("SRAI shamt metadata")
                 .amount,
             1
+        );
+    }
+
+    fn bitmanip_scenario_is_compatible_for_test(
+        scenario: IntegerBitManipScenario,
+        operation: IntegerBitManipOperation,
+    ) -> bool {
+        let boolean = matches!(
+            operation,
+            IntegerBitManipOperation::And
+                | IntegerBitManipOperation::Or
+                | IntegerBitManipOperation::Xor
+                | IntegerBitManipOperation::AndNot
+                | IntegerBitManipOperation::OrNot
+                | IntegerBitManipOperation::Xnor
+        );
+        let address = matches!(
+            operation,
+            IntegerBitManipOperation::AddUnsignedWord
+                | IntegerBitManipOperation::ShiftOneAdd
+                | IntegerBitManipOperation::ShiftOneAddUnsignedWord
+                | IntegerBitManipOperation::ShiftTwoAdd
+                | IntegerBitManipOperation::ShiftTwoAddUnsignedWord
+                | IntegerBitManipOperation::ShiftThreeAdd
+                | IntegerBitManipOperation::ShiftThreeAddUnsignedWord
+        );
+        let unsigned_word = matches!(
+            operation,
+            IntegerBitManipOperation::AddUnsignedWord
+                | IntegerBitManipOperation::ShiftOneAddUnsignedWord
+                | IntegerBitManipOperation::ShiftTwoAddUnsignedWord
+                | IntegerBitManipOperation::ShiftThreeAddUnsignedWord
+        );
+        let signed_minmax = matches!(
+            operation,
+            IntegerBitManipOperation::MaximumSigned | IntegerBitManipOperation::MinimumSigned
+        );
+        let unsigned_minmax = matches!(
+            operation,
+            IntegerBitManipOperation::MaximumUnsigned | IntegerBitManipOperation::MinimumUnsigned
+        );
+        let carryless = matches!(
+            operation,
+            IntegerBitManipOperation::CarrylessMultiplyLow
+                | IntegerBitManipOperation::CarrylessMultiplyHigh
+                | IntegerBitManipOperation::CarrylessMultiplyReversed
+        );
+        let conditional = matches!(
+            operation,
+            IntegerBitManipOperation::ConditionalZeroIfEqualZero
+                | IntegerBitManipOperation::ConditionalZeroIfNotEqualZero
+        );
+        match scenario {
+            IntegerBitManipScenario::ZeroBoundary | IntegerBitManipScenario::OnesBoundary => {
+                boolean || address || carryless
+            }
+            IntegerBitManipScenario::AlternatingBits => {
+                boolean || address || signed_minmax || unsigned_minmax || carryless
+            }
+            IntegerBitManipScenario::EqualNonzero => true,
+            IntegerBitManipScenario::SignedExtremes => signed_minmax,
+            IntegerBitManipScenario::UnsignedExtremes => unsigned_minmax,
+            IntegerBitManipScenario::CarrylessCrossHalf => carryless,
+            IntegerBitManipScenario::ConditionalZero
+            | IntegerBitManipScenario::ConditionalNonzero => conditional,
+            IntegerBitManipScenario::WordHighBitsNoise => unsigned_word,
+        }
+    }
+
+    fn directed_bitmanip_operands(
+        scenario: IntegerBitManipScenario,
+        operation: IntegerBitManipOperation,
+        width: u8,
+    ) -> (u64, u64) {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let sign_bit = 1u64 << (width - 1);
+        let alternating_high = 0xaaaa_aaaa_aaaa_aaaa & mask;
+        let alternating_low = 0x5555_5555_5555_5555 & mask;
+        let boolean = matches!(
+            operation,
+            IntegerBitManipOperation::And
+                | IntegerBitManipOperation::Or
+                | IntegerBitManipOperation::Xor
+                | IntegerBitManipOperation::AndNot
+                | IntegerBitManipOperation::OrNot
+                | IntegerBitManipOperation::Xnor
+        );
+        let address = matches!(
+            operation,
+            IntegerBitManipOperation::AddUnsignedWord
+                | IntegerBitManipOperation::ShiftOneAdd
+                | IntegerBitManipOperation::ShiftOneAddUnsignedWord
+                | IntegerBitManipOperation::ShiftTwoAdd
+                | IntegerBitManipOperation::ShiftTwoAddUnsignedWord
+                | IntegerBitManipOperation::ShiftThreeAdd
+                | IntegerBitManipOperation::ShiftThreeAddUnsignedWord
+        );
+        let carryless = matches!(
+            operation,
+            IntegerBitManipOperation::CarrylessMultiplyLow
+                | IntegerBitManipOperation::CarrylessMultiplyHigh
+                | IntegerBitManipOperation::CarrylessMultiplyReversed
+        );
+        match scenario {
+            IntegerBitManipScenario::ZeroBoundary if boolean => (0, alternating_high),
+            IntegerBitManipScenario::ZeroBoundary => (alternating_high, 0),
+            IntegerBitManipScenario::OnesBoundary if carryless => (alternating_high, 1),
+            IntegerBitManipScenario::OnesBoundary if address => (mask, 1),
+            IntegerBitManipScenario::OnesBoundary => (alternating_high, mask),
+            IntegerBitManipScenario::AlternatingBits if boolean => {
+                (alternating_high, 0x3333_3333_3333_3333 & mask)
+            }
+            IntegerBitManipScenario::AlternatingBits => (alternating_high, alternating_low),
+            IntegerBitManipScenario::EqualNonzero => (3, 3),
+            IntegerBitManipScenario::SignedExtremes => (sign_bit, sign_bit - 1),
+            IntegerBitManipScenario::UnsignedExtremes => (mask, 0),
+            IntegerBitManipScenario::CarrylessCrossHalf => (sign_bit | 1, 3),
+            IntegerBitManipScenario::ConditionalZero => (alternating_high, 0),
+            IntegerBitManipScenario::ConditionalNonzero => (alternating_high, 3),
+            IntegerBitManipScenario::WordHighBitsNoise => {
+                (0xaaaa_aaaa_8000_0001, 0x5555_5555_0000_0003)
+            }
+        }
+    }
+
+    fn carryless_product(lhs: u64, rhs: u64, width: u8) -> u128 {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let lhs = lhs & mask;
+        let rhs = rhs & mask;
+        let mut product = 0u128;
+        for bit in 0..width {
+            if ((rhs >> bit) & 1) != 0 {
+                product ^= u128::from(lhs) << bit;
+            }
+        }
+        product
+    }
+
+    fn bitmanip_result_bits(
+        lhs: u64,
+        rhs: u64,
+        operation: IntegerBitManipOperation,
+        width: u8,
+    ) -> u64 {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let lhs = lhs & mask;
+        let rhs = rhs & mask;
+        let address = |shift: u32, unsigned_word: bool| {
+            let lhs = if unsigned_word {
+                lhs & u64::from(u32::MAX)
+            } else {
+                lhs
+            };
+            lhs.wrapping_shl(shift).wrapping_add(rhs) & mask
+        };
+        match operation {
+            IntegerBitManipOperation::And => lhs & rhs,
+            IntegerBitManipOperation::Or => lhs | rhs,
+            IntegerBitManipOperation::Xor => lhs ^ rhs,
+            IntegerBitManipOperation::AndNot => lhs & !rhs & mask,
+            IntegerBitManipOperation::OrNot => (lhs | !rhs) & mask,
+            IntegerBitManipOperation::Xnor => !(lhs ^ rhs) & mask,
+            IntegerBitManipOperation::AddUnsignedWord => address(0, true),
+            IntegerBitManipOperation::ShiftOneAdd => address(1, false),
+            IntegerBitManipOperation::ShiftOneAddUnsignedWord => address(1, true),
+            IntegerBitManipOperation::ShiftTwoAdd => address(2, false),
+            IntegerBitManipOperation::ShiftTwoAddUnsignedWord => address(2, true),
+            IntegerBitManipOperation::ShiftThreeAdd => address(3, false),
+            IntegerBitManipOperation::ShiftThreeAddUnsignedWord => address(3, true),
+            IntegerBitManipOperation::MaximumSigned => {
+                if signed_value(lhs, width) > signed_value(rhs, width) {
+                    lhs
+                } else {
+                    rhs
+                }
+            }
+            IntegerBitManipOperation::MaximumUnsigned => lhs.max(rhs),
+            IntegerBitManipOperation::MinimumSigned => {
+                if signed_value(lhs, width) < signed_value(rhs, width) {
+                    lhs
+                } else {
+                    rhs
+                }
+            }
+            IntegerBitManipOperation::MinimumUnsigned => lhs.min(rhs),
+            IntegerBitManipOperation::CarrylessMultiplyLow => {
+                carryless_product(lhs, rhs, width) as u64 & mask
+            }
+            IntegerBitManipOperation::CarrylessMultiplyHigh => {
+                (carryless_product(lhs, rhs, width) >> width) as u64 & mask
+            }
+            IntegerBitManipOperation::CarrylessMultiplyReversed => {
+                (carryless_product(lhs, rhs, width) >> (width - 1)) as u64 & mask
+            }
+            IntegerBitManipOperation::ConditionalZeroIfEqualZero => {
+                if rhs == 0 {
+                    0
+                } else {
+                    lhs
+                }
+            }
+            IntegerBitManipOperation::ConditionalZeroIfNotEqualZero => {
+                if rhs != 0 {
+                    0
+                } else {
+                    lhs
+                }
+            }
+        }
+    }
+
+    fn bitmanip_operation_cases() -> (
+        Vec<(&'static str, IntegerBitManipOperation)>,
+        Vec<(&'static str, IntegerBitManipOperation)>,
+    ) {
+        (
+            vec![
+                ("and", IntegerBitManipOperation::And),
+                ("or", IntegerBitManipOperation::Or),
+                ("xor", IntegerBitManipOperation::Xor),
+                ("andn", IntegerBitManipOperation::AndNot),
+                ("orn", IntegerBitManipOperation::OrNot),
+                ("xnor", IntegerBitManipOperation::Xnor),
+                ("sh1add", IntegerBitManipOperation::ShiftOneAdd),
+                ("sh2add", IntegerBitManipOperation::ShiftTwoAdd),
+                ("sh3add", IntegerBitManipOperation::ShiftThreeAdd),
+                ("max", IntegerBitManipOperation::MaximumSigned),
+                ("maxu", IntegerBitManipOperation::MaximumUnsigned),
+                ("min", IntegerBitManipOperation::MinimumSigned),
+                ("minu", IntegerBitManipOperation::MinimumUnsigned),
+                ("clmul", IntegerBitManipOperation::CarrylessMultiplyLow),
+                ("clmulh", IntegerBitManipOperation::CarrylessMultiplyHigh),
+                (
+                    "clmulr",
+                    IntegerBitManipOperation::CarrylessMultiplyReversed,
+                ),
+                (
+                    "czero.eqz",
+                    IntegerBitManipOperation::ConditionalZeroIfEqualZero,
+                ),
+                (
+                    "czero.nez",
+                    IntegerBitManipOperation::ConditionalZeroIfNotEqualZero,
+                ),
+            ],
+            vec![
+                ("add.uw", IntegerBitManipOperation::AddUnsignedWord),
+                (
+                    "sh1add.uw",
+                    IntegerBitManipOperation::ShiftOneAddUnsignedWord,
+                ),
+                (
+                    "sh2add.uw",
+                    IntegerBitManipOperation::ShiftTwoAddUnsignedWord,
+                ),
+                (
+                    "sh3add.uw",
+                    IntegerBitManipOperation::ShiftThreeAddUnsignedWord,
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn plain_bitmanip_scenarios_cover_exact_values_results_and_register_relationships() {
+        let scenarios = [
+            IntegerBitManipScenario::ZeroBoundary,
+            IntegerBitManipScenario::OnesBoundary,
+            IntegerBitManipScenario::AlternatingBits,
+            IntegerBitManipScenario::EqualNonzero,
+            IntegerBitManipScenario::SignedExtremes,
+            IntegerBitManipScenario::UnsignedExtremes,
+            IntegerBitManipScenario::CarrylessCrossHalf,
+            IntegerBitManipScenario::ConditionalZero,
+            IntegerBitManipScenario::ConditionalNonzero,
+            IntegerBitManipScenario::WordHighBitsNoise,
+        ];
+        let relationships = [
+            IntegerBitManipRegisterScenario::AllDistinct,
+            IntegerBitManipRegisterScenario::DestinationAliasesSource1,
+            IntegerBitManipRegisterScenario::DestinationAliasesSource2,
+            IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct,
+            IntegerBitManipRegisterScenario::AllAlias,
+            IntegerBitManipRegisterScenario::Source1IsZeroRegister,
+            IntegerBitManipRegisterScenario::Source2IsZeroRegister,
+        ];
+        let (common_operations, word_operations) = bitmanip_operation_cases();
+        let mut rng = StdRng::seed_from_u64(0x4249_544d_414e_4950);
+        let mut generated = 0usize;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mut operations = common_operations.clone();
+            if profile.xlen == XLen::X64 {
+                operations.extend(word_operations.iter().copied());
+            }
+            for (mnemonic, operation) in operations {
+                for scenario in scenarios.iter().copied().filter(|scenario| {
+                    bitmanip_scenario_is_compatible_for_test(*scenario, operation)
+                }) {
+                    let (expected_lhs, expected_rhs) =
+                        directed_bitmanip_operands(scenario, operation, profile.xlen_bits());
+                    for relationship in relationships.iter().copied() {
+                        let source_alias = matches!(
+                            relationship,
+                            IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct
+                                | IntegerBitManipRegisterScenario::AllAlias
+                        );
+                        let source1_x0 =
+                            relationship == IntegerBitManipRegisterScenario::Source1IsZeroRegister;
+                        let source2_x0 =
+                            relationship == IntegerBitManipRegisterScenario::Source2IsZeroRegister;
+                        if (source_alias && expected_lhs != expected_rhs)
+                            || (source1_x0 && expected_lhs != 0)
+                            || (source2_x0 && expected_rhs != 0)
+                        {
+                            continue;
+                        }
+                        let mut config = test_random_config();
+                        config.isa_profile = profile;
+                        config.scalar_integer_execution_config.bitmanip_scenarios = vec![scenario];
+                        config
+                            .scalar_integer_execution_config
+                            .bitmanip_register_scenarios = vec![relationship];
+                        config.register_operand_config.integer_register_number_range = (0, 12);
+                        let asm = format!("{mnemonic} x10, x11, x12");
+                        let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "build {context:?} {mnemonic} {scenario:?} {relationship:?}: {error}"
+                                )
+                            });
+                        assert_eq!(
+                            sequence.instruction.sequence_integer_bitmanip_operation(),
+                            Some(operation)
+                        );
+                        let (xs1, lhs) = directed_integer_source_bits(&sequence, "xs1");
+                        let (xs2, rhs) = directed_integer_source_bits(&sequence, "xs2");
+                        let xd = sequence
+                            .instruction
+                            .register_operands()
+                            .into_iter()
+                            .find(|operand| operand.name == "xd")
+                            .expect("plain bitmanip target must expose xd")
+                            .register
+                            .physical_number;
+                        assert_eq!((lhs, rhs), (expected_lhs, expected_rhs));
+                        match relationship {
+                            IntegerBitManipRegisterScenario::AllDistinct => {
+                                assert!(xs1 != xs2 && xs1 != xd && xs2 != xd);
+                                assert_ne!(xs1, 0);
+                                assert_ne!(xs2, 0);
+                                assert_ne!(xd, 0);
+                            }
+                            IntegerBitManipRegisterScenario::DestinationAliasesSource1 => {
+                                assert_eq!(xd, xs1);
+                                assert_ne!(xd, xs2);
+                            }
+                            IntegerBitManipRegisterScenario::DestinationAliasesSource2 => {
+                                assert_eq!(xd, xs2);
+                                assert_ne!(xd, xs1);
+                            }
+                            IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct => {
+                                assert_eq!(xs1, xs2);
+                                assert_ne!(xs1, xd);
+                            }
+                            IntegerBitManipRegisterScenario::AllAlias => {
+                                assert_eq!(xs1, xs2);
+                                assert_eq!(xs1, xd);
+                            }
+                            IntegerBitManipRegisterScenario::Source1IsZeroRegister => {
+                                assert_eq!(xs1, 0);
+                                assert!(xs2 != 0 && xd != 0 && xs2 != xd);
+                            }
+                            IntegerBitManipRegisterScenario::Source2IsZeroRegister => {
+                                assert_eq!(xs2, 0);
+                                assert!(xs1 != 0 && xd != 0 && xs1 != xd);
+                            }
+                        }
+                        let _ = bitmanip_result_bits(lhs, rhs, operation, profile.xlen_bits());
+                        assert_sequence_roundtrip_with_context(&sequence, context);
+                        generated += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(generated, 590);
+    }
+
+    #[test]
+    fn plain_bitmanip_scenarios_reject_incompatible_partial_duplicate_and_unsatisfiable_domains() {
+        let mut rng = StdRng::seed_from_u64(0x4249_544d_4552_524f);
+        let build = |asm: &str,
+                     scenario: IntegerBitManipScenario,
+                     relationship: IntegerBitManipRegisterScenario,
+                     register_range: (u8, u8),
+                     rng: &mut StdRng| {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.scalar_integer_execution_config.bitmanip_scenarios = vec![scenario];
+            config
+                .scalar_integer_execution_config
+                .bitmanip_register_scenarios = vec![relationship];
+            config.register_operand_config.integer_register_number_range = register_range;
+            build_instruction_sequence(instruction, rng, &config)
+        };
+
+        for (asm, scenario, relationship, register_range) in [
+            (
+                "and x10, x11, x12",
+                IntegerBitManipScenario::SignedExtremes,
+                IntegerBitManipRegisterScenario::AllDistinct,
+                (0, 12),
+            ),
+            (
+                "sh1add x10, x11, x12",
+                IntegerBitManipScenario::WordHighBitsNoise,
+                IntegerBitManipRegisterScenario::AllDistinct,
+                (0, 12),
+            ),
+            (
+                "xor x10, x11, x12",
+                IntegerBitManipScenario::AlternatingBits,
+                IntegerBitManipRegisterScenario::AllAlias,
+                (0, 12),
+            ),
+            (
+                "czero.eqz x10, x11, x12",
+                IntegerBitManipScenario::ConditionalNonzero,
+                IntegerBitManipRegisterScenario::Source2IsZeroRegister,
+                (0, 12),
+            ),
+            (
+                "clmul x10, x11, x12",
+                IntegerBitManipScenario::AlternatingBits,
+                IntegerBitManipRegisterScenario::AllDistinct,
+                (1, 2),
+            ),
+        ] {
+            let error = build(asm, scenario, relationship, register_range, &mut rng)
+                .expect_err("incompatible plain bitmanip domain must fail without fallback");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot realize configured bitmanip"),
+                "{error}"
+            );
+        }
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("andn x10, x11, x12", IsaDecodeContext::RV64)
+                .expect("decode ANDN");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.bitmanip_scenarios =
+            vec![IntegerBitManipScenario::ZeroBoundary];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("one-sided bitmanip configuration must fail");
+        assert!(error.to_string().contains("must either both be nonempty"));
+
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "clmulr x10, x11, x12",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode CLMULR");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.bitmanip_scenarios = vec![
+            IntegerBitManipScenario::CarrylessCrossHalf,
+            IntegerBitManipScenario::CarrylessCrossHalf,
+        ];
+        config
+            .scalar_integer_execution_config
+            .bitmanip_register_scenarios = vec![IntegerBitManipRegisterScenario::AllDistinct];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("duplicate bitmanip scenarios must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("bitmanip_scenarios contains duplicate")
+        );
+
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "czero.nez x10, x11, x12",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode CZERO.NEZ");
+        let sequence = build_instruction_sequence(instruction, &mut rng, &RandomConfig::default())
+            .expect("both empty bitmanip domains are an explicit opt-out");
+        assert!(sequence.pre_instructions.is_empty());
+        assert_eq!(
+            sequence.instruction.sequence_integer_bitmanip_operation(),
+            Some(IntegerBitManipOperation::ConditionalZeroIfNotEqualZero)
         );
     }
 

@@ -31,6 +31,7 @@ struct SequenceArgs {
     integer_shift: Option<String>,
     integer_shamt: Option<String>,
     integer_shamt_operand: Option<String>,
+    integer_bitmanip: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -39,6 +40,49 @@ struct SequenceArgs {
     vector_instruction: Option<String>,
     vector_mask: Option<String>,
     vector_implicit_v0: bool,
+}
+
+fn integer_bitmanip_operation_tokens(
+    operation: &str,
+    operation_ident: &TokenStream,
+) -> TokenStream {
+    match operation {
+        "and" => quote! { #operation_ident::And },
+        "or" => quote! { #operation_ident::Or },
+        "xor" => quote! { #operation_ident::Xor },
+        "and_not" => quote! { #operation_ident::AndNot },
+        "or_not" => quote! { #operation_ident::OrNot },
+        "xnor" => quote! { #operation_ident::Xnor },
+        "add_unsigned_word" => quote! { #operation_ident::AddUnsignedWord },
+        "shift_one_add" => quote! { #operation_ident::ShiftOneAdd },
+        "shift_one_add_unsigned_word" => {
+            quote! { #operation_ident::ShiftOneAddUnsignedWord }
+        }
+        "shift_two_add" => quote! { #operation_ident::ShiftTwoAdd },
+        "shift_two_add_unsigned_word" => {
+            quote! { #operation_ident::ShiftTwoAddUnsignedWord }
+        }
+        "shift_three_add" => quote! { #operation_ident::ShiftThreeAdd },
+        "shift_three_add_unsigned_word" => {
+            quote! { #operation_ident::ShiftThreeAddUnsignedWord }
+        }
+        "maximum_signed" => quote! { #operation_ident::MaximumSigned },
+        "maximum_unsigned" => quote! { #operation_ident::MaximumUnsigned },
+        "minimum_signed" => quote! { #operation_ident::MinimumSigned },
+        "minimum_unsigned" => quote! { #operation_ident::MinimumUnsigned },
+        "carryless_multiply_low" => quote! { #operation_ident::CarrylessMultiplyLow },
+        "carryless_multiply_high" => quote! { #operation_ident::CarrylessMultiplyHigh },
+        "carryless_multiply_reversed" => {
+            quote! { #operation_ident::CarrylessMultiplyReversed }
+        }
+        "conditional_zero_if_equal_zero" => {
+            quote! { #operation_ident::ConditionalZeroIfEqualZero }
+        }
+        "conditional_zero_if_not_equal_zero" => {
+            quote! { #operation_ident::ConditionalZeroIfNotEqualZero }
+        }
+        _ => unreachable!("integer bit-manipulation argument was validated while parsing"),
+    }
 }
 
 fn parse_string_literal_value(value: &syn::Expr, key: &str) -> syn::Result<String> {
@@ -459,6 +503,40 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         &name_value.value,
                         "integer_shamt_operand",
                     )?);
+                } else if name_value.path.is_ident("integer_bitmanip") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "integer_bitmanip")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "and"
+                            | "or"
+                            | "xor"
+                            | "and_not"
+                            | "or_not"
+                            | "xnor"
+                            | "add_unsigned_word"
+                            | "shift_one_add"
+                            | "shift_one_add_unsigned_word"
+                            | "shift_two_add"
+                            | "shift_two_add_unsigned_word"
+                            | "shift_three_add"
+                            | "shift_three_add_unsigned_word"
+                            | "maximum_signed"
+                            | "maximum_unsigned"
+                            | "minimum_signed"
+                            | "minimum_unsigned"
+                            | "carryless_multiply_low"
+                            | "carryless_multiply_high"
+                            | "carryless_multiply_reversed"
+                            | "conditional_zero_if_equal_zero"
+                            | "conditional_zero_if_not_equal_zero"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!("unsupported integer bit-manipulation operation `{operation}`"),
+                        ));
+                    }
+                    args.integer_bitmanip = Some(operation);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -835,6 +913,8 @@ fn generate_sequence_hints_impl(
     let integer_shift_operation_ident = quote!(::riscv_instruction_types::IntegerShiftOperation);
     let integer_shamt_setup_ident = quote!(::riscv_instruction_types::IntegerShamtSequenceSetup);
     let integer_shamt_operation_ident = quote!(::riscv_instruction_types::IntegerShamtOperation);
+    let integer_bitmanip_operation_ident =
+        quote!(::riscv_instruction_types::IntegerBitManipOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
     let scalar_floating_point_format_ident =
@@ -999,6 +1079,16 @@ fn generate_sequence_hints_impl(
                         None => quote! { None },
                         _ => unreachable!("integer shift argument was validated while parsing"),
                     };
+                    let integer_bitmanip_body = match sequence_args.integer_bitmanip.as_deref() {
+                        Some(operation) => {
+                            let operation = integer_bitmanip_operation_tokens(
+                                operation,
+                                &integer_bitmanip_operation_ident,
+                            );
+                            quote! { Some(#operation) }
+                        }
+                        None => quote! { None },
+                    };
                     let scalar_integer_dependency_body = match sequence_args
                         .scalar_integer_dependency
                         .as_deref()
@@ -1085,6 +1175,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_shift_operation(&self) -> Option<#integer_shift_operation_ident> {
                                 #integer_shift_body
+                            }
+
+                            fn sequence_integer_bitmanip_operation(&self) -> Option<#integer_bitmanip_operation_ident> {
+                                #integer_bitmanip_body
                             }
 
                             fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1649,6 +1743,16 @@ fn generate_sequence_hints_impl(
                 },
                 _ => unreachable!("integer shamt sequence arguments were validated together"),
             };
+            let integer_bitmanip_body = match sequence_args.integer_bitmanip.as_deref() {
+                Some(operation) => {
+                    let operation = integer_bitmanip_operation_tokens(
+                        operation,
+                        &integer_bitmanip_operation_ident,
+                    );
+                    quote! { Some(#operation) }
+                }
+                None => quote! { None },
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1828,6 +1932,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_shamt_setup(&self) -> Option<#integer_shamt_setup_ident> {
                         #integer_shamt_setup_body
+                    }
+
+                    fn sequence_integer_bitmanip_operation(&self) -> Option<#integer_bitmanip_operation_ident> {
+                        #integer_bitmanip_body
                     }
 
                     fn sequence_set_integer_shamt(
@@ -2041,6 +2149,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_shamt_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_bitmanip_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_bitmanip_operation(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -2303,6 +2422,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_bitmanip_operation(&self) -> Option<#integer_bitmanip_operation_ident> {
+                        match self {
+                            #(#integer_bitmanip_match_arms),*
+                        }
+                    }
+
                     fn sequence_set_integer_shamt(
                         &mut self,
                         amount: u32,
@@ -2463,6 +2588,7 @@ mod tests {
                 integer_shift = "rotate_right",
                 integer_shamt = "logical_left",
                 integer_shamt_operand = "shamt",
+                integer_bitmanip = "and_not",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2506,6 +2632,7 @@ mod tests {
                 integer_shift: Some("rotate_right".to_string()),
                 integer_shamt: Some("logical_left".to_string()),
                 integer_shamt_operand: Some("shamt".to_string()),
+                integer_bitmanip: Some("and_not".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,

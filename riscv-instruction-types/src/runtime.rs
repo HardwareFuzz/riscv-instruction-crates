@@ -265,6 +265,90 @@ impl IntegerShamtOperation {
     }
 }
 
+/// Exact architectural operation for the remaining dependency-safe plain
+/// two-source integer instructions with operation-specific value relationships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerBitManipOperation {
+    And,
+    Or,
+    Xor,
+    AndNot,
+    OrNot,
+    Xnor,
+    AddUnsignedWord,
+    ShiftOneAdd,
+    ShiftOneAddUnsignedWord,
+    ShiftTwoAdd,
+    ShiftTwoAddUnsignedWord,
+    ShiftThreeAdd,
+    ShiftThreeAddUnsignedWord,
+    MaximumSigned,
+    MaximumUnsigned,
+    MinimumSigned,
+    MinimumUnsigned,
+    CarrylessMultiplyLow,
+    CarrylessMultiplyHigh,
+    CarrylessMultiplyReversed,
+    ConditionalZeroIfEqualZero,
+    ConditionalZeroIfNotEqualZero,
+}
+
+impl IntegerBitManipOperation {
+    const fn is_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::And | Self::Or | Self::Xor | Self::AndNot | Self::OrNot | Self::Xnor
+        )
+    }
+
+    const fn is_address_generation(self) -> bool {
+        matches!(
+            self,
+            Self::AddUnsignedWord
+                | Self::ShiftOneAdd
+                | Self::ShiftOneAddUnsignedWord
+                | Self::ShiftTwoAdd
+                | Self::ShiftTwoAddUnsignedWord
+                | Self::ShiftThreeAdd
+                | Self::ShiftThreeAddUnsignedWord
+        )
+    }
+
+    const fn is_unsigned_word(self) -> bool {
+        matches!(
+            self,
+            Self::AddUnsignedWord
+                | Self::ShiftOneAddUnsignedWord
+                | Self::ShiftTwoAddUnsignedWord
+                | Self::ShiftThreeAddUnsignedWord
+        )
+    }
+
+    const fn is_signed_minmax(self) -> bool {
+        matches!(self, Self::MaximumSigned | Self::MinimumSigned)
+    }
+
+    const fn is_unsigned_minmax(self) -> bool {
+        matches!(self, Self::MaximumUnsigned | Self::MinimumUnsigned)
+    }
+
+    const fn is_carryless_multiply(self) -> bool {
+        matches!(
+            self,
+            Self::CarrylessMultiplyLow
+                | Self::CarrylessMultiplyHigh
+                | Self::CarrylessMultiplyReversed
+        )
+    }
+
+    const fn is_conditional_zero(self) -> bool {
+        matches!(
+            self,
+            Self::ConditionalZeroIfEqualZero | Self::ConditionalZeroIfNotEqualZero
+        )
+    }
+}
+
 /// Structured operation and current encoded shamt for one immediate target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegerShamtSequenceSetup {
@@ -427,6 +511,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_shamt_setup(&self) -> Option<IntegerShamtSequenceSetup> {
+        None
+    }
+
+    fn sequence_integer_bitmanip_operation(&self) -> Option<IntegerBitManipOperation> {
         None
     }
 
@@ -1968,6 +2056,289 @@ where
     Ok(())
 }
 
+fn bitmanip_scenario_is_compatible(
+    scenario: crate::IntegerBitManipScenario,
+    operation: IntegerBitManipOperation,
+) -> bool {
+    use crate::IntegerBitManipScenario;
+
+    match scenario {
+        IntegerBitManipScenario::ZeroBoundary | IntegerBitManipScenario::OnesBoundary => {
+            operation.is_boolean()
+                || operation.is_address_generation()
+                || operation.is_carryless_multiply()
+        }
+        IntegerBitManipScenario::AlternatingBits => {
+            operation.is_boolean()
+                || operation.is_address_generation()
+                || operation.is_signed_minmax()
+                || operation.is_unsigned_minmax()
+                || operation.is_carryless_multiply()
+        }
+        IntegerBitManipScenario::EqualNonzero => true,
+        IntegerBitManipScenario::SignedExtremes => operation.is_signed_minmax(),
+        IntegerBitManipScenario::UnsignedExtremes => operation.is_unsigned_minmax(),
+        IntegerBitManipScenario::CarrylessCrossHalf => operation.is_carryless_multiply(),
+        IntegerBitManipScenario::ConditionalZero | IntegerBitManipScenario::ConditionalNonzero => {
+            operation.is_conditional_zero()
+        }
+        IntegerBitManipScenario::WordHighBitsNoise => operation.is_unsigned_word(),
+    }
+}
+
+fn bitmanip_scenario_operands(
+    scenario: crate::IntegerBitManipScenario,
+    operation: IntegerBitManipOperation,
+    config: &RandomConfig,
+) -> (u64, u64) {
+    use crate::IntegerBitManipScenario;
+
+    let width = config.xlen_bits();
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let sign_bit = 1u64 << (width - 1);
+    let alternating_high = 0xaaaa_aaaa_aaaa_aaaau64 & mask;
+    let alternating_low = 0x5555_5555_5555_5555u64 & mask;
+
+    match scenario {
+        IntegerBitManipScenario::ZeroBoundary if operation.is_boolean() => (0, alternating_high),
+        IntegerBitManipScenario::ZeroBoundary => (alternating_high, 0),
+        IntegerBitManipScenario::OnesBoundary => {
+            if operation.is_carryless_multiply() {
+                (alternating_high, 1)
+            } else if operation.is_address_generation() {
+                (mask, 1)
+            } else {
+                (alternating_high, mask)
+            }
+        }
+        IntegerBitManipScenario::AlternatingBits => {
+            if operation.is_boolean() {
+                (alternating_high, 0x3333_3333_3333_3333u64 & mask)
+            } else {
+                (alternating_high, alternating_low)
+            }
+        }
+        IntegerBitManipScenario::EqualNonzero => (3, 3),
+        IntegerBitManipScenario::SignedExtremes => (sign_bit, sign_bit - 1),
+        IntegerBitManipScenario::UnsignedExtremes => (mask, 0),
+        IntegerBitManipScenario::CarrylessCrossHalf => (sign_bit | 1, 3),
+        IntegerBitManipScenario::ConditionalZero => (alternating_high, 0),
+        IntegerBitManipScenario::ConditionalNonzero => (alternating_high, 3),
+        IntegerBitManipScenario::WordHighBitsNoise => {
+            (0xaaaa_aaaa_8000_0001, 0x5555_5555_0000_0003)
+        }
+    }
+}
+
+fn bitmanip_relationship_is_feasible(
+    relationship: crate::IntegerBitManipRegisterScenario,
+    lhs: u64,
+    rhs: u64,
+    config: &RandomConfig,
+) -> bool {
+    use crate::IntegerBitManipRegisterScenario;
+
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let nonzero_count = (minimum.max(1)..=maximum.min(31)).count();
+    let includes_x0 = minimum == 0;
+    match relationship {
+        IntegerBitManipRegisterScenario::AllDistinct => nonzero_count >= 3,
+        IntegerBitManipRegisterScenario::DestinationAliasesSource1
+        | IntegerBitManipRegisterScenario::DestinationAliasesSource2 => nonzero_count >= 2,
+        IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct => {
+            lhs == rhs && nonzero_count >= 2
+        }
+        IntegerBitManipRegisterScenario::AllAlias => lhs == rhs && nonzero_count >= 1,
+        IntegerBitManipRegisterScenario::Source1IsZeroRegister => {
+            lhs == 0 && includes_x0 && nonzero_count >= 2
+        }
+        IntegerBitManipRegisterScenario::Source2IsZeroRegister => {
+            rhs == 0 && includes_x0 && nonzero_count >= 2
+        }
+    }
+}
+
+fn bitmanip_register_triples(
+    relationship: crate::IntegerBitManipRegisterScenario,
+    lhs: u64,
+    rhs: u64,
+    config: &RandomConfig,
+) -> Vec<(u8, u8, u8)> {
+    use crate::IntegerBitManipRegisterScenario;
+
+    if !bitmanip_relationship_is_feasible(relationship, lhs, rhs, config) {
+        return Vec::new();
+    }
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let nonzero = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let mut triples = Vec::new();
+    match relationship {
+        IntegerBitManipRegisterScenario::AllDistinct => {
+            for &xs1 in &nonzero {
+                for &xs2 in &nonzero {
+                    for &xd in &nonzero {
+                        if xs1 != xs2 && xs1 != xd && xs2 != xd {
+                            triples.push((xs1, xs2, xd));
+                        }
+                    }
+                }
+            }
+        }
+        IntegerBitManipRegisterScenario::DestinationAliasesSource1 => {
+            for &xs1 in &nonzero {
+                for &xs2 in &nonzero {
+                    if xs1 != xs2 {
+                        triples.push((xs1, xs2, xs1));
+                    }
+                }
+            }
+        }
+        IntegerBitManipRegisterScenario::DestinationAliasesSource2 => {
+            for &xs1 in &nonzero {
+                for &xs2 in &nonzero {
+                    if xs1 != xs2 {
+                        triples.push((xs1, xs2, xs2));
+                    }
+                }
+            }
+        }
+        IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct => {
+            for &source in &nonzero {
+                for &xd in &nonzero {
+                    if source != xd {
+                        triples.push((source, source, xd));
+                    }
+                }
+            }
+        }
+        IntegerBitManipRegisterScenario::AllAlias => {
+            triples.extend(
+                nonzero
+                    .iter()
+                    .copied()
+                    .map(|register| (register, register, register)),
+            );
+        }
+        IntegerBitManipRegisterScenario::Source1IsZeroRegister => {
+            for &xs2 in &nonzero {
+                for &xd in &nonzero {
+                    if xs2 != xd {
+                        triples.push((0, xs2, xd));
+                    }
+                }
+            }
+        }
+        IntegerBitManipRegisterScenario::Source2IsZeroRegister => {
+            for &xs1 in &nonzero {
+                for &xd in &nonzero {
+                    if xs1 != xd {
+                        triples.push((xs1, 0, xd));
+                    }
+                }
+            }
+        }
+    }
+    triples
+}
+
+fn append_integer_bitmanip_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerBitManipOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let scenarios = &config.scalar_integer_execution_config.bitmanip_scenarios;
+    let relationships = &config
+        .scalar_integer_execution_config
+        .bitmanip_register_scenarios;
+    if scenarios.is_empty() && relationships.is_empty() {
+        return Ok(());
+    }
+    if scenarios.is_empty() || relationships.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer bit-manipulation sequence",
+            "bitmanip_scenarios and bitmanip_register_scenarios must both be nonempty for a directed target",
+        ));
+    }
+
+    let mut feasible = Vec::new();
+    for scenario in scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| bitmanip_scenario_is_compatible(*scenario, operation))
+    {
+        let (lhs, rhs) = bitmanip_scenario_operands(scenario, operation, config);
+        for relationship in relationships.iter().copied() {
+            if bitmanip_relationship_is_feasible(relationship, lhs, rhs, config) {
+                feasible.push((scenario, relationship, lhs, rhs));
+            }
+        }
+    }
+    if feasible.is_empty() {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        return Err(RandomGenerationError::new(
+            "integer bit-manipulation sequence",
+            format!(
+                "{operation:?} cannot realize configured bitmanip scenarios {scenarios:?} and register relationships {relationships:?} inside integer register domain x{minimum}-x{maximum}"
+            ),
+        ));
+    }
+
+    let (scenario, relationship, lhs, rhs) = feasible[rng.random_range(0..feasible.len())];
+    let triples = bitmanip_register_triples(relationship, lhs, rhs, config);
+    let (xs1, xs2, xd) = triples[rng.random_range(0..triples.len())];
+    for (operand_name, register_number) in [("xs1", xs1), ("xs2", xs2), ("xd", xd)] {
+        main_instruction
+            .set_register_operand(
+                operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: register_number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "integer bit-manipulation sequence",
+                    format!(
+                        "failed to assign {operand_name}=x{register_number} for {operation:?} {scenario:?} {relationship:?}: {error}"
+                    ),
+                )
+            })?;
+    }
+
+    let mut initialized = Vec::new();
+    for (register_number, value) in [(xs1, lhs), (xs2, rhs)] {
+        if register_number == 0 || initialized.contains(&register_number) {
+            continue;
+        }
+        initialized.push(register_number);
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(register_number).map_err(|error| {
+                RandomGenerationError::new(
+                    "integer bit-manipulation sequence",
+                    format!("invalid source register x{register_number}: {error}"),
+                )
+            })?,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, value),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+    Ok(())
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -2682,6 +3053,15 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_shamt_setup,
+        rng,
+        config,
+    )?;
+
+    let integer_bitmanip_operation = main_instruction.sequence_integer_bitmanip_operation();
+    append_integer_bitmanip_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_bitmanip_operation,
         rng,
         config,
     )?;
