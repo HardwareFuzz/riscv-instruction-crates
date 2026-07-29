@@ -1,3 +1,4 @@
+pub mod catalog_audit;
 pub mod march_util;
 pub mod sequence_generator;
 
