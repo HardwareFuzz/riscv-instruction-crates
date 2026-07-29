@@ -414,6 +414,101 @@ impl IntegerUnaryBitManipOperation {
     }
 }
 
+/// Exact scalar cryptographic building-block or hash transform operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerCryptoOperation {
+    Pack,
+    PackBytes,
+    PackWord,
+    CrossbarNibbles,
+    CrossbarBytes,
+    Sha256Sigma0,
+    Sha256Sigma1,
+    Sha256Sum0,
+    Sha256Sum1,
+    Sha512Sigma0,
+    Sha512Sigma0High,
+    Sha512Sigma0Low,
+    Sha512Sigma1,
+    Sha512Sigma1High,
+    Sha512Sigma1Low,
+    Sha512Sum0,
+    Sha512Sum0Pair,
+    Sha512Sum1,
+    Sha512Sum1Pair,
+    Sm3P0,
+    Sm3P1,
+}
+
+impl IntegerCryptoOperation {
+    const fn is_unary(self) -> bool {
+        matches!(
+            self,
+            Self::Sha256Sigma0
+                | Self::Sha256Sigma1
+                | Self::Sha256Sum0
+                | Self::Sha256Sum1
+                | Self::Sha512Sigma0
+                | Self::Sha512Sigma1
+                | Self::Sha512Sum0
+                | Self::Sha512Sum1
+                | Self::Sm3P0
+                | Self::Sm3P1
+        )
+    }
+
+    const fn is_xperm(self) -> bool {
+        matches!(self, Self::CrossbarNibbles | Self::CrossbarBytes)
+    }
+
+    const fn is_hash(self) -> bool {
+        matches!(
+            self,
+            Self::Sha256Sigma0
+                | Self::Sha256Sigma1
+                | Self::Sha256Sum0
+                | Self::Sha256Sum1
+                | Self::Sha512Sigma0
+                | Self::Sha512Sigma0High
+                | Self::Sha512Sigma0Low
+                | Self::Sha512Sigma1
+                | Self::Sha512Sigma1High
+                | Self::Sha512Sigma1Low
+                | Self::Sha512Sum0
+                | Self::Sha512Sum0Pair
+                | Self::Sha512Sum1
+                | Self::Sha512Sum1Pair
+                | Self::Sm3P0
+                | Self::Sm3P1
+        )
+    }
+
+    const fn is_rv32_sha512_pair(self) -> bool {
+        matches!(
+            self,
+            Self::Sha512Sigma0High
+                | Self::Sha512Sigma0Low
+                | Self::Sha512Sigma1High
+                | Self::Sha512Sigma1Low
+                | Self::Sha512Sum0Pair
+                | Self::Sha512Sum1Pair
+        )
+    }
+
+    const fn has_rv64_word_semantics(self) -> bool {
+        matches!(
+            self,
+            Self::PackWord
+                | Self::Sha256Sigma0
+                | Self::Sha256Sigma1
+                | Self::Sha256Sum0
+                | Self::Sha256Sum1
+                | Self::Sm3P0
+                | Self::Sm3P1
+        )
+    }
+}
+
 /// Structured operation and current encoded shamt for one immediate target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegerShamtSequenceSetup {
@@ -436,6 +531,7 @@ pub enum ScalarIntegerDependencyClass {
     Shift,
     BitManipulation,
     Conditional,
+    Cryptography,
 }
 
 impl IntegerDivisionOperation {
@@ -584,6 +680,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_unary_bitmanip_operation(&self) -> Option<IntegerUnaryBitManipOperation> {
+        None
+    }
+
+    fn sequence_integer_crypto_operation(&self) -> Option<IntegerCryptoOperation> {
         None
     }
 
@@ -2596,6 +2696,297 @@ where
     Ok(())
 }
 
+fn crypto_scenario_is_compatible(
+    scenario: crate::IntegerCryptoScenario,
+    operation: IntegerCryptoOperation,
+    config: &RandomConfig,
+) -> bool {
+    use crate::IntegerCryptoScenario;
+
+    match scenario {
+        IntegerCryptoScenario::Zero
+        | IntegerCryptoScenario::AllOnes
+        | IntegerCryptoScenario::AlternatingBits
+        | IntegerCryptoScenario::LeastSignificantOne
+        | IntegerCryptoScenario::MostSignificantOne => true,
+        IntegerCryptoScenario::EqualNonzero => !operation.is_unary(),
+        IntegerCryptoScenario::PackHalfwordBoundaries => {
+            matches!(
+                operation,
+                IntegerCryptoOperation::Pack | IntegerCryptoOperation::PackWord
+            )
+        }
+        IntegerCryptoScenario::PackByteBoundaries => operation == IntegerCryptoOperation::PackBytes,
+        IntegerCryptoScenario::XpermIdentity | IntegerCryptoScenario::XpermReverse => {
+            operation.is_xperm()
+        }
+        IntegerCryptoScenario::XpermOutOfRange => {
+            operation == IntegerCryptoOperation::CrossbarBytes
+                || (operation == IntegerCryptoOperation::CrossbarNibbles && config.is_rv32())
+        }
+        IntegerCryptoScenario::HashKnownPattern => operation.is_hash(),
+        IntegerCryptoScenario::WordHighBitsNoise => {
+            config.is_rv64() && operation.has_rv64_word_semantics()
+        }
+        IntegerCryptoScenario::Sha512CrossWord => {
+            config.is_rv32() && operation.is_rv32_sha512_pair()
+        }
+    }
+}
+
+fn xperm_table_and_control(
+    operation: IntegerCryptoOperation,
+    scenario: crate::IntegerCryptoScenario,
+    config: &RandomConfig,
+) -> (u64, u64) {
+    use crate::IntegerCryptoScenario;
+
+    match (operation, config.xlen_bits(), scenario) {
+        (IntegerCryptoOperation::CrossbarNibbles, 32, IntegerCryptoScenario::XpermIdentity) => {
+            (0x7654_3210, 0x7654_3210)
+        }
+        (IntegerCryptoOperation::CrossbarNibbles, 64, IntegerCryptoScenario::XpermIdentity) => {
+            (0xfedc_ba98_7654_3210, 0xfedc_ba98_7654_3210)
+        }
+        (IntegerCryptoOperation::CrossbarNibbles, 32, IntegerCryptoScenario::XpermReverse) => {
+            (0x7654_3210, 0x0123_4567)
+        }
+        (IntegerCryptoOperation::CrossbarNibbles, 64, IntegerCryptoScenario::XpermReverse) => {
+            (0xfedc_ba98_7654_3210, 0x0123_4567_89ab_cdef)
+        }
+        (IntegerCryptoOperation::CrossbarNibbles, 32, IntegerCryptoScenario::XpermOutOfRange) => {
+            (0x7654_3210, 0x8888_8888)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermIdentity) => {
+            (0x3322_1100, 0x0302_0100)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermIdentity) => {
+            (0x7766_5544_3322_1100, 0x0706_0504_0302_0100)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermReverse) => {
+            (0x3322_1100, 0x0001_0203)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermReverse) => {
+            (0x7766_5544_3322_1100, 0x0001_0203_0405_0607)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermOutOfRange) => {
+            (0x3322_1100, 0x0404_0404)
+        }
+        (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermOutOfRange) => {
+            (0x7766_5544_3322_1100, 0x0808_0808_0808_0808)
+        }
+        _ => unreachable!("xperm scenario was filtered by operation and XLEN compatibility"),
+    }
+}
+
+fn crypto_scenario_operands(
+    scenario: crate::IntegerCryptoScenario,
+    operation: IntegerCryptoOperation,
+    config: &RandomConfig,
+) -> (u64, u64) {
+    use crate::IntegerCryptoScenario;
+
+    let width = config.xlen_bits();
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let high_bit = 1u64 << (width - 1);
+    let alternating_high = 0xaaaa_aaaa_aaaa_aaaa & mask;
+    let alternating_low = 0x5555_5555_5555_5555 & mask;
+    match scenario {
+        IntegerCryptoScenario::Zero => (0, 0),
+        IntegerCryptoScenario::AllOnes => (mask, mask),
+        IntegerCryptoScenario::AlternatingBits if operation.is_unary() => (alternating_high, 0),
+        IntegerCryptoScenario::AlternatingBits => (alternating_high, alternating_low),
+        IntegerCryptoScenario::LeastSignificantOne if operation.is_unary() => (1, 0),
+        IntegerCryptoScenario::LeastSignificantOne => (1, 2),
+        IntegerCryptoScenario::MostSignificantOne if operation.is_unary() => (high_bit, 0),
+        IntegerCryptoScenario::MostSignificantOne => (high_bit, high_bit >> 1),
+        IntegerCryptoScenario::EqualNonzero => (3, 3),
+        IntegerCryptoScenario::PackHalfwordBoundaries => {
+            (0xa5a5_5a5a_89ab_cdef & mask, 0x5a5a_a5a5_7654_1234 & mask)
+        }
+        IntegerCryptoScenario::PackByteBoundaries => {
+            (0xa5a5_5a5a_89ab_cd5a & mask, 0x5a5a_a5a5_7654_12a5 & mask)
+        }
+        IntegerCryptoScenario::XpermIdentity
+        | IntegerCryptoScenario::XpermReverse
+        | IntegerCryptoScenario::XpermOutOfRange => {
+            xperm_table_and_control(operation, scenario, config)
+        }
+        IntegerCryptoScenario::HashKnownPattern if operation.is_unary() => {
+            (0x0123_4567_89ab_cdef & mask, 0)
+        }
+        IntegerCryptoScenario::HashKnownPattern => (0x0123_4567, 0x89ab_cdef),
+        IntegerCryptoScenario::WordHighBitsNoise if operation.is_unary() => {
+            (0xa5a5_5a5a_8001_0080, 0)
+        }
+        IntegerCryptoScenario::WordHighBitsNoise => (0xa5a5_5a5a_89ab_cdef, 0x5a5a_a5a5_7654_1234),
+        IntegerCryptoScenario::Sha512CrossWord => (0x0123_4567, 0x89ab_cdef),
+    }
+}
+
+fn crypto_register_assignments(
+    relationship: crate::IntegerCryptoRegisterScenario,
+    operation: IntegerCryptoOperation,
+    lhs: u64,
+    rhs: u64,
+    config: &RandomConfig,
+) -> Vec<(u8, Option<u8>, u8)> {
+    use crate::{
+        IntegerBitManipRegisterScenario, IntegerCryptoRegisterScenario,
+        IntegerUnaryBitManipRegisterScenario,
+    };
+
+    if operation.is_unary() {
+        let unary = match relationship {
+            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination => {
+                IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination
+            }
+            IntegerCryptoRegisterScenario::UnarySourceAliasesDestination => {
+                IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination
+            }
+            IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister => {
+                IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister
+            }
+            _ => return Vec::new(),
+        };
+        return unary_bitmanip_register_pairs(unary, lhs, config)
+            .into_iter()
+            .map(|(xs1, xd)| (xs1, None, xd))
+            .collect();
+    }
+
+    let binary = match relationship {
+        IntegerCryptoRegisterScenario::BinaryAllDistinct => {
+            IntegerBitManipRegisterScenario::AllDistinct
+        }
+        IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource1 => {
+            IntegerBitManipRegisterScenario::DestinationAliasesSource1
+        }
+        IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource2 => {
+            IntegerBitManipRegisterScenario::DestinationAliasesSource2
+        }
+        IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct => {
+            IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct
+        }
+        IntegerCryptoRegisterScenario::BinaryAllAlias => IntegerBitManipRegisterScenario::AllAlias,
+        IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister => {
+            IntegerBitManipRegisterScenario::Source1IsZeroRegister
+        }
+        IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister => {
+            IntegerBitManipRegisterScenario::Source2IsZeroRegister
+        }
+        _ => return Vec::new(),
+    };
+    bitmanip_register_triples(binary, lhs, rhs, config)
+        .into_iter()
+        .map(|(xs1, xs2, xd)| (xs1, Some(xs2), xd))
+        .collect()
+}
+
+fn append_integer_crypto_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerCryptoOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let scenarios = &config.scalar_integer_execution_config.crypto_scenarios;
+    let relationships = &config
+        .scalar_integer_execution_config
+        .crypto_register_scenarios;
+    if scenarios.is_empty() && relationships.is_empty() {
+        return Ok(());
+    }
+    if scenarios.is_empty() || relationships.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer crypto sequence",
+            "crypto_scenarios and crypto_register_scenarios must both be nonempty for a directed target",
+        ));
+    }
+
+    let mut feasible = Vec::new();
+    for scenario in scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| crypto_scenario_is_compatible(*scenario, operation, config))
+    {
+        let (lhs, rhs) = crypto_scenario_operands(scenario, operation, config);
+        for relationship in relationships.iter().copied() {
+            let assignments =
+                crypto_register_assignments(relationship, operation, lhs, rhs, config);
+            if !assignments.is_empty() {
+                feasible.push((scenario, relationship, lhs, rhs, assignments));
+            }
+        }
+    }
+    if feasible.is_empty() {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        return Err(RandomGenerationError::new(
+            "integer crypto sequence",
+            format!(
+                "{operation:?} cannot realize configured crypto scenarios {scenarios:?} and register relationships {relationships:?} inside integer register domain x{minimum}-x{maximum}"
+            ),
+        ));
+    }
+
+    let (scenario, relationship, lhs, rhs, assignments) =
+        &feasible[rng.random_range(0..feasible.len())];
+    let (xs1, xs2, xd) = assignments[rng.random_range(0..assignments.len())];
+    let mut registers = vec![("xs1", xs1), ("xd", xd)];
+    if let Some(xs2) = xs2 {
+        registers.push(("xs2", xs2));
+    }
+    for (operand_name, register_number) in registers {
+        main_instruction
+            .set_register_operand(
+                operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: register_number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "integer crypto sequence",
+                    format!(
+                        "failed to assign {operand_name}=x{register_number} for {operation:?} {scenario:?} {relationship:?}: {error}"
+                    ),
+                )
+            })?;
+    }
+
+    let mut initialized = Vec::new();
+    for (register_number, value) in [(xs1, *lhs), (xs2.unwrap_or(0), *rhs)] {
+        if register_number == 0 || initialized.contains(&register_number) {
+            continue;
+        }
+        initialized.push(register_number);
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(register_number).map_err(|error| {
+                RandomGenerationError::new(
+                    "integer crypto sequence",
+                    format!("invalid source register x{register_number}: {error}"),
+                )
+            })?,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, value),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+    Ok(())
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -3329,6 +3720,15 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_unary_bitmanip_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_crypto_operation = main_instruction.sequence_integer_crypto_operation();
+    append_integer_crypto_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_crypto_operation,
         rng,
         config,
     )?;

@@ -33,6 +33,7 @@ struct SequenceArgs {
     integer_shamt_operand: Option<String>,
     integer_bitmanip: Option<String>,
     integer_unary_bitmanip: Option<String>,
+    integer_crypto: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -106,6 +107,33 @@ fn integer_unary_bitmanip_operation_tokens(
         "zip" => quote! { #operation_ident::Zip },
         "unzip" => quote! { #operation_ident::Unzip },
         _ => unreachable!("integer unary bit-manipulation argument was validated while parsing"),
+    }
+}
+
+fn integer_crypto_operation_tokens(operation: &str, operation_ident: &TokenStream) -> TokenStream {
+    match operation {
+        "pack" => quote! { #operation_ident::Pack },
+        "pack_bytes" => quote! { #operation_ident::PackBytes },
+        "pack_word" => quote! { #operation_ident::PackWord },
+        "crossbar_nibbles" => quote! { #operation_ident::CrossbarNibbles },
+        "crossbar_bytes" => quote! { #operation_ident::CrossbarBytes },
+        "sha256_sigma0" => quote! { #operation_ident::Sha256Sigma0 },
+        "sha256_sigma1" => quote! { #operation_ident::Sha256Sigma1 },
+        "sha256_sum0" => quote! { #operation_ident::Sha256Sum0 },
+        "sha256_sum1" => quote! { #operation_ident::Sha256Sum1 },
+        "sha512_sigma0" => quote! { #operation_ident::Sha512Sigma0 },
+        "sha512_sigma0_high" => quote! { #operation_ident::Sha512Sigma0High },
+        "sha512_sigma0_low" => quote! { #operation_ident::Sha512Sigma0Low },
+        "sha512_sigma1" => quote! { #operation_ident::Sha512Sigma1 },
+        "sha512_sigma1_high" => quote! { #operation_ident::Sha512Sigma1High },
+        "sha512_sigma1_low" => quote! { #operation_ident::Sha512Sigma1Low },
+        "sha512_sum0" => quote! { #operation_ident::Sha512Sum0 },
+        "sha512_sum0_pair" => quote! { #operation_ident::Sha512Sum0Pair },
+        "sha512_sum1" => quote! { #operation_ident::Sha512Sum1 },
+        "sha512_sum1_pair" => quote! { #operation_ident::Sha512Sum1Pair },
+        "sm3_p0" => quote! { #operation_ident::Sm3P0 },
+        "sm3_p1" => quote! { #operation_ident::Sm3P1 },
+        _ => unreachable!("integer crypto argument was validated while parsing"),
     }
 }
 
@@ -589,6 +617,39 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_unary_bitmanip = Some(operation);
+                } else if name_value.path.is_ident("integer_crypto") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "integer_crypto")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "pack"
+                            | "pack_bytes"
+                            | "pack_word"
+                            | "crossbar_nibbles"
+                            | "crossbar_bytes"
+                            | "sha256_sigma0"
+                            | "sha256_sigma1"
+                            | "sha256_sum0"
+                            | "sha256_sum1"
+                            | "sha512_sigma0"
+                            | "sha512_sigma0_high"
+                            | "sha512_sigma0_low"
+                            | "sha512_sigma1"
+                            | "sha512_sigma1_high"
+                            | "sha512_sigma1_low"
+                            | "sha512_sum0"
+                            | "sha512_sum0_pair"
+                            | "sha512_sum1"
+                            | "sha512_sum1_pair"
+                            | "sm3_p0"
+                            | "sm3_p1"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!("unsupported integer crypto operation `{operation}`"),
+                        ));
+                    }
+                    args.integer_crypto = Some(operation);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -601,11 +662,12 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                             | "shift"
                             | "bit_manipulation"
                             | "conditional"
+                            | "cryptography"
                     ) {
                         return Err(syn::Error::new(
                             name_value.value.span(),
                             format!(
-                                "unsupported scalar integer dependency class `{class}`; expected `arithmetic`, `comparison`, `multiplication`, `logical`, `shift`, `bit_manipulation`, or `conditional`"
+                                "unsupported scalar integer dependency class `{class}`; expected `arithmetic`, `comparison`, `multiplication`, `logical`, `shift`, `bit_manipulation`, `conditional`, or `cryptography`"
                             ),
                         ));
                     }
@@ -969,6 +1031,7 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::IntegerBitManipOperation);
     let integer_unary_bitmanip_operation_ident =
         quote!(::riscv_instruction_types::IntegerUnaryBitManipOperation);
+    let integer_crypto_operation_ident = quote!(::riscv_instruction_types::IntegerCryptoOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
     let scalar_floating_point_format_ident =
@@ -1154,6 +1217,16 @@ fn generate_sequence_hints_impl(
                             }
                             None => quote! { None },
                         };
+                    let integer_crypto_body = match sequence_args.integer_crypto.as_deref() {
+                        Some(operation) => {
+                            let operation = integer_crypto_operation_tokens(
+                                operation,
+                                &integer_crypto_operation_ident,
+                            );
+                            quote! { Some(#operation) }
+                        }
+                        None => quote! { None },
+                    };
                     let scalar_integer_dependency_body = match sequence_args
                         .scalar_integer_dependency
                         .as_deref()
@@ -1178,6 +1251,9 @@ fn generate_sequence_hints_impl(
                         }
                         Some("conditional") => {
                             quote! { Some(#scalar_integer_dependency_class_ident::Conditional) }
+                        }
+                        Some("cryptography") => {
+                            quote! { Some(#scalar_integer_dependency_class_ident::Cryptography) }
                         }
                         None => quote! { None },
                         _ => unreachable!(
@@ -1248,6 +1324,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_unary_bitmanip_operation(&self) -> Option<#integer_unary_bitmanip_operation_ident> {
                                 #integer_unary_bitmanip_body
+                            }
+
+                            fn sequence_integer_crypto_operation(&self) -> Option<#integer_crypto_operation_ident> {
+                                #integer_crypto_body
                             }
 
                             fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1833,6 +1913,14 @@ fn generate_sequence_hints_impl(
                 }
                 None => quote! { None },
             };
+            let integer_crypto_body = match sequence_args.integer_crypto.as_deref() {
+                Some(operation) => {
+                    let operation =
+                        integer_crypto_operation_tokens(operation, &integer_crypto_operation_ident);
+                    quote! { Some(#operation) }
+                }
+                None => quote! { None },
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1853,6 +1941,9 @@ fn generate_sequence_hints_impl(
                 }
                 Some("conditional") => {
                     quote! { Some(#scalar_integer_dependency_class_ident::Conditional) }
+                }
+                Some("cryptography") => {
+                    quote! { Some(#scalar_integer_dependency_class_ident::Cryptography) }
                 }
                 None => quote! { None },
                 _ => unreachable!("scalar integer dependency argument was validated while parsing"),
@@ -2020,6 +2111,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_unary_bitmanip_operation(&self) -> Option<#integer_unary_bitmanip_operation_ident> {
                         #integer_unary_bitmanip_body
+                    }
+
+                    fn sequence_integer_crypto_operation(&self) -> Option<#integer_crypto_operation_ident> {
+                        #integer_crypto_body
                     }
 
                     fn sequence_set_integer_shamt(
@@ -2255,6 +2350,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_unary_bitmanip_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_crypto_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_crypto_operation(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -2529,6 +2635,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_crypto_operation(&self) -> Option<#integer_crypto_operation_ident> {
+                        match self {
+                            #(#integer_crypto_match_arms),*
+                        }
+                    }
+
                     fn sequence_set_integer_shamt(
                         &mut self,
                         amount: u32,
@@ -2691,6 +2803,7 @@ mod tests {
                 integer_shamt_operand = "shamt",
                 integer_bitmanip = "and_not",
                 integer_unary_bitmanip = "count_leading_zeros",
+                integer_crypto = "sha256_sigma0",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2736,6 +2849,7 @@ mod tests {
                 integer_shamt_operand: Some("shamt".to_string()),
                 integer_bitmanip: Some("and_not".to_string()),
                 integer_unary_bitmanip: Some("count_leading_zeros".to_string()),
+                integer_crypto: Some("sha256_sigma0".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,

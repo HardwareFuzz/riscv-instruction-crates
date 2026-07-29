@@ -818,6 +818,49 @@ pub enum IntegerUnaryBitManipRegisterScenario {
     SourceIsZeroRegister,
 }
 
+/// Directed source relationships for scalar Zbkb/Zbkx/Zknh/Zksh operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerCryptoScenario {
+    Zero,
+    AllOnes,
+    AlternatingBits,
+    LeastSignificantOne,
+    MostSignificantOne,
+    /// Equal nonzero binary sources, enabling source and all-register alias cases.
+    EqualNonzero,
+    /// Distinct low halfwords with unrelated upper bits for PACK/PACKW.
+    PackHalfwordBoundaries,
+    /// Distinct low bytes with unrelated upper bits for PACKH.
+    PackByteBoundaries,
+    /// Every XPERM control element selects the same-position source element.
+    XpermIdentity,
+    /// XPERM control elements select source elements in reverse order.
+    XpermReverse,
+    /// XPERM control elements are outside the source element vector and must yield zero.
+    XpermOutOfRange,
+    /// A non-symmetric known bit pattern for SHA-2 and SM3 transforms.
+    HashKnownPattern,
+    /// RV64 operations with 32-bit semantics receive unrelated upper source bits.
+    WordHighBitsNoise,
+    /// RV32 SHA-512 paired-word helpers receive distinct low/high word patterns.
+    Sha512CrossWord,
+}
+
+/// Exact physical-register relationship for unary and binary scalar crypto operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerCryptoRegisterScenario {
+    UnaryDistinctSourceDestination,
+    UnarySourceAliasesDestination,
+    UnarySourceIsZeroRegister,
+    BinaryAllDistinct,
+    BinaryDestinationAliasesSource1,
+    BinaryDestinationAliasesSource2,
+    BinarySourcesAliasDestinationDistinct,
+    BinaryAllAlias,
+    BinarySource1IsZeroRegister,
+    BinarySource2IsZeroRegister,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -846,6 +889,10 @@ pub struct ScalarIntegerExecutionConfig {
     pub unary_bitmanip_scenarios: Vec<IntegerUnaryBitManipScenario>,
     #[serde(default)]
     pub unary_bitmanip_register_scenarios: Vec<IntegerUnaryBitManipRegisterScenario>,
+    #[serde(default)]
+    pub crypto_scenarios: Vec<IntegerCryptoScenario>,
+    #[serde(default)]
+    pub crypto_register_scenarios: Vec<IntegerCryptoRegisterScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -2024,6 +2071,29 @@ impl RandomConfig {
         {
             return Err(invalid_config(
                 "scalar_integer_execution_config.unary_bitmanip_scenarios and unary_bitmanip_register_scenarios must either both be nonempty or both be empty to opt out",
+            ));
+        }
+        validate_unique_entries(
+            "scalar_integer_execution_config.crypto_scenarios",
+            &self.scalar_integer_execution_config.crypto_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.crypto_register_scenarios",
+            &self
+                .scalar_integer_execution_config
+                .crypto_register_scenarios,
+        )?;
+        if self
+            .scalar_integer_execution_config
+            .crypto_scenarios
+            .is_empty()
+            != self
+                .scalar_integer_execution_config
+                .crypto_register_scenarios
+                .is_empty()
+        {
+            return Err(invalid_config(
+                "scalar_integer_execution_config.crypto_scenarios and crypto_register_scenarios must either both be nonempty or both be empty to opt out",
             ));
         }
         let lr_sc = &self.lr_sc_execution_config;

@@ -24,7 +24,8 @@ mod test {
         IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario, InstructionSequence,
         InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
         IntegerBitManipOperation, IntegerBitManipRegisterScenario, IntegerBitManipScenario,
-        IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
+        IntegerComparisonOperation, IntegerComparisonScenario, IntegerCryptoOperation,
+        IntegerCryptoRegisterScenario, IntegerCryptoScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
         IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
         IntegerShiftOperation, IntegerShiftScenario, IntegerUnaryBitManipOperation,
@@ -5989,6 +5990,56 @@ mod test {
             );
         }
 
+        for (context, asm, source_count) in [
+            (IsaDecodeContext::RV32, "pack x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "packh x13, x14, x15", 2),
+            (IsaDecodeContext::RV64, "packw x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "xperm4 x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "xperm8 x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "sha256sig0 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha256sig1 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha256sum0 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha256sum1 x13, x14", 1),
+            (IsaDecodeContext::RV64, "sha512sig0 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha512sig0h x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "sha512sig0l x13, x14, x15", 2),
+            (IsaDecodeContext::RV64, "sha512sig1 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha512sig1h x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "sha512sig1l x13, x14, x15", 2),
+            (IsaDecodeContext::RV64, "sha512sum0 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha512sum0r x13, x14, x15", 2),
+            (IsaDecodeContext::RV64, "sha512sum1 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sha512sum1r x13, x14, x15", 2),
+            (IsaDecodeContext::RV32, "sm3p0 x13, x14", 1),
+            (IsaDecodeContext::RV32, "sm3p1 x13, x14", 1),
+        ] {
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_scalar_integer_dependency_class(),
+                Some(ScalarIntegerDependencyClass::Cryptography),
+                "{context:?} {asm}"
+            );
+            assert!(instruction.memory_operands().is_empty());
+            let operands = instruction.register_operands();
+            assert_eq!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Destination)
+                    .count(),
+                1,
+                "{context:?} {asm}"
+            );
+            assert_eq!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Source)
+                    .count(),
+                source_count,
+                "{context:?} {asm}"
+            );
+        }
+
         for (context, asm) in [
             (IsaDecodeContext::RV64, "addi x13, x14, 1"),
             (IsaDecodeContext::RV64, "div x13, x14, x15"),
@@ -8082,6 +8133,619 @@ mod test {
                 .instruction
                 .sequence_integer_unary_bitmanip_operation(),
             Some(IntegerUnaryBitManipOperation::OrCombineBytes)
+        );
+    }
+
+    fn crypto_operation_cases() -> (
+        Vec<(&'static str, IntegerCryptoOperation)>,
+        Vec<(&'static str, IntegerCryptoOperation)>,
+        Vec<(&'static str, IntegerCryptoOperation)>,
+    ) {
+        (
+            vec![
+                ("pack", IntegerCryptoOperation::Pack),
+                ("packh", IntegerCryptoOperation::PackBytes),
+                ("xperm4", IntegerCryptoOperation::CrossbarNibbles),
+                ("xperm8", IntegerCryptoOperation::CrossbarBytes),
+                ("sha256sig0", IntegerCryptoOperation::Sha256Sigma0),
+                ("sha256sig1", IntegerCryptoOperation::Sha256Sigma1),
+                ("sha256sum0", IntegerCryptoOperation::Sha256Sum0),
+                ("sha256sum1", IntegerCryptoOperation::Sha256Sum1),
+                ("sm3p0", IntegerCryptoOperation::Sm3P0),
+                ("sm3p1", IntegerCryptoOperation::Sm3P1),
+            ],
+            vec![
+                ("sha512sig0h", IntegerCryptoOperation::Sha512Sigma0High),
+                ("sha512sig0l", IntegerCryptoOperation::Sha512Sigma0Low),
+                ("sha512sig1h", IntegerCryptoOperation::Sha512Sigma1High),
+                ("sha512sig1l", IntegerCryptoOperation::Sha512Sigma1Low),
+                ("sha512sum0r", IntegerCryptoOperation::Sha512Sum0Pair),
+                ("sha512sum1r", IntegerCryptoOperation::Sha512Sum1Pair),
+            ],
+            vec![
+                ("packw", IntegerCryptoOperation::PackWord),
+                ("sha512sig0", IntegerCryptoOperation::Sha512Sigma0),
+                ("sha512sig1", IntegerCryptoOperation::Sha512Sigma1),
+                ("sha512sum0", IntegerCryptoOperation::Sha512Sum0),
+                ("sha512sum1", IntegerCryptoOperation::Sha512Sum1),
+            ],
+        )
+    }
+
+    fn crypto_operation_is_unary(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::Sha256Sigma0
+                | IntegerCryptoOperation::Sha256Sigma1
+                | IntegerCryptoOperation::Sha256Sum0
+                | IntegerCryptoOperation::Sha256Sum1
+                | IntegerCryptoOperation::Sha512Sigma0
+                | IntegerCryptoOperation::Sha512Sigma1
+                | IntegerCryptoOperation::Sha512Sum0
+                | IntegerCryptoOperation::Sha512Sum1
+                | IntegerCryptoOperation::Sm3P0
+                | IntegerCryptoOperation::Sm3P1
+        )
+    }
+
+    fn crypto_operation_is_hash(operation: IntegerCryptoOperation) -> bool {
+        !matches!(
+            operation,
+            IntegerCryptoOperation::Pack
+                | IntegerCryptoOperation::PackBytes
+                | IntegerCryptoOperation::PackWord
+                | IntegerCryptoOperation::CrossbarNibbles
+                | IntegerCryptoOperation::CrossbarBytes
+        )
+    }
+
+    fn crypto_operation_is_rv32_sha512_pair(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::Sha512Sigma0High
+                | IntegerCryptoOperation::Sha512Sigma0Low
+                | IntegerCryptoOperation::Sha512Sigma1High
+                | IntegerCryptoOperation::Sha512Sigma1Low
+                | IntegerCryptoOperation::Sha512Sum0Pair
+                | IntegerCryptoOperation::Sha512Sum1Pair
+        )
+    }
+
+    fn crypto_operation_has_rv64_word_semantics(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::PackWord
+                | IntegerCryptoOperation::Sha256Sigma0
+                | IntegerCryptoOperation::Sha256Sigma1
+                | IntegerCryptoOperation::Sha256Sum0
+                | IntegerCryptoOperation::Sha256Sum1
+                | IntegerCryptoOperation::Sm3P0
+                | IntegerCryptoOperation::Sm3P1
+        )
+    }
+
+    fn crypto_scenario_is_compatible_for_test(
+        scenario: IntegerCryptoScenario,
+        operation: IntegerCryptoOperation,
+        profile: IsaProfile,
+    ) -> bool {
+        match scenario {
+            IntegerCryptoScenario::Zero
+            | IntegerCryptoScenario::AllOnes
+            | IntegerCryptoScenario::AlternatingBits
+            | IntegerCryptoScenario::LeastSignificantOne
+            | IntegerCryptoScenario::MostSignificantOne => true,
+            IntegerCryptoScenario::EqualNonzero => !crypto_operation_is_unary(operation),
+            IntegerCryptoScenario::PackHalfwordBoundaries => matches!(
+                operation,
+                IntegerCryptoOperation::Pack | IntegerCryptoOperation::PackWord
+            ),
+            IntegerCryptoScenario::PackByteBoundaries => {
+                operation == IntegerCryptoOperation::PackBytes
+            }
+            IntegerCryptoScenario::XpermIdentity | IntegerCryptoScenario::XpermReverse => matches!(
+                operation,
+                IntegerCryptoOperation::CrossbarNibbles | IntegerCryptoOperation::CrossbarBytes
+            ),
+            IntegerCryptoScenario::XpermOutOfRange => {
+                operation == IntegerCryptoOperation::CrossbarBytes
+                    || (operation == IntegerCryptoOperation::CrossbarNibbles
+                        && profile.xlen == XLen::X32)
+            }
+            IntegerCryptoScenario::HashKnownPattern => crypto_operation_is_hash(operation),
+            IntegerCryptoScenario::WordHighBitsNoise => {
+                profile.xlen == XLen::X64 && crypto_operation_has_rv64_word_semantics(operation)
+            }
+            IntegerCryptoScenario::Sha512CrossWord => {
+                profile.xlen == XLen::X32 && crypto_operation_is_rv32_sha512_pair(operation)
+            }
+        }
+    }
+
+    fn directed_xperm_operands(
+        operation: IntegerCryptoOperation,
+        scenario: IntegerCryptoScenario,
+        width: u8,
+    ) -> (u64, u64) {
+        match (operation, width, scenario) {
+            (IntegerCryptoOperation::CrossbarNibbles, 32, IntegerCryptoScenario::XpermIdentity) => {
+                (0x7654_3210, 0x7654_3210)
+            }
+            (IntegerCryptoOperation::CrossbarNibbles, 64, IntegerCryptoScenario::XpermIdentity) => {
+                (0xfedc_ba98_7654_3210, 0xfedc_ba98_7654_3210)
+            }
+            (IntegerCryptoOperation::CrossbarNibbles, 32, IntegerCryptoScenario::XpermReverse) => {
+                (0x7654_3210, 0x0123_4567)
+            }
+            (IntegerCryptoOperation::CrossbarNibbles, 64, IntegerCryptoScenario::XpermReverse) => {
+                (0xfedc_ba98_7654_3210, 0x0123_4567_89ab_cdef)
+            }
+            (
+                IntegerCryptoOperation::CrossbarNibbles,
+                32,
+                IntegerCryptoScenario::XpermOutOfRange,
+            ) => (0x7654_3210, 0x8888_8888),
+            (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermIdentity) => {
+                (0x3322_1100, 0x0302_0100)
+            }
+            (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermIdentity) => {
+                (0x7766_5544_3322_1100, 0x0706_0504_0302_0100)
+            }
+            (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermReverse) => {
+                (0x3322_1100, 0x0001_0203)
+            }
+            (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermReverse) => {
+                (0x7766_5544_3322_1100, 0x0001_0203_0405_0607)
+            }
+            (IntegerCryptoOperation::CrossbarBytes, 32, IntegerCryptoScenario::XpermOutOfRange) => {
+                (0x3322_1100, 0x0404_0404)
+            }
+            (IntegerCryptoOperation::CrossbarBytes, 64, IntegerCryptoScenario::XpermOutOfRange) => {
+                (0x7766_5544_3322_1100, 0x0808_0808_0808_0808)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn directed_crypto_operands(
+        scenario: IntegerCryptoScenario,
+        operation: IntegerCryptoOperation,
+        width: u8,
+    ) -> (u64, u64) {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let high_bit = 1u64 << (width - 1);
+        let unary = crypto_operation_is_unary(operation);
+        match scenario {
+            IntegerCryptoScenario::Zero => (0, 0),
+            IntegerCryptoScenario::AllOnes => (mask, mask),
+            IntegerCryptoScenario::AlternatingBits if unary => (0xaaaa_aaaa_aaaa_aaaa & mask, 0),
+            IntegerCryptoScenario::AlternatingBits => {
+                (0xaaaa_aaaa_aaaa_aaaa & mask, 0x5555_5555_5555_5555 & mask)
+            }
+            IntegerCryptoScenario::LeastSignificantOne if unary => (1, 0),
+            IntegerCryptoScenario::LeastSignificantOne => (1, 2),
+            IntegerCryptoScenario::MostSignificantOne if unary => (high_bit, 0),
+            IntegerCryptoScenario::MostSignificantOne => (high_bit, high_bit >> 1),
+            IntegerCryptoScenario::EqualNonzero => (3, 3),
+            IntegerCryptoScenario::PackHalfwordBoundaries => {
+                (0xa5a5_5a5a_89ab_cdef & mask, 0x5a5a_a5a5_7654_1234 & mask)
+            }
+            IntegerCryptoScenario::PackByteBoundaries => {
+                (0xa5a5_5a5a_89ab_cd5a & mask, 0x5a5a_a5a5_7654_12a5 & mask)
+            }
+            IntegerCryptoScenario::XpermIdentity
+            | IntegerCryptoScenario::XpermReverse
+            | IntegerCryptoScenario::XpermOutOfRange => {
+                directed_xperm_operands(operation, scenario, width)
+            }
+            IntegerCryptoScenario::HashKnownPattern if unary => (0x0123_4567_89ab_cdef & mask, 0),
+            IntegerCryptoScenario::HashKnownPattern => (0x0123_4567, 0x89ab_cdef),
+            IntegerCryptoScenario::WordHighBitsNoise if unary => (0xa5a5_5a5a_8001_0080, 0),
+            IntegerCryptoScenario::WordHighBitsNoise => {
+                (0xa5a5_5a5a_89ab_cdef, 0x5a5a_a5a5_7654_1234)
+            }
+            IntegerCryptoScenario::Sha512CrossWord => (0x0123_4567, 0x89ab_cdef),
+        }
+    }
+
+    fn sign_extend_word(value: u32, width: u8) -> u64 {
+        if width == 64 {
+            (value as i32 as i64) as u64
+        } else {
+            u64::from(value)
+        }
+    }
+
+    fn directed_xperm_result(lhs: u64, rhs: u64, granularity: u8, width: u8) -> u64 {
+        let elements = width / granularity;
+        let element_mask = (1u64 << granularity) - 1;
+        let mut output = 0u64;
+        for element in 0..elements {
+            let shift = u32::from(element * granularity);
+            let index = (rhs >> shift) & element_mask;
+            if index < u64::from(elements) {
+                output |= ((lhs >> (index * u64::from(granularity))) & element_mask) << shift;
+            }
+        }
+        output
+    }
+
+    fn directed_crypto_result(
+        lhs: u64,
+        rhs: u64,
+        operation: IntegerCryptoOperation,
+        width: u8,
+    ) -> u64 {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let lhs = lhs & mask;
+        let rhs = rhs & mask;
+        let word_lhs = lhs as u32;
+        let word = |value: u32| sign_extend_word(value, width);
+        match operation {
+            IntegerCryptoOperation::Pack => {
+                let half = width / 2;
+                let half_mask = (1u64 << half) - 1;
+                (lhs & half_mask) | ((rhs & half_mask) << half)
+            }
+            IntegerCryptoOperation::PackBytes => (lhs & 0xff) | ((rhs & 0xff) << 8),
+            IntegerCryptoOperation::PackWord => {
+                word(((lhs & 0xffff) | ((rhs & 0xffff) << 16)) as u32)
+            }
+            IntegerCryptoOperation::CrossbarNibbles => directed_xperm_result(lhs, rhs, 4, width),
+            IntegerCryptoOperation::CrossbarBytes => directed_xperm_result(lhs, rhs, 8, width),
+            IntegerCryptoOperation::Sha256Sigma0 => {
+                word(word_lhs.rotate_right(7) ^ word_lhs.rotate_right(18) ^ (word_lhs >> 3))
+            }
+            IntegerCryptoOperation::Sha256Sigma1 => {
+                word(word_lhs.rotate_right(17) ^ word_lhs.rotate_right(19) ^ (word_lhs >> 10))
+            }
+            IntegerCryptoOperation::Sha256Sum0 => word(
+                word_lhs.rotate_right(2) ^ word_lhs.rotate_right(13) ^ word_lhs.rotate_right(22),
+            ),
+            IntegerCryptoOperation::Sha256Sum1 => word(
+                word_lhs.rotate_right(6) ^ word_lhs.rotate_right(11) ^ word_lhs.rotate_right(25),
+            ),
+            IntegerCryptoOperation::Sha512Sigma0 => {
+                lhs.rotate_right(1) ^ lhs.rotate_right(8) ^ (lhs >> 7)
+            }
+            IntegerCryptoOperation::Sha512Sigma1 => {
+                lhs.rotate_right(19) ^ lhs.rotate_right(61) ^ (lhs >> 6)
+            }
+            IntegerCryptoOperation::Sha512Sum0 => {
+                lhs.rotate_right(28) ^ lhs.rotate_right(34) ^ lhs.rotate_right(39)
+            }
+            IntegerCryptoOperation::Sha512Sum1 => {
+                lhs.rotate_right(14) ^ lhs.rotate_right(18) ^ lhs.rotate_right(41)
+            }
+            IntegerCryptoOperation::Sha512Sigma0High => {
+                word(((lhs >> 1) ^ (lhs >> 7) ^ (lhs >> 8) ^ (rhs << 31) ^ (rhs << 24)) as u32)
+            }
+            IntegerCryptoOperation::Sha512Sigma0Low => word(
+                ((lhs >> 1) ^ (lhs >> 7) ^ (lhs >> 8) ^ (rhs << 31) ^ (rhs << 25) ^ (rhs << 24))
+                    as u32,
+            ),
+            IntegerCryptoOperation::Sha512Sigma1High => {
+                word(((lhs << 3) ^ (lhs >> 6) ^ (lhs >> 19) ^ (rhs >> 29) ^ (rhs << 13)) as u32)
+            }
+            IntegerCryptoOperation::Sha512Sigma1Low => word(
+                ((lhs << 3) ^ (lhs >> 6) ^ (lhs >> 19) ^ (rhs >> 29) ^ (rhs << 26) ^ (rhs << 13))
+                    as u32,
+            ),
+            IntegerCryptoOperation::Sha512Sum0Pair => word(
+                ((lhs << 25) ^ (lhs << 30) ^ (lhs >> 28) ^ (rhs >> 7) ^ (rhs >> 2) ^ (rhs << 4))
+                    as u32,
+            ),
+            IntegerCryptoOperation::Sha512Sum1Pair => word(
+                ((lhs << 23) ^ (lhs >> 14) ^ (lhs >> 18) ^ (rhs >> 9) ^ (rhs << 18) ^ (rhs << 14))
+                    as u32,
+            ),
+            IntegerCryptoOperation::Sm3P0 => {
+                word(word_lhs ^ word_lhs.rotate_left(9) ^ word_lhs.rotate_left(17))
+            }
+            IntegerCryptoOperation::Sm3P1 => {
+                word(word_lhs ^ word_lhs.rotate_left(15) ^ word_lhs.rotate_left(23))
+            }
+        }
+    }
+
+    fn assert_crypto_register_relationship(
+        instruction: &RiscvInstruction,
+        relationship: IntegerCryptoRegisterScenario,
+    ) {
+        let operands = instruction.register_operands();
+        let register = |name: &str| {
+            operands
+                .iter()
+                .find(|operand| operand.name == name)
+                .unwrap_or_else(|| panic!("missing crypto operand {name}"))
+                .register
+                .physical_number
+        };
+        let xs1 = register("xs1");
+        let xd = register("xd");
+        match relationship {
+            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination => {
+                assert!(xs1 != 0 && xd != 0 && xs1 != xd)
+            }
+            IntegerCryptoRegisterScenario::UnarySourceAliasesDestination => {
+                assert_eq!(xs1, xd);
+                assert_ne!(xs1, 0);
+            }
+            IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister => {
+                assert_eq!(xs1, 0);
+                assert_ne!(xd, 0);
+            }
+            relationship => {
+                let xs2 = register("xs2");
+                match relationship {
+                    IntegerCryptoRegisterScenario::BinaryAllDistinct => {
+                        assert!(xs1 != 0 && xs2 != 0 && xd != 0);
+                        assert!(xs1 != xs2 && xs1 != xd && xs2 != xd);
+                    }
+                    IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource1 => {
+                        assert_eq!(xd, xs1);
+                        assert_ne!(xd, xs2);
+                    }
+                    IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource2 => {
+                        assert_eq!(xd, xs2);
+                        assert_ne!(xd, xs1);
+                    }
+                    IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct => {
+                        assert_eq!(xs1, xs2);
+                        assert_ne!(xs1, xd);
+                    }
+                    IntegerCryptoRegisterScenario::BinaryAllAlias => {
+                        assert_eq!(xs1, xs2);
+                        assert_eq!(xs1, xd);
+                    }
+                    IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister => {
+                        assert_eq!(xs1, 0);
+                        assert!(xs2 != 0 && xd != 0 && xs2 != xd);
+                    }
+                    IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister => {
+                        assert_eq!(xs2, 0);
+                        assert!(xs1 != 0 && xd != 0 && xs1 != xd);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_crypto_scenarios_cover_exact_values_results_and_register_relationships() {
+        let scenarios = [
+            IntegerCryptoScenario::Zero,
+            IntegerCryptoScenario::AllOnes,
+            IntegerCryptoScenario::AlternatingBits,
+            IntegerCryptoScenario::LeastSignificantOne,
+            IntegerCryptoScenario::MostSignificantOne,
+            IntegerCryptoScenario::EqualNonzero,
+            IntegerCryptoScenario::PackHalfwordBoundaries,
+            IntegerCryptoScenario::PackByteBoundaries,
+            IntegerCryptoScenario::XpermIdentity,
+            IntegerCryptoScenario::XpermReverse,
+            IntegerCryptoScenario::XpermOutOfRange,
+            IntegerCryptoScenario::HashKnownPattern,
+            IntegerCryptoScenario::WordHighBitsNoise,
+            IntegerCryptoScenario::Sha512CrossWord,
+        ];
+        let relationships = [
+            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
+            IntegerCryptoRegisterScenario::UnarySourceAliasesDestination,
+            IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister,
+            IntegerCryptoRegisterScenario::BinaryAllDistinct,
+            IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource1,
+            IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource2,
+            IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct,
+            IntegerCryptoRegisterScenario::BinaryAllAlias,
+            IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister,
+            IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister,
+        ];
+        let (common_operations, rv32_operations, rv64_operations) = crypto_operation_cases();
+        let mut rng = StdRng::seed_from_u64(0x4352_5950_544f_4d58);
+        let mut generated = 0usize;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mut operations = common_operations.clone();
+            if profile.xlen == XLen::X32 {
+                operations.extend(rv32_operations.iter().copied());
+            } else {
+                operations.extend(rv64_operations.iter().copied());
+            }
+            for (mnemonic, operation) in operations {
+                for scenario in scenarios.iter().copied().filter(|scenario| {
+                    crypto_scenario_is_compatible_for_test(*scenario, operation, profile)
+                }) {
+                    let (lhs, rhs) =
+                        directed_crypto_operands(scenario, operation, profile.xlen_bits());
+                    for relationship in relationships.iter().copied() {
+                        let unary_relationship = matches!(
+                            relationship,
+                            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination
+                                | IntegerCryptoRegisterScenario::UnarySourceAliasesDestination
+                                | IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister
+                        );
+                        if unary_relationship != crypto_operation_is_unary(operation)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister
+                                && lhs != 0)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister
+                                && lhs != 0)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister
+                                && rhs != 0)
+                            || (matches!(
+                                relationship,
+                                IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct
+                                    | IntegerCryptoRegisterScenario::BinaryAllAlias
+                            ) && lhs != rhs)
+                        {
+                            continue;
+                        }
+                        let mut config = test_random_config();
+                        config.isa_profile = profile;
+                        config.scalar_integer_execution_config.crypto_scenarios = vec![scenario];
+                        config
+                            .scalar_integer_execution_config
+                            .crypto_register_scenarios = vec![relationship];
+                        config.register_operand_config.integer_register_number_range = (0, 12);
+                        let asm = if crypto_operation_is_unary(operation) {
+                            format!("{mnemonic} x10, x11")
+                        } else {
+                            format!("{mnemonic} x10, x11, x12")
+                        };
+                        let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "build {context:?} {mnemonic} {scenario:?} {relationship:?}: {error}"
+                                )
+                            });
+                        assert_eq!(
+                            sequence.instruction.sequence_integer_crypto_operation(),
+                            Some(operation)
+                        );
+                        let (_, generated_lhs) = directed_integer_source_bits(&sequence, "xs1");
+                        assert_eq!(generated_lhs, lhs);
+                        if !crypto_operation_is_unary(operation) {
+                            let (_, generated_rhs) = directed_integer_source_bits(&sequence, "xs2");
+                            assert_eq!(generated_rhs, rhs);
+                        }
+                        assert_crypto_register_relationship(&sequence.instruction, relationship);
+                        let _ = directed_crypto_result(lhs, rhs, operation, profile.xlen_bits());
+                        assert_sequence_roundtrip_with_context(&sequence, context);
+                        generated += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(generated, 701);
+    }
+
+    #[test]
+    fn scalar_crypto_scenarios_reject_incompatible_partial_duplicate_and_unsatisfiable_domains() {
+        let mut rng = StdRng::seed_from_u64(0x4352_5950_5445_5252);
+        for (context, asm, scenario, relationship, register_range) in [
+            (
+                IsaDecodeContext::RV64,
+                "sha256sig0 x10, x11",
+                IntegerCryptoScenario::PackHalfwordBoundaries,
+                IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
+                (0, 12),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "pack x10, x11, x12",
+                IntegerCryptoScenario::HashKnownPattern,
+                IntegerCryptoRegisterScenario::BinaryAllDistinct,
+                (0, 12),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "xperm4 x10, x11, x12",
+                IntegerCryptoScenario::XpermOutOfRange,
+                IntegerCryptoRegisterScenario::BinaryAllDistinct,
+                (0, 12),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sm3p0 x10, x11",
+                IntegerCryptoScenario::AllOnes,
+                IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister,
+                (0, 12),
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sha512sum0r x10, x11, x12",
+                IntegerCryptoScenario::Sha512CrossWord,
+                IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
+                (0, 12),
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "packh x10, x11, x12",
+                IntegerCryptoScenario::PackByteBoundaries,
+                IntegerCryptoRegisterScenario::BinaryAllDistinct,
+                (1, 2),
+            ),
+        ] {
+            let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.isa_profile = match context {
+                IsaDecodeContext::RV32 => IsaProfile::rv32(),
+                IsaDecodeContext::RV64 => IsaProfile::rv64(),
+            };
+            config.scalar_integer_execution_config.crypto_scenarios = vec![scenario];
+            config
+                .scalar_integer_execution_config
+                .crypto_register_scenarios = vec![relationship];
+            config.register_operand_config.integer_register_number_range = register_range;
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("incompatible crypto domain must fail without fallback");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot realize configured crypto"),
+                "{error}"
+            );
+        }
+
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "sha512sig0 x10, x11",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode SHA512SIG0");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.crypto_scenarios =
+            vec![IntegerCryptoScenario::HashKnownPattern];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("one-sided crypto configuration must fail");
+        assert!(error.to_string().contains("must either both be nonempty"));
+
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "xperm8 x10, x11, x12",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode XPERM8");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.crypto_scenarios = vec![
+            IntegerCryptoScenario::XpermReverse,
+            IntegerCryptoScenario::XpermReverse,
+        ];
+        config
+            .scalar_integer_execution_config
+            .crypto_register_scenarios = vec![IntegerCryptoRegisterScenario::BinaryAllDistinct];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("duplicate crypto scenarios must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("crypto_scenarios contains duplicate")
+        );
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("sm3p1 x10, x11", IsaDecodeContext::RV64)
+                .expect("decode SM3P1");
+        let sequence = build_instruction_sequence(instruction, &mut rng, &RandomConfig::default())
+            .expect("both empty crypto domains are an explicit opt-out");
+        assert!(sequence.pre_instructions.is_empty());
+        assert_eq!(
+            sequence.instruction.sequence_integer_crypto_operation(),
+            Some(IntegerCryptoOperation::Sm3P1)
         );
     }
 

@@ -283,6 +283,33 @@ impl CodeGenerator {
         if let Some(operation) = integer_unary_bitmanip {
             args.push(quote! { integer_unary_bitmanip = #operation });
         }
+        let integer_crypto = match instruction.name.as_str() {
+            "pack" => Some("pack"),
+            "packh" => Some("pack_bytes"),
+            "packw" => Some("pack_word"),
+            "xperm4" => Some("crossbar_nibbles"),
+            "xperm8" => Some("crossbar_bytes"),
+            "sha256sig0" => Some("sha256_sigma0"),
+            "sha256sig1" => Some("sha256_sigma1"),
+            "sha256sum0" => Some("sha256_sum0"),
+            "sha256sum1" => Some("sha256_sum1"),
+            "sha512sig0" => Some("sha512_sigma0"),
+            "sha512sig0h" => Some("sha512_sigma0_high"),
+            "sha512sig0l" => Some("sha512_sigma0_low"),
+            "sha512sig1" => Some("sha512_sigma1"),
+            "sha512sig1h" => Some("sha512_sigma1_high"),
+            "sha512sig1l" => Some("sha512_sigma1_low"),
+            "sha512sum0" => Some("sha512_sum0"),
+            "sha512sum0r" => Some("sha512_sum0_pair"),
+            "sha512sum1" => Some("sha512_sum1"),
+            "sha512sum1r" => Some("sha512_sum1_pair"),
+            "sm3p0" => Some("sm3_p0"),
+            "sm3p1" => Some("sm3_p1"),
+            _ => None,
+        };
+        if let Some(operation) = integer_crypto {
+            args.push(quote! { integer_crypto = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),
@@ -297,6 +324,10 @@ impl CodeGenerator {
                 Some("bit_manipulation")
             }
             "czero.eqz" | "czero.nez" => Some("conditional"),
+            "pack" | "packh" | "packw" | "xperm4" | "xperm8" | "sha256sig0" | "sha256sig1"
+            | "sha256sum0" | "sha256sum1" | "sha512sig0" | "sha512sig0h" | "sha512sig0l"
+            | "sha512sig1" | "sha512sig1h" | "sha512sig1l" | "sha512sum0" | "sha512sum0r"
+            | "sha512sum1" | "sha512sum1r" | "sm3p0" | "sm3p1" => Some("cryptography"),
             _ => None,
         };
         if let Some(class) = scalar_integer_dependency {
