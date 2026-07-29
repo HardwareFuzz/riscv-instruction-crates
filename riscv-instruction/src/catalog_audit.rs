@@ -761,6 +761,13 @@ fn expected_exception_policy(
     instruction: &Instruction,
     control_flow: ControlFlowClassification,
 ) -> ExpectedExceptionPolicy {
+    // The bounded wait capsule deliberately runs WFI/WRS.NTO in S-mode with mstatus.TW=1.
+    // A timeout illegal-instruction trap is therefore an accepted outcome and must resume at the
+    // capsule's exact continuation.  WRS.STO has its own bounded behavior and does not use this
+    // policy.
+    if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {
+        return ExpectedExceptionPolicy::AllowedAndMustResume;
+    }
     if matches!(
         control_flow,
         ControlFlowClassification::TrapOrEnvironmentCall
@@ -1149,6 +1156,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wait_capsules_allow_only_resumable_timeout_exceptions() {
+        let plan = build_catalog_audit_plan(12).unwrap();
+        for name in ["wfi", "wrs.nto"] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap();
+            assert_eq!(
+                instruction.expected_exception_policy,
+                ExpectedExceptionPolicy::AllowedAndMustResume
+            );
+        }
+        let wrs_sto = plan
+            .instructions
+            .iter()
+            .find(|instruction| instruction.instruction_name == "wrs.sto")
+            .unwrap();
+        assert_eq!(
+            wrs_sto.expected_exception_policy,
+            ExpectedExceptionPolicy::Forbidden
+        );
     }
 
     #[test]
