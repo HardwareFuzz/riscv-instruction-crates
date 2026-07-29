@@ -2894,6 +2894,58 @@ mod test {
     }
 
     #[test]
+    fn indexed_mask_initialization_uses_a_single_register_vtype_and_restores_the_target_vtype() {
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "vloxei8.v v2, (x13), v1",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode indexed masked load");
+        let mut config = test_random_config();
+        config.vector_execution_config.sew_bits = vec![64];
+        config.vector_execution_config.floating_sew_bits.clear();
+        config.vector_execution_config.lmul_values = vec![VectorLmul::M2];
+        config.vector_execution_config.active_element_count_range = (3, 3);
+        config.vector_execution_config.masked_operation_probability = 1.0;
+        config.vector_execution_config.mask_patterns =
+            vec![riscv_instruction_types::VectorMaskPattern::AllActive];
+        config.vector_execution_config.index_patterns =
+            vec![riscv_instruction_types::VectorIndexPattern::ReverseElementStride];
+        config.register_operand_config.vector_register_number_range = (1, 3);
+
+        let sequence = build_instruction_sequence(
+            instruction,
+            &mut StdRng::seed_from_u64(0x4d41_534b_5f4c_4d32),
+            &config,
+        )
+        .expect("build masked indexed sequence with a v1 offset and LMUL=2 data group");
+        let index_register = sequence
+            .instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| operand.name == "vs2")
+            .expect("indexed instruction has vs2")
+            .register
+            .physical_number;
+        assert_eq!(index_register, 1, "the regression must exercise v1 offsets");
+
+        let helpers = sequence
+            .pre_instructions
+            .iter()
+            .map(AsmEncode::encode_asm)
+            .collect::<Vec<_>>();
+        let mask_index = helpers
+            .iter()
+            .position(|asm| asm == "vmv.v.i v0, -1")
+            .expect("explicit v0 initialization");
+        assert_eq!(helpers[mask_index - 1], "vsetivli x0, 1, e8, m1, tu, mu");
+        assert!(
+            helpers[mask_index + 1].starts_with("vsetivli x0, 3, e64, m2"),
+            "target VTYPE must be restored after initializing only physical v0: {:?}",
+            &helpers[mask_index - 1..=mask_index + 1]
+        );
+    }
+
+    #[test]
     fn vector_mask_patterns_are_explicit_and_implicit_v0_is_always_initialized() {
         let mut rng = StdRng::seed_from_u64(0x4d41_534b_5f50_4154);
         let mut config = test_random_config();

@@ -4182,9 +4182,10 @@ fn vector_probability<R: rand::Rng>(rng: &mut R, value: f64) -> bool {
 
 fn vector_mask_initialization<R: rand::Rng>(
     name: &str,
+    context: VectorSequenceContext,
     rng: &mut R,
     config: &RandomConfig,
-) -> Result<String, RandomGenerationError> {
+) -> Result<Vec<String>, RandomGenerationError> {
     let patterns = &config.vector_execution_config.mask_patterns;
     if patterns.is_empty() {
         return Err(RandomGenerationError::new(
@@ -4204,7 +4205,38 @@ fn vector_mask_initialization<R: rand::Rng>(
     } else {
         rng.random_range(0..patterns.len())
     };
-    Ok(format!("vmv.v.i v0, {}", patterns[index].vmv_immediate()))
+
+    // A mask occupies one bit per active element, independent of SEW and
+    // LMUL. Initialize the corresponding bytes under an e8,m1 VTYPE so the
+    // helper writes only physical v0. Running `vmv.v.i v0, ...` under the
+    // target's VTYPE is unsafe when LMUL > 1 because it treats v0 as a data
+    // register group and can overwrite v1 (which is a legal indexed-memory
+    // offset register).
+    let mask_byte_count = context.vl.div_ceil(8);
+    if !(1..=31).contains(&mask_byte_count) {
+        return Err(RandomGenerationError::new(
+            "vector instruction sequence",
+            format!(
+                "{name} requires {mask_byte_count} mask bytes for VL={}, which cannot be encoded by the vsetivli mask initialization helper",
+                context.vl
+            ),
+        ));
+    }
+    let mask_vtype = VectorTypeImmediate::from_fields(8, VectorLmul::M1, false, false)
+        .map_err(|error| RandomGenerationError::new("vector instruction sequence", error))?;
+
+    Ok(vec![
+        format!(
+            "vsetivli x0, {mask_byte_count}, {}",
+            mask_vtype.encode_asm()
+        ),
+        format!("vmv.v.i v0, {}", patterns[index].vmv_immediate()),
+        format!(
+            "vsetivli x0, {}, {}",
+            context.vl,
+            context.vtype.encode_asm()
+        ),
+    ])
 }
 
 fn vector_instruction_is_float(name: &str) -> bool {
@@ -6808,8 +6840,9 @@ where
         }
     }
     if (masked && mask_field_present) || uses_implicit_v0 {
-        let initialization = vector_mask_initialization(name, rng, config)?;
-        pre_instructions.push(decode_sequence_instruction(&initialization, config)?);
+        for initialization in vector_mask_initialization(name, context, rng, config)? {
+            pre_instructions.push(decode_sequence_instruction(&initialization, config)?);
+        }
     }
 
     let floating_sources = collect_scalar_floating_sources(
