@@ -782,6 +782,42 @@ pub enum IntegerBitManipRegisterScenario {
     Source2IsZeroRegister,
 }
 
+/// Directed source values for unary Zbb/Zbkb count, extension, and permutation operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerUnaryBitManipScenario {
+    /// All source bits are zero. Count operations return their operand width.
+    Zero,
+    /// All source bits are one. Count and permutation results exercise their opposite boundary.
+    AllOnes,
+    /// Only source bit zero is set.
+    LeastSignificantOne,
+    /// Only the most-significant bit of the architectural operand width is set.
+    MostSignificantOne,
+    /// Dense alternating source bits expose misplaced lanes and permutation direction errors.
+    AlternatingBits,
+    /// A mix of zero and nonzero, sparse and dense bytes for byte-granular operations.
+    SparseBytes,
+    /// The selected byte/halfword has its largest nonnegative signed value with noisy upper bits.
+    PositiveExtensionBoundary,
+    /// The selected byte/halfword is the smallest negative signed value with noisy upper bits.
+    NegativeExtensionBoundary,
+    /// RV64 word-count operations receive unrelated nonzero upper 32-bit data.
+    WordHighBitsNoise,
+    /// RV32 zip/unzip receive distinct low/high halves and odd/even bit streams.
+    InterleaveHalves,
+}
+
+/// Exact source/destination relationship for unary integer operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerUnaryBitManipRegisterScenario {
+    /// Source and destination use different nonzero physical registers.
+    DistinctSourceDestination,
+    /// Destination overwrites the physical register read as the source.
+    SourceAliasesDestination,
+    /// The zero-valued source is architectural `x0`; destination remains nonzero.
+    SourceIsZeroRegister,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -806,6 +842,10 @@ pub struct ScalarIntegerExecutionConfig {
     pub bitmanip_scenarios: Vec<IntegerBitManipScenario>,
     #[serde(default)]
     pub bitmanip_register_scenarios: Vec<IntegerBitManipRegisterScenario>,
+    #[serde(default)]
+    pub unary_bitmanip_scenarios: Vec<IntegerUnaryBitManipScenario>,
+    #[serde(default)]
+    pub unary_bitmanip_register_scenarios: Vec<IntegerUnaryBitManipRegisterScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -1959,6 +1999,31 @@ impl RandomConfig {
         {
             return Err(invalid_config(
                 "scalar_integer_execution_config.bitmanip_scenarios and bitmanip_register_scenarios must either both be nonempty or both be empty to opt out",
+            ));
+        }
+        validate_unique_entries(
+            "scalar_integer_execution_config.unary_bitmanip_scenarios",
+            &self
+                .scalar_integer_execution_config
+                .unary_bitmanip_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.unary_bitmanip_register_scenarios",
+            &self
+                .scalar_integer_execution_config
+                .unary_bitmanip_register_scenarios,
+        )?;
+        if self
+            .scalar_integer_execution_config
+            .unary_bitmanip_scenarios
+            .is_empty()
+            != self
+                .scalar_integer_execution_config
+                .unary_bitmanip_register_scenarios
+                .is_empty()
+        {
+            return Err(invalid_config(
+                "scalar_integer_execution_config.unary_bitmanip_scenarios and unary_bitmanip_register_scenarios must either both be nonempty or both be empty to opt out",
             ));
         }
         let lr_sc = &self.lr_sc_execution_config;

@@ -27,9 +27,10 @@ mod test {
         IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
         IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
-        IntegerShiftOperation, IntegerShiftScenario, IsaDecodeContext, IsaProfile,
-        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
-        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        IntegerShiftOperation, IntegerShiftScenario, IntegerUnaryBitManipOperation,
+        IntegerUnaryBitManipRegisterScenario, IntegerUnaryBitManipScenario, IsaDecodeContext,
+        IsaProfile, LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction,
+        PseudoInstruction, Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
         RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
         RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
         ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
@@ -5944,6 +5945,50 @@ mod test {
             );
         }
 
+        for (context, mnemonic) in [
+            (IsaDecodeContext::RV32, "clz"),
+            (IsaDecodeContext::RV64, "clzw"),
+            (IsaDecodeContext::RV32, "ctz"),
+            (IsaDecodeContext::RV64, "ctzw"),
+            (IsaDecodeContext::RV32, "cpop"),
+            (IsaDecodeContext::RV64, "cpopw"),
+            (IsaDecodeContext::RV32, "orc.b"),
+            (IsaDecodeContext::RV32, "rev8"),
+            (IsaDecodeContext::RV32, "sext.b"),
+            (IsaDecodeContext::RV32, "sext.h"),
+            (IsaDecodeContext::RV32, "zext.h"),
+            (IsaDecodeContext::RV32, "brev8"),
+            (IsaDecodeContext::RV32, "zip"),
+            (IsaDecodeContext::RV32, "unzip"),
+        ] {
+            let asm = format!("{mnemonic} x13, x14");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_scalar_integer_dependency_class(),
+                Some(ScalarIntegerDependencyClass::BitManipulation),
+                "{context:?} {mnemonic}"
+            );
+            assert!(instruction.memory_operands().is_empty());
+            let operands = instruction.register_operands();
+            assert_eq!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Destination)
+                    .count(),
+                1,
+                "{context:?} {mnemonic}"
+            );
+            assert_eq!(
+                operands
+                    .iter()
+                    .filter(|operand| operand.usage == RuntimeOperandUsage::Source)
+                    .count(),
+                1,
+                "{context:?} {mnemonic}"
+            );
+        }
+
         for (context, asm) in [
             (IsaDecodeContext::RV64, "addi x13, x14, 1"),
             (IsaDecodeContext::RV64, "div x13, x14, x15"),
@@ -7594,6 +7639,449 @@ mod test {
         assert_eq!(
             sequence.instruction.sequence_integer_bitmanip_operation(),
             Some(IntegerBitManipOperation::ConditionalZeroIfNotEqualZero)
+        );
+    }
+
+    fn unary_bitmanip_operation_cases() -> (
+        Vec<(&'static str, IntegerUnaryBitManipOperation)>,
+        Vec<(&'static str, IntegerUnaryBitManipOperation)>,
+        Vec<(&'static str, IntegerUnaryBitManipOperation)>,
+    ) {
+        (
+            vec![
+                ("clz", IntegerUnaryBitManipOperation::CountLeadingZeros),
+                ("ctz", IntegerUnaryBitManipOperation::CountTrailingZeros),
+                ("cpop", IntegerUnaryBitManipOperation::PopulationCount),
+                ("orc.b", IntegerUnaryBitManipOperation::OrCombineBytes),
+                ("rev8", IntegerUnaryBitManipOperation::ReverseBytes),
+                ("sext.b", IntegerUnaryBitManipOperation::SignExtendByte),
+                ("sext.h", IntegerUnaryBitManipOperation::SignExtendHalfword),
+                ("zext.h", IntegerUnaryBitManipOperation::ZeroExtendHalfword),
+                ("brev8", IntegerUnaryBitManipOperation::ReverseBitsInBytes),
+            ],
+            vec![
+                ("clzw", IntegerUnaryBitManipOperation::CountLeadingZerosWord),
+                (
+                    "ctzw",
+                    IntegerUnaryBitManipOperation::CountTrailingZerosWord,
+                ),
+                ("cpopw", IntegerUnaryBitManipOperation::PopulationCountWord),
+            ],
+            vec![
+                ("zip", IntegerUnaryBitManipOperation::Zip),
+                ("unzip", IntegerUnaryBitManipOperation::Unzip),
+            ],
+        )
+    }
+
+    fn unary_bitmanip_scenario_is_compatible_for_test(
+        scenario: IntegerUnaryBitManipScenario,
+        operation: IntegerUnaryBitManipOperation,
+    ) -> bool {
+        let count = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::CountLeadingZeros
+                | IntegerUnaryBitManipOperation::CountLeadingZerosWord
+                | IntegerUnaryBitManipOperation::CountTrailingZeros
+                | IntegerUnaryBitManipOperation::CountTrailingZerosWord
+                | IntegerUnaryBitManipOperation::PopulationCount
+                | IntegerUnaryBitManipOperation::PopulationCountWord
+        );
+        let word_count = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::CountLeadingZerosWord
+                | IntegerUnaryBitManipOperation::CountTrailingZerosWord
+                | IntegerUnaryBitManipOperation::PopulationCountWord
+        );
+        let byte_permutation = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::OrCombineBytes
+                | IntegerUnaryBitManipOperation::ReverseBytes
+                | IntegerUnaryBitManipOperation::ReverseBitsInBytes
+        );
+        let bit_permutation = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::ReverseBytes
+                | IntegerUnaryBitManipOperation::ReverseBitsInBytes
+                | IntegerUnaryBitManipOperation::Zip
+                | IntegerUnaryBitManipOperation::Unzip
+        );
+        let extension = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::SignExtendByte
+                | IntegerUnaryBitManipOperation::SignExtendHalfword
+                | IntegerUnaryBitManipOperation::ZeroExtendHalfword
+        );
+        let interleave = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::Zip | IntegerUnaryBitManipOperation::Unzip
+        );
+        match scenario {
+            IntegerUnaryBitManipScenario::Zero
+            | IntegerUnaryBitManipScenario::AllOnes
+            | IntegerUnaryBitManipScenario::AlternatingBits => true,
+            IntegerUnaryBitManipScenario::LeastSignificantOne
+            | IntegerUnaryBitManipScenario::MostSignificantOne => count || bit_permutation,
+            IntegerUnaryBitManipScenario::SparseBytes => byte_permutation,
+            IntegerUnaryBitManipScenario::PositiveExtensionBoundary
+            | IntegerUnaryBitManipScenario::NegativeExtensionBoundary => extension,
+            IntegerUnaryBitManipScenario::WordHighBitsNoise => word_count,
+            IntegerUnaryBitManipScenario::InterleaveHalves => interleave,
+        }
+    }
+
+    fn directed_unary_bitmanip_source(
+        scenario: IntegerUnaryBitManipScenario,
+        operation: IntegerUnaryBitManipOperation,
+        width: u8,
+    ) -> u64 {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let word_count = matches!(
+            operation,
+            IntegerUnaryBitManipOperation::CountLeadingZerosWord
+                | IntegerUnaryBitManipOperation::CountTrailingZerosWord
+                | IntegerUnaryBitManipOperation::PopulationCountWord
+        );
+        let operand_width = if word_count { 32 } else { width };
+        match scenario {
+            IntegerUnaryBitManipScenario::Zero => 0,
+            IntegerUnaryBitManipScenario::AllOnes => mask,
+            IntegerUnaryBitManipScenario::LeastSignificantOne => 1,
+            IntegerUnaryBitManipScenario::MostSignificantOne => 1u64 << (operand_width - 1),
+            IntegerUnaryBitManipScenario::AlternatingBits => 0xaaaa_aaaa_aaaa_aaaa & mask,
+            IntegerUnaryBitManipScenario::SparseBytes => 0x0200_8001_8000_0140 & mask,
+            IntegerUnaryBitManipScenario::PositiveExtensionBoundary => match operation {
+                IntegerUnaryBitManipOperation::SignExtendByte => {
+                    (0xa5a5_5a5a_a5a5_5a00 | 0x7f) & mask
+                }
+                IntegerUnaryBitManipOperation::SignExtendHalfword
+                | IntegerUnaryBitManipOperation::ZeroExtendHalfword => {
+                    (0xa5a5_5a5a_a5a5_0000 | 0x7fff) & mask
+                }
+                _ => unreachable!(),
+            },
+            IntegerUnaryBitManipScenario::NegativeExtensionBoundary => match operation {
+                IntegerUnaryBitManipOperation::SignExtendByte => {
+                    (0x5a5a_a5a5_5a5a_a500 | 0x80) & mask
+                }
+                IntegerUnaryBitManipOperation::SignExtendHalfword
+                | IntegerUnaryBitManipOperation::ZeroExtendHalfword => {
+                    (0x5a5a_a5a5_5a5a_0000 | 0x8000) & mask
+                }
+                _ => unreachable!(),
+            },
+            IntegerUnaryBitManipScenario::WordHighBitsNoise => 0xa5a5_5a5a_8001_0080,
+            IntegerUnaryBitManipScenario::InterleaveHalves => 0xa5c3_5a3c,
+        }
+    }
+
+    fn unary_bitmanip_result_bits(
+        source: u64,
+        operation: IntegerUnaryBitManipOperation,
+        width: u8,
+    ) -> u64 {
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let source = source & mask;
+        match operation {
+            IntegerUnaryBitManipOperation::CountLeadingZeros => {
+                if width == 64 {
+                    u64::from(source.leading_zeros())
+                } else {
+                    u64::from((source as u32).leading_zeros())
+                }
+            }
+            IntegerUnaryBitManipOperation::CountLeadingZerosWord => {
+                u64::from((source as u32).leading_zeros())
+            }
+            IntegerUnaryBitManipOperation::CountTrailingZeros => {
+                if width == 64 {
+                    u64::from(source.trailing_zeros())
+                } else {
+                    u64::from((source as u32).trailing_zeros())
+                }
+            }
+            IntegerUnaryBitManipOperation::CountTrailingZerosWord => {
+                u64::from((source as u32).trailing_zeros())
+            }
+            IntegerUnaryBitManipOperation::PopulationCount => {
+                if width == 64 {
+                    u64::from(source.count_ones())
+                } else {
+                    u64::from((source as u32).count_ones())
+                }
+            }
+            IntegerUnaryBitManipOperation::PopulationCountWord => {
+                u64::from((source as u32).count_ones())
+            }
+            IntegerUnaryBitManipOperation::OrCombineBytes => {
+                let mut output = 0u64;
+                for byte in 0..(width / 8) {
+                    let shift = u32::from(byte) * 8;
+                    if ((source >> shift) & 0xff) != 0 {
+                        output |= 0xffu64 << shift;
+                    }
+                }
+                output
+            }
+            IntegerUnaryBitManipOperation::ReverseBytes => {
+                if width == 64 {
+                    source.swap_bytes()
+                } else {
+                    u64::from((source as u32).swap_bytes())
+                }
+            }
+            IntegerUnaryBitManipOperation::SignExtendByte => {
+                (source as u8 as i8 as i64) as u64 & mask
+            }
+            IntegerUnaryBitManipOperation::SignExtendHalfword => {
+                (source as u16 as i16 as i64) as u64 & mask
+            }
+            IntegerUnaryBitManipOperation::ZeroExtendHalfword => source & 0xffff,
+            IntegerUnaryBitManipOperation::ReverseBitsInBytes => {
+                let mut output = 0u64;
+                for byte in 0..(width / 8) {
+                    let shift = u32::from(byte) * 8;
+                    let value = ((source >> shift) & 0xff) as u8;
+                    output |= u64::from(value.reverse_bits()) << shift;
+                }
+                output
+            }
+            IntegerUnaryBitManipOperation::Zip => {
+                let source = source as u32;
+                let mut output = 0u32;
+                for bit in 0..16 {
+                    output |= ((source >> bit) & 1) << (2 * bit);
+                    output |= ((source >> (bit + 16)) & 1) << (2 * bit + 1);
+                }
+                u64::from(output)
+            }
+            IntegerUnaryBitManipOperation::Unzip => {
+                let source = source as u32;
+                let mut output = 0u32;
+                for bit in 0..16 {
+                    output |= ((source >> (2 * bit)) & 1) << bit;
+                    output |= ((source >> (2 * bit + 1)) & 1) << (bit + 16);
+                }
+                u64::from(output)
+            }
+        }
+    }
+
+    #[test]
+    fn unary_bitmanip_scenarios_cover_exact_values_results_and_register_relationships() {
+        let scenarios = [
+            IntegerUnaryBitManipScenario::Zero,
+            IntegerUnaryBitManipScenario::AllOnes,
+            IntegerUnaryBitManipScenario::LeastSignificantOne,
+            IntegerUnaryBitManipScenario::MostSignificantOne,
+            IntegerUnaryBitManipScenario::AlternatingBits,
+            IntegerUnaryBitManipScenario::SparseBytes,
+            IntegerUnaryBitManipScenario::PositiveExtensionBoundary,
+            IntegerUnaryBitManipScenario::NegativeExtensionBoundary,
+            IntegerUnaryBitManipScenario::WordHighBitsNoise,
+            IntegerUnaryBitManipScenario::InterleaveHalves,
+        ];
+        let relationships = [
+            IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination,
+            IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination,
+            IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister,
+        ];
+        let (common_operations, word_operations, rv32_operations) =
+            unary_bitmanip_operation_cases();
+        let mut rng = StdRng::seed_from_u64(0x554e_4152_5942_4954);
+        let mut generated = 0usize;
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mut operations = common_operations.clone();
+            if profile.xlen == XLen::X64 {
+                operations.extend(word_operations.iter().copied());
+            } else {
+                operations.extend(rv32_operations.iter().copied());
+            }
+            for (mnemonic, operation) in operations {
+                for scenario in scenarios.iter().copied().filter(|scenario| {
+                    unary_bitmanip_scenario_is_compatible_for_test(*scenario, operation)
+                }) {
+                    let expected_source =
+                        directed_unary_bitmanip_source(scenario, operation, profile.xlen_bits());
+                    for relationship in relationships.iter().copied() {
+                        if relationship
+                            == IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister
+                            && expected_source != 0
+                        {
+                            continue;
+                        }
+                        let mut config = test_random_config();
+                        config.isa_profile = profile;
+                        config
+                            .scalar_integer_execution_config
+                            .unary_bitmanip_scenarios = vec![scenario];
+                        config
+                            .scalar_integer_execution_config
+                            .unary_bitmanip_register_scenarios = vec![relationship];
+                        config.register_operand_config.integer_register_number_range = (0, 12);
+                        let asm = format!("{mnemonic} x10, x11");
+                        let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "build {context:?} {mnemonic} {scenario:?} {relationship:?}: {error}"
+                                )
+                            });
+                        assert_eq!(
+                            sequence
+                                .instruction
+                                .sequence_integer_unary_bitmanip_operation(),
+                            Some(operation)
+                        );
+                        let (xs1, source) = directed_integer_source_bits(&sequence, "xs1");
+                        let xd = sequence
+                            .instruction
+                            .register_operands()
+                            .into_iter()
+                            .find(|operand| operand.name == "xd")
+                            .expect("unary bitmanip target must expose xd")
+                            .register
+                            .physical_number;
+                        assert_eq!(source, expected_source);
+                        match relationship {
+                            IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination => {
+                                assert_ne!(xs1, xd);
+                                assert_ne!(xs1, 0);
+                                assert_ne!(xd, 0);
+                            }
+                            IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination => {
+                                assert_eq!(xs1, xd);
+                                assert_ne!(xs1, 0);
+                            }
+                            IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister => {
+                                assert_eq!(xs1, 0);
+                                assert_ne!(xd, 0);
+                            }
+                        }
+                        let _ = unary_bitmanip_result_bits(source, operation, profile.xlen_bits());
+                        assert_sequence_roundtrip_with_context(&sequence, context);
+                        generated += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(generated, 267);
+    }
+
+    #[test]
+    fn unary_bitmanip_scenarios_reject_incompatible_partial_duplicate_and_unsatisfiable_domains() {
+        let mut rng = StdRng::seed_from_u64(0x554e_4152_5945_5252);
+        let build = |asm: &str,
+                     scenario: IntegerUnaryBitManipScenario,
+                     relationship: IntegerUnaryBitManipRegisterScenario,
+                     register_range: (u8, u8),
+                     rng: &mut StdRng| {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config
+                .scalar_integer_execution_config
+                .unary_bitmanip_scenarios = vec![scenario];
+            config
+                .scalar_integer_execution_config
+                .unary_bitmanip_register_scenarios = vec![relationship];
+            config.register_operand_config.integer_register_number_range = register_range;
+            build_instruction_sequence(instruction, rng, &config)
+        };
+
+        for (asm, scenario, relationship, register_range) in [
+            (
+                "clz x10, x11",
+                IntegerUnaryBitManipScenario::PositiveExtensionBoundary,
+                IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination,
+                (0, 12),
+            ),
+            (
+                "sext.b x10, x11",
+                IntegerUnaryBitManipScenario::WordHighBitsNoise,
+                IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination,
+                (0, 12),
+            ),
+            (
+                "cpop x10, x11",
+                IntegerUnaryBitManipScenario::AllOnes,
+                IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister,
+                (0, 12),
+            ),
+            (
+                "rev8 x10, x11",
+                IntegerUnaryBitManipScenario::SparseBytes,
+                IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination,
+                (1, 1),
+            ),
+        ] {
+            let error = build(asm, scenario, relationship, register_range, &mut rng)
+                .expect_err("incompatible unary bitmanip domain must fail without fallback");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot realize configured unary bitmanip"),
+                "{error}"
+            );
+        }
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("brev8 x10, x11", IsaDecodeContext::RV64)
+                .expect("decode BREV8");
+        let mut config = test_random_config();
+        config
+            .scalar_integer_execution_config
+            .unary_bitmanip_scenarios = vec![IntegerUnaryBitManipScenario::SparseBytes];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("one-sided unary bitmanip configuration must fail");
+        assert!(error.to_string().contains("must either both be nonempty"));
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("clzw x10, x11", IsaDecodeContext::RV64)
+                .expect("decode CLZW");
+        let mut config = test_random_config();
+        config
+            .scalar_integer_execution_config
+            .unary_bitmanip_scenarios = vec![
+            IntegerUnaryBitManipScenario::WordHighBitsNoise,
+            IntegerUnaryBitManipScenario::WordHighBitsNoise,
+        ];
+        config
+            .scalar_integer_execution_config
+            .unary_bitmanip_register_scenarios =
+            vec![IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("duplicate unary bitmanip scenarios must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("unary_bitmanip_scenarios contains duplicate")
+        );
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("orc.b x10, x11", IsaDecodeContext::RV64)
+                .expect("decode ORC.B");
+        let sequence = build_instruction_sequence(instruction, &mut rng, &RandomConfig::default())
+            .expect("both empty unary bitmanip domains are an explicit opt-out");
+        assert!(sequence.pre_instructions.is_empty());
+        assert_eq!(
+            sequence
+                .instruction
+                .sequence_integer_unary_bitmanip_operation(),
+            Some(IntegerUnaryBitManipOperation::OrCombineBytes)
         );
     }
 

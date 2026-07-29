@@ -349,6 +349,71 @@ impl IntegerBitManipOperation {
     }
 }
 
+/// Exact architectural operation for unary Zbb/Zbkb count, extension, and permutation targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerUnaryBitManipOperation {
+    CountLeadingZeros,
+    CountLeadingZerosWord,
+    CountTrailingZeros,
+    CountTrailingZerosWord,
+    PopulationCount,
+    PopulationCountWord,
+    OrCombineBytes,
+    ReverseBytes,
+    SignExtendByte,
+    SignExtendHalfword,
+    ZeroExtendHalfword,
+    ReverseBitsInBytes,
+    Zip,
+    Unzip,
+}
+
+impl IntegerUnaryBitManipOperation {
+    const fn is_count(self) -> bool {
+        matches!(
+            self,
+            Self::CountLeadingZeros
+                | Self::CountLeadingZerosWord
+                | Self::CountTrailingZeros
+                | Self::CountTrailingZerosWord
+                | Self::PopulationCount
+                | Self::PopulationCountWord
+        )
+    }
+
+    const fn is_word_count(self) -> bool {
+        matches!(
+            self,
+            Self::CountLeadingZerosWord | Self::CountTrailingZerosWord | Self::PopulationCountWord
+        )
+    }
+
+    const fn is_byte_permutation(self) -> bool {
+        matches!(
+            self,
+            Self::OrCombineBytes | Self::ReverseBytes | Self::ReverseBitsInBytes
+        )
+    }
+
+    const fn is_bit_permutation(self) -> bool {
+        matches!(
+            self,
+            Self::ReverseBytes | Self::ReverseBitsInBytes | Self::Zip | Self::Unzip
+        )
+    }
+
+    const fn is_extension(self) -> bool {
+        matches!(
+            self,
+            Self::SignExtendByte | Self::SignExtendHalfword | Self::ZeroExtendHalfword
+        )
+    }
+
+    const fn is_interleave(self) -> bool {
+        matches!(self, Self::Zip | Self::Unzip)
+    }
+}
+
 /// Structured operation and current encoded shamt for one immediate target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegerShamtSequenceSetup {
@@ -515,6 +580,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_bitmanip_operation(&self) -> Option<IntegerBitManipOperation> {
+        None
+    }
+
+    fn sequence_integer_unary_bitmanip_operation(&self) -> Option<IntegerUnaryBitManipOperation> {
         None
     }
 
@@ -2339,6 +2408,194 @@ where
     Ok(())
 }
 
+fn unary_bitmanip_scenario_is_compatible(
+    scenario: crate::IntegerUnaryBitManipScenario,
+    operation: IntegerUnaryBitManipOperation,
+) -> bool {
+    use crate::IntegerUnaryBitManipScenario;
+
+    match scenario {
+        IntegerUnaryBitManipScenario::Zero
+        | IntegerUnaryBitManipScenario::AllOnes
+        | IntegerUnaryBitManipScenario::AlternatingBits => true,
+        IntegerUnaryBitManipScenario::LeastSignificantOne
+        | IntegerUnaryBitManipScenario::MostSignificantOne => {
+            operation.is_count() || operation.is_bit_permutation()
+        }
+        IntegerUnaryBitManipScenario::SparseBytes => operation.is_byte_permutation(),
+        IntegerUnaryBitManipScenario::PositiveExtensionBoundary
+        | IntegerUnaryBitManipScenario::NegativeExtensionBoundary => operation.is_extension(),
+        IntegerUnaryBitManipScenario::WordHighBitsNoise => operation.is_word_count(),
+        IntegerUnaryBitManipScenario::InterleaveHalves => operation.is_interleave(),
+    }
+}
+
+fn unary_bitmanip_scenario_source(
+    scenario: crate::IntegerUnaryBitManipScenario,
+    operation: IntegerUnaryBitManipOperation,
+    config: &RandomConfig,
+) -> u64 {
+    use crate::IntegerUnaryBitManipScenario;
+
+    let xlen = config.xlen_bits();
+    let mask = if xlen == 64 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let operand_width = if operation.is_word_count() { 32 } else { xlen };
+    match scenario {
+        IntegerUnaryBitManipScenario::Zero => 0,
+        IntegerUnaryBitManipScenario::AllOnes => mask,
+        IntegerUnaryBitManipScenario::LeastSignificantOne => 1,
+        IntegerUnaryBitManipScenario::MostSignificantOne => 1u64 << (operand_width - 1),
+        IntegerUnaryBitManipScenario::AlternatingBits => 0xaaaa_aaaa_aaaa_aaaa & mask,
+        IntegerUnaryBitManipScenario::SparseBytes => 0x0200_8001_8000_0140 & mask,
+        IntegerUnaryBitManipScenario::PositiveExtensionBoundary => match operation {
+            IntegerUnaryBitManipOperation::SignExtendByte => (0xa5a5_5a5a_a5a5_5a00 | 0x7f) & mask,
+            IntegerUnaryBitManipOperation::SignExtendHalfword
+            | IntegerUnaryBitManipOperation::ZeroExtendHalfword => {
+                (0xa5a5_5a5a_a5a5_0000 | 0x7fff) & mask
+            }
+            _ => unreachable!("extension scenario was filtered by operation compatibility"),
+        },
+        IntegerUnaryBitManipScenario::NegativeExtensionBoundary => match operation {
+            IntegerUnaryBitManipOperation::SignExtendByte => (0x5a5a_a5a5_5a5a_a500 | 0x80) & mask,
+            IntegerUnaryBitManipOperation::SignExtendHalfword
+            | IntegerUnaryBitManipOperation::ZeroExtendHalfword => {
+                (0x5a5a_a5a5_5a5a_0000 | 0x8000) & mask
+            }
+            _ => unreachable!("extension scenario was filtered by operation compatibility"),
+        },
+        IntegerUnaryBitManipScenario::WordHighBitsNoise => 0xa5a5_5a5a_8001_0080,
+        IntegerUnaryBitManipScenario::InterleaveHalves => 0xa5c3_5a3c,
+    }
+}
+
+fn unary_bitmanip_register_pairs(
+    relationship: crate::IntegerUnaryBitManipRegisterScenario,
+    source: u64,
+    config: &RandomConfig,
+) -> Vec<(u8, u8)> {
+    use crate::IntegerUnaryBitManipRegisterScenario;
+
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let nonzero = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    match relationship {
+        IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination => nonzero
+            .iter()
+            .flat_map(|&xs1| {
+                nonzero
+                    .iter()
+                    .copied()
+                    .filter(move |&xd| xs1 != xd)
+                    .map(move |xd| (xs1, xd))
+            })
+            .collect(),
+        IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination => nonzero
+            .into_iter()
+            .map(|register| (register, register))
+            .collect(),
+        IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister
+            if minimum == 0 && source == 0 =>
+        {
+            nonzero.into_iter().map(|xd| (0, xd)).collect()
+        }
+        IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister => Vec::new(),
+    }
+}
+
+fn append_integer_unary_bitmanip_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerUnaryBitManipOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let scenarios = &config
+        .scalar_integer_execution_config
+        .unary_bitmanip_scenarios;
+    let relationships = &config
+        .scalar_integer_execution_config
+        .unary_bitmanip_register_scenarios;
+    if scenarios.is_empty() && relationships.is_empty() {
+        return Ok(());
+    }
+    if scenarios.is_empty() || relationships.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer unary bit-manipulation sequence",
+            "unary_bitmanip_scenarios and unary_bitmanip_register_scenarios must both be nonempty for a directed target",
+        ));
+    }
+
+    let mut feasible = Vec::new();
+    for scenario in scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| unary_bitmanip_scenario_is_compatible(*scenario, operation))
+    {
+        let source = unary_bitmanip_scenario_source(scenario, operation, config);
+        for relationship in relationships.iter().copied() {
+            let pairs = unary_bitmanip_register_pairs(relationship, source, config);
+            if !pairs.is_empty() {
+                feasible.push((scenario, relationship, source, pairs));
+            }
+        }
+    }
+    if feasible.is_empty() {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        return Err(RandomGenerationError::new(
+            "integer unary bit-manipulation sequence",
+            format!(
+                "{operation:?} cannot realize configured unary bitmanip scenarios {scenarios:?} and register relationships {relationships:?} inside integer register domain x{minimum}-x{maximum}"
+            ),
+        ));
+    }
+
+    let (scenario, relationship, source, pairs) = &feasible[rng.random_range(0..feasible.len())];
+    let (xs1, xd) = pairs[rng.random_range(0..pairs.len())];
+    for (operand_name, register_number) in [("xs1", xs1), ("xd", xd)] {
+        main_instruction
+            .set_register_operand(
+                operand_name,
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: register_number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "integer unary bit-manipulation sequence",
+                    format!(
+                        "failed to assign {operand_name}=x{register_number} for {operation:?} {scenario:?} {relationship:?}: {error}"
+                    ),
+                )
+            })?;
+    }
+
+    if xs1 != 0 {
+        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+            rd: IntegerRegister::new(xs1).map_err(|error| {
+                RandomGenerationError::new(
+                    "integer unary bit-manipulation sequence",
+                    format!("invalid source register x{xs1}: {error}"),
+                )
+            })?,
+            immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, *source),
+            purpose: LoadImmediatePurpose::Generic,
+        }));
+    }
+    Ok(())
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -3062,6 +3319,16 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_bitmanip_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_unary_bitmanip_operation =
+        main_instruction.sequence_integer_unary_bitmanip_operation();
+    append_integer_unary_bitmanip_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_unary_bitmanip_operation,
         rng,
         config,
     )?;

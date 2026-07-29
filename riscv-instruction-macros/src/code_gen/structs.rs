@@ -263,6 +263,26 @@ impl CodeGenerator {
         if let Some(operation) = integer_bitmanip {
             args.push(quote! { integer_bitmanip = #operation });
         }
+        let integer_unary_bitmanip = match instruction.name.as_str() {
+            "clz" => Some("count_leading_zeros"),
+            "clzw" => Some("count_leading_zeros_word"),
+            "ctz" => Some("count_trailing_zeros"),
+            "ctzw" => Some("count_trailing_zeros_word"),
+            "cpop" => Some("population_count"),
+            "cpopw" => Some("population_count_word"),
+            "orc.b" => Some("or_combine_bytes"),
+            "rev8" => Some("reverse_bytes"),
+            "sext.b" => Some("sign_extend_byte"),
+            "sext.h" => Some("sign_extend_halfword"),
+            "zext.h" => Some("zero_extend_halfword"),
+            "brev8" => Some("reverse_bits_in_bytes"),
+            "zip" => Some("zip"),
+            "unzip" => Some("unzip"),
+            _ => None,
+        };
+        if let Some(operation) = integer_unary_bitmanip {
+            args.push(quote! { integer_unary_bitmanip = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),
@@ -272,7 +292,10 @@ impl CodeGenerator {
             "add.uw" | "sh1add" | "sh1add.uw" | "sh2add" | "sh2add.uw" | "sh3add" | "sh3add.uw"
             | "andn" | "orn" | "xnor" | "max" | "maxu" | "min" | "minu" | "rol" | "rolw"
             | "ror" | "rorw" | "clmul" | "clmulh" | "clmulr" | "bclr" | "bext" | "binv"
-            | "bset" => Some("bit_manipulation"),
+            | "bset" | "clz" | "clzw" | "ctz" | "ctzw" | "cpop" | "cpopw" | "orc.b" | "rev8"
+            | "sext.b" | "sext.h" | "zext.h" | "brev8" | "zip" | "unzip" => {
+                Some("bit_manipulation")
+            }
             "czero.eqz" | "czero.nez" => Some("conditional"),
             _ => None,
         };

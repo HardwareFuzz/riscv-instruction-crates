@@ -32,6 +32,7 @@ struct SequenceArgs {
     integer_shamt: Option<String>,
     integer_shamt_operand: Option<String>,
     integer_bitmanip: Option<String>,
+    integer_unary_bitmanip: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -82,6 +83,29 @@ fn integer_bitmanip_operation_tokens(
             quote! { #operation_ident::ConditionalZeroIfNotEqualZero }
         }
         _ => unreachable!("integer bit-manipulation argument was validated while parsing"),
+    }
+}
+
+fn integer_unary_bitmanip_operation_tokens(
+    operation: &str,
+    operation_ident: &TokenStream,
+) -> TokenStream {
+    match operation {
+        "count_leading_zeros" => quote! { #operation_ident::CountLeadingZeros },
+        "count_leading_zeros_word" => quote! { #operation_ident::CountLeadingZerosWord },
+        "count_trailing_zeros" => quote! { #operation_ident::CountTrailingZeros },
+        "count_trailing_zeros_word" => quote! { #operation_ident::CountTrailingZerosWord },
+        "population_count" => quote! { #operation_ident::PopulationCount },
+        "population_count_word" => quote! { #operation_ident::PopulationCountWord },
+        "or_combine_bytes" => quote! { #operation_ident::OrCombineBytes },
+        "reverse_bytes" => quote! { #operation_ident::ReverseBytes },
+        "sign_extend_byte" => quote! { #operation_ident::SignExtendByte },
+        "sign_extend_halfword" => quote! { #operation_ident::SignExtendHalfword },
+        "zero_extend_halfword" => quote! { #operation_ident::ZeroExtendHalfword },
+        "reverse_bits_in_bytes" => quote! { #operation_ident::ReverseBitsInBytes },
+        "zip" => quote! { #operation_ident::Zip },
+        "unzip" => quote! { #operation_ident::Unzip },
+        _ => unreachable!("integer unary bit-manipulation argument was validated while parsing"),
     }
 }
 
@@ -537,6 +561,34 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_bitmanip = Some(operation);
+                } else if name_value.path.is_ident("integer_unary_bitmanip") {
+                    let operation =
+                        parse_string_literal_value(&name_value.value, "integer_unary_bitmanip")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "count_leading_zeros"
+                            | "count_leading_zeros_word"
+                            | "count_trailing_zeros"
+                            | "count_trailing_zeros_word"
+                            | "population_count"
+                            | "population_count_word"
+                            | "or_combine_bytes"
+                            | "reverse_bytes"
+                            | "sign_extend_byte"
+                            | "sign_extend_halfword"
+                            | "zero_extend_halfword"
+                            | "reverse_bits_in_bytes"
+                            | "zip"
+                            | "unzip"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported integer unary bit-manipulation operation `{operation}`"
+                            ),
+                        ));
+                    }
+                    args.integer_unary_bitmanip = Some(operation);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -915,6 +967,8 @@ fn generate_sequence_hints_impl(
     let integer_shamt_operation_ident = quote!(::riscv_instruction_types::IntegerShamtOperation);
     let integer_bitmanip_operation_ident =
         quote!(::riscv_instruction_types::IntegerBitManipOperation);
+    let integer_unary_bitmanip_operation_ident =
+        quote!(::riscv_instruction_types::IntegerUnaryBitManipOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
     let scalar_floating_point_format_ident =
@@ -1089,6 +1143,17 @@ fn generate_sequence_hints_impl(
                         }
                         None => quote! { None },
                     };
+                    let integer_unary_bitmanip_body =
+                        match sequence_args.integer_unary_bitmanip.as_deref() {
+                            Some(operation) => {
+                                let operation = integer_unary_bitmanip_operation_tokens(
+                                    operation,
+                                    &integer_unary_bitmanip_operation_ident,
+                                );
+                                quote! { Some(#operation) }
+                            }
+                            None => quote! { None },
+                        };
                     let scalar_integer_dependency_body = match sequence_args
                         .scalar_integer_dependency
                         .as_deref()
@@ -1179,6 +1244,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_bitmanip_operation(&self) -> Option<#integer_bitmanip_operation_ident> {
                                 #integer_bitmanip_body
+                            }
+
+                            fn sequence_integer_unary_bitmanip_operation(&self) -> Option<#integer_unary_bitmanip_operation_ident> {
+                                #integer_unary_bitmanip_body
                             }
 
                             fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1753,6 +1822,17 @@ fn generate_sequence_hints_impl(
                 }
                 None => quote! { None },
             };
+            let integer_unary_bitmanip_body = match sequence_args.integer_unary_bitmanip.as_deref()
+            {
+                Some(operation) => {
+                    let operation = integer_unary_bitmanip_operation_tokens(
+                        operation,
+                        &integer_unary_bitmanip_operation_ident,
+                    );
+                    quote! { Some(#operation) }
+                }
+                None => quote! { None },
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1936,6 +2016,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_bitmanip_operation(&self) -> Option<#integer_bitmanip_operation_ident> {
                         #integer_bitmanip_body
+                    }
+
+                    fn sequence_integer_unary_bitmanip_operation(&self) -> Option<#integer_unary_bitmanip_operation_ident> {
+                        #integer_unary_bitmanip_body
                     }
 
                     fn sequence_set_integer_shamt(
@@ -2160,6 +2244,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_bitmanip_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_unary_bitmanip_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_unary_bitmanip_operation(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -2428,6 +2523,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_unary_bitmanip_operation(&self) -> Option<#integer_unary_bitmanip_operation_ident> {
+                        match self {
+                            #(#integer_unary_bitmanip_match_arms),*
+                        }
+                    }
+
                     fn sequence_set_integer_shamt(
                         &mut self,
                         amount: u32,
@@ -2589,6 +2690,7 @@ mod tests {
                 integer_shamt = "logical_left",
                 integer_shamt_operand = "shamt",
                 integer_bitmanip = "and_not",
+                integer_unary_bitmanip = "count_leading_zeros",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2633,6 +2735,7 @@ mod tests {
                 integer_shamt: Some("logical_left".to_string()),
                 integer_shamt_operand: Some("shamt".to_string()),
                 integer_bitmanip: Some("and_not".to_string()),
+                integer_unary_bitmanip: Some("count_leading_zeros".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,
