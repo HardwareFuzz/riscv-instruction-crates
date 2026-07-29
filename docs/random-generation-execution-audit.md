@@ -60,13 +60,15 @@
   `INT_MIN × -1`、`INT_MIN²`、`-1 × UINT_MAX`、`UINT_MAX²`、交替位和 RV64 MULW 高位噪声。
   54 个合法实例（RV32 24、RV64 30）逐一检查精确源值、高半数学结果、alias 与 round-trip，并用 Spike
   验证原始指令/唯一 marker trace multiset、无异常和正常退出；signedness/word 不兼容空域直接报错。
-- 10 条寄存器形式 `sll/srl/sra/rol/ror/sllw/srlw/sraw/rolw/rorw` 现在携带精确 operation/word
-  metadata。8 种配置场景覆盖 shift amount 为 0、1、有效最大值、operand width、width+1、全 1，
-  同寄存器相等非零 source，以及 RV64 W data/amount 高位噪声。width 与 width+1 必须原样送入目标，
-  分别由硬件掩码为 0 和 1；生成器不预先 clamp。110 个合法实例（RV32 35、RV64 75）逐一检查
-  精确 source、effective amount、alias 和 round-trip；相同矩阵用 Spike 逐项验证目标 x13 精确结果、
-  原始 opcode/唯一 marker、无异常和正常退出。word-only 场景配非 W 指令、`x0`-only 非零请求、
-  重复场景或寄存器域无解都直接报错，不换成普通随机输入或扩大范围。
+- 10 条寄存器形式 `sll/srl/sra/rol/ror/sllw/srlw/sraw/rolw/rorw` 与 4 条 Zbs register-index
+  `bclr/bext/binv/bset` 现在携带精确 operation/word metadata。8 种配置场景覆盖 amount/index 为 0、1、
+  有效最大值、operand width、width+1、全 1，同寄存器相等非零 source，以及 RV64 W data/amount
+  高位噪声。width 与 width+1 必须原样送入目标，分别由硬件掩码为 0 和 1；生成器不预先 clamp。
+  Zbs 会按 effective index 分别构造全 1、单独选中 bit、交替位和全 0 source，直接观察
+  clear/extract/invert/set。166 个合法实例（RV32 63、RV64 103）逐一检查精确 source、raw/effective
+  amount、alias 和 round-trip；相同矩阵用 Spike 逐项验证目标 x13 精确结果、原始 opcode/唯一
+  marker、无异常和正常退出。word-only 场景配非 W 指令（包括 Zbs）、`x0`-only 非零请求、重复场景
+  或寄存器域无解都直接报错，不换成普通随机输入或扩大范围。
 - 全部 16 条带 typed `ShiftAmount` operand 的 catalog 记录现在也携带精确 operation metadata：
   `rori/roriw`、`c.slli/c.srli/c.srai`、`slli/slliw/srli/srliw/srai/sraiw`、`slli.uw` 和
   `bclri/bexti/binvi/bseti`。六种显式数值场景覆盖编码量 0、1、width/2、width-1、非边界
@@ -391,9 +393,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
-  register shift/rotate，以及全部 16 条 typed `ShiftAmount` 立即数指令已有可复现 relationship
-  profile。剩余工作是为不属于这 16 条记录的其他 bitmanip、crypto、saturating/rounding 等指令建立
-  同等级数值关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
+  register shift/rotate、4 条 Zbs register-index，以及全部 16 条 typed `ShiftAmount` 立即数指令已有
+  可复现 relationship profile。剩余工作是为其余 logical/Zba/Zbb/Zbc/Zicond、crypto、
+  saturating/rounding 等指令建立同等级数值关系；当前 result-feedback 解决的是寄存器数据流，
+  不等价于这些语义边界场景。
 
 ## 需要增加的显式策略
 
