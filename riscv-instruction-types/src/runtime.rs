@@ -438,6 +438,19 @@ pub enum IntegerCryptoOperation {
     Sha512Sum1Pair,
     Sm3P0,
     Sm3P1,
+    Aes32DecryptSubBytes,
+    Aes32DecryptMixColumns,
+    Aes32EncryptSubBytes,
+    Aes32EncryptMixColumns,
+    Aes64DecryptSubBytes,
+    Aes64DecryptMixColumns,
+    Aes64EncryptSubBytes,
+    Aes64EncryptMixColumns,
+    Aes64InverseMixColumns,
+    Aes64KeySchedule1,
+    Aes64KeySchedule2,
+    Sm4EncryptRound,
+    Sm4KeySchedule,
 }
 
 impl IntegerCryptoOperation {
@@ -454,6 +467,8 @@ impl IntegerCryptoOperation {
                 | Self::Sha512Sum1
                 | Self::Sm3P0
                 | Self::Sm3P1
+                | Self::Aes64InverseMixColumns
+                | Self::Aes64KeySchedule1
         )
     }
 
@@ -495,6 +510,45 @@ impl IntegerCryptoOperation {
         )
     }
 
+    const fn is_cipher(self) -> bool {
+        matches!(
+            self,
+            Self::Aes32DecryptSubBytes
+                | Self::Aes32DecryptMixColumns
+                | Self::Aes32EncryptSubBytes
+                | Self::Aes32EncryptMixColumns
+                | Self::Aes64DecryptSubBytes
+                | Self::Aes64DecryptMixColumns
+                | Self::Aes64EncryptSubBytes
+                | Self::Aes64EncryptMixColumns
+                | Self::Aes64InverseMixColumns
+                | Self::Aes64KeySchedule1
+                | Self::Aes64KeySchedule2
+                | Self::Sm4EncryptRound
+                | Self::Sm4KeySchedule
+        )
+    }
+
+    const fn uses_byte_select(self) -> bool {
+        matches!(
+            self,
+            Self::Aes32DecryptSubBytes
+                | Self::Aes32DecryptMixColumns
+                | Self::Aes32EncryptSubBytes
+                | Self::Aes32EncryptMixColumns
+                | Self::Sm4EncryptRound
+                | Self::Sm4KeySchedule
+        )
+    }
+
+    const fn uses_aes_key_schedule_round(self) -> bool {
+        matches!(self, Self::Aes64KeySchedule1)
+    }
+
+    const fn is_aes_key_schedule(self) -> bool {
+        matches!(self, Self::Aes64KeySchedule1 | Self::Aes64KeySchedule2)
+    }
+
     const fn has_rv64_word_semantics(self) -> bool {
         matches!(
             self,
@@ -505,6 +559,8 @@ impl IntegerCryptoOperation {
                 | Self::Sha256Sum1
                 | Self::Sm3P0
                 | Self::Sm3P1
+                | Self::Sm4EncryptRound
+                | Self::Sm4KeySchedule
         )
     }
 }
@@ -693,6 +749,20 @@ pub trait InstructionSequenceHints {
 
     fn sequence_integer_crypto_operation(&self) -> Option<IntegerCryptoOperation> {
         None
+    }
+
+    fn sequence_integer_crypto_immediate(&self) -> Option<u8> {
+        None
+    }
+
+    fn sequence_set_integer_crypto_immediate(
+        &mut self,
+        _value: u8,
+    ) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::new(
+            "integer crypto sequence",
+            "instruction does not expose a mutable crypto immediate operand",
+        ))
     }
 
     fn sequence_set_integer_shamt(&mut self, _amount: u32) -> Result<bool, OperandAccessError> {
@@ -2739,6 +2809,9 @@ fn crypto_scenario_is_compatible(
         IntegerCryptoScenario::Sha512CrossWord => {
             config.is_rv32() && operation.is_rv32_sha512_pair()
         }
+        IntegerCryptoScenario::CipherKnownPattern => operation.is_cipher(),
+        IntegerCryptoScenario::ByteSelectDistinct => operation.uses_byte_select(),
+        IntegerCryptoScenario::AesKeyScheduleKnownPattern => operation.is_aes_key_schedule(),
     }
 }
 
@@ -2833,7 +2906,51 @@ fn crypto_scenario_operands(
         }
         IntegerCryptoScenario::WordHighBitsNoise => (0xa5a5_5a5a_89ab_cdef, 0x5a5a_a5a5_7654_1234),
         IntegerCryptoScenario::Sha512CrossWord => (0x0123_4567, 0x89ab_cdef),
+        IntegerCryptoScenario::CipherKnownPattern if width == 64 => {
+            (0x0011_2233_4455_6677, 0x8899_aabb_ccdd_eeff)
+        }
+        IntegerCryptoScenario::CipherKnownPattern => (0x1357_9bdf, 0xff7f_5300),
+        IntegerCryptoScenario::ByteSelectDistinct if width == 64 => {
+            (0xa5a5_5a5a_1357_9bdf, 0x5a5a_a5a5_ff7f_5300)
+        }
+        IntegerCryptoScenario::ByteSelectDistinct => (0x1357_9bdf, 0xff7f_5300),
+        IntegerCryptoScenario::AesKeyScheduleKnownPattern => {
+            (0x0001_0203_0405_0607, 0x0809_0a0b_0c0d_0e0f)
+        }
     }
+}
+
+fn crypto_immediate_values(
+    operation: IntegerCryptoOperation,
+    config: &RandomConfig,
+) -> Result<Vec<Option<u8>>, RandomGenerationError> {
+    if operation.uses_byte_select() {
+        let values = &config
+            .scalar_integer_execution_config
+            .crypto_byte_select_values;
+        if values.is_empty() {
+            return Err(RandomGenerationError::new(
+                "integer crypto sequence",
+                format!(
+                    "{operation:?} requires nonempty crypto_byte_select_values; the generator will not keep a random bs encoding or invent a byte selector"
+                ),
+            ));
+        }
+        return Ok(values.iter().copied().map(Some).collect());
+    }
+    if operation.uses_aes_key_schedule_round() {
+        let values = &config
+            .scalar_integer_execution_config
+            .aes_key_schedule_round_numbers;
+        if values.is_empty() {
+            return Err(RandomGenerationError::new(
+                "integer crypto sequence",
+                "Aes64KeySchedule1 requires nonempty aes_key_schedule_round_numbers; the generator will not keep a random rnum encoding or invent a round number",
+            ));
+        }
+        return Ok(values.iter().copied().map(Some).collect());
+    }
+    Ok(vec![None])
 }
 
 fn crypto_register_assignments(
@@ -2903,7 +3020,7 @@ fn append_integer_crypto_sequence_setup<T, R>(
     config: &RandomConfig,
 ) -> Result<(), RandomGenerationError>
 where
-    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    T: From<PseudoInstruction> + InstructionSequenceHints + RuntimeOperandAccess,
     R: rand::Rng,
 {
     let Some(operation) = operation else {
@@ -2923,6 +3040,7 @@ where
         ));
     }
 
+    let immediate_values = crypto_immediate_values(operation, config)?;
     let mut feasible = Vec::new();
     for scenario in scenarios
         .iter()
@@ -2933,8 +3051,17 @@ where
         for relationship in relationships.iter().copied() {
             let assignments =
                 crypto_register_assignments(relationship, operation, lhs, rhs, config);
-            if !assignments.is_empty() {
-                feasible.push((scenario, relationship, lhs, rhs, assignments));
+            for immediate in immediate_values.iter().copied() {
+                if !assignments.is_empty() {
+                    feasible.push((
+                        scenario,
+                        relationship,
+                        lhs,
+                        rhs,
+                        immediate,
+                        assignments.clone(),
+                    ));
+                }
             }
         }
     }
@@ -2948,7 +3075,7 @@ where
         ));
     }
 
-    let (scenario, relationship, lhs, rhs, assignments) =
+    let (scenario, relationship, lhs, rhs, immediate, assignments) =
         &feasible[rng.random_range(0..feasible.len())];
     let (xs1, xs2, xd) = assignments[rng.random_range(0..assignments.len())];
     let mut registers = vec![("xs1", xs1), ("xd", xd)];
@@ -2973,6 +3100,32 @@ where
                     ),
                 )
             })?;
+    }
+
+    if let Some(immediate) = immediate {
+        main_instruction
+            .sequence_set_integer_crypto_immediate(*immediate)
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "integer crypto sequence",
+                    format!(
+                        "failed to assign crypto immediate {immediate} for {operation:?} {scenario:?} {relationship:?}: {error}"
+                    ),
+                )
+            })?;
+        if main_instruction.sequence_integer_crypto_immediate() != Some(*immediate) {
+            return Err(RandomGenerationError::new(
+                "integer crypto sequence",
+                format!(
+                    "crypto immediate setter did not preserve requested value {immediate} for {operation:?}"
+                ),
+            ));
+        }
+    } else if operation.uses_byte_select() || operation.uses_aes_key_schedule_round() {
+        return Err(RandomGenerationError::new(
+            "integer crypto sequence",
+            format!("{operation:?} requires a directed immediate value"),
+        ));
     }
 
     let mut initialized = Vec::new();

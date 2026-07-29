@@ -818,7 +818,7 @@ pub enum IntegerUnaryBitManipRegisterScenario {
     SourceIsZeroRegister,
 }
 
-/// Directed source relationships for scalar Zbkb/Zbkx/Zknh/Zksh operations.
+/// Directed source relationships for scalar cryptographic building blocks, hashes, and ciphers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntegerCryptoScenario {
     Zero,
@@ -844,6 +844,12 @@ pub enum IntegerCryptoScenario {
     WordHighBitsNoise,
     /// RV32 SHA-512 paired-word helpers receive distinct low/high word patterns.
     Sha512CrossWord,
+    /// A non-symmetric state/key pattern for AES and SM4 transforms.
+    CipherKnownPattern,
+    /// Every byte-select position observes a distinct source byte.
+    ByteSelectDistinct,
+    /// AES key-schedule inputs carry distinct low/high words and bytes.
+    AesKeyScheduleKnownPattern,
 }
 
 /// Exact physical-register relationship for unary and binary scalar crypto operations.
@@ -893,6 +899,12 @@ pub struct ScalarIntegerExecutionConfig {
     pub crypto_scenarios: Vec<IntegerCryptoScenario>,
     #[serde(default)]
     pub crypto_register_scenarios: Vec<IntegerCryptoRegisterScenario>,
+    /// Exact `bs` encodings for AES32 and SM4 byte-select operations.
+    #[serde(default)]
+    pub crypto_byte_select_values: Vec<u8>,
+    /// Exact `rnum` encodings for AES64KS1I. Values 11..=15 are reserved.
+    #[serde(default)]
+    pub aes_key_schedule_round_numbers: Vec<u8>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -2095,6 +2107,38 @@ impl RandomConfig {
             return Err(invalid_config(
                 "scalar_integer_execution_config.crypto_scenarios and crypto_register_scenarios must either both be nonempty or both be empty to opt out",
             ));
+        }
+        validate_unique_entries(
+            "scalar_integer_execution_config.crypto_byte_select_values",
+            &self
+                .scalar_integer_execution_config
+                .crypto_byte_select_values,
+        )?;
+        for byte_select in &self
+            .scalar_integer_execution_config
+            .crypto_byte_select_values
+        {
+            if *byte_select > 3 {
+                return Err(invalid_config(format!(
+                    "scalar_integer_execution_config.crypto_byte_select_values must contain only 2-bit bs encodings 0..=3, got {byte_select}"
+                )));
+            }
+        }
+        validate_unique_entries(
+            "scalar_integer_execution_config.aes_key_schedule_round_numbers",
+            &self
+                .scalar_integer_execution_config
+                .aes_key_schedule_round_numbers,
+        )?;
+        for round_number in &self
+            .scalar_integer_execution_config
+            .aes_key_schedule_round_numbers
+        {
+            if *round_number > 10 {
+                return Err(invalid_config(format!(
+                    "scalar_integer_execution_config.aes_key_schedule_round_numbers must contain only AES64KS1I rnum encodings 0..=10; 11..=15 are reserved, got {round_number}"
+                )));
+            }
         }
         let lr_sc = &self.lr_sc_execution_config;
         let mut unique_store_conditional_scenarios = std::collections::HashSet::new();

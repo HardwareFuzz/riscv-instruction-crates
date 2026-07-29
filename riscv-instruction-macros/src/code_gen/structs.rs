@@ -306,10 +306,31 @@ impl CodeGenerator {
             "sha512sum1r" => Some("sha512_sum1_pair"),
             "sm3p0" => Some("sm3_p0"),
             "sm3p1" => Some("sm3_p1"),
+            "aes32dsi" => Some("aes32_decrypt_sub_bytes"),
+            "aes32dsmi" => Some("aes32_decrypt_mix_columns"),
+            "aes32esi" => Some("aes32_encrypt_sub_bytes"),
+            "aes32esmi" => Some("aes32_encrypt_mix_columns"),
+            "aes64ds" => Some("aes64_decrypt_sub_bytes"),
+            "aes64dsm" => Some("aes64_decrypt_mix_columns"),
+            "aes64es" => Some("aes64_encrypt_sub_bytes"),
+            "aes64esm" => Some("aes64_encrypt_mix_columns"),
+            "aes64im" => Some("aes64_inverse_mix_columns"),
+            "aes64ks1i" => Some("aes64_key_schedule_1"),
+            "aes64ks2" => Some("aes64_key_schedule_2"),
+            "sm4ed" => Some("sm4_encrypt_round"),
+            "sm4ks" => Some("sm4_key_schedule"),
             _ => None,
         };
         if let Some(operation) = integer_crypto {
             args.push(quote! { integer_crypto = #operation });
+        }
+        let integer_crypto_immediate_operand = match instruction.name.as_str() {
+            "aes32dsi" | "aes32dsmi" | "aes32esi" | "aes32esmi" | "sm4ed" | "sm4ks" => Some("bs"),
+            "aes64ks1i" => Some("rnum"),
+            _ => None,
+        };
+        if let Some(operand) = integer_crypto_immediate_operand {
+            args.push(quote! { integer_crypto_immediate_operand = #operand });
         }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
@@ -328,7 +349,9 @@ impl CodeGenerator {
             "pack" | "packh" | "packw" | "xperm4" | "xperm8" | "sha256sig0" | "sha256sig1"
             | "sha256sum0" | "sha256sum1" | "sha512sig0" | "sha512sig0h" | "sha512sig0l"
             | "sha512sig1" | "sha512sig1h" | "sha512sig1l" | "sha512sum0" | "sha512sum0r"
-            | "sha512sum1" | "sha512sum1r" | "sm3p0" | "sm3p1" => Some("cryptography"),
+            | "sha512sum1" | "sha512sum1r" | "sm3p0" | "sm3p1" | "aes32dsi" | "aes32dsmi"
+            | "aes32esi" | "aes32esmi" | "aes64ds" | "aes64dsm" | "aes64es" | "aes64esm"
+            | "aes64im" | "aes64ks1i" | "aes64ks2" | "sm4ed" | "sm4ks" => Some("cryptography"),
             _ => None,
         };
         if let Some(class) = scalar_integer_dependency {

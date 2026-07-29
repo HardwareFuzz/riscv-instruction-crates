@@ -8173,6 +8173,34 @@ mod test {
         )
     }
 
+    fn cipher_operation_cases() -> (
+        Vec<(&'static str, IntegerCryptoOperation)>,
+        Vec<(&'static str, IntegerCryptoOperation)>,
+        Vec<(&'static str, IntegerCryptoOperation)>,
+    ) {
+        (
+            vec![
+                ("sm4ed", IntegerCryptoOperation::Sm4EncryptRound),
+                ("sm4ks", IntegerCryptoOperation::Sm4KeySchedule),
+            ],
+            vec![
+                ("aes32dsi", IntegerCryptoOperation::Aes32DecryptSubBytes),
+                ("aes32dsmi", IntegerCryptoOperation::Aes32DecryptMixColumns),
+                ("aes32esi", IntegerCryptoOperation::Aes32EncryptSubBytes),
+                ("aes32esmi", IntegerCryptoOperation::Aes32EncryptMixColumns),
+            ],
+            vec![
+                ("aes64ds", IntegerCryptoOperation::Aes64DecryptSubBytes),
+                ("aes64dsm", IntegerCryptoOperation::Aes64DecryptMixColumns),
+                ("aes64es", IntegerCryptoOperation::Aes64EncryptSubBytes),
+                ("aes64esm", IntegerCryptoOperation::Aes64EncryptMixColumns),
+                ("aes64im", IntegerCryptoOperation::Aes64InverseMixColumns),
+                ("aes64ks1i", IntegerCryptoOperation::Aes64KeySchedule1),
+                ("aes64ks2", IntegerCryptoOperation::Aes64KeySchedule2),
+            ],
+        )
+    }
+
     fn crypto_operation_is_unary(operation: IntegerCryptoOperation) -> bool {
         matches!(
             operation,
@@ -8186,17 +8214,72 @@ mod test {
                 | IntegerCryptoOperation::Sha512Sum1
                 | IntegerCryptoOperation::Sm3P0
                 | IntegerCryptoOperation::Sm3P1
+                | IntegerCryptoOperation::Aes64InverseMixColumns
+                | IntegerCryptoOperation::Aes64KeySchedule1
         )
     }
 
     fn crypto_operation_is_hash(operation: IntegerCryptoOperation) -> bool {
-        !matches!(
+        matches!(
             operation,
-            IntegerCryptoOperation::Pack
-                | IntegerCryptoOperation::PackBytes
-                | IntegerCryptoOperation::PackWord
-                | IntegerCryptoOperation::CrossbarNibbles
-                | IntegerCryptoOperation::CrossbarBytes
+            IntegerCryptoOperation::Sha256Sigma0
+                | IntegerCryptoOperation::Sha256Sigma1
+                | IntegerCryptoOperation::Sha256Sum0
+                | IntegerCryptoOperation::Sha256Sum1
+                | IntegerCryptoOperation::Sha512Sigma0
+                | IntegerCryptoOperation::Sha512Sigma0High
+                | IntegerCryptoOperation::Sha512Sigma0Low
+                | IntegerCryptoOperation::Sha512Sigma1
+                | IntegerCryptoOperation::Sha512Sigma1High
+                | IntegerCryptoOperation::Sha512Sigma1Low
+                | IntegerCryptoOperation::Sha512Sum0
+                | IntegerCryptoOperation::Sha512Sum0Pair
+                | IntegerCryptoOperation::Sha512Sum1
+                | IntegerCryptoOperation::Sha512Sum1Pair
+                | IntegerCryptoOperation::Sm3P0
+                | IntegerCryptoOperation::Sm3P1
+        )
+    }
+
+    fn crypto_operation_is_cipher(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::Aes32DecryptSubBytes
+                | IntegerCryptoOperation::Aes32DecryptMixColumns
+                | IntegerCryptoOperation::Aes32EncryptSubBytes
+                | IntegerCryptoOperation::Aes32EncryptMixColumns
+                | IntegerCryptoOperation::Aes64DecryptSubBytes
+                | IntegerCryptoOperation::Aes64DecryptMixColumns
+                | IntegerCryptoOperation::Aes64EncryptSubBytes
+                | IntegerCryptoOperation::Aes64EncryptMixColumns
+                | IntegerCryptoOperation::Aes64InverseMixColumns
+                | IntegerCryptoOperation::Aes64KeySchedule1
+                | IntegerCryptoOperation::Aes64KeySchedule2
+                | IntegerCryptoOperation::Sm4EncryptRound
+                | IntegerCryptoOperation::Sm4KeySchedule
+        )
+    }
+
+    fn crypto_operation_uses_byte_select(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::Aes32DecryptSubBytes
+                | IntegerCryptoOperation::Aes32DecryptMixColumns
+                | IntegerCryptoOperation::Aes32EncryptSubBytes
+                | IntegerCryptoOperation::Aes32EncryptMixColumns
+                | IntegerCryptoOperation::Sm4EncryptRound
+                | IntegerCryptoOperation::Sm4KeySchedule
+        )
+    }
+
+    fn crypto_operation_uses_aes_round_number(operation: IntegerCryptoOperation) -> bool {
+        operation == IntegerCryptoOperation::Aes64KeySchedule1
+    }
+
+    fn crypto_operation_is_aes_key_schedule(operation: IntegerCryptoOperation) -> bool {
+        matches!(
+            operation,
+            IntegerCryptoOperation::Aes64KeySchedule1 | IntegerCryptoOperation::Aes64KeySchedule2
         )
     }
 
@@ -8222,6 +8305,8 @@ mod test {
                 | IntegerCryptoOperation::Sha256Sum1
                 | IntegerCryptoOperation::Sm3P0
                 | IntegerCryptoOperation::Sm3P1
+                | IntegerCryptoOperation::Sm4EncryptRound
+                | IntegerCryptoOperation::Sm4KeySchedule
         )
     }
 
@@ -8259,6 +8344,13 @@ mod test {
             }
             IntegerCryptoScenario::Sha512CrossWord => {
                 profile.xlen == XLen::X32 && crypto_operation_is_rv32_sha512_pair(operation)
+            }
+            IntegerCryptoScenario::CipherKnownPattern => crypto_operation_is_cipher(operation),
+            IntegerCryptoScenario::ByteSelectDistinct => {
+                crypto_operation_uses_byte_select(operation)
+            }
+            IntegerCryptoScenario::AesKeyScheduleKnownPattern => {
+                crypto_operation_is_aes_key_schedule(operation)
             }
         }
     }
@@ -8350,6 +8442,17 @@ mod test {
                 (0xa5a5_5a5a_89ab_cdef, 0x5a5a_a5a5_7654_1234)
             }
             IntegerCryptoScenario::Sha512CrossWord => (0x0123_4567, 0x89ab_cdef),
+            IntegerCryptoScenario::CipherKnownPattern if width == 64 => {
+                (0x0011_2233_4455_6677, 0x8899_aabb_ccdd_eeff)
+            }
+            IntegerCryptoScenario::CipherKnownPattern => (0x1357_9bdf, 0xff7f_5300),
+            IntegerCryptoScenario::ByteSelectDistinct if width == 64 => {
+                (0xa5a5_5a5a_1357_9bdf, 0x5a5a_a5a5_ff7f_5300)
+            }
+            IntegerCryptoScenario::ByteSelectDistinct => (0x1357_9bdf, 0xff7f_5300),
+            IntegerCryptoScenario::AesKeyScheduleKnownPattern => {
+                (0x0001_0203_0405_0607, 0x0809_0a0b_0c0d_0e0f)
+            }
         }
     }
 
@@ -8375,11 +8478,279 @@ mod test {
         output
     }
 
+    fn aes_gf_multiply(mut lhs: u8, mut rhs: u8) -> u8 {
+        let mut result = 0u8;
+        for _ in 0..8 {
+            if rhs & 1 != 0 {
+                result ^= lhs;
+            }
+            let high = lhs & 0x80;
+            lhs <<= 1;
+            if high != 0 {
+                lhs ^= 0x1b;
+            }
+            rhs >>= 1;
+        }
+        result
+    }
+
+    fn aes_sbox(value: u8) -> u8 {
+        let inverse = if value == 0 {
+            0
+        } else {
+            let mut result = 1u8;
+            let mut base = value;
+            let mut exponent = 254u8;
+            while exponent != 0 {
+                if exponent & 1 != 0 {
+                    result = aes_gf_multiply(result, base);
+                }
+                base = aes_gf_multiply(base, base);
+                exponent >>= 1;
+            }
+            result
+        };
+        inverse
+            ^ inverse.rotate_left(1)
+            ^ inverse.rotate_left(2)
+            ^ inverse.rotate_left(3)
+            ^ inverse.rotate_left(4)
+            ^ 0x63
+    }
+
+    fn aes_inverse_sbox(value: u8) -> u8 {
+        (0u16..=255)
+            .find(|candidate| aes_sbox(*candidate as u8) == value)
+            .expect("AES S-box must be bijective") as u8
+    }
+
+    fn aes_mix_column(column: u32) -> u32 {
+        let byte = |index: u32| ((column >> (8 * index)) & 0xff) as u8;
+        let mix = |b0: u32, b1: u32, b2: u32, b3: u32| {
+            byte(b3) ^ byte(b2) ^ aes_gf_multiply(byte(b1), 3) ^ aes_gf_multiply(byte(b0), 2)
+        };
+        (u32::from(mix(3, 0, 1, 2)) << 24)
+            | (u32::from(mix(2, 3, 0, 1)) << 16)
+            | (u32::from(mix(1, 2, 3, 0)) << 8)
+            | u32::from(mix(0, 1, 2, 3))
+    }
+
+    fn aes_inverse_mix_column(column: u32) -> u32 {
+        let byte = |index: u32| ((column >> (8 * index)) & 0xff) as u8;
+        let mix = |b0: u32, b1: u32, b2: u32, b3: u32| {
+            aes_gf_multiply(byte(b3), 0x9)
+                ^ aes_gf_multiply(byte(b2), 0xd)
+                ^ aes_gf_multiply(byte(b1), 0xb)
+                ^ aes_gf_multiply(byte(b0), 0xe)
+        };
+        (u32::from(mix(3, 0, 1, 2)) << 24)
+            | (u32::from(mix(2, 3, 0, 1)) << 16)
+            | (u32::from(mix(1, 2, 3, 0)) << 8)
+            | u32::from(mix(0, 1, 2, 3))
+    }
+
+    fn aes_shift_rows_low(lhs: u64, rhs: u64) -> u64 {
+        (((lhs >> 24) & 0xff) << 56)
+            | (((rhs >> 48) & 0xff) << 48)
+            | (((rhs >> 8) & 0xff) << 40)
+            | (((lhs >> 32) & 0xff) << 32)
+            | (((rhs >> 56) & 0xff) << 24)
+            | (((rhs >> 16) & 0xff) << 16)
+            | (((lhs >> 40) & 0xff) << 8)
+            | (lhs & 0xff)
+    }
+
+    fn aes_inverse_shift_rows_low(lhs: u64, rhs: u64) -> u64 {
+        (((rhs >> 24) & 0xff) << 56)
+            | (((rhs >> 48) & 0xff) << 48)
+            | (((lhs >> 8) & 0xff) << 40)
+            | (((lhs >> 32) & 0xff) << 32)
+            | (((lhs >> 56) & 0xff) << 24)
+            | (((rhs >> 16) & 0xff) << 16)
+            | (((rhs >> 40) & 0xff) << 8)
+            | (lhs & 0xff)
+    }
+
+    fn aes_substitute_bytes(value: u64, inverse: bool) -> u64 {
+        let mut result = 0u64;
+        for index in 0..8u32 {
+            let byte = ((value >> (8 * index)) & 0xff) as u8;
+            let substituted = if inverse {
+                aes_inverse_sbox(byte)
+            } else {
+                aes_sbox(byte)
+            };
+            result |= u64::from(substituted) << (8 * index);
+        }
+        result
+    }
+
+    fn aes_mix_columns_64(value: u64, inverse: bool) -> u64 {
+        let low = value as u32;
+        let high = (value >> 32) as u32;
+        let transform = if inverse {
+            aes_inverse_mix_column
+        } else {
+            aes_mix_column
+        };
+        u64::from(transform(low)) | (u64::from(transform(high)) << 32)
+    }
+
+    const SM4_SBOX: [u8; 256] = [
+        0xd6, 0x90, 0xe9, 0xfe, 0xcc, 0xe1, 0x3d, 0xb7, 0x16, 0xb6, 0x14, 0xc2, 0x28, 0xfb, 0x2c,
+        0x05, 0x2b, 0x67, 0x9a, 0x76, 0x2a, 0xbe, 0x04, 0xc3, 0xaa, 0x44, 0x13, 0x26, 0x49, 0x86,
+        0x06, 0x99, 0x9c, 0x42, 0x50, 0xf4, 0x91, 0xef, 0x98, 0x7a, 0x33, 0x54, 0x0b, 0x43, 0xed,
+        0xcf, 0xac, 0x62, 0xe4, 0xb3, 0x1c, 0xa9, 0xc9, 0x08, 0xe8, 0x95, 0x80, 0xdf, 0x94, 0xfa,
+        0x75, 0x8f, 0x3f, 0xa6, 0x47, 0x07, 0xa7, 0xfc, 0xf3, 0x73, 0x17, 0xba, 0x83, 0x59, 0x3c,
+        0x19, 0xe6, 0x85, 0x4f, 0xa8, 0x68, 0x6b, 0x81, 0xb2, 0x71, 0x64, 0xda, 0x8b, 0xf8, 0xeb,
+        0x0f, 0x4b, 0x70, 0x56, 0x9d, 0x35, 0x1e, 0x24, 0x0e, 0x5e, 0x63, 0x58, 0xd1, 0xa2, 0x25,
+        0x22, 0x7c, 0x3b, 0x01, 0x21, 0x78, 0x87, 0xd4, 0x00, 0x46, 0x57, 0x9f, 0xd3, 0x27, 0x52,
+        0x4c, 0x36, 0x02, 0xe7, 0xa0, 0xc4, 0xc8, 0x9e, 0xea, 0xbf, 0x8a, 0xd2, 0x40, 0xc7, 0x38,
+        0xb5, 0xa3, 0xf7, 0xf2, 0xce, 0xf9, 0x61, 0x15, 0xa1, 0xe0, 0xae, 0x5d, 0xa4, 0x9b, 0x34,
+        0x1a, 0x55, 0xad, 0x93, 0x32, 0x30, 0xf5, 0x8c, 0xb1, 0xe3, 0x1d, 0xf6, 0xe2, 0x2e, 0x82,
+        0x66, 0xca, 0x60, 0xc0, 0x29, 0x23, 0xab, 0x0d, 0x53, 0x4e, 0x6f, 0xd5, 0xdb, 0x37, 0x45,
+        0xde, 0xfd, 0x8e, 0x2f, 0x03, 0xff, 0x6a, 0x72, 0x6d, 0x6c, 0x5b, 0x51, 0x8d, 0x1b, 0xaf,
+        0x92, 0xbb, 0xdd, 0xbc, 0x7f, 0x11, 0xd9, 0x5c, 0x41, 0x1f, 0x10, 0x5a, 0xd8, 0x0a, 0xc1,
+        0x31, 0x88, 0xa5, 0xcd, 0x7b, 0xbd, 0x2d, 0x74, 0xd0, 0x12, 0xb8, 0xe5, 0xb4, 0xb0, 0x89,
+        0x69, 0x97, 0x4a, 0x0c, 0x96, 0x77, 0x7e, 0x65, 0xb9, 0xf1, 0x09, 0xc5, 0x6e, 0xc6, 0x84,
+        0x18, 0xf0, 0x7d, 0xec, 0x3a, 0xdc, 0x4d, 0x20, 0x79, 0xee, 0x5f, 0x3e, 0xd7, 0xcb, 0x39,
+        0x48,
+    ];
+
+    fn directed_cipher_result(
+        lhs: u64,
+        rhs: u64,
+        operation: IntegerCryptoOperation,
+        width: u8,
+        immediate: Option<u8>,
+    ) -> u64 {
+        let word = |value: u32| sign_extend_word(value, width);
+        match operation {
+            IntegerCryptoOperation::Aes32DecryptSubBytes
+            | IntegerCryptoOperation::Aes32DecryptMixColumns
+            | IntegerCryptoOperation::Aes32EncryptSubBytes
+            | IntegerCryptoOperation::Aes32EncryptMixColumns => {
+                assert_eq!(width, 32);
+                let byte_select = immediate.expect("AES32 operation requires bs");
+                let selected = ((rhs as u32 >> (8 * byte_select)) & 0xff) as u8;
+                let decrypt = matches!(
+                    operation,
+                    IntegerCryptoOperation::Aes32DecryptSubBytes
+                        | IntegerCryptoOperation::Aes32DecryptMixColumns
+                );
+                let substituted = if decrypt {
+                    aes_inverse_sbox(selected)
+                } else {
+                    aes_sbox(selected)
+                };
+                let partial = match operation {
+                    IntegerCryptoOperation::Aes32DecryptSubBytes
+                    | IntegerCryptoOperation::Aes32EncryptSubBytes => u32::from(substituted),
+                    IntegerCryptoOperation::Aes32DecryptMixColumns => {
+                        (u32::from(aes_gf_multiply(substituted, 0xb)) << 24)
+                            | (u32::from(aes_gf_multiply(substituted, 0xd)) << 16)
+                            | (u32::from(aes_gf_multiply(substituted, 0x9)) << 8)
+                            | u32::from(aes_gf_multiply(substituted, 0xe))
+                    }
+                    IntegerCryptoOperation::Aes32EncryptMixColumns => {
+                        (u32::from(aes_gf_multiply(substituted, 3)) << 24)
+                            | (u32::from(substituted) << 16)
+                            | (u32::from(substituted) << 8)
+                            | u32::from(aes_gf_multiply(substituted, 2))
+                    }
+                    _ => unreachable!(),
+                };
+                word(partial.rotate_left(u32::from(8 * byte_select)) ^ lhs as u32)
+            }
+            IntegerCryptoOperation::Aes64DecryptSubBytes
+            | IntegerCryptoOperation::Aes64DecryptMixColumns
+            | IntegerCryptoOperation::Aes64EncryptSubBytes
+            | IntegerCryptoOperation::Aes64EncryptMixColumns => {
+                assert_eq!(width, 64);
+                let decrypt = matches!(
+                    operation,
+                    IntegerCryptoOperation::Aes64DecryptSubBytes
+                        | IntegerCryptoOperation::Aes64DecryptMixColumns
+                );
+                let shifted = if decrypt {
+                    aes_inverse_shift_rows_low(lhs, rhs)
+                } else {
+                    aes_shift_rows_low(lhs, rhs)
+                };
+                let substituted = aes_substitute_bytes(shifted, decrypt);
+                if matches!(
+                    operation,
+                    IntegerCryptoOperation::Aes64DecryptMixColumns
+                        | IntegerCryptoOperation::Aes64EncryptMixColumns
+                ) {
+                    aes_mix_columns_64(substituted, decrypt)
+                } else {
+                    substituted
+                }
+            }
+            IntegerCryptoOperation::Aes64InverseMixColumns => {
+                assert_eq!(width, 64);
+                aes_mix_columns_64(lhs, true)
+            }
+            IntegerCryptoOperation::Aes64KeySchedule1 => {
+                assert_eq!(width, 64);
+                let round_number = immediate.expect("AES64KS1I requires rnum");
+                let round_constants =
+                    [0x01u8, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+                let mut temp = (lhs >> 32) as u32;
+                let round_constant = if round_number == 10 {
+                    0
+                } else {
+                    temp = temp.rotate_right(8);
+                    round_constants[usize::from(round_number)]
+                };
+                let mut substituted = 0u32;
+                for index in 0..4u32 {
+                    substituted |=
+                        u32::from(aes_sbox(((temp >> (8 * index)) & 0xff) as u8)) << (8 * index);
+                }
+                substituted ^= u32::from(round_constant);
+                u64::from(substituted) | (u64::from(substituted) << 32)
+            }
+            IntegerCryptoOperation::Aes64KeySchedule2 => {
+                assert_eq!(width, 64);
+                let lhs_high = (lhs >> 32) as u32;
+                let rhs_low = rhs as u32;
+                let rhs_high = (rhs >> 32) as u32;
+                let result_low = lhs_high ^ rhs_low;
+                let result_high = result_low ^ rhs_high;
+                u64::from(result_low) | (u64::from(result_high) << 32)
+            }
+            IntegerCryptoOperation::Sm4EncryptRound | IntegerCryptoOperation::Sm4KeySchedule => {
+                let byte_select = immediate.expect("SM4 operation requires bs");
+                let selected = ((rhs as u32 >> (8 * byte_select)) & 0xff) as usize;
+                let substituted = u32::from(SM4_SBOX[selected]);
+                let linear = if operation == IntegerCryptoOperation::Sm4EncryptRound {
+                    substituted
+                        ^ (substituted << 8)
+                        ^ (substituted << 2)
+                        ^ (substituted << 18)
+                        ^ ((substituted & 0x3f) << 26)
+                        ^ ((substituted & 0xc0) << 10)
+                } else {
+                    substituted
+                        ^ ((substituted & 0x07) << 29)
+                        ^ ((substituted & 0xfe) << 7)
+                        ^ ((substituted & 0x01) << 23)
+                        ^ ((substituted & 0xf8) << 13)
+                };
+                word(linear.rotate_left(u32::from(8 * byte_select)) ^ lhs as u32)
+            }
+            _ => unreachable!("non-cipher operation passed to cipher result model"),
+        }
+    }
+
     fn directed_crypto_result(
         lhs: u64,
         rhs: u64,
         operation: IntegerCryptoOperation,
         width: u8,
+        immediate: Option<u8>,
     ) -> u64 {
         let mask = if width == 64 {
             u64::MAX
@@ -8453,6 +8824,21 @@ mod test {
             }
             IntegerCryptoOperation::Sm3P1 => {
                 word(word_lhs ^ word_lhs.rotate_left(15) ^ word_lhs.rotate_left(23))
+            }
+            IntegerCryptoOperation::Aes32DecryptSubBytes
+            | IntegerCryptoOperation::Aes32DecryptMixColumns
+            | IntegerCryptoOperation::Aes32EncryptSubBytes
+            | IntegerCryptoOperation::Aes32EncryptMixColumns
+            | IntegerCryptoOperation::Aes64DecryptSubBytes
+            | IntegerCryptoOperation::Aes64DecryptMixColumns
+            | IntegerCryptoOperation::Aes64EncryptSubBytes
+            | IntegerCryptoOperation::Aes64EncryptMixColumns
+            | IntegerCryptoOperation::Aes64InverseMixColumns
+            | IntegerCryptoOperation::Aes64KeySchedule1
+            | IntegerCryptoOperation::Aes64KeySchedule2
+            | IntegerCryptoOperation::Sm4EncryptRound
+            | IntegerCryptoOperation::Sm4KeySchedule => {
+                directed_cipher_result(lhs, rhs, operation, width, immediate)
             }
         }
     }
@@ -8626,7 +9012,8 @@ mod test {
                             assert_eq!(generated_rhs, rhs);
                         }
                         assert_crypto_register_relationship(&sequence.instruction, relationship);
-                        let _ = directed_crypto_result(lhs, rhs, operation, profile.xlen_bits());
+                        let _ =
+                            directed_crypto_result(lhs, rhs, operation, profile.xlen_bits(), None);
                         assert_sequence_roundtrip_with_context(&sequence, context);
                         generated += 1;
                     }
@@ -8634,6 +9021,167 @@ mod test {
             }
         }
         assert_eq!(generated, 701);
+    }
+
+    #[test]
+    fn scalar_aes_sm4_scenarios_cover_every_immediate_value_and_register_relationship() {
+        assert_eq!(aes_sbox(0x00), 0x63);
+        assert_eq!(aes_sbox(0xff), 0x16);
+        assert_eq!(aes_inverse_sbox(0x63), 0x00);
+        assert_eq!(aes_inverse_sbox(0x16), 0xff);
+        assert_eq!(SM4_SBOX[0x00], 0xd6);
+        assert_eq!(SM4_SBOX[0xff], 0x48);
+
+        let scenarios = [
+            IntegerCryptoScenario::Zero,
+            IntegerCryptoScenario::AllOnes,
+            IntegerCryptoScenario::AlternatingBits,
+            IntegerCryptoScenario::LeastSignificantOne,
+            IntegerCryptoScenario::MostSignificantOne,
+            IntegerCryptoScenario::EqualNonzero,
+            IntegerCryptoScenario::CipherKnownPattern,
+            IntegerCryptoScenario::ByteSelectDistinct,
+            IntegerCryptoScenario::AesKeyScheduleKnownPattern,
+            IntegerCryptoScenario::WordHighBitsNoise,
+        ];
+        let relationships = [
+            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
+            IntegerCryptoRegisterScenario::UnarySourceAliasesDestination,
+            IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister,
+            IntegerCryptoRegisterScenario::BinaryAllDistinct,
+            IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource1,
+            IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource2,
+            IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct,
+            IntegerCryptoRegisterScenario::BinaryAllAlias,
+            IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister,
+            IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister,
+        ];
+        let (common_operations, rv32_operations, rv64_operations) = cipher_operation_cases();
+        let mut rng = StdRng::seed_from_u64(0x4349_5048_4552_4d58);
+        let mut generated = 0usize;
+
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            let mut operations = common_operations.clone();
+            if profile.xlen == XLen::X32 {
+                operations.extend(rv32_operations.iter().copied());
+            } else {
+                operations.extend(rv64_operations.iter().copied());
+            }
+            for (mnemonic, operation) in operations {
+                let immediates = if crypto_operation_uses_byte_select(operation) {
+                    (0u8..=3).map(Some).collect::<Vec<_>>()
+                } else if crypto_operation_uses_aes_round_number(operation) {
+                    (0u8..=10).map(Some).collect::<Vec<_>>()
+                } else {
+                    vec![None]
+                };
+                for scenario in scenarios.iter().copied().filter(|scenario| {
+                    crypto_scenario_is_compatible_for_test(*scenario, operation, profile)
+                }) {
+                    let (lhs, rhs) =
+                        directed_crypto_operands(scenario, operation, profile.xlen_bits());
+                    for relationship in relationships.iter().copied() {
+                        let unary_relationship = matches!(
+                            relationship,
+                            IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination
+                                | IntegerCryptoRegisterScenario::UnarySourceAliasesDestination
+                                | IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister
+                        );
+                        if unary_relationship != crypto_operation_is_unary(operation)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister
+                                && lhs != 0)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister
+                                && lhs != 0)
+                            || (relationship
+                                == IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister
+                                && rhs != 0)
+                            || (matches!(
+                                relationship,
+                                IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct
+                                    | IntegerCryptoRegisterScenario::BinaryAllAlias
+                            ) && lhs != rhs)
+                        {
+                            continue;
+                        }
+                        for immediate in immediates.iter().copied() {
+                            let mut config = test_random_config();
+                            config.isa_profile = profile;
+                            config.scalar_integer_execution_config.crypto_scenarios =
+                                vec![scenario];
+                            config
+                                .scalar_integer_execution_config
+                                .crypto_register_scenarios = vec![relationship];
+                            if let Some(immediate) = immediate {
+                                if crypto_operation_uses_byte_select(operation) {
+                                    config
+                                        .scalar_integer_execution_config
+                                        .crypto_byte_select_values = vec![immediate];
+                                } else {
+                                    config
+                                        .scalar_integer_execution_config
+                                        .aes_key_schedule_round_numbers = vec![immediate];
+                                }
+                            }
+                            config.register_operand_config.integer_register_number_range = (0, 12);
+                            let asm = match (crypto_operation_is_unary(operation), immediate) {
+                                (true, Some(immediate)) => {
+                                    format!("{mnemonic} x10, x11, {immediate}")
+                                }
+                                (true, None) => format!("{mnemonic} x10, x11"),
+                                (false, Some(immediate)) => {
+                                    format!("{mnemonic} x10, x11, x12, {immediate}")
+                                }
+                                (false, None) => format!("{mnemonic} x10, x11, x12"),
+                            };
+                            let instruction =
+                                RiscvInstruction::decode_asm_with_context(&asm, context)
+                                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                            let sequence =
+                                build_instruction_sequence(instruction, &mut rng, &config)
+                                    .unwrap_or_else(|error| {
+                                        panic!(
+                                            "build {context:?} {mnemonic} {scenario:?} {relationship:?} immediate={immediate:?}: {error}"
+                                        )
+                                    });
+                            assert_eq!(
+                                sequence.instruction.sequence_integer_crypto_operation(),
+                                Some(operation)
+                            );
+                            assert_eq!(
+                                sequence.instruction.sequence_integer_crypto_immediate(),
+                                immediate
+                            );
+                            let (_, generated_lhs) = directed_integer_source_bits(&sequence, "xs1");
+                            assert_eq!(generated_lhs, lhs);
+                            if !crypto_operation_is_unary(operation) {
+                                let (_, generated_rhs) =
+                                    directed_integer_source_bits(&sequence, "xs2");
+                                assert_eq!(generated_rhs, rhs);
+                            }
+                            assert_crypto_register_relationship(
+                                &sequence.instruction,
+                                relationship,
+                            );
+                            let _ = directed_crypto_result(
+                                lhs,
+                                rhs,
+                                operation,
+                                profile.xlen_bits(),
+                                immediate,
+                            );
+                            assert_sequence_roundtrip_with_context(&sequence, context);
+                            generated += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(generated, 1374);
     }
 
     #[test]
@@ -8747,6 +9295,129 @@ mod test {
         assert_eq!(
             sequence.instruction.sequence_integer_crypto_operation(),
             Some(IntegerCryptoOperation::Sm3P1)
+        );
+    }
+
+    #[test]
+    fn scalar_aes_sm4_immediate_domains_reject_missing_reserved_duplicate_and_incompatible_values()
+    {
+        let mut rng = StdRng::seed_from_u64(0x4349_5048_4552_4552);
+        let directed_config = |profile: IsaProfile| {
+            let mut config = test_random_config();
+            config.isa_profile = profile;
+            config.scalar_integer_execution_config.crypto_scenarios =
+                vec![IntegerCryptoScenario::CipherKnownPattern];
+            config
+                .scalar_integer_execution_config
+                .crypto_register_scenarios = vec![IntegerCryptoRegisterScenario::BinaryAllDistinct];
+            config
+        };
+
+        let aes32 = RiscvInstruction::decode_asm_with_context(
+            "aes32esi x10, x11, x12, 0",
+            IsaDecodeContext::RV32,
+        )
+        .expect("decode AES32ESI");
+        let error = build_instruction_sequence(
+            aes32.clone(),
+            &mut rng,
+            &directed_config(IsaProfile::rv32()),
+        )
+        .expect_err("directed AES32 must not retain an unconstrained random bs");
+        assert!(
+            error
+                .to_string()
+                .contains("requires nonempty crypto_byte_select_values")
+        );
+
+        let aes64ks1i = RiscvInstruction::decode_asm_with_context(
+            "aes64ks1i x10, x11, 0",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode AES64KS1I");
+        let mut unary_config = test_random_config();
+        unary_config.isa_profile = IsaProfile::rv64();
+        unary_config
+            .scalar_integer_execution_config
+            .crypto_scenarios = vec![IntegerCryptoScenario::AesKeyScheduleKnownPattern];
+        unary_config
+            .scalar_integer_execution_config
+            .crypto_register_scenarios =
+            vec![IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination];
+        let error = build_instruction_sequence(aes64ks1i.clone(), &mut rng, &unary_config)
+            .expect_err("directed AES64KS1I must not retain an unconstrained random rnum");
+        assert!(
+            error
+                .to_string()
+                .contains("requires nonempty aes_key_schedule_round_numbers")
+        );
+
+        for (instruction, config, expected) in [
+            {
+                let mut config = directed_config(IsaProfile::rv32());
+                config
+                    .scalar_integer_execution_config
+                    .crypto_byte_select_values = vec![4];
+                (
+                    aes32.clone(),
+                    config,
+                    "must contain only 2-bit bs encodings 0..=3",
+                )
+            },
+            {
+                let mut config = unary_config.clone();
+                config
+                    .scalar_integer_execution_config
+                    .aes_key_schedule_round_numbers = vec![11];
+                (
+                    aes64ks1i.clone(),
+                    config,
+                    "must contain only AES64KS1I rnum encodings 0..=10",
+                )
+            },
+            {
+                let mut config = directed_config(IsaProfile::rv32());
+                config
+                    .scalar_integer_execution_config
+                    .crypto_byte_select_values = vec![2, 2];
+                (
+                    aes32.clone(),
+                    config,
+                    "crypto_byte_select_values contains duplicate",
+                )
+            },
+            {
+                let mut config = unary_config.clone();
+                config
+                    .scalar_integer_execution_config
+                    .aes_key_schedule_round_numbers = vec![10, 10];
+                (
+                    aes64ks1i.clone(),
+                    config,
+                    "aes_key_schedule_round_numbers contains duplicate",
+                )
+            },
+        ] {
+            let error = build_instruction_sequence(instruction, &mut rng, &config)
+                .expect_err("invalid crypto immediate domain must fail before generation");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+
+        let aes64es = RiscvInstruction::decode_asm_with_context(
+            "aes64es x10, x11, x12",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode AES64ES");
+        let mut incompatible = directed_config(IsaProfile::rv64());
+        incompatible
+            .scalar_integer_execution_config
+            .crypto_scenarios = vec![IntegerCryptoScenario::ByteSelectDistinct];
+        let error = build_instruction_sequence(aes64es, &mut rng, &incompatible)
+            .expect_err("byte-select-only scenario must not fall back on AES64ES");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot realize configured crypto")
         );
     }
 

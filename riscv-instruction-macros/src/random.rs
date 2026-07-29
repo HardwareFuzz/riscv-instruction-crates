@@ -35,6 +35,7 @@ struct SequenceArgs {
     integer_bitmanip: Option<String>,
     integer_unary_bitmanip: Option<String>,
     integer_crypto: Option<String>,
+    integer_crypto_immediate_operand: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -134,6 +135,19 @@ fn integer_crypto_operation_tokens(operation: &str, operation_ident: &TokenStrea
         "sha512_sum1_pair" => quote! { #operation_ident::Sha512Sum1Pair },
         "sm3_p0" => quote! { #operation_ident::Sm3P0 },
         "sm3_p1" => quote! { #operation_ident::Sm3P1 },
+        "aes32_decrypt_sub_bytes" => quote! { #operation_ident::Aes32DecryptSubBytes },
+        "aes32_decrypt_mix_columns" => quote! { #operation_ident::Aes32DecryptMixColumns },
+        "aes32_encrypt_sub_bytes" => quote! { #operation_ident::Aes32EncryptSubBytes },
+        "aes32_encrypt_mix_columns" => quote! { #operation_ident::Aes32EncryptMixColumns },
+        "aes64_decrypt_sub_bytes" => quote! { #operation_ident::Aes64DecryptSubBytes },
+        "aes64_decrypt_mix_columns" => quote! { #operation_ident::Aes64DecryptMixColumns },
+        "aes64_encrypt_sub_bytes" => quote! { #operation_ident::Aes64EncryptSubBytes },
+        "aes64_encrypt_mix_columns" => quote! { #operation_ident::Aes64EncryptMixColumns },
+        "aes64_inverse_mix_columns" => quote! { #operation_ident::Aes64InverseMixColumns },
+        "aes64_key_schedule_1" => quote! { #operation_ident::Aes64KeySchedule1 },
+        "aes64_key_schedule_2" => quote! { #operation_ident::Aes64KeySchedule2 },
+        "sm4_encrypt_round" => quote! { #operation_ident::Sm4EncryptRound },
+        "sm4_key_schedule" => quote! { #operation_ident::Sm4KeySchedule },
         _ => unreachable!("integer crypto argument was validated while parsing"),
     }
 }
@@ -649,6 +663,19 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                             | "sha512_sum1_pair"
                             | "sm3_p0"
                             | "sm3_p1"
+                            | "aes32_decrypt_sub_bytes"
+                            | "aes32_decrypt_mix_columns"
+                            | "aes32_encrypt_sub_bytes"
+                            | "aes32_encrypt_mix_columns"
+                            | "aes64_decrypt_sub_bytes"
+                            | "aes64_decrypt_mix_columns"
+                            | "aes64_encrypt_sub_bytes"
+                            | "aes64_encrypt_mix_columns"
+                            | "aes64_inverse_mix_columns"
+                            | "aes64_key_schedule_1"
+                            | "aes64_key_schedule_2"
+                            | "sm4_encrypt_round"
+                            | "sm4_key_schedule"
                     ) {
                         return Err(syn::Error::new(
                             name_value.value.span(),
@@ -656,6 +683,11 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_crypto = Some(operation);
+                } else if name_value.path.is_ident("integer_crypto_immediate_operand") {
+                    args.integer_crypto_immediate_operand = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "integer_crypto_immediate_operand",
+                    )?);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -1415,6 +1447,14 @@ fn generate_sequence_hints_impl(
                 },
                 None => None,
             };
+            let integer_crypto_immediate_field_ident =
+                match &sequence_args.integer_crypto_immediate_operand {
+                    Some(field_name) => match find_named_field(fields_named, field_name) {
+                        Ok(field) => field.ident.clone(),
+                        Err(err) => return err.to_compile_error(),
+                    },
+                    None => None,
+                };
             let stack_frame_field_ident = match &sequence_args.stack_frame_operand {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -1484,6 +1524,15 @@ fn generate_sequence_hints_impl(
                 return syn::Error::new_spanned(
                     name,
                     "`integer_shamt` and `integer_shamt_operand` must be specified together",
+                )
+                .to_compile_error();
+            }
+            if sequence_args.integer_crypto_immediate_operand.is_some()
+                && sequence_args.integer_crypto.is_none()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`integer_crypto_immediate_operand` requires `integer_crypto`",
                 )
                 .to_compile_error();
             }
@@ -1941,6 +1990,34 @@ fn generate_sequence_hints_impl(
                 }
                 None => quote! { None },
             };
+            let integer_crypto_immediate_body = match integer_crypto_immediate_field_ident.as_ref()
+            {
+                Some(field_ident) => quote! {
+                    Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u8)
+                },
+                None => quote! { None },
+            };
+            let set_integer_crypto_immediate_body = match (
+                sequence_args.integer_crypto_immediate_operand.as_deref(),
+                integer_crypto_immediate_field_ident.as_ref(),
+            ) {
+                (Some(operand_name), Some(field_ident)) => quote! {
+                    ::riscv_instruction_types::set_validated_u32_operand_from_i64(
+                        &mut self.#field_ident,
+                        #operand_name,
+                        i64::from(value),
+                    )
+                },
+                (None, None) => quote! {
+                    Err(::riscv_instruction_types::OperandAccessError::new(
+                        "integer crypto sequence",
+                        "instruction does not expose a mutable crypto immediate operand",
+                    ))
+                },
+                _ => unreachable!(
+                    "integer crypto immediate field was resolved from its configured operand"
+                ),
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -2139,6 +2216,17 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_crypto_operation(&self) -> Option<#integer_crypto_operation_ident> {
                         #integer_crypto_body
+                    }
+
+                    fn sequence_integer_crypto_immediate(&self) -> Option<u8> {
+                        #integer_crypto_immediate_body
+                    }
+
+                    fn sequence_set_integer_crypto_immediate(
+                        &mut self,
+                        value: u8,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        #set_integer_crypto_immediate_body
                     }
 
                     fn sequence_set_integer_shamt(
@@ -2402,6 +2490,29 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let integer_crypto_immediate_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_crypto_immediate(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let set_integer_crypto_immediate_match_arms =
+                data_enum.variants.iter().map(|variant| {
+                    let variant_ident = &variant.ident;
+                    match &variant.fields {
+                        Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                            quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_set_integer_crypto_immediate(inner, value) }
+                        }
+                        Fields::Named(_) => quote! { Self::#variant_ident { .. } => Err(::riscv_instruction_types::OperandAccessError::new("integer crypto sequence", "enum variant does not expose a mutable crypto immediate operand")) },
+                        Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => Err(::riscv_instruction_types::OperandAccessError::new("integer crypto sequence", "enum variant does not expose a mutable crypto immediate operand")) },
+                        Fields::Unit => quote! { Self::#variant_ident => Err(::riscv_instruction_types::OperandAccessError::new("integer crypto sequence", "enum variant does not expose a mutable crypto immediate operand")) },
+                    }
+                });
             let set_integer_shamt_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -2682,6 +2793,21 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_crypto_immediate(&self) -> Option<u8> {
+                        match self {
+                            #(#integer_crypto_immediate_match_arms),*
+                        }
+                    }
+
+                    fn sequence_set_integer_crypto_immediate(
+                        &mut self,
+                        value: u8,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        match self {
+                            #(#set_integer_crypto_immediate_match_arms),*
+                        }
+                    }
+
                     fn sequence_set_integer_shamt(
                         &mut self,
                         amount: u32,
@@ -2844,7 +2970,8 @@ mod tests {
                 integer_shamt_operand = "shamt",
                 integer_bitmanip = "and_not",
                 integer_unary_bitmanip = "count_leading_zeros",
-                integer_crypto = "sha256_sigma0",
+                integer_crypto = "aes32_encrypt_sub_bytes",
+                integer_crypto_immediate_operand = "bs",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2856,6 +2983,7 @@ mod tests {
                 csr: WritableCsr,
                 imm: LinearBranchImmediate<12>,
                 shamt: ShiftAmount<6>,
+                bs: UnsignedImmediate<2>,
                 fs1: FloatingPointRegister,
                 rm: RoundingMode,
             }
@@ -2891,7 +3019,8 @@ mod tests {
                 integer_shamt_operand: Some("shamt".to_string()),
                 integer_bitmanip: Some("and_not".to_string()),
                 integer_unary_bitmanip: Some("count_leading_zeros".to_string()),
-                integer_crypto: Some("sha256_sigma0".to_string()),
+                integer_crypto: Some("aes32_encrypt_sub_bytes".to_string()),
+                integer_crypto_immediate_operand: Some("bs".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,
