@@ -531,6 +531,22 @@ fn explicit_extension_plan(
     // explicit harness requirement and is therefore part of the reported request, never a hidden
     // addition by generation or the Spike wrapper.
     selected.insert("Zicsr".to_string());
+    // Execution capsules have their own architectural requirements.  Keep those requirements
+    // in the exact reported request so neither generation nor Spike silently changes the ISA.
+    //
+    // The directed WFI/WRS.NTO capsule enters S-mode with mstatus.TW set and returns through an
+    // M-mode trap handler.  The runtime contract therefore requires Sm, S, U, and Zicsr even when
+    // the target instruction itself only belongs to Sm or Zawrs.
+    if matches!(instruction.name.as_str(), "wfi" | "wrs.nto") {
+        selected.extend(["Sm".to_string(), "S".to_string(), "U".to_string()]);
+    }
+    // Vector crypto operations work on element groups of at least 128 bits.  The generic audit
+    // vector configuration deliberately uses VLEN=128, so make that implementation capability
+    // explicit.  Zvl* is a minimum-VLEN contract, not an opcode substitution or an inferred
+    // instruction dependency.
+    if vector_crypto_requires_vlen_128(&instruction.name) {
+        selected.insert("Zvl128b".to_string());
+    }
     selected.extend(
         instruction
             .required_extensions_for(isa_base)
@@ -540,6 +556,12 @@ fn explicit_extension_plan(
 
     solve_extension_requirements(selected, isa_base, extension_catalog, 0)
         .map(|values| values.into_iter().collect())
+}
+
+fn vector_crypto_requires_vlen_128(name: &str) -> bool {
+    ["vaes", "vghsh", "vgmul", "vsha2", "vsm3", "vsm4"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
 }
 
 fn solve_extension_requirements(
@@ -1103,6 +1125,50 @@ mod tests {
                     .exact_requested_extension_set
                     .contains(&"V".to_string())
             );
+        }
+    }
+
+    #[test]
+    fn wait_capsules_report_every_privilege_capability_they_use() {
+        let plan = build_catalog_audit_plan(11).unwrap();
+        for name in ["wfi", "wrs.nto"] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap();
+            for variant in &instruction.variants {
+                for extension in ["Sm", "S", "U", "Zicsr"] {
+                    assert!(
+                        variant
+                            .exact_requested_extension_set
+                            .contains(&extension.to_string()),
+                        "{name} {:?} omitted runtime capability {extension}",
+                        variant.isa_base
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vector_crypto_plan_reports_the_configured_minimum_vlen() {
+        let plan = build_catalog_audit_plan(13).unwrap();
+        for name in ["vaesef.vv", "vgmul.vv", "vsha2ch.vv", "vsm4r.vv"] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap();
+            for variant in &instruction.variants {
+                assert!(
+                    variant
+                        .exact_requested_extension_set
+                        .contains(&"Zvl128b".to_string()),
+                    "{name} {:?} omitted the VLEN=128 execution capability",
+                    variant.isa_base
+                );
+            }
         }
     }
 
