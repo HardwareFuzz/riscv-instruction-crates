@@ -177,10 +177,12 @@ pub struct CatalogAuditAttempt {
     pub spike_execution: StageValidationResult,
     pub target_trace_identity: Option<String>,
     pub target_pc: Option<u64>,
+    pub last_committed_pc: Option<u64>,
     pub target_exception_result: Vec<String>,
     pub continuation_marker: String,
     pub continuation_marker_reached: bool,
     pub final_normal_exit: bool,
+    pub final_status: CatalogAuditStatus,
     pub failure_detail: Option<String>,
     pub artifact_paths: Vec<String>,
 }
