@@ -67,6 +67,17 @@
   精确 source、effective amount、alias 和 round-trip；相同矩阵用 Spike 逐项验证目标 x13 精确结果、
   原始 opcode/唯一 marker、无异常和正常退出。word-only 场景配非 W 指令、`x0`-only 非零请求、
   重复场景或寄存器域无解都直接报错，不换成普通随机输入或扩大范围。
+- 全部 16 条带 typed `ShiftAmount` operand 的 catalog 记录现在也携带精确 operation metadata：
+  `rori/roriw`、`c.slli/c.srli/c.srai`、`slli/slliw/srli/srliw/srai/sraiw`、`slli.uw` 和
+  `bclri/bexti/binvi/bseti`。六种显式数值场景覆盖编码量 0、1、width/2、width-1、非边界
+  width/3 交替位，以及 RV64 W/`slli.uw` source 高 32 位噪声；普通形式另有 source/destination
+  distinct 与 alias 两种关系。压缩形式按编码合同拒绝 shamt=0，只允许 source=destination；
+  `c.srli/c.srai` 还严格限制到 x8..x15。W 结果按规范 sign-extend，`slli.uw` 则先把 source 低
+  32 位零扩展再左移，四条 Zbs 指令逐位构造 clear/extract/invert/set 输入。RV32 的 92 项与 RV64
+  的 152 项、共 244 项矩阵逐一检查精确 shamt/source/register relationship、typed setter 和
+  assembly round-trip；fuzz 侧再只用 Spike 对同一 244 项逐目标读取真实 destination commit write，
+  验证精确结果、紧邻唯一 marker、无异常和正常退出。缺失一半配置域、重复项、保留/不兼容场景或
+  寄存器域无解都返回错误，不改 shamt、寄存器范围、场景或 opcode。
 - 47 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
   add/sub、comparison、multiply、logical 外，白名单还覆盖 I shifts、Zba/Zbb/Zbc/Zbs 的双寄存器
   bitmanip 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
@@ -379,10 +390,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   region 与无 external reservation-set writer 合同；后者在 target 前执行 LR+SC，利用 intervening-SC
   必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
-- 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half 和上述 10 条
-  register shift/rotate 已有可复现 relationship profile。剩余工作是为 immediate shift/rotate、其他
-  bitmanip、crypto、saturating/rounding 等指令建立同等级的数值关系；当前 result-feedback 解决的是
-  寄存器数据流，不等价于这些语义边界场景。
+- 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
+  register shift/rotate，以及全部 16 条 typed `ShiftAmount` 立即数指令已有可复现 relationship
+  profile。剩余工作是为不属于这 16 条记录的其他 bitmanip、crypto、saturating/rounding 等指令建立
+  同等级数值关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
 
 ## 需要增加的显式策略
 
