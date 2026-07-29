@@ -61,7 +61,8 @@ impl CodeGenerator {
     }
 
     fn generate_sequence_attribute(&self, instruction: &Instruction) -> Option<TokenStream> {
-        let mut args = Vec::new();
+        let instruction_name = instruction.name.as_str();
+        let mut args = vec![quote! { catalog_instruction = #instruction_name }];
 
         if let Some(memory_base) = instruction.memory_base_operand_name() {
             args.push(quote! { memory_base = #memory_base });

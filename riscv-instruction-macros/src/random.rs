@@ -7,6 +7,7 @@ use syn::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct SequenceArgs {
+    catalog_instruction: Option<String>,
     memory_base: Option<String>,
     memory_base_fixed: Option<u8>,
     csr: Option<String>,
@@ -312,7 +313,12 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                 args.vector_implicit_v0 = true;
             }
             Meta::NameValue(name_value) => {
-                if name_value.path.is_ident("memory_base") {
+                if name_value.path.is_ident("catalog_instruction") {
+                    args.catalog_instruction = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "catalog_instruction",
+                    )?);
+                } else if name_value.path.is_ident("memory_base") {
                     args.memory_base = Some(parse_string_literal_value(
                         &name_value.value,
                         "memory_base",
@@ -1052,6 +1058,7 @@ fn generate_sequence_hints_impl(
                 Fields::Named(fields_named) => fields_named,
                 Fields::Unnamed(_) | Fields::Unit => {
                     let mut fieldless_args = sequence_args.clone();
+                    fieldless_args.catalog_instruction = None;
                     fieldless_args.privileged_return = None;
                     fieldless_args.privileged_wait = None;
                     fieldless_args.lr_sc = None;
@@ -1283,9 +1290,18 @@ fn generate_sequence_hints_impl(
                         None => quote! { None },
                         _ => unreachable!("LR/SC argument was validated while parsing"),
                     };
+                    let catalog_instruction_name_body =
+                        match sequence_args.catalog_instruction.as_deref() {
+                            Some(instruction_name) => quote! { Some(#instruction_name) },
+                            None => quote! { None },
+                        };
 
                     return quote! {
                         impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                            fn sequence_catalog_instruction_name(&self) -> Option<&'static str> {
+                                #catalog_instruction_name_body
+                            }
+
                             fn sequence_privileged_return_setup(&self) -> Option<#privileged_return_operation_ident> {
                                 #privileged_return_body
                             }
@@ -1505,6 +1521,10 @@ fn generate_sequence_hints_impl(
                 .to_compile_error();
             }
 
+            let catalog_instruction_name_body = match sequence_args.catalog_instruction.as_deref() {
+                Some(instruction_name) => quote! { Some(#instruction_name) },
+                None => quote! { None },
+            };
             let mut memory_register_pushes = Vec::new();
             if let Some(field_ident) = memory_base_field_ident {
                 memory_register_pushes.push(quote! {
@@ -2028,6 +2048,10 @@ fn generate_sequence_hints_impl(
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                    fn sequence_catalog_instruction_name(&self) -> Option<&'static str> {
+                        #catalog_instruction_name_body
+                    }
+
                     fn sequence_memory_base_registers(&self) -> Vec<#integer_register_ident> {
                         let mut registers = Vec::new();
                         #(#memory_register_pushes)*
@@ -2179,6 +2203,17 @@ fn generate_sequence_hints_impl(
                 .to_compile_error();
             }
 
+            let catalog_instruction_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_catalog_instruction_name(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let memory_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -2536,6 +2571,12 @@ fn generate_sequence_hints_impl(
 
             quote! {
                 impl #impl_generics #sequence_hints_trait_ident for #name #ty_generics #where_clause {
+                    fn sequence_catalog_instruction_name(&self) -> Option<&'static str> {
+                        match self {
+                            #(#catalog_instruction_match_arms),*
+                        }
+                    }
+
                     fn sequence_memory_base_registers(&self) -> Vec<#integer_register_ident> {
                         match self {
                             #(#memory_match_arms),*
@@ -2823,6 +2864,7 @@ mod tests {
         assert_eq!(
             parse_sequence_args(&input).expect("sequence args should parse"),
             SequenceArgs {
+                catalog_instruction: None,
                 memory_base: Some("xs1".to_string()),
                 memory_base_fixed: Some(2),
                 csr: Some("csr".to_string()),

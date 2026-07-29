@@ -609,6 +609,14 @@ impl LrScSequenceOperation {
 
 /// Structured sequence-generation metadata for generated instructions and wrappers.
 pub trait InstructionSequenceHints {
+    /// Exact canonical mnemonic of the concrete typed catalog variant.
+    ///
+    /// This remains distinct from rendered assembly because GNU aliases and fixed-operand
+    /// spellings can render differently while the requested typed opcode must stay identifiable.
+    fn sequence_catalog_instruction_name(&self) -> Option<&'static str> {
+        None
+    }
+
     fn sequence_memory_base_registers(&self) -> Vec<IntegerRegister> {
         Vec::new()
     }
