@@ -14,6 +14,12 @@
 checked-in 扩展依赖模型。GNU assembler 或 Spike 暂时不支持这些冻结指令时，执行审计会保留它们并
 报告明确的 capability 状态，不会从 catalog 分母中删除。
 
+2026-07-29 最终交付前再次 fetch `origin/main`，上游已前进到
+`857074bcf25b1f49ccb6e51d6109fe3b8e19bbb2`。`2182be2..857074b` 只修改 `.default-gems` 和
+`Gemfile.lock` 中的 Bundler 版本，没有修改 `spec/std/isa`、schema 或其他 parser 输入。因此本轮
+1356 条执行报告继续固定在实际生成并完整验证过的 `2182be2`；`857074b` 作为已检查、无 catalog
+增量的上游状态记录，不冒充本轮执行过的 source commit。
+
 机器可读的同一份来源信息位于
 [`assets/riscv_extensions.json`](../assets/riscv_extensions.json) 的 `source` 字段中。
 parser 每次生成扩展模型时都会从 Unified DB Git checkout 读取 remote、当前分支和
