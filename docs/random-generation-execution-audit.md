@@ -6,10 +6,11 @@
 
 ## 数据基线
 
-- Unified DB：`https://github.com/riscv/riscv-unified-db.git`
+- Unified DB：`https://github.com/riscv-software-src/riscv-unified-db.git`
 - 分支：`main`
-- commit：`f86f4e5cf529a9aa0df2dc48c24e03b178f612b3`
-- 指令记录：1351 条
+- commit：`2182be2a1f1f9eb91d100e9848089084ce91e24f`
+- 指令记录：1356 条
+- 扩展记录：167 条
 - 访存指令记录：568 条
 - 固定宽度标量/原子访存：251 条 catalog 记录、441 个 RV32/RV64 变体
 - 向量访存：310 条 catalog 记录
@@ -20,14 +21,14 @@
 - 控制流语义记录：18 条
 - CSR 指令记录：6 条
 
-当前 1351 条指令共有以下结构化操作数：
+当前 1356 条指令共有以下结构化操作数：
 
 | 操作数类别 | 数量 |
 | --- | ---: |
 | 整数寄存器 | 1689 |
 | 浮点寄存器 | 396 |
-| 向量寄存器 | 1281 |
-| 无符号立即数 | 649 |
+| 向量寄存器 | 1295 |
+| 无符号立即数 | 654 |
 | 有符号立即数 | 66 |
 | shift amount | 16 |
 | rounding mode | 79 |
@@ -38,6 +39,28 @@
 | Zcmp register-list/stack-adjustment | 4 |
 
 这些数字来自 checked-in 的 `assets/riscv_instructions.json`，是后续覆盖率和完成度审计的分母。
+
+## 全 catalog 自动执行基线
+
+全量证明不再等待逐 opcode 手写数学公式。`riscv_fuzz_test` 的 `riscv-catalog-audit` 直接遍历
+1356 条 catalog 记录及其全部 RV32/RV64 变体，对每个变体执行：精确 mnemonic 生成、typed opcode
+identity 校验、GNU 汇编、Spike 执行、target trace、异常策略、唯一 continuation marker 和成功
+`tohost` 退出验证。GNU/Spike capability 不足会成为稳定状态，不能删除记录或缩小分母。
+
+固定 seed `0x434154414c4f475f` 的 2026-07-29 baseline 为：
+
+| 最终状态 | catalog 指令数 |
+| --- | ---: |
+| `PASS` / `normal_exit` | 1294 |
+| `ASSEMBLER_UNSUPPORTED` | 30 |
+| `SPIKE_UNSUPPORTED` | 32 |
+| 其他生成、依赖、异常、marker、trace、timeout、exit 失败 | 0 |
+
+强制不变量全部成立：`catalog_total=reported_total=1356`、`silently_omitted=0`，互斥最终状态之和为
+1356。30 条 GNU capability 缺口来自 `sctrclr`、`amocas.b/h`、`Zalasr` 和五条 `Zvabd`；32 条
+Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32 `ld/sd` 已显式请求
+`Zilsd` 并在 GNU/Spike 上通过。完整 JSON、Markdown 和逐失败 replay artifacts 由命令输出，定向回归
+继续作为 family adapter 的回归锚点。
 
 ## 已经有明确模型和回归证据的部分
 
@@ -433,10 +456,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
   register shift/rotate、4 条 Zbs register-index、全部 16 条 typed `ShiftAmount` 立即数指令，以及
   22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond、14 条 unary Zbb/Zbkb 和 21 条
-  PACK/XPERM/SHA/SM3 scalar crypto 指令已有可复现 relationship profile。剩余工作是为不在该
-  plain allowlist 中的其他 scalar/crypto（包括带 byte-select/immediate 的 AES/SM4）、
-  saturating/rounding、AMO/CSR/privileged 与 vector 指令建立同等级数值和状态关系；当前
-  result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
+  PACK/XPERM/SHA/SM3 scalar crypto 指令已有可复现 relationship profile。这些定向模型用于校验
+  family strategy 和高风险边界；全 catalog 执行不以继续逐 opcode 复制 AES/SM4 公式为前置条件。
+  saturating/rounding、AMO/CSR/privileged 与 vector 的更深数值和状态 oracle 应由自动报告或差分
+  不一致驱动增加；当前 result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
 
 ## 需要增加的显式策略
 
@@ -455,7 +478,8 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 
 只有同时满足以下证据，才能宣称本次总体目标完成：
 
-1. 1351 条 checked-in 指令都被分类到一种明确的执行上下文策略，或者因调用者缺少明确合同而返回错误。
+1. 1356 条 checked-in 指令都进入自动审计报告，且被分类到一种明确的执行上下文策略，或者以结构化
+   失败状态保留在分母中。
 2. 每个跨操作数约束和扩展依赖都有正例、缺依赖负例和冲突负例；生成器不做自动补全。
 3. 每类控制流指令的原始指令都出现在 trace 中，并能到达唯一后续 marker 和最终退出。
 4. 正常结束/退出的真实执行回归只使用 Spike，分别覆盖 RV32/RV64；其他 provider 不作为开发阶段
