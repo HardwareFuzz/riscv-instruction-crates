@@ -80,6 +80,18 @@
   assembly round-trip；fuzz 侧再只用 Spike 对同一 244 项逐目标读取真实 destination commit write，
   验证精确结果、紧邻唯一 marker、无异常和正常退出。缺失一半配置域、重复项、保留/不兼容场景或
   寄存器域无解都返回错误，不改 shamt、寄存器范围、场景或 opcode。
+- dependency-safe allowlist 中剩余的 22 条普通双 source 标量整数指令现在也有精确
+  `IntegerBitManipOperation`：I 的 `and/or/xor`，Zba 的 `add.uw` 与六种 shNadd 形式，Zbb 的
+  `andn/orn/xnor/max/maxu/min/minu`，Zbc 的 `clmul/clmulh/clmulr`，以及 Zicond 的
+  `czero.eqz/czero.nez`。10 种显式值场景覆盖 zero/ones 边界、交替位、相等非零、signed/unsigned
+  extremes、carry-less cross-half、条件源零/非零和 `.uw` 高 32 位噪声；7 种寄存器关系覆盖三寄存器
+  全不同、destination 分别 alias 两个 source、两个 source alias、全 alias，以及 `xs1=x0`/`xs2=x0`。
+  `.uw` 严格先零扩展 `xs1[31:0]`，signed/unsigned min/max 使用相同 raw bits 对照，CLMUL 三种结果从
+  完整 2×XLEN carry-less product 的低半、高半和反向窗口计算。RV32 的 259 项、RV64 的 331 项，共
+  590 项静态矩阵逐一检查精确 operand bits、物理寄存器关系、operation metadata 和 round-trip；fuzz
+  侧只用 Spike 对相同 590 项逐目标验证真实 destination commit write、紧邻 marker、无异常和正常
+  退出。两个配置域必须同时启用或同时 opt-out；不兼容场景、alias/value 冲突、缺 x0 或寄存器容量
+  不足均直接报错，不替换关系、数值、寄存器范围、扩展或 opcode。
 - 47 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
   add/sub、comparison、multiply、logical 外，白名单还覆盖 I shifts、Zba/Zbb/Zbc/Zbs 的双寄存器
   bitmanip 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
@@ -393,10 +405,11 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
-  register shift/rotate、4 条 Zbs register-index，以及全部 16 条 typed `ShiftAmount` 立即数指令已有
-  可复现 relationship profile。剩余工作是为其余 logical/Zba/Zbb/Zbc/Zicond、crypto、
-  saturating/rounding 等指令建立同等级数值关系；当前 result-feedback 解决的是寄存器数据流，
-  不等价于这些语义边界场景。
+  register shift/rotate、4 条 Zbs register-index、全部 16 条 typed `ShiftAmount` 立即数指令，以及
+  22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond 指令已有可复现 relationship profile。剩余工作
+  是为不在该 plain allowlist 中的其他 scalar/crypto、saturating/rounding、AMO/CSR/privileged 与
+  vector 指令建立同等级数值和状态关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些
+  语义边界场景。
 
 ## 需要增加的显式策略
 
