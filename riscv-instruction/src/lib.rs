@@ -25,6 +25,7 @@ mod test {
         InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
         IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
+        IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
         IntegerShiftOperation, IntegerShiftScenario, IsaDecodeContext, IsaProfile,
         LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
         Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
@@ -5482,6 +5483,78 @@ mod test {
     }
 
     #[test]
+    fn every_shift_amount_catalog_record_exposes_exact_operation_and_mutable_amount() {
+        let rv32 = [
+            ("rori x13, x14, 1", IntegerShamtOperation::RotateRight),
+            ("c.slli x9, 1", IntegerShamtOperation::CompressedLogicalLeft),
+            (
+                "c.srli x9, 1",
+                IntegerShamtOperation::CompressedLogicalRight,
+            ),
+            (
+                "c.srai x9, 1",
+                IntegerShamtOperation::CompressedArithmeticRight,
+            ),
+            ("slli x13, x14, 1", IntegerShamtOperation::LogicalLeft),
+            ("srli x13, x14, 1", IntegerShamtOperation::LogicalRight),
+            ("srai x13, x14, 1", IntegerShamtOperation::ArithmeticRight),
+            ("bclri x13, x14, 1", IntegerShamtOperation::BitClear),
+            ("bexti x13, x14, 1", IntegerShamtOperation::BitExtract),
+            ("binvi x13, x14, 1", IntegerShamtOperation::BitInvert),
+            ("bseti x13, x14, 1", IntegerShamtOperation::BitSet),
+        ];
+        let rv64_only = [
+            ("roriw x13, x14, 1", IntegerShamtOperation::RotateRightWord),
+            ("slliw x13, x14, 1", IntegerShamtOperation::LogicalLeftWord),
+            ("srliw x13, x14, 1", IntegerShamtOperation::LogicalRightWord),
+            (
+                "sraiw x13, x14, 1",
+                IntegerShamtOperation::ArithmeticRightWord,
+            ),
+            (
+                "slli.uw x13, x14, 1",
+                IntegerShamtOperation::ShiftLeftUnsignedWord,
+            ),
+        ];
+
+        for (context, cases) in [
+            (IsaDecodeContext::RV32, rv32.as_slice()),
+            (IsaDecodeContext::RV64, rv32.as_slice()),
+            (IsaDecodeContext::RV64, rv64_only.as_slice()),
+        ] {
+            for &(asm, expected) in cases {
+                let mut instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                assert_eq!(
+                    instruction.sequence_integer_shamt_setup(),
+                    Some(riscv_instruction_types::IntegerShamtSequenceSetup {
+                        operation: expected,
+                        amount: 1,
+                    }),
+                    "{context:?} {asm}"
+                );
+                assert!(
+                    instruction
+                        .sequence_set_integer_shamt(if context == IsaDecodeContext::RV32 {
+                            31
+                        } else if matches!(
+                            expected,
+                            IntegerShamtOperation::RotateRightWord
+                                | IntegerShamtOperation::LogicalLeftWord
+                                | IntegerShamtOperation::LogicalRightWord
+                                | IntegerShamtOperation::ArithmeticRightWord
+                        ) {
+                            31
+                        } else {
+                            63
+                        })
+                        .expect("catalog shamt must be mutable")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn add_sub_and_comparison_catalog_records_expose_exact_operation_hints() {
         for (context, mnemonic, expected) in [
             (IsaDecodeContext::RV32, "add", IntegerAddSubOperation::Add),
@@ -6550,6 +6623,380 @@ mod test {
             error
                 .to_string()
                 .contains("shift_scenarios contains duplicate entry")
+        );
+    }
+
+    fn shamt_operation_is_compressed(operation: IntegerShamtOperation) -> bool {
+        matches!(
+            operation,
+            IntegerShamtOperation::CompressedLogicalLeft
+                | IntegerShamtOperation::CompressedLogicalRight
+                | IntegerShamtOperation::CompressedArithmeticRight
+        )
+    }
+
+    fn shamt_operation_is_word(operation: IntegerShamtOperation) -> bool {
+        matches!(
+            operation,
+            IntegerShamtOperation::RotateRightWord
+                | IntegerShamtOperation::LogicalLeftWord
+                | IntegerShamtOperation::LogicalRightWord
+                | IntegerShamtOperation::ArithmeticRightWord
+        )
+    }
+
+    fn shamt_operation_supports_word_noise(operation: IntegerShamtOperation) -> bool {
+        shamt_operation_is_word(operation)
+            || operation == IntegerShamtOperation::ShiftLeftUnsignedWord
+    }
+
+    fn shamt_operation_width(operation: IntegerShamtOperation, xlen: u8) -> u8 {
+        if shamt_operation_is_word(operation) {
+            32
+        } else {
+            xlen
+        }
+    }
+
+    fn directed_shamt_amount(
+        scenario: IntegerShamtScenario,
+        operation: IntegerShamtOperation,
+        xlen: u8,
+    ) -> u32 {
+        let width = u32::from(shamt_operation_width(operation, xlen));
+        match scenario {
+            IntegerShamtScenario::ZeroAmountIdentity => 0,
+            IntegerShamtScenario::OneBitBoundary => 1,
+            IntegerShamtScenario::MidpointAmount => width / 2,
+            IntegerShamtScenario::MaximumAmount => width - 1,
+            IntegerShamtScenario::AlternatingBits => (width / 3).max(1),
+            IntegerShamtScenario::WordHighBitsNoise => 1,
+        }
+    }
+
+    fn directed_shamt_source(
+        scenario: IntegerShamtScenario,
+        operation: IntegerShamtOperation,
+        amount: u32,
+        xlen: u8,
+    ) -> u64 {
+        let width = shamt_operation_width(operation, xlen);
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let alternating = 0xaaaa_aaaa_aaaa_aaaa & mask;
+        match operation {
+            IntegerShamtOperation::BitClear => mask,
+            IntegerShamtOperation::BitExtract => 1u64 << amount,
+            IntegerShamtOperation::BitInvert => alternating,
+            IntegerShamtOperation::BitSet => 0,
+            _ => match scenario {
+                IntegerShamtScenario::ZeroAmountIdentity => alternating,
+                IntegerShamtScenario::OneBitBoundary => (1u64 << (width - 1)) | 1,
+                IntegerShamtScenario::MidpointAmount => 0xf0f0_0f0f_f0f0_0f0f & mask,
+                IntegerShamtScenario::MaximumAmount => (1u64 << (width - 1)) | 1,
+                IntegerShamtScenario::AlternatingBits => alternating,
+                IntegerShamtScenario::WordHighBitsNoise => 0xaaaa_aaaa_8000_0001,
+            },
+        }
+    }
+
+    fn directed_shamt_result(
+        source: u64,
+        amount: u32,
+        operation: IntegerShamtOperation,
+        xlen: u8,
+    ) -> u64 {
+        let width = shamt_operation_width(operation, xlen);
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let value = source & mask;
+        let low = match operation {
+            IntegerShamtOperation::LogicalLeft
+            | IntegerShamtOperation::LogicalLeftWord
+            | IntegerShamtOperation::CompressedLogicalLeft => value.wrapping_shl(amount) & mask,
+            IntegerShamtOperation::LogicalRight
+            | IntegerShamtOperation::LogicalRightWord
+            | IntegerShamtOperation::CompressedLogicalRight => value >> amount,
+            IntegerShamtOperation::ArithmeticRight if xlen == 32 => {
+                ((value as u32 as i32) >> amount) as u32 as u64
+            }
+            IntegerShamtOperation::ArithmeticRight => ((value as i64) >> amount) as u64,
+            IntegerShamtOperation::ArithmeticRightWord => {
+                ((value as u32 as i32) >> amount) as u32 as u64
+            }
+            IntegerShamtOperation::CompressedArithmeticRight if xlen == 32 => {
+                ((value as u32 as i32) >> amount) as u32 as u64
+            }
+            IntegerShamtOperation::CompressedArithmeticRight => ((value as i64) >> amount) as u64,
+            IntegerShamtOperation::RotateRight | IntegerShamtOperation::RotateRightWord => {
+                if amount == 0 {
+                    value
+                } else {
+                    ((value >> amount) | value.wrapping_shl(u32::from(width) - amount)) & mask
+                }
+            }
+            IntegerShamtOperation::ShiftLeftUnsignedWord => {
+                u64::from(source as u32).wrapping_shl(amount)
+            }
+            IntegerShamtOperation::BitClear => source & !(1u64 << amount),
+            IntegerShamtOperation::BitExtract => (source >> amount) & 1,
+            IntegerShamtOperation::BitInvert => source ^ (1u64 << amount),
+            IntegerShamtOperation::BitSet => source | (1u64 << amount),
+        };
+        if shamt_operation_is_word(operation) {
+            (low as u32 as i32 as i64) as u64
+        } else if xlen == 32 {
+            u64::from(low as u32)
+        } else {
+            low
+        }
+    }
+
+    #[test]
+    fn immediate_shamt_scenarios_cover_all_records_values_and_register_relationships() {
+        let common_scenarios = vec![
+            IntegerShamtScenario::ZeroAmountIdentity,
+            IntegerShamtScenario::OneBitBoundary,
+            IntegerShamtScenario::MidpointAmount,
+            IntegerShamtScenario::MaximumAmount,
+            IntegerShamtScenario::AlternatingBits,
+        ];
+        let rv32_cases = [
+            ("rori x13, x14, 1", IntegerShamtOperation::RotateRight),
+            ("c.slli x9, 1", IntegerShamtOperation::CompressedLogicalLeft),
+            (
+                "c.srli x9, 1",
+                IntegerShamtOperation::CompressedLogicalRight,
+            ),
+            (
+                "c.srai x9, 1",
+                IntegerShamtOperation::CompressedArithmeticRight,
+            ),
+            ("slli x13, x14, 1", IntegerShamtOperation::LogicalLeft),
+            ("srli x13, x14, 1", IntegerShamtOperation::LogicalRight),
+            ("srai x13, x14, 1", IntegerShamtOperation::ArithmeticRight),
+            ("bclri x13, x14, 1", IntegerShamtOperation::BitClear),
+            ("bexti x13, x14, 1", IntegerShamtOperation::BitExtract),
+            ("binvi x13, x14, 1", IntegerShamtOperation::BitInvert),
+            ("bseti x13, x14, 1", IntegerShamtOperation::BitSet),
+        ];
+        let rv64_only = [
+            ("roriw x13, x14, 1", IntegerShamtOperation::RotateRightWord),
+            ("slliw x13, x14, 1", IntegerShamtOperation::LogicalLeftWord),
+            ("srliw x13, x14, 1", IntegerShamtOperation::LogicalRightWord),
+            (
+                "sraiw x13, x14, 1",
+                IntegerShamtOperation::ArithmeticRightWord,
+            ),
+            (
+                "slli.uw x13, x14, 1",
+                IntegerShamtOperation::ShiftLeftUnsignedWord,
+            ),
+        ];
+        let relationships = [
+            IntegerShamtRegisterScenario::DistinctSourceDestination,
+            IntegerShamtRegisterScenario::SourceAliasesDestination,
+        ];
+        let mut rng = StdRng::seed_from_u64(0x5348_414d_544d_4154);
+        let mut generated = 0usize;
+
+        for (context, profile, cases) in [
+            (
+                IsaDecodeContext::RV32,
+                IsaProfile::rv32(),
+                rv32_cases.as_slice(),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                rv32_cases.as_slice(),
+            ),
+            (
+                IsaDecodeContext::RV64,
+                IsaProfile::rv64(),
+                rv64_only.as_slice(),
+            ),
+        ] {
+            for &(asm, operation) in cases {
+                let mut scenarios = common_scenarios.clone();
+                if shamt_operation_is_compressed(operation) {
+                    scenarios
+                        .retain(|scenario| *scenario != IntegerShamtScenario::ZeroAmountIdentity);
+                }
+                if shamt_operation_supports_word_noise(operation) {
+                    scenarios.push(IntegerShamtScenario::WordHighBitsNoise);
+                }
+                let operation_relationships = if shamt_operation_is_compressed(operation) {
+                    &relationships[1..]
+                } else {
+                    relationships.as_slice()
+                };
+                for scenario in scenarios {
+                    for &relationship in operation_relationships {
+                        let mut config = test_random_config();
+                        config.isa_profile = profile;
+                        config.scalar_integer_execution_config.shamt_scenarios = vec![scenario];
+                        config
+                            .scalar_integer_execution_config
+                            .shamt_register_scenarios = vec![relationship];
+                        config.register_operand_config.integer_register_number_range = (8, 19);
+                        let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                            .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "build {context:?} {asm} {scenario:?} {relationship:?}: {error}"
+                                )
+                            });
+                        let setup = sequence
+                            .instruction
+                            .sequence_integer_shamt_setup()
+                            .expect("shamt operation metadata");
+                        let amount =
+                            directed_shamt_amount(scenario, operation, profile.xlen_bits());
+                        assert_eq!(setup.operation, operation);
+                        assert_eq!(setup.amount, amount);
+                        let source_operand = if shamt_operation_is_compressed(operation) {
+                            "xd"
+                        } else {
+                            "xs1"
+                        };
+                        let (source_register, source) =
+                            directed_integer_source_bits(&sequence, source_operand);
+                        let destination_register = sequence
+                            .instruction
+                            .register_operands()
+                            .into_iter()
+                            .find(|operand| operand.name == "xd")
+                            .expect("shamt destination operand")
+                            .register
+                            .physical_number;
+                        let expected_source =
+                            directed_shamt_source(scenario, operation, amount, profile.xlen_bits());
+                        assert_eq!(source, expected_source);
+                        match relationship {
+                            IntegerShamtRegisterScenario::DistinctSourceDestination => {
+                                assert_ne!(source_register, destination_register)
+                            }
+                            IntegerShamtRegisterScenario::SourceAliasesDestination => {
+                                assert_eq!(source_register, destination_register)
+                            }
+                        }
+                        let _ =
+                            directed_shamt_result(source, amount, operation, profile.xlen_bits());
+                        assert_sequence_roundtrip_with_context(&sequence, context);
+                        generated += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(generated, 244);
+    }
+
+    #[test]
+    fn immediate_shamt_scenarios_reject_reserved_incompatible_and_unsatisfiable_domains() {
+        let mut rng = StdRng::seed_from_u64(0x5348_414d_5445_5252);
+        let build = |asm: &str,
+                     scenario: IntegerShamtScenario,
+                     relationship: IntegerShamtRegisterScenario,
+                     register_range: (u8, u8),
+                     rng: &mut StdRng| {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let mut config = test_random_config();
+            config.scalar_integer_execution_config.shamt_scenarios = vec![scenario];
+            config
+                .scalar_integer_execution_config
+                .shamt_register_scenarios = vec![relationship];
+            config.register_operand_config.integer_register_number_range = register_range;
+            build_instruction_sequence(instruction, rng, &config)
+        };
+
+        for (asm, scenario, relationship, register_range) in [
+            (
+                "c.slli x9, 1",
+                IntegerShamtScenario::ZeroAmountIdentity,
+                IntegerShamtRegisterScenario::SourceAliasesDestination,
+                (8, 19),
+            ),
+            (
+                "c.srli x9, 1",
+                IntegerShamtScenario::OneBitBoundary,
+                IntegerShamtRegisterScenario::DistinctSourceDestination,
+                (8, 19),
+            ),
+            (
+                "slli x13, x14, 1",
+                IntegerShamtScenario::WordHighBitsNoise,
+                IntegerShamtRegisterScenario::DistinctSourceDestination,
+                (8, 19),
+            ),
+            (
+                "rori x13, x14, 1",
+                IntegerShamtScenario::OneBitBoundary,
+                IntegerShamtRegisterScenario::DistinctSourceDestination,
+                (8, 8),
+            ),
+        ] {
+            let error = build(asm, scenario, relationship, register_range, &mut rng)
+                .expect_err("incompatible shamt domain must fail without fallback");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot realize configured shamt")
+            );
+        }
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("slli x13, x14, 1", IsaDecodeContext::RV64)
+                .expect("decode SLLI");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.shamt_scenarios =
+            vec![IntegerShamtScenario::OneBitBoundary];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("one-sided shamt configuration must fail");
+        assert!(error.to_string().contains("must either both be nonempty"));
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("srli x13, x14, 1", IsaDecodeContext::RV64)
+                .expect("decode SRLI");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.shamt_scenarios = vec![
+            IntegerShamtScenario::MaximumAmount,
+            IntegerShamtScenario::MaximumAmount,
+        ];
+        config
+            .scalar_integer_execution_config
+            .shamt_register_scenarios =
+            vec![IntegerShamtRegisterScenario::SourceAliasesDestination];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("duplicate shamt scenarios must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("shamt_scenarios contains duplicate")
+        );
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("srai x13, x14, 1", IsaDecodeContext::RV64)
+                .expect("decode SRAI");
+        let sequence = build_instruction_sequence(instruction, &mut rng, &RandomConfig::default())
+            .expect("both empty shamt domains are an explicit opt-out");
+        assert!(sequence.pre_instructions.is_empty());
+        assert_eq!(
+            sequence
+                .instruction
+                .sequence_integer_shamt_setup()
+                .expect("SRAI shamt metadata")
+                .amount,
+            1
         );
     }
 

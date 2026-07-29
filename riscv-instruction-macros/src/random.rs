@@ -29,6 +29,8 @@ struct SequenceArgs {
     integer_comparison: Option<String>,
     integer_multiply: Option<String>,
     integer_shift: Option<String>,
+    integer_shamt: Option<String>,
+    integer_shamt_operand: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -421,6 +423,38 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_shift = Some(operation);
+                } else if name_value.path.is_ident("integer_shamt") {
+                    let operation = parse_string_literal_value(&name_value.value, "integer_shamt")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "rotate_right"
+                            | "rotate_right_word"
+                            | "compressed_logical_left"
+                            | "compressed_logical_right"
+                            | "compressed_arithmetic_right"
+                            | "logical_left"
+                            | "logical_left_word"
+                            | "logical_right"
+                            | "logical_right_word"
+                            | "arithmetic_right"
+                            | "arithmetic_right_word"
+                            | "shift_left_unsigned_word"
+                            | "bit_clear"
+                            | "bit_extract"
+                            | "bit_invert"
+                            | "bit_set"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!("unsupported integer shamt operation `{operation}`"),
+                        ));
+                    }
+                    args.integer_shamt = Some(operation);
+                } else if name_value.path.is_ident("integer_shamt_operand") {
+                    args.integer_shamt_operand = Some(parse_string_literal_value(
+                        &name_value.value,
+                        "integer_shamt_operand",
+                    )?);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -795,6 +829,8 @@ fn generate_sequence_hints_impl(
     let integer_multiply_operation_ident =
         quote!(::riscv_instruction_types::IntegerMultiplyOperation);
     let integer_shift_operation_ident = quote!(::riscv_instruction_types::IntegerShiftOperation);
+    let integer_shamt_setup_ident = quote!(::riscv_instruction_types::IntegerShamtSequenceSetup);
+    let integer_shamt_operation_ident = quote!(::riscv_instruction_types::IntegerShamtOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
     let scalar_floating_point_format_ident =
@@ -1097,6 +1133,13 @@ fn generate_sequence_hints_impl(
                     },
                     None => None,
                 };
+            let integer_shamt_field_ident = match &sequence_args.integer_shamt_operand {
+                Some(field_name) => match find_named_field(fields_named, field_name) {
+                    Ok(field) => field.ident.clone(),
+                    Err(err) => return err.to_compile_error(),
+                },
+                None => None,
+            };
             let stack_frame_field_ident = match &sequence_args.stack_frame_operand {
                 Some(field_name) => match find_named_field(fields_named, field_name) {
                     Ok(field) => field.ident.clone(),
@@ -1157,6 +1200,15 @@ fn generate_sequence_hints_impl(
                 return syn::Error::new_spanned(
                     name,
                     "`direct_control_flow` and `direct_control_flow_immediate` must be specified together",
+                )
+                .to_compile_error();
+            }
+            if sequence_args.integer_shamt.is_some()
+                != sequence_args.integer_shamt_operand.is_some()
+            {
+                return syn::Error::new_spanned(
+                    name,
+                    "`integer_shamt` and `integer_shamt_operand` must be specified together",
                 )
                 .to_compile_error();
             }
@@ -1498,6 +1550,77 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("integer shift argument was validated while parsing"),
             };
+            let integer_shamt_setup_body = match (
+                sequence_args.integer_shamt.as_deref(),
+                integer_shamt_field_ident.as_ref(),
+            ) {
+                (Some(operation), Some(field_ident)) => {
+                    let operation = match operation {
+                        "rotate_right" => quote! { #integer_shamt_operation_ident::RotateRight },
+                        "rotate_right_word" => {
+                            quote! { #integer_shamt_operation_ident::RotateRightWord }
+                        }
+                        "compressed_logical_left" => {
+                            quote! { #integer_shamt_operation_ident::CompressedLogicalLeft }
+                        }
+                        "compressed_logical_right" => {
+                            quote! { #integer_shamt_operation_ident::CompressedLogicalRight }
+                        }
+                        "compressed_arithmetic_right" => {
+                            quote! { #integer_shamt_operation_ident::CompressedArithmeticRight }
+                        }
+                        "logical_left" => quote! { #integer_shamt_operation_ident::LogicalLeft },
+                        "logical_left_word" => {
+                            quote! { #integer_shamt_operation_ident::LogicalLeftWord }
+                        }
+                        "logical_right" => quote! { #integer_shamt_operation_ident::LogicalRight },
+                        "logical_right_word" => {
+                            quote! { #integer_shamt_operation_ident::LogicalRightWord }
+                        }
+                        "arithmetic_right" => {
+                            quote! { #integer_shamt_operation_ident::ArithmeticRight }
+                        }
+                        "arithmetic_right_word" => {
+                            quote! { #integer_shamt_operation_ident::ArithmeticRightWord }
+                        }
+                        "shift_left_unsigned_word" => {
+                            quote! { #integer_shamt_operation_ident::ShiftLeftUnsignedWord }
+                        }
+                        "bit_clear" => quote! { #integer_shamt_operation_ident::BitClear },
+                        "bit_extract" => quote! { #integer_shamt_operation_ident::BitExtract },
+                        "bit_invert" => quote! { #integer_shamt_operation_ident::BitInvert },
+                        "bit_set" => quote! { #integer_shamt_operation_ident::BitSet },
+                        _ => unreachable!("integer shamt argument was validated while parsing"),
+                    };
+                    quote! {
+                        Some(#integer_shamt_setup_ident {
+                            operation: #operation,
+                            amount: ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident),
+                        })
+                    }
+                }
+                (None, None) => quote! { None },
+                _ => unreachable!("integer shamt sequence arguments were validated together"),
+            };
+            let set_integer_shamt_body = match (
+                sequence_args.integer_shamt_operand.as_deref(),
+                integer_shamt_field_ident.as_ref(),
+            ) {
+                (Some(operand_name), Some(field_ident)) => quote! {
+                    ::riscv_instruction_types::set_validated_u32_operand_from_i64(
+                        &mut self.#field_ident,
+                        #operand_name,
+                        i64::from(amount),
+                    )
+                },
+                (None, None) => quote! {
+                    Err(::riscv_instruction_types::OperandAccessError::new(
+                        "integer shamt sequence",
+                        "instruction does not expose a mutable shamt operand",
+                    ))
+                },
+                _ => unreachable!("integer shamt sequence arguments were validated together"),
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1673,6 +1796,17 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_shift_operation(&self) -> Option<#integer_shift_operation_ident> {
                         #integer_shift_body
+                    }
+
+                    fn sequence_integer_shamt_setup(&self) -> Option<#integer_shamt_setup_ident> {
+                        #integer_shamt_setup_body
+                    }
+
+                    fn sequence_set_integer_shamt(
+                        &mut self,
+                        amount: u32,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        #set_integer_shamt_body
                     }
 
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1872,6 +2006,28 @@ fn generate_sequence_hints_impl(
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
                     Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_shamt_setup_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_shamt_setup(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let set_integer_shamt_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_set_integer_shamt(inner, amount) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => Err(::riscv_instruction_types::OperandAccessError::new("integer shamt sequence", "enum variant does not expose a mutable shamt operand")) },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => Err(::riscv_instruction_types::OperandAccessError::new("integer shamt sequence", "enum variant does not expose a mutable shamt operand")) },
+                    Fields::Unit => quote! { Self::#variant_ident => Err(::riscv_instruction_types::OperandAccessError::new("integer shamt sequence", "enum variant does not expose a mutable shamt operand")) },
                 }
             });
             let scalar_integer_dependency_match_arms = data_enum.variants.iter().map(|variant| {
@@ -2113,6 +2269,21 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_shamt_setup(&self) -> Option<#integer_shamt_setup_ident> {
+                        match self {
+                            #(#integer_shamt_setup_match_arms),*
+                        }
+                    }
+
+                    fn sequence_set_integer_shamt(
+                        &mut self,
+                        amount: u32,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        match self {
+                            #(#set_integer_shamt_match_arms),*
+                        }
+                    }
+
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
                         match self {
                             #(#scalar_integer_dependency_match_arms),*
@@ -2262,6 +2433,8 @@ mod tests {
                 integer_comparison = "signed",
                 integer_multiply = "signed_high",
                 integer_shift = "rotate_right",
+                integer_shamt = "logical_left",
+                integer_shamt_operand = "shamt",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2272,6 +2445,7 @@ mod tests {
                 xs1: IntegerRegister,
                 csr: WritableCsr,
                 imm: LinearBranchImmediate<12>,
+                shamt: ShiftAmount<6>,
                 fs1: FloatingPointRegister,
                 rm: RoundingMode,
             }
@@ -2302,6 +2476,8 @@ mod tests {
                 integer_comparison: Some("signed".to_string()),
                 integer_multiply: Some("signed_high".to_string()),
                 integer_shift: Some("rotate_right".to_string()),
+                integer_shamt: Some("logical_left".to_string()),
+                integer_shamt_operand: Some("shamt".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,

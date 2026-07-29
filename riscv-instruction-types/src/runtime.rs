@@ -201,6 +201,72 @@ impl IntegerShiftOperation {
     }
 }
 
+/// Exact architectural operation for the 16 checked-in instructions carrying
+/// a `ShiftAmount` immediate operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerShamtOperation {
+    RotateRight,
+    RotateRightWord,
+    CompressedLogicalLeft,
+    CompressedLogicalRight,
+    CompressedArithmeticRight,
+    LogicalLeft,
+    LogicalLeftWord,
+    LogicalRight,
+    LogicalRightWord,
+    ArithmeticRight,
+    ArithmeticRightWord,
+    ShiftLeftUnsignedWord,
+    BitClear,
+    BitExtract,
+    BitInvert,
+    BitSet,
+}
+
+impl IntegerShamtOperation {
+    const fn is_compressed(self) -> bool {
+        matches!(
+            self,
+            Self::CompressedLogicalLeft
+                | Self::CompressedLogicalRight
+                | Self::CompressedArithmeticRight
+        )
+    }
+
+    const fn is_word(self) -> bool {
+        matches!(
+            self,
+            Self::RotateRightWord
+                | Self::LogicalLeftWord
+                | Self::LogicalRightWord
+                | Self::ArithmeticRightWord
+        )
+    }
+
+    const fn supports_word_high_bits_noise(self) -> bool {
+        self.is_word() || matches!(self, Self::ShiftLeftUnsignedWord)
+    }
+
+    const fn amount_width(self, config: &RandomConfig) -> u8 {
+        if self.is_word() {
+            32
+        } else {
+            config.xlen_bits()
+        }
+    }
+
+    const fn source_operand_name(self) -> &'static str {
+        if self.is_compressed() { "xd" } else { "xs1" }
+    }
+}
+
+/// Structured operation and current encoded shamt for one immediate target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegerShamtSequenceSetup {
+    pub operation: IntegerShamtOperation,
+    pub amount: u32,
+}
+
 /// Semantic class of a plain scalar integer instruction whose register operands may be safely
 /// rewritten by a cross-instruction dependency strategy.
 ///
@@ -353,6 +419,17 @@ pub trait InstructionSequenceHints {
 
     fn sequence_integer_shift_operation(&self) -> Option<IntegerShiftOperation> {
         None
+    }
+
+    fn sequence_integer_shamt_setup(&self) -> Option<IntegerShamtSequenceSetup> {
+        None
+    }
+
+    fn sequence_set_integer_shamt(&mut self, _amount: u32) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::new(
+            "integer shamt sequence",
+            "instruction does not expose a mutable shamt operand",
+        ))
     }
 
     fn sequence_scalar_integer_dependency_class(&self) -> Option<ScalarIntegerDependencyClass> {
@@ -1644,6 +1721,221 @@ where
     )
 }
 
+fn shamt_scenario_is_compatible(
+    scenario: crate::IntegerShamtScenario,
+    operation: IntegerShamtOperation,
+) -> bool {
+    match scenario {
+        crate::IntegerShamtScenario::ZeroAmountIdentity => !operation.is_compressed(),
+        crate::IntegerShamtScenario::WordHighBitsNoise => operation.supports_word_high_bits_noise(),
+        crate::IntegerShamtScenario::OneBitBoundary
+        | crate::IntegerShamtScenario::MidpointAmount
+        | crate::IntegerShamtScenario::MaximumAmount
+        | crate::IntegerShamtScenario::AlternatingBits => true,
+    }
+}
+
+fn shamt_scenario_amount(
+    scenario: crate::IntegerShamtScenario,
+    operation: IntegerShamtOperation,
+    config: &RandomConfig,
+) -> u32 {
+    let width = u32::from(operation.amount_width(config));
+    match scenario {
+        crate::IntegerShamtScenario::ZeroAmountIdentity => 0,
+        crate::IntegerShamtScenario::OneBitBoundary => 1,
+        crate::IntegerShamtScenario::MidpointAmount => width / 2,
+        crate::IntegerShamtScenario::MaximumAmount => width - 1,
+        crate::IntegerShamtScenario::AlternatingBits => (width / 3).max(1),
+        crate::IntegerShamtScenario::WordHighBitsNoise => 1,
+    }
+}
+
+fn shamt_scenario_source_bits(
+    scenario: crate::IntegerShamtScenario,
+    operation: IntegerShamtOperation,
+    amount: u32,
+    config: &RandomConfig,
+) -> u64 {
+    let width = operation.amount_width(config);
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let alternating = 0xaaaa_aaaa_aaaa_aaaau64 & mask;
+    match operation {
+        IntegerShamtOperation::BitClear => mask,
+        IntegerShamtOperation::BitExtract => 1u64 << amount,
+        IntegerShamtOperation::BitInvert => alternating,
+        IntegerShamtOperation::BitSet => 0,
+        _ => match scenario {
+            crate::IntegerShamtScenario::ZeroAmountIdentity => alternating,
+            crate::IntegerShamtScenario::OneBitBoundary => (1u64 << (width - 1)) | 1,
+            crate::IntegerShamtScenario::MidpointAmount => 0xf0f0_0f0f_f0f0_0f0fu64 & mask,
+            crate::IntegerShamtScenario::MaximumAmount => (1u64 << (width - 1)) | 1,
+            crate::IntegerShamtScenario::AlternatingBits => alternating,
+            crate::IntegerShamtScenario::WordHighBitsNoise => 0xaaaa_aaaa_8000_0001,
+        },
+    }
+}
+
+fn shamt_register_pairs(
+    operation: IntegerShamtOperation,
+    relationship: crate::IntegerShamtRegisterScenario,
+    config: &RandomConfig,
+) -> Vec<(u8, u8)> {
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let source_candidates = (minimum.max(1)..=maximum.min(31)).filter(|number| match operation {
+        IntegerShamtOperation::CompressedLogicalRight
+        | IntegerShamtOperation::CompressedArithmeticRight => (8..=15).contains(number),
+        _ => true,
+    });
+    let destination_candidates = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let mut pairs = Vec::new();
+    for source in source_candidates {
+        if operation.is_compressed() {
+            if relationship == crate::IntegerShamtRegisterScenario::SourceAliasesDestination {
+                pairs.push((source, source));
+            }
+            continue;
+        }
+        for &destination in &destination_candidates {
+            let matches = match relationship {
+                crate::IntegerShamtRegisterScenario::DistinctSourceDestination => {
+                    source != destination
+                }
+                crate::IntegerShamtRegisterScenario::SourceAliasesDestination => {
+                    source == destination
+                }
+            };
+            if matches {
+                pairs.push((source, destination));
+            }
+        }
+    }
+    pairs
+}
+
+fn append_integer_shamt_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    setup: Option<IntegerShamtSequenceSetup>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess + InstructionSequenceHints,
+    R: rand::Rng,
+{
+    let Some(setup) = setup else {
+        return Ok(());
+    };
+    let scenarios = &config.scalar_integer_execution_config.shamt_scenarios;
+    let relationships = &config
+        .scalar_integer_execution_config
+        .shamt_register_scenarios;
+    if scenarios.is_empty() && relationships.is_empty() {
+        return Ok(());
+    }
+    if scenarios.is_empty() || relationships.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer shamt sequence",
+            "shamt_scenarios and shamt_register_scenarios must both be nonempty for a directed immediate target",
+        ));
+    }
+
+    let mut feasible = Vec::new();
+    for scenario in scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| shamt_scenario_is_compatible(*scenario, setup.operation))
+    {
+        let amount = shamt_scenario_amount(scenario, setup.operation, config);
+        let source_bits = shamt_scenario_source_bits(scenario, setup.operation, amount, config);
+        for relationship in relationships.iter().copied() {
+            let pairs = shamt_register_pairs(setup.operation, relationship, config);
+            if !pairs.is_empty() {
+                feasible.push((scenario, relationship, amount, source_bits, pairs));
+            }
+        }
+    }
+    if feasible.is_empty() {
+        let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+        return Err(RandomGenerationError::new(
+            "integer shamt sequence",
+            format!(
+                "{:#?} cannot realize configured shamt scenarios {scenarios:?} and register relationships {relationships:?} inside integer register domain x{minimum}-x{maximum}",
+                setup.operation
+            ),
+        ));
+    }
+
+    let (_, _, amount, source_bits, pairs) = &feasible[rng.random_range(0..feasible.len())];
+    let (source_number, destination_number) = pairs[rng.random_range(0..pairs.len())];
+    let source_operand_name = setup.operation.source_operand_name();
+    main_instruction
+        .set_register_operand(
+            source_operand_name,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number: source_number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "integer shamt sequence",
+                format!(
+                    "failed to assign {source_operand_name}=x{source_number} for {:?}: {error}",
+                    setup.operation
+                ),
+            )
+        })?;
+    if source_operand_name != "xd" {
+        main_instruction
+            .set_register_operand(
+                "xd",
+                RuntimeRegisterAssignment {
+                    bank: RegisterBank::Integer,
+                    number: destination_number,
+                    numbering: RegisterNumbering::Physical,
+                },
+            )
+            .map_err(|error| {
+                RandomGenerationError::new(
+                    "integer shamt sequence",
+                    format!(
+                        "failed to assign xd=x{destination_number} for {:?}: {error}",
+                        setup.operation
+                    ),
+                )
+            })?;
+    }
+    main_instruction
+        .sequence_set_integer_shamt(*amount)
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "integer shamt sequence",
+                format!(
+                    "failed to assign shamt={amount} for {:?}: {error}",
+                    setup.operation
+                ),
+            )
+        })?;
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: IntegerRegister::new(source_number).map_err(|error| {
+            RandomGenerationError::new(
+                "integer shamt sequence",
+                format!("invalid source register x{source_number}: {error}"),
+            )
+        })?,
+        immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, *source_bits),
+        purpose: LoadImmediatePurpose::Generic,
+    }));
+    Ok(())
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -2349,6 +2641,15 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_shift_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_shamt_setup = main_instruction.sequence_integer_shamt_setup();
+    append_integer_shamt_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_shamt_setup,
         rng,
         config,
     )?;

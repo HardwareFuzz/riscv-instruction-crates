@@ -208,6 +208,29 @@ impl CodeGenerator {
         if let Some(operation) = integer_shift {
             args.push(quote! { integer_shift = #operation });
         }
+        let integer_shamt = match instruction.name.as_str() {
+            "rori" => Some("rotate_right"),
+            "roriw" => Some("rotate_right_word"),
+            "c.slli" => Some("compressed_logical_left"),
+            "c.srli" => Some("compressed_logical_right"),
+            "c.srai" => Some("compressed_arithmetic_right"),
+            "slli" => Some("logical_left"),
+            "slliw" => Some("logical_left_word"),
+            "srli" => Some("logical_right"),
+            "srliw" => Some("logical_right_word"),
+            "srai" => Some("arithmetic_right"),
+            "sraiw" => Some("arithmetic_right_word"),
+            "slli.uw" => Some("shift_left_unsigned_word"),
+            "bclri" => Some("bit_clear"),
+            "bexti" => Some("bit_extract"),
+            "binvi" => Some("bit_invert"),
+            "bseti" => Some("bit_set"),
+            _ => None,
+        };
+        if let Some(operation) = integer_shamt {
+            args.push(quote! { integer_shamt = #operation });
+            args.push(quote! { integer_shamt_operand = "shamt" });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),

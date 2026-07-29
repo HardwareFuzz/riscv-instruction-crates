@@ -702,6 +702,39 @@ pub enum IntegerShiftScenario {
     WordHighBitsNoise,
 }
 
+/// Directed source-value and encoded-index scenarios for instructions whose
+/// catalog operand kind is `ShiftAmount`.
+///
+/// Unlike register shifts, an immediate shift amount cannot encode the
+/// architectural width or width plus one. The boundary domain is therefore
+/// zero through `width-1`; compressed encodings that reserve zero reject the
+/// zero scenario instead of substituting one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerShamtScenario {
+    /// Encoded shamt zero with a dense source value; reserved compressed forms reject it.
+    ZeroAmountIdentity,
+    /// Encoded shamt one with both the source sign bit and bit zero set.
+    OneBitBoundary,
+    /// Encoded shamt equal to half the operation width.
+    MidpointAmount,
+    /// Largest encodable/effective amount, `width-1`.
+    MaximumAmount,
+    /// Dense alternating source bits with a nontrivial non-boundary amount.
+    AlternatingBits,
+    /// RV64 W and SLLI.UW source with unrelated upper 32-bit noise.
+    WordHighBitsNoise,
+}
+
+/// Exact source/destination relationship for immediate shifts, rotates, and
+/// single-bit-index operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerShamtRegisterScenario {
+    /// Source and destination use different nonzero physical registers.
+    DistinctSourceDestination,
+    /// Destination overwrites the same physical register read as the source.
+    SourceAliasesDestination,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -718,6 +751,10 @@ pub struct ScalarIntegerExecutionConfig {
     pub multiply_scenarios: Vec<IntegerMultiplyScenario>,
     #[serde(default)]
     pub shift_scenarios: Vec<IntegerShiftScenario>,
+    #[serde(default)]
+    pub shamt_scenarios: Vec<IntegerShamtScenario>,
+    #[serde(default)]
+    pub shamt_register_scenarios: Vec<IntegerShamtRegisterScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -1827,6 +1864,29 @@ impl RandomConfig {
             "scalar_integer_execution_config.shift_scenarios",
             &self.scalar_integer_execution_config.shift_scenarios,
         )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.shamt_scenarios",
+            &self.scalar_integer_execution_config.shamt_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.shamt_register_scenarios",
+            &self
+                .scalar_integer_execution_config
+                .shamt_register_scenarios,
+        )?;
+        if self
+            .scalar_integer_execution_config
+            .shamt_scenarios
+            .is_empty()
+            != self
+                .scalar_integer_execution_config
+                .shamt_register_scenarios
+                .is_empty()
+        {
+            return Err(invalid_config(
+                "scalar_integer_execution_config.shamt_scenarios and shamt_register_scenarios must either both be nonempty or both be empty to opt out",
+            ));
+        }
         let lr_sc = &self.lr_sc_execution_config;
         let mut unique_store_conditional_scenarios = std::collections::HashSet::new();
         for scenario in &lr_sc.store_conditional_scenarios {
