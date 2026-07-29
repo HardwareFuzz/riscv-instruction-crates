@@ -102,9 +102,25 @@
   关系、结果模型和 round-trip；fuzz 侧只用 Spike 对相同矩阵逐目标读取真实 destination commit
   write，验证原始 opcode、紧邻 marker、无异常和正常退出。两个配置域必须同时非空或同时 opt-out；
   不兼容值/关系、缺 x0、寄存器容量不足与重复项均直接报错，不替换值、关系、范围、扩展或 opcode。
-- 61 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
+- 21 条 scalar crypto building-block/SHA/SM3 指令现在携带精确 `IntegerCryptoOperation`：
+  `pack/packh/packw`、`xperm4/xperm8`、四条 SHA-256、十条 RV32/RV64 SHA-512，以及
+  `sm3p0/sm3p1`。14 种显式值场景覆盖 zero/all-ones、交替位、最低/最高单 bit、相等非零源、
+  PACK halfword/byte 边界、XPERM identity/reverse/out-of-range、已知 hash pattern、RV64 word
+  高位噪声和 RV32 SHA-512 跨 word；十种物理寄存器关系分别覆盖 unary 的 distinct/alias/x0 与
+  binary 的 all-distinct、destination alias 任一 source、source alias、all-alias 和任一 source=x0。
+  XPERM4 的 RV64 4-bit index 恰好完整覆盖 16 个 nibble，因此不存在可编码的 out-of-range index，
+  该组合从合法域排除而不是伪造边界；RV32 XPERM4 和双 XLEN XPERM8 均覆盖越界归零。RV64 上
+  SHA-256/SM3 与 PACKW 的 32-bit 结果按规范 sign-extend；RV32 SHA-512 high/low/result-pair 形式按
+  两个 32-bit source 的精确 rotate/shift 跨 word 公式独立建模。RV32 的 400 项、RV64 的 301 项，
+  共 701 项静态矩阵逐一检查精确 source、operation、物理寄存器关系、结果模型和 round-trip；fuzz
+  侧只用 Spike 对同一矩阵读取真实 destination commit write，验证原始 opcode、唯一 marker、无异常
+  和正常退出。即使 objdump 把 `pack rd, rs, x0` 显示为 `zext.h`，trace 也使用生成器保存的 typed
+  source opcode，不把别名当成替换结果。单边/重复配置、不兼容场景、alias/value 冲突、缺 x0 或
+  寄存器容量不足都直接报错，不替换值、关系、范围、扩展或 opcode。
+- 82 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
   add/sub、comparison、multiply、logical 外，白名单还覆盖 I shifts、Zba/Zbb/Zbc/Zbs 的双寄存器
-  bitmanip、上述 unary Zbb/Zbkb 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
+  bitmanip、上述 unary Zbb/Zbkb、21 条 scalar crypto 和 Zicond conditional-zero；立即数形式仍不在
+  白名单。fuzz testcase
   pipeline 可以显式生成 RAW、WAR、WAW 和 result-feedback 链；每条 edge 都记录前后 slot、物理
   寄存器和 operand name，并在提交前从 typed instruction 重新验证。候选必须无 pre/post 胶囊、
   无 memory operand 且只含 plain integer source/destination；依赖覆盖空域、双 hart 保护后容量不足、
@@ -416,8 +432,9 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
   register shift/rotate、4 条 Zbs register-index、全部 16 条 typed `ShiftAmount` 立即数指令，以及
-  22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond 与 14 条 unary Zbb/Zbkb 指令已有可复现
-  relationship profile。剩余工作是为不在该 plain allowlist 中的其他 scalar/crypto、
+  22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond、14 条 unary Zbb/Zbkb 和 21 条
+  PACK/XPERM/SHA/SM3 scalar crypto 指令已有可复现 relationship profile。剩余工作是为不在该
+  plain allowlist 中的其他 scalar/crypto（包括带 byte-select/immediate 的 AES/SM4）、
   saturating/rounding、AMO/CSR/privileged 与 vector 指令建立同等级数值和状态关系；当前
   result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
 
