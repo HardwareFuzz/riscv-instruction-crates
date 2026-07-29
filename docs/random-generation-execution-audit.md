@@ -60,6 +60,13 @@
   `INT_MIN × -1`、`INT_MIN²`、`-1 × UINT_MAX`、`UINT_MAX²`、交替位和 RV64 MULW 高位噪声。
   54 个合法实例（RV32 24、RV64 30）逐一检查精确源值、高半数学结果、alias 与 round-trip，并用 Spike
   验证原始指令/唯一 marker trace multiset、无异常和正常退出；signedness/word 不兼容空域直接报错。
+- 10 条寄存器形式 `sll/srl/sra/rol/ror/sllw/srlw/sraw/rolw/rorw` 现在携带精确 operation/word
+  metadata。8 种配置场景覆盖 shift amount 为 0、1、有效最大值、operand width、width+1、全 1，
+  同寄存器相等非零 source，以及 RV64 W data/amount 高位噪声。width 与 width+1 必须原样送入目标，
+  分别由硬件掩码为 0 和 1；生成器不预先 clamp。110 个合法实例（RV32 35、RV64 75）逐一检查
+  精确 source、effective amount、alias 和 round-trip；相同矩阵用 Spike 逐项验证目标 x13 精确结果、
+  原始 opcode/唯一 marker、无异常和正常退出。word-only 场景配非 W 指令、`x0`-only 非零请求、
+  重复场景或寄存器域无解都直接报错，不换成普通随机输入或扩大范围。
 - 47 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
   add/sub、comparison、multiply、logical 外，白名单还覆盖 I shifts、Zba/Zbb/Zbc/Zbs 的双寄存器
   bitmanip 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
@@ -372,9 +379,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   region 与无 external reservation-set writer 合同；后者在 target 前执行 LR+SC，利用 intervening-SC
   必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
-- 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界和 multiply high-half 已有可复现
-  relationship profile。剩余工作是为 shift/rotate、bitmanip、crypto、saturating/rounding 等指令
-  建立同等级的数值关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
+- 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half 和上述 10 条
+  register shift/rotate 已有可复现 relationship profile。剩余工作是为 immediate shift/rotate、其他
+  bitmanip、crypto、saturating/rounding 等指令建立同等级的数值关系；当前 result-feedback 解决的是
+  寄存器数据流，不等价于这些语义边界场景。
 
 ## 需要增加的显式策略
 
