@@ -746,6 +746,8 @@ fn expected_exception_policy(
         return ExpectedExceptionPolicy::RequiredAndMustResume;
     }
     if matches!(control_flow, ControlFlowClassification::PrivilegedReturn)
+        || instruction.semantics.csr.is_some()
+        || instruction.extension.as_str() == "Zicfiss"
         || instruction.extension.as_str().starts_with('S')
         || instruction.extension.as_str() == "H"
     {
