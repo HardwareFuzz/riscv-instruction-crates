@@ -203,6 +203,10 @@ impl CodeGenerator {
             "sraw" => Some("arithmetic_right_word"),
             "rolw" => Some("rotate_left_word"),
             "rorw" => Some("rotate_right_word"),
+            "bclr" => Some("bit_clear"),
+            "bext" => Some("bit_extract"),
+            "binv" => Some("bit_invert"),
+            "bset" => Some("bit_set"),
             _ => None,
         };
         if let Some(operation) = integer_shift {

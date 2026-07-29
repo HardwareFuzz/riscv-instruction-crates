@@ -165,7 +165,8 @@ impl IntegerMultiplyOperation {
     }
 }
 
-/// Operation and architectural input width for scalar register shifts and rotates.
+/// Operation and architectural input width for scalar register shifts, rotates,
+/// and Zbs single-bit operations whose index comes from a register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntegerShiftOperation {
     LogicalLeft,
@@ -178,6 +179,10 @@ pub enum IntegerShiftOperation {
     ArithmeticRightWord,
     RotateLeftWord,
     RotateRightWord,
+    BitClear,
+    BitExtract,
+    BitInvert,
+    BitSet,
 }
 
 impl IntegerShiftOperation {
@@ -1661,18 +1666,45 @@ fn shift_scenario_operands(
     let sign_bit = 1u64 << (width - 1);
     let alternating = 0xaaaa_aaaa_aaaa_aaaau64 & mask;
 
-    match scenario {
-        IntegerShiftScenario::ZeroAmountIdentity => (alternating, 0, false),
-        IntegerShiftScenario::OneBitBoundary => (sign_bit | 1, 1, false),
-        IntegerShiftScenario::MaximumEffectiveAmount => (mask, u64::from(width - 1), false),
-        IntegerShiftScenario::MaskedWidthAmount => (alternating, u64::from(width), false),
-        IntegerShiftScenario::MaskedWidthPlusOne => (sign_bit | 1, u64::from(width) + 1, false),
-        IntegerShiftScenario::AllOnesAmount => (alternating, u64::MAX, false),
-        IntegerShiftScenario::EqualNonzero => (3, 3, true),
-        IntegerShiftScenario::WordHighBitsNoise => {
-            (0xaaaa_aaaa_8000_0001, 0x5555_5555_0000_0021, false)
-        }
+    if scenario == IntegerShiftScenario::EqualNonzero {
+        return (3, 3, true);
     }
+    if scenario == IntegerShiftScenario::WordHighBitsNoise {
+        return (0xaaaa_aaaa_8000_0001, 0x5555_5555_0000_0021, false);
+    }
+
+    let amount = match scenario {
+        IntegerShiftScenario::ZeroAmountIdentity => 0,
+        IntegerShiftScenario::OneBitBoundary => 1,
+        IntegerShiftScenario::MaximumEffectiveAmount => u64::from(width - 1),
+        IntegerShiftScenario::MaskedWidthAmount => u64::from(width),
+        IntegerShiftScenario::MaskedWidthPlusOne => u64::from(width) + 1,
+        IntegerShiftScenario::AllOnesAmount => u64::MAX,
+        IntegerShiftScenario::EqualNonzero | IntegerShiftScenario::WordHighBitsNoise => {
+            unreachable!("handled before operation-specific source construction")
+        }
+    };
+    let effective_index = amount & u64::from(width - 1);
+    let value = match operation {
+        IntegerShiftOperation::BitClear => mask,
+        IntegerShiftOperation::BitExtract => 1u64 << effective_index,
+        IntegerShiftOperation::BitInvert => alternating,
+        IntegerShiftOperation::BitSet => 0,
+        _ => match scenario {
+            IntegerShiftScenario::ZeroAmountIdentity => alternating,
+            IntegerShiftScenario::OneBitBoundary | IntegerShiftScenario::MaskedWidthPlusOne => {
+                sign_bit | 1
+            }
+            IntegerShiftScenario::MaximumEffectiveAmount => mask,
+            IntegerShiftScenario::MaskedWidthAmount | IntegerShiftScenario::AllOnesAmount => {
+                alternating
+            }
+            IntegerShiftScenario::EqualNonzero | IntegerShiftScenario::WordHighBitsNoise => {
+                unreachable!("handled before operation-specific source construction")
+            }
+        },
+    };
+    (value, amount, false)
 }
 
 fn append_integer_shift_sequence_setup<T, R>(

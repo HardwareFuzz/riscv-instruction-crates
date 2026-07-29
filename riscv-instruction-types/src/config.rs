@@ -675,7 +675,8 @@ pub enum IntegerMultiplyScenario {
     WordHighBitsNoise,
 }
 
-/// Directed operands for register-register shifts and rotates.
+/// Directed operands for register-register shifts, rotates, and Zbs
+/// single-bit operations with a register-provided index.
 ///
 /// RISC-V masks a register shift amount to five bits for 32-bit operations and
 /// six bits for 64-bit operations. The scenarios at and above the architectural
@@ -684,9 +685,10 @@ pub enum IntegerMultiplyScenario {
 /// instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntegerShiftScenario {
-    /// A dense data value shifted by zero, preserving the input exactly.
+    /// Amount/index zero. Shifts and rotates preserve a dense input; Zbs
+    /// operations use an operation-specific source that exposes bit zero.
     ZeroAmountIdentity,
-    /// Shift or rotate a value containing both the sign bit and bit zero by one.
+    /// Amount/index one with an operation-specific source exposing the boundary.
     OneBitBoundary,
     /// Use `XLEN-1` or 31 for a word operation, the largest effective amount.
     MaximumEffectiveAmount,

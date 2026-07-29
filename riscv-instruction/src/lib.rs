@@ -5470,6 +5470,26 @@ mod test {
                 "rorw",
                 IntegerShiftOperation::RotateRightWord,
             ),
+            (
+                IsaDecodeContext::RV32,
+                "bclr",
+                IntegerShiftOperation::BitClear,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "bext",
+                IntegerShiftOperation::BitExtract,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "binv",
+                IntegerShiftOperation::BitInvert,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "bset",
+                IntegerShiftOperation::BitSet,
+            ),
         ] {
             let asm = format!("{mnemonic} x13, x14, x15");
             let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
@@ -6404,6 +6424,16 @@ mod test {
         )
     }
 
+    fn shift_operation_is_register_bit_index(operation: IntegerShiftOperation) -> bool {
+        matches!(
+            operation,
+            IntegerShiftOperation::BitClear
+                | IntegerShiftOperation::BitExtract
+                | IntegerShiftOperation::BitInvert
+                | IntegerShiftOperation::BitSet
+        )
+    }
+
     fn shift_result_bits(
         value: u64,
         amount: u64,
@@ -6447,11 +6477,15 @@ mod test {
                     ((value >> amount) | value.wrapping_shl(width - amount)) & mask
                 }
             }
+            IntegerShiftOperation::BitClear => value & !(1u64 << amount),
+            IntegerShiftOperation::BitExtract => (value >> amount) & 1,
+            IntegerShiftOperation::BitInvert => value ^ (1u64 << amount),
+            IntegerShiftOperation::BitSet => value | (1u64 << amount),
         }
     }
 
     #[test]
-    fn shift_rotate_scenarios_cover_masked_amounts_aliases_and_word_noise() {
+    fn shift_rotate_and_register_bit_scenarios_cover_masked_amounts_aliases_and_word_noise() {
         let common = vec![
             IntegerShiftScenario::ZeroAmountIdentity,
             IntegerShiftScenario::OneBitBoundary,
@@ -6467,6 +6501,10 @@ mod test {
             ("sra", IntegerShiftOperation::ArithmeticRight),
             ("rol", IntegerShiftOperation::RotateLeft),
             ("ror", IntegerShiftOperation::RotateRight),
+            ("bclr", IntegerShiftOperation::BitClear),
+            ("bext", IntegerShiftOperation::BitExtract),
+            ("binv", IntegerShiftOperation::BitInvert),
+            ("bset", IntegerShiftOperation::BitSet),
         ];
         let word_operations = [
             ("sllw", IntegerShiftOperation::LogicalLeftWord),
@@ -6511,22 +6549,33 @@ mod test {
                     match scenario {
                         IntegerShiftScenario::ZeroAmountIdentity => {
                             assert_eq!(amount, 0);
-                            assert_eq!(result, value & mask);
+                            if !shift_operation_is_register_bit_index(operation) {
+                                assert_eq!(result, value & mask);
+                            }
                         }
                         IntegerShiftScenario::OneBitBoundary => {
                             assert_eq!(amount, 1);
-                            assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                            if !shift_operation_is_register_bit_index(operation) {
+                                assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                            }
                         }
                         IntegerShiftScenario::MaximumEffectiveAmount => {
-                            assert_eq!((value & mask, amount), (mask, u64::from(width - 1)));
+                            assert_eq!(amount, u64::from(width - 1));
+                            if !shift_operation_is_register_bit_index(operation) {
+                                assert_eq!(value & mask, mask);
+                            }
                         }
                         IntegerShiftScenario::MaskedWidthAmount => {
                             assert_eq!(amount, u64::from(width));
-                            assert_eq!(result, value & mask);
+                            if !shift_operation_is_register_bit_index(operation) {
+                                assert_eq!(result, value & mask);
+                            }
                         }
                         IntegerShiftScenario::MaskedWidthPlusOne => {
                             assert_eq!(amount, u64::from(width) + 1);
-                            assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                            if !shift_operation_is_register_bit_index(operation) {
+                                assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                            }
                         }
                         IntegerShiftScenario::AllOnesAmount => {
                             assert_eq!(amount, mask);
@@ -6537,6 +6586,34 @@ mod test {
                             assert_eq!(value_register, amount_register);
                         }
                         IntegerShiftScenario::WordHighBitsNoise => unreachable!(),
+                    }
+                    if shift_operation_is_register_bit_index(operation)
+                        && scenario != IntegerShiftScenario::EqualNonzero
+                    {
+                        let index = amount & u64::from(width - 1);
+                        let alternating = 0xaaaa_aaaa_aaaa_aaaau64 & mask;
+                        let (expected_source, expected_result) = match operation {
+                            IntegerShiftOperation::BitClear => (mask, mask & !(1u64 << index)),
+                            IntegerShiftOperation::BitExtract => (1u64 << index, 1),
+                            IntegerShiftOperation::BitInvert => {
+                                (alternating, alternating ^ (1u64 << index))
+                            }
+                            IntegerShiftOperation::BitSet => (0, 1u64 << index),
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(value & mask, expected_source);
+                        assert_eq!(result, expected_result);
+                    } else if shift_operation_is_register_bit_index(operation) {
+                        assert_eq!(
+                            result,
+                            match operation {
+                                IntegerShiftOperation::BitClear => 3,
+                                IntegerShiftOperation::BitExtract => 0,
+                                IntegerShiftOperation::BitInvert
+                                | IntegerShiftOperation::BitSet => 11,
+                                _ => unreachable!(),
+                            }
+                        );
                     }
                     if scenario != IntegerShiftScenario::EqualNonzero {
                         assert_ne!(value_register, amount_register);
@@ -6578,7 +6655,7 @@ mod test {
                 generated += 1;
             }
         }
-        assert_eq!(generated, 110);
+        assert_eq!(generated, 166);
     }
 
     #[test]
@@ -6592,6 +6669,17 @@ mod test {
             vec![IntegerShiftScenario::WordHighBitsNoise];
         let error = build_instruction_sequence(instruction, &mut rng, &config)
             .expect_err("word-only scenario must not fall back for SLL");
+        assert!(
+            error
+                .to_string()
+                .contains("contains no scenario compatible")
+        );
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("bext x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode BEXT");
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("word-only scenario must not fall back for BEXT");
         assert!(
             error
                 .to_string()

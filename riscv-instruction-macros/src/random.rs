@@ -414,11 +414,15 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                             | "arithmetic_right_word"
                             | "rotate_left_word"
                             | "rotate_right_word"
+                            | "bit_clear"
+                            | "bit_extract"
+                            | "bit_invert"
+                            | "bit_set"
                     ) {
                         return Err(syn::Error::new(
                             name_value.value.span(),
                             format!(
-                                "unsupported integer shift operation `{operation}`; expected a register shift/rotate operation with an optional `_word` suffix"
+                                "unsupported integer shift operation `{operation}`; expected a register shift/rotate operation with an optional `_word` suffix or a Zbs register bit operation"
                             ),
                         ));
                     }
@@ -979,6 +983,18 @@ fn generate_sequence_hints_impl(
                         }
                         Some("rotate_right_word") => {
                             quote! { Some(#integer_shift_operation_ident::RotateRightWord) }
+                        }
+                        Some("bit_clear") => {
+                            quote! { Some(#integer_shift_operation_ident::BitClear) }
+                        }
+                        Some("bit_extract") => {
+                            quote! { Some(#integer_shift_operation_ident::BitExtract) }
+                        }
+                        Some("bit_invert") => {
+                            quote! { Some(#integer_shift_operation_ident::BitInvert) }
+                        }
+                        Some("bit_set") => {
+                            quote! { Some(#integer_shift_operation_ident::BitSet) }
                         }
                         None => quote! { None },
                         _ => unreachable!("integer shift argument was validated while parsing"),
@@ -1546,6 +1562,18 @@ fn generate_sequence_hints_impl(
                 }
                 Some("rotate_right_word") => {
                     quote! { Some(#integer_shift_operation_ident::RotateRightWord) }
+                }
+                Some("bit_clear") => {
+                    quote! { Some(#integer_shift_operation_ident::BitClear) }
+                }
+                Some("bit_extract") => {
+                    quote! { Some(#integer_shift_operation_ident::BitExtract) }
+                }
+                Some("bit_invert") => {
+                    quote! { Some(#integer_shift_operation_ident::BitInvert) }
+                }
+                Some("bit_set") => {
+                    quote! { Some(#integer_shift_operation_ident::BitSet) }
                 }
                 None => quote! { None },
                 _ => unreachable!("integer shift argument was validated while parsing"),
