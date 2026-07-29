@@ -3098,6 +3098,32 @@
     },
     {
       "extension_type": "unprivileged",
+      "name": "Zvabd",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "frozen",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.7.0"
+    },
+    {
+      "extension_type": "unprivileged",
       "name": "Zvbb",
       "requirements": {
         "RV32": [
@@ -3967,7 +3993,7 @@
   ],
   "source": {
     "branch": "main",
-    "commit": "f86f4e5cf529a9aa0df2dc48c24e03b178f612b3",
-    "repository": "https://github.com/riscv/riscv-unified-db.git"
+    "commit": "2182be2a1f1f9eb91d100e9848089084ce91e24f",
+    "repository": "https://github.com/riscv-software-src/riscv-unified-db.git"
   }
 }

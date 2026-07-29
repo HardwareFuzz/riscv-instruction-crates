@@ -75296,6 +75296,374 @@
   },
   {
     "assembly_syntax": {
+      "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vs1_enc = vs1.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vabd.vv {vd_enc}, {vs2_enc}, {vs1_enc}{vm_suffix}\")\n}"
+    },
+    "extension": "Zvabd",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "vabd.vv",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 1,
+          "RV64": 1
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Unsigned"
+          }
+        },
+        "name": "vm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vd"
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
+    "semantics": {
+      "touches_vector_registers": true
+    }
+  },
+  {
+    "assembly_syntax": {
+      "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vs1_enc = vs1.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vabdu.vv {vd_enc}, {vs2_enc}, {vs1_enc}{vm_suffix}\")\n}"
+    },
+    "extension": "Zvabd",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "vabdu.vv",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 1,
+          "RV64": 1
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Unsigned"
+          }
+        },
+        "name": "vm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vd"
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
+    "semantics": {
+      "touches_vector_registers": true
+    }
+  },
+  {
+    "assembly_syntax": {
+      "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vabs.v {vd_enc}, {vs2_enc}{vm_suffix}\")\n}"
+    },
+    "extension": "Zvabd",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "vabs.v",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 1,
+          "RV64": 1
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Unsigned"
+          }
+        },
+        "name": "vm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vd"
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
+    "semantics": {
+      "touches_vector_registers": true
+    }
+  },
+  {
+    "assembly_syntax": {
+      "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vs1_enc = vs1.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vwabda.vv {vd_enc}, {vs2_enc}, {vs1_enc}{vm_suffix}\")\n}"
+    },
+    "extension": "Zvabd",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "vwabda.vv",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 1,
+          "RV64": 1
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Unsigned"
+          }
+        },
+        "name": "vm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vd"
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
+    "semantics": {
+      "touches_vector_registers": true
+    }
+  },
+  {
+    "assembly_syntax": {
+      "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vs1_enc = vs1.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vwabdau.vv {vd_enc}, {vs2_enc}, {vs1_enc}{vm_suffix}\")\n}"
+    },
+    "extension": "Zvabd",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "vwabdau.vv",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 1,
+          "RV64": 1
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Unsigned"
+          }
+        },
+        "name": "vm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Vector"
+          }
+        },
+        "name": "vd"
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
+    "semantics": {
+      "touches_vector_registers": true
+    }
+  },
+  {
+    "assembly_syntax": {
       "RustCode": "{\n    let vd_enc = vd.encode_asm();\n    let vs2_enc = vs2.encode_asm();\n    let vs1_enc = vs1.encode_asm();\n    let vm_suffix = if *vm {\n        \"\"\n    } else {\n        \", v0.t\"\n    };\n    format!(\"vandn.vv {vd_enc}, {vs2_enc}, {vs1_enc}{vm_suffix}\")\n}"
     },
     "extension": "Zvbb",

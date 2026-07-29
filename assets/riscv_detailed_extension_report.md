@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-07-28 21:49:36
+**报告生成时间**: 2026-07-29 14:09:11
 
 ## 📊 概览统计
 
@@ -57,6 +57,7 @@
 | Zknh | 14 | 0 | 14 | Zknh |
 | Zksed | 2 | 0 | 2 | Zksed |
 | Zksh | 2 | 0 | 2 | Zksh |
+| Zvabd | 5 | 0 | 5 | Zvabd |
 | Zvbb | 16 | 0 | 16 | Zvbb |
 | Zvbc | 4 | 0 | 4 | Zvbc |
 | Zvfbfmin | 2 | 0 | 2 | Zvfbfmin |
@@ -1411,6 +1412,24 @@
 
 ---
 
+## 🔧 Zvabd 扩展指令
+
+**扩展描述**: Zvabd
+
+**指令总数**: 5 条
+
+### 📝 标准指令
+
+| 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
+|----------|---------|-----------|----------|------------|-------------------|----------|
+| `vabd.vv` | RV32/64 | 4 | `Rust代码: 略` | `vm`, `vs2`, `vs1`, `vd` | `vm`: RV32:1, RV64:1; `vs2`: RV32:5, RV64:5; `vs1`: RV32:5, RV64:5; `vd`: RV32:5, RV64:5 | 无 |
+| `vabdu.vv` | RV32/64 | 4 | `Rust代码: 略` | `vm`, `vs2`, `vs1`, `vd` | `vm`: RV32:1, RV64:1; `vs2`: RV32:5, RV64:5; `vs1`: RV32:5, RV64:5; `vd`: RV32:5, RV64:5 | 无 |
+| `vabs.v` | RV32/64 | 3 | `Rust代码: 略` | `vm`, `vs2`, `vd` | `vm`: RV32:1, RV64:1; `vs2`: RV32:5, RV64:5; `vd`: RV32:5, RV64:5 | 无 |
+| `vwabda.vv` | RV32/64 | 4 | `Rust代码: 略` | `vm`, `vs2`, `vs1`, `vd` | `vm`: RV32:1, RV64:1; `vs2`: RV32:5, RV64:5; `vs1`: RV32:5, RV64:5; `vd`: RV32:5, RV64:5 | 无 |
+| `vwabdau.vv` | RV32/64 | 4 | `Rust代码: 略` | `vm`, `vs2`, `vs1`, `vd` | `vm`: RV32:1, RV64:1; `vs2`: RV32:5, RV64:5; `vs1`: RV32:5, RV64:5; `vd`: RV32:5, RV64:5 | 无 |
+
+---
+
 ## 🔧 Zvbb 扩展指令
 
 **扩展描述**: Zvbb
@@ -2232,7 +2251,7 @@
 |---------|----------|----------|
 | 仅RV32 | 20 | D, Zbkb, Zca, ... (共8个) |
 | 仅RV64 | 117 | D, F, H, ... (共19个) |
-| RV32和RV64 | 1214 | D, F, H, ... (共59个) |
+| RV32和RV64 | 1219 | D, F, H, ... (共60个) |
 
 ## 📋 操作数使用统计
 
@@ -2241,13 +2260,13 @@
 | 操作数名称 | 使用次数 | 操作数语义 | 出现在扩展 | 长度分布(RV32/RV64) | 限制条件 |
 |------------|----------|------------|------------|-------------------|----------|
 | `xs1` | 852 | Compressed integer register, Compressed integer register (memory base), Integer register, Integer register (memory base) | D, F, H, ... (共41个) | RV32:3,5, RV64:3,5 | 禁止:0 |
-| `vm` | 586 | Vector Unsigned Immediate | Zvbb, Zvbc, Zvfbfmin, ... (共5个) | RV32:1, RV64:1 | 无 |
-| `vd` | 532 | Vector register | Zvbb, Zvbc, Zvfbfmin, ... (共11个) | RV32:5, RV64:5 | 无 |
-| `vs2` | 480 | Vector register | Zvbb, Zvbc, Zvfbfmin, ... (共11个) | RV32:5, RV64:5 | 无 |
+| `vm` | 591 | Vector Unsigned Immediate | Zvabd, Zvbb, Zvbc, ... (共6个) | RV32:1, RV64:1 | 无 |
+| `vd` | 537 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
+| `vs2` | 485 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
 | `xd` | 466 | Compressed integer register, Integer register | D, F, H, ... (共33个) | RV32:3,5, RV64:3,5 | 2的倍数, 范围[0,30]; 禁止:0; 禁止:0,2 |
 | `xs2` | 369 | Compressed integer register, Integer register | D, H, I, ... (共28个) | RV32:3,5, RV64:3,5 | 2的倍数, 范围[0,30]; 禁止:0 |
 | `fs1` | 172 | Floating point register | D, F, Q, ... (共9个) | RV32:5, RV64:5 | 无 |
-| `vs1` | 136 | Vector register | Zvbb, Zvbc, Zvfbfwma, ... (共7个) | RV32:5, RV64:5 | 无 |
+| `vs1` | 140 | Vector register | Zvabd, Zvbb, Zvbc, ... (共8个) | RV32:5, RV64:5 | 无 |
 | `vs3` | 133 | Vector register | Zvl32b | RV32:5, RV64:5 | 无 |
 | `fd` | 120 | Compressed floating point register, Floating point register | D, F, Q, ... (共10个) | RV32:3,5, RV64:3,5 | 无 |
 | `fs2` | 88 | Compressed floating point register, Floating point register | D, F, Q, ... (共8个) | RV32:3,5, RV64:3,5 | 无 |
@@ -2275,11 +2294,11 @@
 
 | ISA基础 | 位长度 | 使用次数 | 占比 |
 |---------|--------|----------|------|
-| RV32 | 1 | 591 | 7.4% |
+| RV32 | 1 | 596 | 7.4% |
 | RV32 | 2 | 8 | 0.1% |
 | RV32 | 3 | 112 | 1.4% |
 | RV32 | 4 | 3 | 0.0% |
-| RV32 | 5 | 3086 | 38.5% |
+| RV32 | 5 | 3100 | 38.5% |
 | RV32 | 6 | 19 | 0.2% |
 | RV32 | 7 | 3 | 0.0% |
 | RV32 | 8 | 4 | 0.0% |
@@ -2287,11 +2306,11 @@
 | RV32 | 11 | 3 | 0.0% |
 | RV32 | 12 | 38 | 0.5% |
 | RV32 | 20 | 4 | 0.0% |
-| RV64 | 1 | 591 | 7.4% |
+| RV64 | 1 | 596 | 7.4% |
 | RV64 | 2 | 4 | 0.0% |
 | RV64 | 3 | 129 | 1.6% |
 | RV64 | 4 | 4 | 0.0% |
-| RV64 | 5 | 3322 | 41.5% |
+| RV64 | 5 | 3336 | 41.5% |
 | RV64 | 6 | 30 | 0.4% |
 | RV64 | 7 | 3 | 0.0% |
 | RV64 | 8 | 4 | 0.0% |
@@ -2308,7 +2327,7 @@
 | 禁止值限制 | 20 | 28.6% |
 | 范围限制 | 18 | 25.7% |
 
-**总操作数**: 4193 个，**受限操作数**: 70 个 (1.7%)
+**总操作数**: 4212 个，**受限操作数**: 70 个 (1.7%)
 
 ## 📏 按操作数数量分组统计
 
@@ -2317,7 +2336,7 @@
 | 0 | 35 | `c.ebreak`, `c.nop`, `ebreak`, `ecall`, `mret`, ... (共35条) |
 | 1 | 24 | `c.addi16sp`, `c.j`, `c.jal`, `c.jalr`, `c.jr`, ... (共24条) |
 | 2 | 211 | `rev8`, `c.add`, `c.addi`, `c.addi4spn`, `c.addiw`, ... (共211条) |
-| 3 | 596 | `andn`, `clmul`, `clmulh`, `orn`, `rol`, ... (共596条) |
-| 4 | 466 | `fadd.d`, `fdiv.d`, `fmul.d`, `fsub.d`, `fadd.s`, ... (共466条) |
+| 3 | 597 | `andn`, `clmul`, `clmulh`, `orn`, `rol`, ... (共597条) |
+| 4 | 470 | `fadd.d`, `fdiv.d`, `fmul.d`, `fsub.d`, `fadd.s`, ... (共470条) |
 | 5 | 19 | `fmadd.d`, `fmsub.d`, `fnmadd.d`, `fnmsub.d`, `fmadd.s`, ... (共19条) |
 
