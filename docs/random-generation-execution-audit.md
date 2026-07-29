@@ -16,7 +16,7 @@
 - 向量访存：310 条 catalog 记录
 - cache-block 访存：4 条 catalog 记录、8 个 RV32/RV64 变体
 - prefetch hint：3 条 catalog 记录、6 个 RV32/RV64 变体
-- 带向量寄存器或向量状态语义的指令：669 条
+- 带向量寄存器或向量状态语义的指令：674 条
 - 带浮点寄存器或浮点状态语义的指令：214 条
 - 控制流语义记录：18 条
 - CSR 指令记录：6 条
@@ -331,13 +331,13 @@ Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32
   scratch 与普通 memory envelope 重叠、或没有两个与 integer/memory-base range 隔离的 scratch
   register 都直接返回错误。`VectorOperandSourceAddress { hart_stride_bytes }` 把 VLEN slice 大小带给
   harness，不从扩展名字猜测，也不让双 hart 共用 staging 数据。
-- 586 条带 `vm` 的 catalog 记录会明确选择 masked/unmasked。masked 以及 14 条固定读取 `v0`
+- 591 条带 `vm` 的 catalog 记录会明确选择 masked/unmasked。masked 以及 14 条固定读取 `v0`
   的 carry/merge 指令必须从显式 `mask_patterns` 初始化 `v0`；空 pattern 集返回错误。
-- checked-in 回归逐一生成 1344 个 RV32/RV64 向量变体（669 条向量寄存器/状态记录加 3 条
-  vset 指令的双 XLEN 展开），其中 1172 个 `vm` 变体逐一证明 `v0.t`、mask 初始化和 `v0`
-  operand 避让，不是随机抽样；同一矩阵还逐一证明 2306 个非 indexed-offset encoded vector
+- checked-in 回归逐一生成 1354 个 RV32/RV64 向量变体（674 条向量寄存器/状态记录加 3 条
+  vset 指令的双 XLEN 展开），其中 1182 个 `vm` 变体逐一证明 `v0.t`、mask 初始化和 `v0`
+  operand 避让，不是随机抽样；同一矩阵还逐一证明 2334 个非 indexed-offset encoded vector
   operands 各有唯一 whole-register staging load，且所有更宽 group 的后续物理寄存器也逐一装载。
-- 1338 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
+- 1348 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
   指令（44 个双 XLEN 变体）显式选择 `vxrm=0..3`；18 条可能设置 VXSAT 的指令（36 个变体）
   显式初始化 sticky bit，并可立即读回到调用者预留的 CSR scratch register。
 - 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄。128 条 indexed
@@ -376,20 +376,20 @@ Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32
 现在初始化在显式 vector-state 合同下设置 `mstatus.VS=Dirty`，使用合法 `e8,m1`，并通过
 `rd != x0, rs1 = x0` 请求 VLMAX。Spike RV32/RV64 回归证明初始化、`vmv.v.x`、`vadd.vv`、
 `vmv.x.s`、后续 marker 和正常退出路径能够执行且不产生异常。这个回归只证明该基础链，
-不能把 1344 个变体的静态 sequence 构造证明外推成 1344 个变体都已经在 Spike 动态执行。
+不能把 1354 个变体的静态 sequence 构造证明外推成 1354 个变体都已经在 Spike 动态执行。
 
 新增 Spike 回归在 RV32/RV64 × 12 种 operand pattern 的 24 个场景中使用 e32,m1、VL=4，逐字节
 比较 staging 后由 `vse32.v` 观察到的三个 operand register；全部 staging store、whole-register load、
 观察 store、原始 `vadd.vv` 和 continuation marker 无异常并正常退出。高 LMUL、wide/narrow、mask、
 indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也按小批次分别到达正常退出，避免
 把扩大的 helper 序列截断在单个 Spike trace ceiling。24 个数值场景证明 raw storage 与执行胶囊，
-不是 1344 个 target 的逐条动态数值结果矩阵。
+不是 1354 个 target 的逐条动态数值结果矩阵。
 
 向量侧剩余缺口：
 
 - 单指令 encoded operands 已覆盖 disjoint、source alias/partial overlap、all-operands alias 和 destination 的合法同组、
-  低端、高端和 destination=`v0` 关系；checked-in 1344 variants 的精确可实现分母分别为
-  1344、262、142、438、452、140、138、1052，并由 catalog 回归逐项固定。`DestinationIsV0` 已区分
+  低端、高端和 destination=`v0` 关系；checked-in 1354 variants 的精确可实现分母分别为
+  1354、270、142、444、458、140、142、1062，并由 catalog 回归逐项固定。`DestinationIsV0` 已区分
   unmasked data、masked mask result、reduction scalar result 与更具体的 opcode reserved cases。
   非 memory、单 destination target 的跨指令 vector RAW/WAR/WAW/result-feedback 已由 fuzz testcase
   engine 使用 typed vtype/group metadata 实现；vector memory、跨 hart dependency 与多 destination

@@ -215,7 +215,7 @@ mod test {
             serde_json::from_str(include_str!("../../assets/riscv_instructions.json"))
                 .expect("checked-in instruction catalog must deserialize");
 
-        assert_eq!(catalog.len(), 1_351);
+        assert_eq!(catalog.len(), 1_356);
         assert_eq!(
             catalog
                 .iter()
@@ -291,15 +291,15 @@ mod test {
             }
         }
 
-        assert_eq!(total_operands, 4_193);
-        assert_eq!(one_bit_immediates, 593);
+        assert_eq!(total_operands, 4_212);
+        assert_eq!(one_bit_immediates, 598);
         assert_eq!(
             one_bit_immediate_names,
             BTreeMap::from([
                 ("aq".to_string(), 2),
                 ("rl".to_string(), 2),
                 ("uimm".to_string(), 3),
-                ("vm".to_string(), 586),
+                ("vm".to_string(), 591),
             ])
         );
         assert_eq!(restricted_immediates, 42);
@@ -344,8 +344,8 @@ mod test {
                 ("Csr", 6),
                 ("FenceMode", 2),
                 ("FliConstant", 4),
-                ("Immediate", 731),
-                ("Register", 3_366),
+                ("Immediate", 736),
+                ("Register", 3_380),
                 ("RegisterPair", 1),
                 ("RoundMode", 79),
                 ("SavedRegListWithStackAdj", 4),
@@ -3020,9 +3020,9 @@ mod test {
 
     #[test]
     fn every_catalog_vector_variant_builds_a_legal_sequence_and_every_vm_is_initialized() {
-        const VECTOR_OWNERS: [&str; 11] = [
-            "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks", "Zvksed",
-            "Zvksh", "Zvl32b",
+        const VECTOR_OWNERS: [&str; 12] = [
+            "Zvabd", "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks",
+            "Zvksed", "Zvksh", "Zvl32b",
         ];
         #[derive(Default)]
         struct VectorStateCounts {
@@ -3329,9 +3329,9 @@ mod test {
             }
         }
 
-        assert_eq!(vector_variants, 1_344);
-        assert_eq!(masked_variants, 1_172);
-        assert_eq!(state_counts.vstart, 1_338);
+        assert_eq!(vector_variants, 1_354);
+        assert_eq!(masked_variants, 1_182);
+        assert_eq!(state_counts.vstart, 1_348);
         assert_eq!(state_counts.vxrm, 44);
         assert_eq!(state_counts.vxsat, 36);
         assert_eq!(state_counts.vxsat_readback, 36);
@@ -3342,7 +3342,7 @@ mod test {
             state_counts.vector_operand_initializations,
             state_counts.vector_operands_requiring_initialization
         );
-        assert_eq!(state_counts.vector_operand_initializations, 2_306);
+        assert_eq!(state_counts.vector_operand_initializations, 2_334);
         assert_eq!(state_counts.floating_frm_capsules, 210);
         assert_eq!(state_counts.floating_fflags_capsules, 210);
     }
@@ -3351,18 +3351,18 @@ mod test {
     fn catalog_vector_relationship_domains_have_explicit_nonzero_denominators() {
         use riscv_instruction_types::VectorRegisterGroupRelationship as Relationship;
 
-        const VECTOR_OWNERS: [&str; 11] = [
-            "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks", "Zvksed",
-            "Zvksh", "Zvl32b",
+        const VECTOR_OWNERS: [&str; 12] = [
+            "Zvabd", "Zvbb", "Zvbc", "Zvfbfmin", "Zvfbfwma", "Zvkg", "Zvkned", "Zvknha", "Zvks",
+            "Zvksed", "Zvksh", "Zvl32b",
         ];
         let relationships = [
-            (Relationship::SourcesAlias, 262usize),
+            (Relationship::SourcesAlias, 270usize),
             (Relationship::SourcesOverlap, 142),
-            (Relationship::AllOperandsAlias, 438),
-            (Relationship::DestinationAliasesSource, 452),
+            (Relationship::AllOperandsAlias, 444),
+            (Relationship::DestinationAliasesSource, 458),
             (Relationship::DestinationOverlapsLowSource, 140),
-            (Relationship::DestinationOverlapsHighSource, 138),
-            (Relationship::DestinationIsV0, 1_052),
+            (Relationship::DestinationOverlapsHighSource, 142),
+            (Relationship::DestinationIsV0, 1_062),
         ];
 
         for (relationship, expected_successful) in relationships {
@@ -3405,7 +3405,7 @@ mod test {
                     }
                 }
             }
-            assert_eq!(successful + rejected, 1_344, "{relationship:?}");
+            assert_eq!(successful + rejected, 1_354, "{relationship:?}");
             assert_eq!(successful, expected_successful, "{relationship:?}");
         }
     }

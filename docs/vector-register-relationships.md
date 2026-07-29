@@ -104,19 +104,19 @@ index pattern 最后建立，因此与 indexed-store data source 合法重叠时
 
 ## Catalog 证据
 
-checked-in catalog 的 RV32/RV64 展开共有 1344 个 vector variants。对每个关系使用单元素策略域逐一
+checked-in catalog 的 RV32/RV64 展开共有 1354 个 vector variants。对每个关系使用单元素策略域逐一
 构造；不适用的 target 必须返回“没有合法 requested relationship”错误。精确分母为：
 
 | 关系 | 成功 variants | 显式拒绝 variants |
 | --- | ---: | ---: |
-| `Disjoint` | 1344 | 0 |
-| `SourcesAlias` | 262 | 1082 |
-| `SourcesOverlap` | 142 | 1202 |
-| `AllOperandsAlias` | 438 | 906 |
-| `DestinationAliasesSource` | 452 | 892 |
-| `DestinationOverlapsLowSource` | 140 | 1204 |
-| `DestinationOverlapsHighSource` | 138 | 1206 |
-| `DestinationIsV0` | 1052 | 292 |
+| `Disjoint` | 1354 | 0 |
+| `SourcesAlias` | 270 | 1084 |
+| `SourcesOverlap` | 142 | 1212 |
+| `AllOperandsAlias` | 444 | 910 |
+| `DestinationAliasesSource` | 458 | 896 |
+| `DestinationOverlapsLowSource` | 140 | 1214 |
+| `DestinationOverlapsHighSource` | 142 | 1212 |
+| `DestinationIsV0` | 1062 | 292 |
 
 定向回归还逐一检查 narrowing low-end、widening high-end、reduction 任意 source overlap、extension
 source EMUL≥1、不同 source EEW、slide/gather/compress/mask/indexed-segment/crypto reserved cases，
