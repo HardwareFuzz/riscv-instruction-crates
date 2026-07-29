@@ -192,6 +192,22 @@ impl CodeGenerator {
         if let Some(operation) = integer_multiply {
             args.push(quote! { integer_multiply = #operation });
         }
+        let integer_shift = match instruction.name.as_str() {
+            "sll" => Some("logical_left"),
+            "srl" => Some("logical_right"),
+            "sra" => Some("arithmetic_right"),
+            "rol" => Some("rotate_left"),
+            "ror" => Some("rotate_right"),
+            "sllw" => Some("logical_left_word"),
+            "srlw" => Some("logical_right_word"),
+            "sraw" => Some("arithmetic_right_word"),
+            "rolw" => Some("rotate_left_word"),
+            "rorw" => Some("rotate_right_word"),
+            _ => None,
+        };
+        if let Some(operation) = integer_shift {
+            args.push(quote! { integer_shift = #operation });
+        }
         let scalar_integer_dependency = match instruction.name.as_str() {
             "add" | "sub" | "addw" | "subw" => Some("arithmetic"),
             "slt" | "sltu" => Some("comparison"),

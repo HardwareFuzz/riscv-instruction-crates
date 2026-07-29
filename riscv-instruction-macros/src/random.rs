@@ -28,6 +28,7 @@ struct SequenceArgs {
     integer_add_sub: Option<String>,
     integer_comparison: Option<String>,
     integer_multiply: Option<String>,
+    integer_shift: Option<String>,
     scalar_integer_dependency: Option<String>,
     table_jump_index: Option<String>,
     touches_floating_point: bool,
@@ -397,6 +398,29 @@ fn parse_sequence_args(input_ast: &DeriveInput) -> syn::Result<SequenceArgs> {
                         ));
                     }
                     args.integer_multiply = Some(operation);
+                } else if name_value.path.is_ident("integer_shift") {
+                    let operation = parse_string_literal_value(&name_value.value, "integer_shift")?;
+                    if !matches!(
+                        operation.as_str(),
+                        "logical_left"
+                            | "logical_right"
+                            | "arithmetic_right"
+                            | "rotate_left"
+                            | "rotate_right"
+                            | "logical_left_word"
+                            | "logical_right_word"
+                            | "arithmetic_right_word"
+                            | "rotate_left_word"
+                            | "rotate_right_word"
+                    ) {
+                        return Err(syn::Error::new(
+                            name_value.value.span(),
+                            format!(
+                                "unsupported integer shift operation `{operation}`; expected a register shift/rotate operation with an optional `_word` suffix"
+                            ),
+                        ));
+                    }
+                    args.integer_shift = Some(operation);
                 } else if name_value.path.is_ident("scalar_integer_dependency") {
                     let class =
                         parse_string_literal_value(&name_value.value, "scalar_integer_dependency")?;
@@ -770,6 +794,7 @@ fn generate_sequence_hints_impl(
         quote!(::riscv_instruction_types::IntegerComparisonOperation);
     let integer_multiply_operation_ident =
         quote!(::riscv_instruction_types::IntegerMultiplyOperation);
+    let integer_shift_operation_ident = quote!(::riscv_instruction_types::IntegerShiftOperation);
     let scalar_integer_dependency_class_ident =
         quote!(::riscv_instruction_types::ScalarIntegerDependencyClass);
     let scalar_floating_point_format_ident =
@@ -797,6 +822,7 @@ fn generate_sequence_hints_impl(
                     fieldless_args.integer_add_sub = None;
                     fieldless_args.integer_comparison = None;
                     fieldless_args.integer_multiply = None;
+                    fieldless_args.integer_shift = None;
                     fieldless_args.scalar_integer_dependency = None;
                     fieldless_args.touches_floating_point = false;
                     fieldless_args.vector_implicit_v0 = false;
@@ -887,6 +913,40 @@ fn generate_sequence_hints_impl(
                         None => quote! { None },
                         _ => unreachable!("integer multiply argument was validated while parsing"),
                     };
+                    let integer_shift_body = match sequence_args.integer_shift.as_deref() {
+                        Some("logical_left") => {
+                            quote! { Some(#integer_shift_operation_ident::LogicalLeft) }
+                        }
+                        Some("logical_right") => {
+                            quote! { Some(#integer_shift_operation_ident::LogicalRight) }
+                        }
+                        Some("arithmetic_right") => {
+                            quote! { Some(#integer_shift_operation_ident::ArithmeticRight) }
+                        }
+                        Some("rotate_left") => {
+                            quote! { Some(#integer_shift_operation_ident::RotateLeft) }
+                        }
+                        Some("rotate_right") => {
+                            quote! { Some(#integer_shift_operation_ident::RotateRight) }
+                        }
+                        Some("logical_left_word") => {
+                            quote! { Some(#integer_shift_operation_ident::LogicalLeftWord) }
+                        }
+                        Some("logical_right_word") => {
+                            quote! { Some(#integer_shift_operation_ident::LogicalRightWord) }
+                        }
+                        Some("arithmetic_right_word") => {
+                            quote! { Some(#integer_shift_operation_ident::ArithmeticRightWord) }
+                        }
+                        Some("rotate_left_word") => {
+                            quote! { Some(#integer_shift_operation_ident::RotateLeftWord) }
+                        }
+                        Some("rotate_right_word") => {
+                            quote! { Some(#integer_shift_operation_ident::RotateRightWord) }
+                        }
+                        None => quote! { None },
+                        _ => unreachable!("integer shift argument was validated while parsing"),
+                    };
                     let scalar_integer_dependency_body = match sequence_args
                         .scalar_integer_dependency
                         .as_deref()
@@ -969,6 +1029,10 @@ fn generate_sequence_hints_impl(
 
                             fn sequence_integer_multiply_operation(&self) -> Option<#integer_multiply_operation_ident> {
                                 #integer_multiply_body
+                            }
+
+                            fn sequence_integer_shift_operation(&self) -> Option<#integer_shift_operation_ident> {
+                                #integer_shift_body
                             }
 
                             fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1400,6 +1464,40 @@ fn generate_sequence_hints_impl(
                 None => quote! { None },
                 _ => unreachable!("integer multiply argument was validated while parsing"),
             };
+            let integer_shift_body = match sequence_args.integer_shift.as_deref() {
+                Some("logical_left") => {
+                    quote! { Some(#integer_shift_operation_ident::LogicalLeft) }
+                }
+                Some("logical_right") => {
+                    quote! { Some(#integer_shift_operation_ident::LogicalRight) }
+                }
+                Some("arithmetic_right") => {
+                    quote! { Some(#integer_shift_operation_ident::ArithmeticRight) }
+                }
+                Some("rotate_left") => {
+                    quote! { Some(#integer_shift_operation_ident::RotateLeft) }
+                }
+                Some("rotate_right") => {
+                    quote! { Some(#integer_shift_operation_ident::RotateRight) }
+                }
+                Some("logical_left_word") => {
+                    quote! { Some(#integer_shift_operation_ident::LogicalLeftWord) }
+                }
+                Some("logical_right_word") => {
+                    quote! { Some(#integer_shift_operation_ident::LogicalRightWord) }
+                }
+                Some("arithmetic_right_word") => {
+                    quote! { Some(#integer_shift_operation_ident::ArithmeticRightWord) }
+                }
+                Some("rotate_left_word") => {
+                    quote! { Some(#integer_shift_operation_ident::RotateLeftWord) }
+                }
+                Some("rotate_right_word") => {
+                    quote! { Some(#integer_shift_operation_ident::RotateRightWord) }
+                }
+                None => quote! { None },
+                _ => unreachable!("integer shift argument was validated while parsing"),
+            };
             let scalar_integer_dependency_body = match sequence_args
                 .scalar_integer_dependency
                 .as_deref()
@@ -1571,6 +1669,10 @@ fn generate_sequence_hints_impl(
 
                     fn sequence_integer_multiply_operation(&self) -> Option<#integer_multiply_operation_ident> {
                         #integer_multiply_body
+                    }
+
+                    fn sequence_integer_shift_operation(&self) -> Option<#integer_shift_operation_ident> {
+                        #integer_shift_body
                     }
 
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
@@ -1755,6 +1857,17 @@ fn generate_sequence_hints_impl(
                 match &variant.fields {
                     Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
                         quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_multiply_operation(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
+            let integer_shift_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_integer_shift_operation(inner) }
                     }
                     Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
                     Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
@@ -1994,6 +2107,12 @@ fn generate_sequence_hints_impl(
                         }
                     }
 
+                    fn sequence_integer_shift_operation(&self) -> Option<#integer_shift_operation_ident> {
+                        match self {
+                            #(#integer_shift_match_arms),*
+                        }
+                    }
+
                     fn sequence_scalar_integer_dependency_class(&self) -> Option<#scalar_integer_dependency_class_ident> {
                         match self {
                             #(#scalar_integer_dependency_match_arms),*
@@ -2142,6 +2261,7 @@ mod tests {
                 integer_add_sub = "add",
                 integer_comparison = "signed",
                 integer_multiply = "signed_high",
+                integer_shift = "rotate_right",
                 scalar_integer_dependency = "arithmetic",
                 touches_floating_point = true,
                 floating_point_operand_formats = "fs1:binary32",
@@ -2181,6 +2301,7 @@ mod tests {
                 integer_add_sub: Some("add".to_string()),
                 integer_comparison: Some("signed".to_string()),
                 integer_multiply: Some("signed_high".to_string()),
+                integer_shift: Some("rotate_right".to_string()),
                 scalar_integer_dependency: Some("arithmetic".to_string()),
                 table_jump_index: None,
                 touches_floating_point: true,

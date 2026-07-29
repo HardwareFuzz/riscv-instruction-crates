@@ -165,6 +165,42 @@ impl IntegerMultiplyOperation {
     }
 }
 
+/// Operation and architectural input width for scalar register shifts and rotates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerShiftOperation {
+    LogicalLeft,
+    LogicalRight,
+    ArithmeticRight,
+    RotateLeft,
+    RotateRight,
+    LogicalLeftWord,
+    LogicalRightWord,
+    ArithmeticRightWord,
+    RotateLeftWord,
+    RotateRightWord,
+}
+
+impl IntegerShiftOperation {
+    const fn is_word(self) -> bool {
+        matches!(
+            self,
+            Self::LogicalLeftWord
+                | Self::LogicalRightWord
+                | Self::ArithmeticRightWord
+                | Self::RotateLeftWord
+                | Self::RotateRightWord
+        )
+    }
+
+    const fn operand_bits(self, config: &RandomConfig) -> u8 {
+        if self.is_word() {
+            32
+        } else {
+            config.xlen_bits()
+        }
+    }
+}
+
 /// Semantic class of a plain scalar integer instruction whose register operands may be safely
 /// rewritten by a cross-instruction dependency strategy.
 ///
@@ -312,6 +348,10 @@ pub trait InstructionSequenceHints {
     }
 
     fn sequence_integer_multiply_operation(&self) -> Option<IntegerMultiplyOperation> {
+        None
+    }
+
+    fn sequence_integer_shift_operation(&self) -> Option<IntegerShiftOperation> {
         None
     }
 
@@ -1512,6 +1552,98 @@ where
     )
 }
 
+fn shift_scenario_is_compatible(
+    scenario: crate::IntegerShiftScenario,
+    operation: IntegerShiftOperation,
+) -> bool {
+    match scenario {
+        crate::IntegerShiftScenario::WordHighBitsNoise => operation.is_word(),
+        crate::IntegerShiftScenario::ZeroAmountIdentity
+        | crate::IntegerShiftScenario::OneBitBoundary
+        | crate::IntegerShiftScenario::MaximumEffectiveAmount
+        | crate::IntegerShiftScenario::MaskedWidthAmount
+        | crate::IntegerShiftScenario::MaskedWidthPlusOne
+        | crate::IntegerShiftScenario::AllOnesAmount
+        | crate::IntegerShiftScenario::EqualNonzero => true,
+    }
+}
+
+fn shift_scenario_operands(
+    scenario: crate::IntegerShiftScenario,
+    operation: IntegerShiftOperation,
+    config: &RandomConfig,
+) -> (u64, u64, bool) {
+    use crate::IntegerShiftScenario;
+
+    let width = operation.operand_bits(config);
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let sign_bit = 1u64 << (width - 1);
+    let alternating = 0xaaaa_aaaa_aaaa_aaaau64 & mask;
+
+    match scenario {
+        IntegerShiftScenario::ZeroAmountIdentity => (alternating, 0, false),
+        IntegerShiftScenario::OneBitBoundary => (sign_bit | 1, 1, false),
+        IntegerShiftScenario::MaximumEffectiveAmount => (mask, u64::from(width - 1), false),
+        IntegerShiftScenario::MaskedWidthAmount => (alternating, u64::from(width), false),
+        IntegerShiftScenario::MaskedWidthPlusOne => (sign_bit | 1, u64::from(width) + 1, false),
+        IntegerShiftScenario::AllOnesAmount => (alternating, u64::MAX, false),
+        IntegerShiftScenario::EqualNonzero => (3, 3, true),
+        IntegerShiftScenario::WordHighBitsNoise => {
+            (0xaaaa_aaaa_8000_0001, 0x5555_5555_0000_0021, false)
+        }
+    }
+}
+
+fn append_integer_shift_sequence_setup<T, R>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &mut T,
+    operation: Option<IntegerShiftOperation>,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: From<PseudoInstruction> + RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    let configured = &config.scalar_integer_execution_config.shift_scenarios;
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let compatible = configured
+        .iter()
+        .copied()
+        .filter(|scenario| shift_scenario_is_compatible(*scenario, operation))
+        .collect::<Vec<_>>();
+    if compatible.is_empty() {
+        return Err(RandomGenerationError::new(
+            "integer shift/rotate sequence",
+            format!(
+                "shift_scenarios {configured:?} contains no scenario compatible with {operation:?}"
+            ),
+        ));
+    }
+    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let (value, amount, alias_sources) = shift_scenario_operands(scenario, operation, config);
+    append_directed_binary_integer_setup(
+        "integer shift/rotate sequence",
+        pre_instructions,
+        main_instruction,
+        value,
+        amount,
+        alias_sources,
+        scenario,
+        rng,
+        config,
+    )
+}
+
 fn append_integer_division_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -2208,6 +2340,15 @@ where
         &mut pre_instructions,
         &mut main_instruction,
         integer_multiply_operation,
+        rng,
+        config,
+    )?;
+
+    let integer_shift_operation = main_instruction.sequence_integer_shift_operation();
+    append_integer_shift_sequence_setup(
+        &mut pre_instructions,
+        &mut main_instruction,
+        integer_shift_operation,
         rng,
         config,
     )?;

@@ -675,6 +675,33 @@ pub enum IntegerMultiplyScenario {
     WordHighBitsNoise,
 }
 
+/// Directed operands for register-register shifts and rotates.
+///
+/// RISC-V masks a register shift amount to five bits for 32-bit operations and
+/// six bits for 64-bit operations. The scenarios at and above the architectural
+/// operand width deliberately verify that masking rule; they are not invalid
+/// inputs and must not be clamped by the generator before reaching the target
+/// instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntegerShiftScenario {
+    /// A dense data value shifted by zero, preserving the input exactly.
+    ZeroAmountIdentity,
+    /// Shift or rotate a value containing both the sign bit and bit zero by one.
+    OneBitBoundary,
+    /// Use `XLEN-1` or 31 for a word operation, the largest effective amount.
+    MaximumEffectiveAmount,
+    /// Use an amount equal to the operand width; hardware must mask it to zero.
+    MaskedWidthAmount,
+    /// Use width plus one; hardware must mask it to one.
+    MaskedWidthPlusOne,
+    /// Use an all-ones XLEN value as the amount, masking to the maximum amount.
+    AllOnesAmount,
+    /// Both sources deliberately alias one physical register containing three.
+    EqualNonzero,
+    /// RV64 word operation with nontrivial upper halves in both data and amount.
+    WordHighBitsNoise,
+}
+
 /// Directed execution strategies for scalar integer instructions.
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
@@ -689,6 +716,8 @@ pub struct ScalarIntegerExecutionConfig {
     pub comparison_scenarios: Vec<IntegerComparisonScenario>,
     #[serde(default)]
     pub multiply_scenarios: Vec<IntegerMultiplyScenario>,
+    #[serde(default)]
+    pub shift_scenarios: Vec<IntegerShiftScenario>,
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -1778,6 +1807,26 @@ impl RandomConfig {
                 )));
             }
         }
+        validate_unique_entries(
+            "scalar_integer_execution_config.division_scenarios",
+            &self.scalar_integer_execution_config.division_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.add_sub_scenarios",
+            &self.scalar_integer_execution_config.add_sub_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.comparison_scenarios",
+            &self.scalar_integer_execution_config.comparison_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.multiply_scenarios",
+            &self.scalar_integer_execution_config.multiply_scenarios,
+        )?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.shift_scenarios",
+            &self.scalar_integer_execution_config.shift_scenarios,
+        )?;
         let lr_sc = &self.lr_sc_execution_config;
         let mut unique_store_conditional_scenarios = std::collections::HashSet::new();
         for scenario in &lr_sc.store_conditional_scenarios {
@@ -2267,6 +2316,21 @@ impl RandomConfig {
 
 fn invalid_config(message: impl Into<String>) -> RandomGenerationError {
     RandomGenerationError::new("RandomConfig", message)
+}
+
+fn validate_unique_entries<T>(field: &str, values: &[T]) -> Result<(), RandomGenerationError>
+where
+    T: std::fmt::Debug + Eq + std::hash::Hash,
+{
+    let mut unique = std::collections::HashSet::new();
+    for value in values {
+        if !unique.insert(value) {
+            return Err(invalid_config(format!(
+                "{field} contains duplicate entry {value:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_probability(field: &str, value: f64) -> Result<(), RandomGenerationError> {

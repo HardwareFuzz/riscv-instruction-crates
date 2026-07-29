@@ -25,14 +25,14 @@ mod test {
         InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
         IntegerComparisonOperation, IntegerComparisonScenario, IntegerDivisionOperation,
         IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
-        IsaDecodeContext, IsaProfile, LoadImmediatePurpose, MemoryAccessConfig,
-        MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError, RegisterBank,
-        RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
-        RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
-        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
-        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
-        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
-        XLenImmediate, build_instruction_sequence,
+        IntegerShiftOperation, IntegerShiftScenario, IsaDecodeContext, IsaProfile,
+        LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction,
+        Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
+        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
+        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
+        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
+        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
+        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -5345,7 +5345,7 @@ mod test {
     }
 
     #[test]
-    fn division_catalog_records_expose_exact_signedness_and_width_hints() {
+    fn division_and_shift_catalog_records_expose_exact_operation_and_width_hints() {
         for (context, mnemonic, expected) in [
             (
                 IsaDecodeContext::RV32,
@@ -5413,6 +5413,68 @@ mod test {
                 .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
             assert_eq!(
                 instruction.sequence_integer_division_operation(),
+                Some(expected),
+                "{context:?} {mnemonic}"
+            );
+        }
+
+        for (context, mnemonic, expected) in [
+            (
+                IsaDecodeContext::RV32,
+                "sll",
+                IntegerShiftOperation::LogicalLeft,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "srl",
+                IntegerShiftOperation::LogicalRight,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "sra",
+                IntegerShiftOperation::ArithmeticRight,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "rol",
+                IntegerShiftOperation::RotateLeft,
+            ),
+            (
+                IsaDecodeContext::RV32,
+                "ror",
+                IntegerShiftOperation::RotateRight,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sllw",
+                IntegerShiftOperation::LogicalLeftWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "srlw",
+                IntegerShiftOperation::LogicalRightWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "sraw",
+                IntegerShiftOperation::ArithmeticRightWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "rolw",
+                IntegerShiftOperation::RotateLeftWord,
+            ),
+            (
+                IsaDecodeContext::RV64,
+                "rorw",
+                IntegerShiftOperation::RotateRightWord,
+            ),
+        ] {
+            let asm = format!("{mnemonic} x13, x14, x15");
+            let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            assert_eq!(
+                instruction.sequence_integer_shift_operation(),
                 Some(expected),
                 "{context:?} {mnemonic}"
             );
@@ -6256,6 +6318,239 @@ mod test {
             generated += 1;
         }
         assert_eq!(generated, 54);
+    }
+
+    fn shift_operation_is_word(operation: IntegerShiftOperation) -> bool {
+        matches!(
+            operation,
+            IntegerShiftOperation::LogicalLeftWord
+                | IntegerShiftOperation::LogicalRightWord
+                | IntegerShiftOperation::ArithmeticRightWord
+                | IntegerShiftOperation::RotateLeftWord
+                | IntegerShiftOperation::RotateRightWord
+        )
+    }
+
+    fn shift_result_bits(
+        value: u64,
+        amount: u64,
+        operation: IntegerShiftOperation,
+        xlen_width: u8,
+    ) -> u64 {
+        let width = if shift_operation_is_word(operation) {
+            32
+        } else {
+            xlen_width
+        };
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
+        let value = value & mask;
+        let amount = (amount & u64::from(width - 1)) as u32;
+        let width = u32::from(width);
+        match operation {
+            IntegerShiftOperation::LogicalLeft | IntegerShiftOperation::LogicalLeftWord => {
+                value.wrapping_shl(amount) & mask
+            }
+            IntegerShiftOperation::LogicalRight | IntegerShiftOperation::LogicalRightWord => {
+                value >> amount
+            }
+            IntegerShiftOperation::ArithmeticRight | IntegerShiftOperation::ArithmeticRightWord => {
+                (signed_value(value, width as u8) >> amount) as u64 & mask
+            }
+            IntegerShiftOperation::RotateLeft | IntegerShiftOperation::RotateLeftWord => {
+                if amount == 0 {
+                    value
+                } else {
+                    (value.wrapping_shl(amount) | (value >> (width - amount))) & mask
+                }
+            }
+            IntegerShiftOperation::RotateRight | IntegerShiftOperation::RotateRightWord => {
+                if amount == 0 {
+                    value
+                } else {
+                    ((value >> amount) | value.wrapping_shl(width - amount)) & mask
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shift_rotate_scenarios_cover_masked_amounts_aliases_and_word_noise() {
+        let common = vec![
+            IntegerShiftScenario::ZeroAmountIdentity,
+            IntegerShiftScenario::OneBitBoundary,
+            IntegerShiftScenario::MaximumEffectiveAmount,
+            IntegerShiftScenario::MaskedWidthAmount,
+            IntegerShiftScenario::MaskedWidthPlusOne,
+            IntegerShiftScenario::AllOnesAmount,
+            IntegerShiftScenario::EqualNonzero,
+        ];
+        let normal_operations = [
+            ("sll", IntegerShiftOperation::LogicalLeft),
+            ("srl", IntegerShiftOperation::LogicalRight),
+            ("sra", IntegerShiftOperation::ArithmeticRight),
+            ("rol", IntegerShiftOperation::RotateLeft),
+            ("ror", IntegerShiftOperation::RotateRight),
+        ];
+        let word_operations = [
+            ("sllw", IntegerShiftOperation::LogicalLeftWord),
+            ("srlw", IntegerShiftOperation::LogicalRightWord),
+            ("sraw", IntegerShiftOperation::ArithmeticRightWord),
+            ("rolw", IntegerShiftOperation::RotateLeftWord),
+            ("rorw", IntegerShiftOperation::RotateRightWord),
+        ];
+        let mut rng = StdRng::seed_from_u64(0x5348_4946_544d_4153);
+        let mut generated = 0usize;
+
+        for (context, profile) in [
+            (IsaDecodeContext::RV32, IsaProfile::rv32()),
+            (IsaDecodeContext::RV64, IsaProfile::rv64()),
+        ] {
+            for (mnemonic, operation) in normal_operations {
+                for &scenario in &common {
+                    let mut config = test_random_config();
+                    config.isa_profile = profile;
+                    config.scalar_integer_execution_config.shift_scenarios = vec![scenario];
+                    config.register_operand_config.integer_register_number_range = (8, 12);
+                    let asm = format!("{mnemonic} x13, x14, x15");
+                    let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                        .unwrap_or_else(|error| {
+                            panic!("build {context:?} {mnemonic} {scenario:?}: {error}")
+                        });
+                    assert_eq!(
+                        sequence.instruction.sequence_integer_shift_operation(),
+                        Some(operation)
+                    );
+                    let (value_register, value) = directed_integer_source_bits(&sequence, "xs1");
+                    let (amount_register, amount) = directed_integer_source_bits(&sequence, "xs2");
+                    let width = profile.xlen_bits();
+                    let mask = if width == 64 {
+                        u64::MAX
+                    } else {
+                        u64::from(u32::MAX)
+                    };
+                    let result = shift_result_bits(value & mask, amount, operation, width);
+                    match scenario {
+                        IntegerShiftScenario::ZeroAmountIdentity => {
+                            assert_eq!(amount, 0);
+                            assert_eq!(result, value & mask);
+                        }
+                        IntegerShiftScenario::OneBitBoundary => {
+                            assert_eq!(amount, 1);
+                            assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                        }
+                        IntegerShiftScenario::MaximumEffectiveAmount => {
+                            assert_eq!((value & mask, amount), (mask, u64::from(width - 1)));
+                        }
+                        IntegerShiftScenario::MaskedWidthAmount => {
+                            assert_eq!(amount, u64::from(width));
+                            assert_eq!(result, value & mask);
+                        }
+                        IntegerShiftScenario::MaskedWidthPlusOne => {
+                            assert_eq!(amount, u64::from(width) + 1);
+                            assert_eq!(value & mask, (1u64 << (width - 1)) | 1);
+                        }
+                        IntegerShiftScenario::AllOnesAmount => {
+                            assert_eq!(amount, mask);
+                            assert_eq!(amount & u64::from(width - 1), u64::from(width - 1));
+                        }
+                        IntegerShiftScenario::EqualNonzero => {
+                            assert_eq!((value, amount), (3, 3));
+                            assert_eq!(value_register, amount_register);
+                        }
+                        IntegerShiftScenario::WordHighBitsNoise => unreachable!(),
+                    }
+                    if scenario != IntegerShiftScenario::EqualNonzero {
+                        assert_ne!(value_register, amount_register);
+                    }
+                    assert_sequence_roundtrip_with_context(&sequence, context);
+                    generated += 1;
+                }
+            }
+        }
+
+        let mut word_scenarios = common;
+        word_scenarios.push(IntegerShiftScenario::WordHighBitsNoise);
+        for (mnemonic, operation) in word_operations {
+            for &scenario in &word_scenarios {
+                let mut config = test_random_config();
+                config.isa_profile = IsaProfile::rv64();
+                config.scalar_integer_execution_config.shift_scenarios = vec![scenario];
+                config.register_operand_config.integer_register_number_range = (8, 12);
+                let asm = format!("{mnemonic} x13, x14, x15");
+                let instruction =
+                    RiscvInstruction::decode_asm_with_context(&asm, IsaDecodeContext::RV64)
+                        .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                    .unwrap_or_else(|error| panic!("build {mnemonic} {scenario:?}: {error}"));
+                let (value_register, value) = directed_integer_source_bits(&sequence, "xs1");
+                let (amount_register, amount) = directed_integer_source_bits(&sequence, "xs2");
+                if scenario == IntegerShiftScenario::WordHighBitsNoise {
+                    assert_eq!(value, 0xaaaa_aaaa_8000_0001);
+                    assert_eq!(amount, 0x5555_5555_0000_0021);
+                    assert_eq!(amount & 31, 1);
+                }
+                if scenario == IntegerShiftScenario::EqualNonzero {
+                    assert_eq!(value_register, amount_register);
+                } else {
+                    assert_ne!(value_register, amount_register);
+                }
+                let _ = shift_result_bits(value, amount, operation, 64);
+                assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+                generated += 1;
+            }
+        }
+        assert_eq!(generated, 110);
+    }
+
+    #[test]
+    fn shift_rotate_scenarios_reject_incompatible_unsatisfiable_and_duplicate_requests() {
+        let mut rng = StdRng::seed_from_u64(0x5348_4946_5445_5252);
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("sll x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode SLL");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.shift_scenarios =
+            vec![IntegerShiftScenario::WordHighBitsNoise];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("word-only scenario must not fall back for SLL");
+        assert!(
+            error
+                .to_string()
+                .contains("contains no scenario compatible")
+        );
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("ror x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode ROR");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.shift_scenarios =
+            vec![IntegerShiftScenario::EqualNonzero];
+        config.register_operand_config.integer_register_number_range = (0, 0);
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("equal nonzero shift sources cannot use x0");
+        assert!(error.to_string().contains("cannot assign xs1=0x3"));
+
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("srl x13, x14, x15", IsaDecodeContext::RV64)
+                .expect("decode SRL");
+        let mut config = test_random_config();
+        config.scalar_integer_execution_config.shift_scenarios = vec![
+            IntegerShiftScenario::MaskedWidthAmount,
+            IntegerShiftScenario::MaskedWidthAmount,
+        ];
+        let error = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect_err("duplicate shift scenarios must not change sampling weight");
+        assert!(
+            error
+                .to_string()
+                .contains("shift_scenarios contains duplicate entry")
+        );
     }
 
     #[test]
