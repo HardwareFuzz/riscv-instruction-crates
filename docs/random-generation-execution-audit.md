@@ -92,9 +92,19 @@
   侧只用 Spike 对相同 590 项逐目标验证真实 destination commit write、紧邻 marker、无异常和正常
   退出。两个配置域必须同时启用或同时 opt-out；不兼容场景、alias/value 冲突、缺 x0 或寄存器容量
   不足均直接报错，不替换关系、数值、寄存器范围、扩展或 opcode。
-- 47 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
+- 14 条 unary Zbb/Zbkb 指令现在携带精确 `IntegerUnaryBitManipOperation`：
+  `clz/clzw/ctz/ctzw/cpop/cpopw/orc.b/rev8/sext.b/sext.h/zext.h/brev8/zip/unzip`。10 种显式
+  source 场景覆盖 zero/all-ones、最低/最高单 bit、交替位、稀疏 byte、正负扩展边界、RV64 W 高
+  32 位噪声以及 RV32 zip/unzip 的 half/interleave pattern；三种寄存器关系覆盖 source/destination
+  distinct、destination alias source 与真实 `xs1=x0`。word count 只读取低 32 位，byte/halfword
+  extension 的高位噪声不会被生成器预先清除，rev8/brev8 与 zip/unzip 的方向分别独立建模。
+  RV32 的 127 项、RV64 的 140 项，共 267 项静态矩阵逐一检查精确 source、operation、物理寄存器
+  关系、结果模型和 round-trip；fuzz 侧只用 Spike 对相同矩阵逐目标读取真实 destination commit
+  write，验证原始 opcode、紧邻 marker、无异常和正常退出。两个配置域必须同时非空或同时 opt-out；
+  不兼容值/关系、缺 x0、寄存器容量不足与重复项均直接报错，不替换值、关系、范围、扩展或 opcode。
+- 61 条经过审计的普通标量整数指令现在携带结构化 `ScalarIntegerDependencyClass`。除原有
   add/sub、comparison、multiply、logical 外，白名单还覆盖 I shifts、Zba/Zbb/Zbc/Zbs 的双寄存器
-  bitmanip 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
+  bitmanip、上述 unary Zbb/Zbkb 和 Zicond conditional-zero；立即数形式仍不在白名单。fuzz testcase
   pipeline 可以显式生成 RAW、WAR、WAW 和 result-feedback 链；每条 edge 都记录前后 slot、物理
   寄存器和 operand name，并在提交前从 typed instruction 重新验证。候选必须无 pre/post 胶囊、
   无 memory operand 且只含 plain integer source/destination；依赖覆盖空域、双 hart 保护后容量不足、
@@ -406,10 +416,10 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
   register shift/rotate、4 条 Zbs register-index、全部 16 条 typed `ShiftAmount` 立即数指令，以及
-  22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond 指令已有可复现 relationship profile。剩余工作
-  是为不在该 plain allowlist 中的其他 scalar/crypto、saturating/rounding、AMO/CSR/privileged 与
-  vector 指令建立同等级数值和状态关系；当前 result-feedback 解决的是寄存器数据流，不等价于这些
-  语义边界场景。
+  22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond 与 14 条 unary Zbb/Zbkb 指令已有可复现
+  relationship profile。剩余工作是为不在该 plain allowlist 中的其他 scalar/crypto、
+  saturating/rounding、AMO/CSR/privileged 与 vector 指令建立同等级数值和状态关系；当前
+  result-feedback 解决的是寄存器数据流，不等价于这些语义边界场景。
 
 ## 需要增加的显式策略
 
