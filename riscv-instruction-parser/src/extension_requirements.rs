@@ -150,6 +150,15 @@ pub(crate) fn resolve_instruction_required_extensions(
                 dependencies.extend(companion_deps.iter().cloned());
             }
         }
+        // Unified DB currently expresses LD/SD ownership as the ungated alternative `I or
+        // Zilsd`, even though I owns these encodings only on RV64 and RV32 requires Zilsd's even
+        // register-pair semantics.  The operation() body and RV32 operand constraints encode that
+        // distinction, but the broad I branch would otherwise satisfy the generic alternative
+        // solver first.  Preserve the actual RV32 architectural requirement explicitly until the
+        // upstream definedBy alternatives carry XLEN guards.
+        if isa_base == ISABase::RV32 && matches!(yaml_inst.name.as_str(), "ld" | "sd") {
+            dependencies.insert("Zilsd".to_string());
+        }
         dependencies.remove(instruction_extension.as_str());
 
         if !dependencies.is_empty() {
@@ -726,5 +735,37 @@ extension:
                 ISAExtension::new("Zbs"),
             ])
         );
+    }
+
+    #[test]
+    fn rv32_ld_sd_require_zilsd_despite_the_ungated_i_alternative() {
+        for name in ["ld", "sd"] {
+            let mut yaml_inst = yaml_instruction(
+                r#"
+extension:
+  anyOf:
+    - name: I
+    - name: Zilsd
+"#,
+            );
+            yaml_inst.name = name.to_string();
+
+            let required = resolve_instruction_required_extensions(
+                &yaml_inst,
+                &ISAExtension::new("I"),
+                &[ISABase::RV32, ISABase::RV64],
+                &ExtensionRequirementClosure::new(),
+            );
+
+            assert_eq!(
+                required.get(&ISABase::RV32).cloned(),
+                Some(vec![ISAExtension::new("Zilsd")]),
+                "{name} must not be emitted as a plain RV32I instruction"
+            );
+            assert!(
+                required.get(&ISABase::RV64).is_none(),
+                "{name} remains part of the RV64 I base"
+            );
+        }
     }
 }

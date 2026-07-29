@@ -1136,6 +1136,39 @@ mod tests {
     }
 
     #[test]
+    fn rv32_ld_sd_plans_require_zilsd_without_changing_rv64_i() {
+        let plan = build_catalog_audit_plan(8).unwrap();
+        for name in ["ld", "sd"] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap();
+            let rv32 = instruction
+                .variants
+                .iter()
+                .find(|variant| variant.isa_base == ISABase::RV32)
+                .unwrap();
+            let rv64 = instruction
+                .variants
+                .iter()
+                .find(|variant| variant.isa_base == ISABase::RV64)
+                .unwrap();
+            assert!(
+                rv32.exact_requested_extension_set
+                    .contains(&"Zilsd".to_string()),
+                "{name} RV32 must request the register-pair extension"
+            );
+            assert!(
+                !rv64
+                    .exact_requested_extension_set
+                    .contains(&"Zilsd".to_string()),
+                "{name} RV64 remains owned by I"
+            );
+        }
+    }
+
+    #[test]
     fn wait_capsules_report_every_privilege_capability_they_use() {
         let plan = build_catalog_audit_plan(11).unwrap();
         for name in ["wfi", "wrs.nto"] {

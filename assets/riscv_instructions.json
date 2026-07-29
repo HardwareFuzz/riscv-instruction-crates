@@ -8722,7 +8722,12 @@
         },
         "name": "xs1"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zilsd"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -9214,7 +9219,12 @@
           "RV64": null
         }
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zilsd"
+      ]
+    }
   },
   {
     "assembly_syntax": {
