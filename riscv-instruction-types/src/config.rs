@@ -379,6 +379,11 @@ impl Default for MemoryAccessConfig {
 /// capsule, which is configured by `FloatingPointExecutionConfig`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CsrSelectionConfig {
+    /// Permit pure-read probes over every CSR address in the checked-in
+    /// Unified DB CSR catalog. These entries are never selected for a write;
+    /// unimplemented or inaccessible CSRs are expected to trap and resume.
+    #[serde(default = "CsrSelectionConfig::default_catalog_read_probes_enabled")]
+    pub catalog_read_probes_enabled: bool,
     /// Allow machine-level CSR operands in the CSR slot of instructions such
     /// as `csrrw x10, mstatus, x11`.
     ///
@@ -446,6 +451,10 @@ pub struct CsrSelectionConfig {
 }
 
 impl CsrSelectionConfig {
+    const fn default_catalog_read_probes_enabled() -> bool {
+        false
+    }
+
     const fn default_machine_csr_operands_enabled() -> bool {
         false
     }
@@ -490,6 +499,7 @@ impl CsrSelectionConfig {
 impl Default for CsrSelectionConfig {
     fn default() -> Self {
         Self {
+            catalog_read_probes_enabled: Self::default_catalog_read_probes_enabled(),
             machine_csr_operands_enabled: Self::default_machine_csr_operands_enabled(),
             pmp_csr_operands_enabled: Self::default_pmp_csr_operands_enabled(),
             supervisor_csr_operands_enabled: Self::default_supervisor_csr_operands_enabled(),

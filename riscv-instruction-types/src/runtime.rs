@@ -4224,7 +4224,12 @@ where
     let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
     if let Some(initial_setup) = csr_write_setup {
         initial_setup.csr.validate_read_execution(config)?;
-        let read_only = initial_setup.csr.is_architecturally_read_only();
+        // Dynamic Unified DB catalog operands deliberately have no writable
+        // view even when their architectural CSR is writable. Unknown CSR
+        // write semantics are never inferred from an address-level catalog;
+        // only typed WritableCsr operands may enter the save/readback/restore
+        // capsule.
+        let write_eligible = initial_setup.csr.writable().is_some();
         let (integer_min, integer_max) =
             config.register_operand_config.integer_register_number_range;
         let register_zero_available = integer_min == 0 && integer_min <= integer_max;
@@ -4238,17 +4243,17 @@ where
                 CsrAccessScenario::PureRead => {
                     !initial_setup.access_kind.always_writes() && pure_read_encodable
                 }
-                CsrAccessScenario::Write => !read_only,
+                CsrAccessScenario::Write => write_eligible,
             })
             .collect::<Vec<_>>();
         if compatible_scenarios.is_empty() {
-            let detail = if read_only
+            let detail = if !write_eligible
                 && !config
                     .csr_execution_config
                     .access_scenarios
                     .contains(&CsrAccessScenario::PureRead)
             {
-                "the selected read-only CSR requires PURE_READ in csr_execution_config.access_scenarios"
+                "the selected CSR operand is read-only or a catalog probe and requires PURE_READ in csr_execution_config.access_scenarios"
             } else if !pure_read_encodable
                 && !initial_setup.access_kind.always_writes()
                 && config

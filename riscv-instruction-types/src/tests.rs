@@ -1209,6 +1209,44 @@ fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
 }
 
 #[test]
+fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
+    let catalog = checked_in_standard_csr_catalog();
+    assert_eq!(catalog.csrs.len(), 396);
+    assert_eq!(
+        catalog.source.commit,
+        "2182be2a1f1f9eb91d100e9848089084ce91e24f"
+    );
+
+    let mut config = RandomConfig::default();
+    config.csr_selection_config.catalog_read_probes_enabled = true;
+    config.csr_execution_config.machine_mode_access = true;
+    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
+    assert_eq!(ReadableCsr::enabled_count(&config), catalog.csrs.len());
+
+    let mut rng = rand::rng();
+    let mut addresses = std::collections::BTreeSet::new();
+    for cycle in 0..catalog.csrs.len() {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        let csr = ReadableCsr::random_with_rng(&mut rng, &config)
+            .expect("catalog probe must select an address");
+        assert!(csr.as_writable().is_none());
+        addresses.insert(csr.address().expect("catalog CSR address"));
+    }
+    assert_eq!(addresses.len(), catalog.csrs.len());
+
+    let mstateen0 = ReadableCsr::from_name("mstateen0").expect("catalog name lookup");
+    assert_eq!(mstateen0, ReadableCsr::Catalog(0x30c));
+    assert_eq!(mstateen0.canonical_name(), "mstateen0");
+    assert_eq!(mstateen0.encode_asm(), "0x30c");
+    assert!(!mstateen0.is_architecturally_read_only());
+    assert_eq!(ReadableCsr::decode_asm("0x30c").unwrap(), mstateen0);
+
+    let mvendorid = ReadableCsr::from_name("mvendorid").expect("builtin name lookup");
+    assert!(mvendorid.is_architecturally_read_only());
+}
+
+#[test]
 fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
     let mut rng = rand::rng();
     for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {

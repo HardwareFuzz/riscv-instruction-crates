@@ -5,9 +5,42 @@ use crate::{
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandardCsrCatalog {
+    pub source: StandardCsrCatalogSource,
+    pub csrs: Vec<StandardCsrCatalogEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandardCsrCatalogSource {
+    pub repository: String,
+    pub branch: String,
+    pub commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandardCsrCatalogEntry {
+    pub name: String,
+    pub address: u16,
+    pub writable: bool,
+    pub privilege_mode: String,
+    pub length: String,
+    pub defined_by_extensions: Vec<String>,
+}
+
+pub fn checked_in_standard_csr_catalog() -> &'static StandardCsrCatalog {
+    static CATALOG: OnceLock<StandardCsrCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("../../assets/riscv_csrs.json"))
+            .expect("parse checked-in Unified DB CSR catalog")
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CsrDomain {
+    CatalogReadProbe,
     Machine,
     Pmp,
     Supervisor,
@@ -58,6 +91,7 @@ pub struct CsrBehavior {
 impl CsrDomain {
     fn enabled(self, cfg: &CsrSelectionConfig) -> bool {
         match self {
+            Self::CatalogReadProbe => cfg.catalog_read_probes_enabled,
             Self::Machine => cfg.machine_csr_operands_enabled,
             Self::Pmp => cfg.pmp_csr_operands_enabled,
             Self::Supervisor => cfg.supervisor_csr_operands_enabled,
@@ -79,6 +113,7 @@ fn validate_enabled_csr_domains(
     let selected = &config.csr_selection_config;
     let execution = &config.csr_execution_config;
     let any_non_debug_domain = [
+        CsrDomain::CatalogReadProbe,
         CsrDomain::Machine,
         CsrDomain::Pmp,
         CsrDomain::Supervisor,
@@ -529,6 +564,15 @@ impl WritableCsr {
             .find(|csr| csr.encode_asm() == needle)
     }
 
+    pub fn address(self) -> Option<u16> {
+        let name = self.encode_asm();
+        checked_in_standard_csr_catalog()
+            .csrs
+            .iter()
+            .find(|csr| csr.name == name)
+            .map(|csr| csr.address)
+    }
+
     fn is_enabled(&self, cfg: &CsrSelectionConfig) -> bool {
         self.domain().enabled(cfg)
     }
@@ -932,6 +976,10 @@ impl AsmEncode for WritableCsr {
 /// implementation capability gap by an external runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ReadableCsr {
+    /// Pure-read-only probe selected from the checked-in Unified DB CSR
+    /// catalog. The numeric address is rendered directly so GNU support for a
+    /// newer symbolic name is not required.
+    Catalog(u16),
     Mstatus,
     Misa,
     Mtvec,
@@ -1136,14 +1184,65 @@ impl ReadableCsr {
             return None;
         }
         let needle = name.trim().to_ascii_lowercase();
+        if let Some(csr) = Self::from_builtin_name(&needle) {
+            return Some(csr);
+        }
+        let numeric = needle
+            .strip_prefix("0x")
+            .and_then(|value| u16::from_str_radix(value, 16).ok())
+            .or_else(|| needle.parse::<u16>().ok())
+            .filter(|address| *address <= 0x0fff);
+        if let Some(address) = numeric
+            && checked_in_standard_csr_catalog()
+                .csrs
+                .iter()
+                .any(|csr| csr.address == address)
+        {
+            return Some(Self::Catalog(address));
+        }
+        checked_in_standard_csr_catalog()
+            .csrs
+            .iter()
+            .find(|csr| csr.name.eq_ignore_ascii_case(&needle))
+            .map(|csr| Self::Catalog(csr.address))
+    }
+
+    fn from_builtin_name(name: &str) -> Option<Self> {
         READABLE_CSRS
             .iter()
             .copied()
-            .find(|csr| csr.encode_asm() == needle)
+            .find(|csr| csr.encode_asm() == name)
+    }
+
+    pub fn catalog_entry(self) -> Option<&'static StandardCsrCatalogEntry> {
+        match self {
+            Self::Catalog(address) => checked_in_standard_csr_catalog()
+                .csrs
+                .iter()
+                .find(|csr| csr.address == address),
+            _ => {
+                let name = self.encode_asm();
+                checked_in_standard_csr_catalog()
+                    .csrs
+                    .iter()
+                    .find(|csr| csr.name == name)
+            }
+        }
+    }
+
+    pub fn address(self) -> Option<u16> {
+        self.catalog_entry().map(|csr| csr.address)
+    }
+
+    pub fn canonical_name(self) -> String {
+        self.catalog_entry()
+            .map(|csr| csr.name.clone())
+            .unwrap_or_else(|| self.encode_asm())
     }
 
     fn domain(self) -> CsrDomain {
         match self {
+            Self::Catalog(_) => CsrDomain::CatalogReadProbe,
             Self::Mstatus
             | Self::Misa
             | Self::Mtvec
@@ -1238,6 +1337,7 @@ impl ReadableCsr {
 
     fn is_available_for_profile(self, config: &RandomConfig) -> bool {
         match self {
+            Self::Catalog(_) => true,
             Self::Menvcfgh | Self::Pmpcfg1 | Self::Pmpcfg3 | Self::Henvcfgh | Self::Htimedeltah => {
                 config.is_rv32()
             }
@@ -1249,11 +1349,20 @@ impl ReadableCsr {
     /// software writes. Read-only counters, IDs, vector state descriptors, and
     /// pending-interrupt views return `None`.
     pub fn as_writable(self) -> Option<WritableCsr> {
-        WritableCsr::from_name(&self.encode_asm())
+        match self {
+            Self::Catalog(_) => None,
+            _ => WritableCsr::from_name(&self.encode_asm()),
+        }
     }
 
     pub fn is_architecturally_read_only(self) -> bool {
-        self.as_writable().is_none()
+        match self {
+            Self::Catalog(_) => self
+                .catalog_entry()
+                .map(|entry| !entry.writable)
+                .unwrap_or(true),
+            _ => self.as_writable().is_none(),
+        }
     }
 
     pub(crate) fn validate_read_execution(
@@ -1334,6 +1443,16 @@ impl ReadableCsr {
         let (integer_min, integer_max) =
             config.register_operand_config.integer_register_number_range;
         let source_zero_is_available = integer_min == 0 && integer_min <= integer_max;
+        if config.csr_selection_config.catalog_read_probes_enabled {
+            if !source_zero_is_available {
+                return Vec::new();
+            }
+            return checked_in_standard_csr_catalog()
+                .csrs
+                .iter()
+                .map(|csr| Self::Catalog(csr.address))
+                .collect();
+        }
         READABLE_CSRS
             .iter()
             .copied()
@@ -1382,7 +1501,14 @@ impl CsrSequenceOperand {
     pub fn name(self) -> String {
         match self {
             Self::Writable(csr) => csr.encode_asm(),
-            Self::Readable(csr) => csr.encode_asm(),
+            Self::Readable(csr) => csr.canonical_name(),
+        }
+    }
+
+    pub fn address(self) -> Option<u16> {
+        match self {
+            Self::Writable(csr) => csr.address(),
+            Self::Readable(csr) => csr.address(),
         }
     }
 
@@ -1422,6 +1548,9 @@ impl_filtered_csr_selector!(
 
 impl AsmEncode for ReadableCsr {
     fn encode_asm(&self) -> String {
+        if let Self::Catalog(address) = self {
+            return format!("0x{address:03x}");
+        }
         let mut name = format!("{:?}", self);
         name.make_ascii_lowercase();
         name

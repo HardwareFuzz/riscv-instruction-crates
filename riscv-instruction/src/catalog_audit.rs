@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RV32Extensions, RV64Extensions};
 
-pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 3;
+pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditPlan {
@@ -177,6 +177,10 @@ pub enum CatalogCsrSourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogCsrAttemptObservation {
     pub address: String,
+    /// Numeric 12-bit CSR encoding. This remains present even when GNU does
+    /// not know the Unified DB symbolic name.
+    #[serde(default)]
+    pub address_number: Option<u16>,
     pub access_kind: CsrAccessKind,
     pub source_kind: CatalogCsrSourceKind,
     pub source_encoded_value: u8,

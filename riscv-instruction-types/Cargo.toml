@@ -12,6 +12,7 @@ description = "RISC-V instruction types"
 rand.workspace = true
 regex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 riscv-instruction-macros = { path = "../riscv-instruction-macros" }
 
 [dev-dependencies]

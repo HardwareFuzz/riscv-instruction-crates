@@ -460,6 +460,7 @@ macro_rules! generate_assemble_march {
                     self.virtual_supervisor = true;
                 }
                 TypesCsrSelectionConfig {
+                    catalog_read_probes_enabled: false,
                     machine_csr_operands_enabled: true,
                     // Baseline PMP implementation/count is a platform
                     // capability, not implied by an ISA extension name.

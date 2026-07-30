@@ -107,7 +107,9 @@ fn resolve_ext_path(root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> 
     .into())
 }
 
-fn unified_db_source(root: &Path) -> Result<UnifiedDbSource, Box<dyn std::error::Error>> {
+pub(crate) fn unified_db_source(
+    root: &Path,
+) -> Result<UnifiedDbSource, Box<dyn std::error::Error>> {
     fn git(root: &Path, args: &[&str]) -> Option<String> {
         let output = Command::new("git")
             .arg("-C")

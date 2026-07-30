@@ -1,0 +1,4006 @@
+{
+  "source": {
+    "repository": "https://github.com/riscv-software-src/riscv-unified-db.git",
+    "branch": "main",
+    "commit": "2182be2a1f1f9eb91d100e9848089084ce91e24f"
+  },
+  "csrs": [
+    {
+      "name": "fflags",
+      "address": 1,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "F"
+      ]
+    },
+    {
+      "name": "frm",
+      "address": 2,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "F"
+      ]
+    },
+    {
+      "name": "fcsr",
+      "address": 3,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "F"
+      ]
+    },
+    {
+      "name": "vstart",
+      "address": 8,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "vxsat",
+      "address": 9,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "vxrm",
+      "address": 10,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "vcsr",
+      "address": 15,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "ssp",
+      "address": 17,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Zicfiss"
+      ]
+    },
+    {
+      "name": "jvt",
+      "address": 23,
+      "writable": true,
+      "privilege_mode": "U",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Zcmt"
+      ]
+    },
+    {
+      "name": "sstatus",
+      "address": 256,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "sie",
+      "address": 260,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "stvec",
+      "address": 261,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "scounteren",
+      "address": 262,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "senvcfg",
+      "address": 266,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S",
+        "U"
+      ]
+    },
+    {
+      "name": "sstateen0",
+      "address": 268,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "sstateen1",
+      "address": 269,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "sstateen2",
+      "address": 270,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "sstateen3",
+      "address": 271,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "sscratch",
+      "address": 320,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "sepc",
+      "address": 321,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "scause",
+      "address": 322,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "stval",
+      "address": 323,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "sip",
+      "address": 324,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "sctrctl",
+      "address": 334,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smctr"
+      ]
+    },
+    {
+      "name": "siselect",
+      "address": 336,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg",
+      "address": 337,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg2",
+      "address": 338,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg3",
+      "address": 339,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg4",
+      "address": 341,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg5",
+      "address": 342,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "sireg6",
+      "address": 343,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Sscsrind"
+      ]
+    },
+    {
+      "name": "satp",
+      "address": 384,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "srmcfg",
+      "address": 385,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "Ssqosid"
+      ]
+    },
+    {
+      "name": "vsstatus",
+      "address": 512,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "vstvec",
+      "address": 517,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "vsepc",
+      "address": 577,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "64",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "vscause",
+      "address": 578,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "vstval",
+      "address": 579,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "vsctrctl",
+      "address": 590,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smctr"
+      ]
+    },
+    {
+      "name": "vsiselect",
+      "address": 592,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg",
+      "address": 593,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg2",
+      "address": 594,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg3",
+      "address": 595,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg4",
+      "address": 597,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg5",
+      "address": 598,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsireg6",
+      "address": 599,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "vsatp",
+      "address": 640,
+      "writable": true,
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "mstatus",
+      "address": 768,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "misa",
+      "address": 769,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "medeleg",
+      "address": 770,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "mideleg",
+      "address": 771,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "S",
+        "Sm"
+      ]
+    },
+    {
+      "name": "mie",
+      "address": 772,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mtvec",
+      "address": 773,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mcounteren",
+      "address": 774,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "U"
+      ]
+    },
+    {
+      "name": "menvcfg",
+      "address": 778,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm",
+        "U"
+      ]
+    },
+    {
+      "name": "mstateen0",
+      "address": 780,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen1",
+      "address": 781,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen2",
+      "address": 782,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen3",
+      "address": 783,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstatush",
+      "address": 784,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "medelegh",
+      "address": 786,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "S"
+      ]
+    },
+    {
+      "name": "menvcfgh",
+      "address": 794,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm",
+        "U"
+      ]
+    },
+    {
+      "name": "mstateen0h",
+      "address": 796,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen1h",
+      "address": 797,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen2h",
+      "address": 798,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mstateen3h",
+      "address": 799,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smstateen"
+      ]
+    },
+    {
+      "name": "mcountinhibit",
+      "address": 800,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mcyclecfg",
+      "address": 801,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smcntrpmf"
+      ]
+    },
+    {
+      "name": "minstretcfg",
+      "address": 802,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smcntrpmf"
+      ]
+    },
+    {
+      "name": "mhpmevent3",
+      "address": 803,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent4",
+      "address": 804,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent5",
+      "address": 805,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent6",
+      "address": 806,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent7",
+      "address": 807,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent8",
+      "address": 808,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent9",
+      "address": 809,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent10",
+      "address": 810,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent11",
+      "address": 811,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent12",
+      "address": 812,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent13",
+      "address": 813,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent14",
+      "address": 814,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent15",
+      "address": 815,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent16",
+      "address": 816,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent17",
+      "address": 817,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent18",
+      "address": 818,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent19",
+      "address": 819,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent20",
+      "address": 820,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent21",
+      "address": 821,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent22",
+      "address": 822,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent23",
+      "address": 823,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent24",
+      "address": 824,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent25",
+      "address": 825,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent26",
+      "address": 826,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent27",
+      "address": 827,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent28",
+      "address": 828,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent29",
+      "address": 829,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent30",
+      "address": 830,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent31",
+      "address": 831,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mscratch",
+      "address": 832,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mepc",
+      "address": 833,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mcause",
+      "address": 834,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mtval",
+      "address": 835,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mip",
+      "address": 836,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mtinst",
+      "address": 842,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "mtval2",
+      "address": 843,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "mctrctl",
+      "address": 846,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Smctr"
+      ]
+    },
+    {
+      "name": "miselect",
+      "address": 848,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg",
+      "address": 849,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg2",
+      "address": 850,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg3",
+      "address": 851,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg4",
+      "address": 853,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg5",
+      "address": 854,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "mireg6",
+      "address": 855,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smcsrind"
+      ]
+    },
+    {
+      "name": "pmpcfg0",
+      "address": 928,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg1",
+      "address": 929,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg2",
+      "address": 930,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg3",
+      "address": 931,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg4",
+      "address": 932,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg5",
+      "address": 933,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg6",
+      "address": 934,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg7",
+      "address": 935,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg8",
+      "address": 936,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg9",
+      "address": 937,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg10",
+      "address": 938,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg11",
+      "address": 939,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg12",
+      "address": 940,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg13",
+      "address": 941,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg14",
+      "address": 942,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpcfg15",
+      "address": 943,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr0",
+      "address": 944,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr1",
+      "address": 945,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr2",
+      "address": 946,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr3",
+      "address": 947,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr4",
+      "address": 948,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr5",
+      "address": 949,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr6",
+      "address": 950,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr7",
+      "address": 951,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr8",
+      "address": 952,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr9",
+      "address": 953,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr10",
+      "address": 954,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr11",
+      "address": 955,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr12",
+      "address": 956,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr13",
+      "address": 957,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr14",
+      "address": 958,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr15",
+      "address": 959,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr16",
+      "address": 960,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr17",
+      "address": 961,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr18",
+      "address": 962,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr19",
+      "address": 963,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr20",
+      "address": 964,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr21",
+      "address": 965,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr22",
+      "address": 966,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr23",
+      "address": 967,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr24",
+      "address": 968,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr25",
+      "address": 969,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr26",
+      "address": 970,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr27",
+      "address": 971,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr28",
+      "address": 972,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr29",
+      "address": 973,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr30",
+      "address": 974,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr31",
+      "address": 975,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr32",
+      "address": 976,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr33",
+      "address": 977,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr34",
+      "address": 978,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr35",
+      "address": 979,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr36",
+      "address": 980,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr37",
+      "address": 981,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr38",
+      "address": 982,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr39",
+      "address": 983,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr40",
+      "address": 984,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr41",
+      "address": 985,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr42",
+      "address": 986,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr43",
+      "address": 987,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr44",
+      "address": 988,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr45",
+      "address": 989,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr46",
+      "address": 990,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr47",
+      "address": 991,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr48",
+      "address": 992,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr49",
+      "address": 993,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr50",
+      "address": 994,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr51",
+      "address": 995,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr52",
+      "address": 996,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr53",
+      "address": 997,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr54",
+      "address": 998,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr55",
+      "address": 999,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr56",
+      "address": 1000,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr57",
+      "address": 1001,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr58",
+      "address": 1002,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr59",
+      "address": 1003,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr60",
+      "address": 1004,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr61",
+      "address": 1005,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr62",
+      "address": 1006,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "pmpaddr63",
+      "address": 1007,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "scontext",
+      "address": 1448,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "S",
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "hstatus",
+      "address": 1536,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "hedeleg",
+      "address": 1538,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "htimedelta",
+      "address": 1541,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "hcounteren",
+      "address": 1542,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "henvcfg",
+      "address": 1546,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H",
+        "Sm"
+      ]
+    },
+    {
+      "name": "hstateen0",
+      "address": 1548,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen1",
+      "address": 1549,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen2",
+      "address": 1550,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen3",
+      "address": 1551,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "64",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hedelegh",
+      "address": 1554,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "htimedeltah",
+      "address": 1557,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "henvcfgh",
+      "address": 1562,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H",
+        "Sm"
+      ]
+    },
+    {
+      "name": "hstateen0h",
+      "address": 1564,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen1h",
+      "address": 1565,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen2h",
+      "address": 1566,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "hstateen3h",
+      "address": 1567,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "H",
+        "Smstateen",
+        "Ssstateen"
+      ]
+    },
+    {
+      "name": "htval",
+      "address": 1603,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "htinst",
+      "address": 1610,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "hgatp",
+      "address": 1664,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "SXLEN",
+      "defined_by_extensions": [
+        "H"
+      ]
+    },
+    {
+      "name": "hcontext",
+      "address": 1704,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "H",
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "mcyclecfgh",
+      "address": 1825,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smcntrpmf"
+      ]
+    },
+    {
+      "name": "minstretcfgh",
+      "address": 1826,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Smcntrpmf"
+      ]
+    },
+    {
+      "name": "mhpmevent3h",
+      "address": 1827,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent4h",
+      "address": 1828,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent5h",
+      "address": 1829,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent6h",
+      "address": 1830,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent7h",
+      "address": 1831,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent8h",
+      "address": 1832,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent9h",
+      "address": 1833,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent10h",
+      "address": 1834,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent11h",
+      "address": 1835,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent12h",
+      "address": 1836,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent13h",
+      "address": 1837,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent14h",
+      "address": 1838,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent15h",
+      "address": 1839,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent16h",
+      "address": 1840,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent17h",
+      "address": 1841,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent18h",
+      "address": 1842,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent19h",
+      "address": 1843,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent20h",
+      "address": 1844,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent21h",
+      "address": 1845,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent22h",
+      "address": 1846,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent23h",
+      "address": 1847,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent24h",
+      "address": 1848,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent25h",
+      "address": 1849,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent26h",
+      "address": 1850,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent27h",
+      "address": 1851,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent28h",
+      "address": 1852,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent29h",
+      "address": 1853,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent30h",
+      "address": 1854,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmevent31h",
+      "address": 1855,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mnscratch",
+      "address": 1856,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smrnmi"
+      ]
+    },
+    {
+      "name": "mnepc",
+      "address": 1857,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smrnmi"
+      ]
+    },
+    {
+      "name": "mncause",
+      "address": 1858,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smrnmi"
+      ]
+    },
+    {
+      "name": "mnstatus",
+      "address": 1860,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Smrnmi"
+      ]
+    },
+    {
+      "name": "mseccfg",
+      "address": 1863,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm",
+        "Smepmp",
+        "Smmpm",
+        "Zicfilp",
+        "Zkr"
+      ]
+    },
+    {
+      "name": "mseccfgh",
+      "address": 1879,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm",
+        "Smepmp",
+        "Smmpm",
+        "Zicfilp",
+        "Zkr"
+      ]
+    },
+    {
+      "name": "tselect",
+      "address": 1952,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "tdata1",
+      "address": 1953,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "tdata2",
+      "address": 1954,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "tdata3",
+      "address": 1955,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "mcontext",
+      "address": 1960,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "mscontext",
+      "address": 1962,
+      "writable": true,
+      "privilege_mode": "S",
+      "length": "XLEN",
+      "defined_by_extensions": [
+        "S",
+        "Sdtrig"
+      ]
+    },
+    {
+      "name": "dcsr",
+      "address": 1968,
+      "writable": true,
+      "privilege_mode": "D",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sdext"
+      ]
+    },
+    {
+      "name": "dpc",
+      "address": 1969,
+      "writable": true,
+      "privilege_mode": "D",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sdext"
+      ]
+    },
+    {
+      "name": "dscratch0",
+      "address": 1970,
+      "writable": true,
+      "privilege_mode": "D",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sdext"
+      ]
+    },
+    {
+      "name": "dscratch1",
+      "address": 1971,
+      "writable": true,
+      "privilege_mode": "D",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sdext"
+      ]
+    },
+    {
+      "name": "mcycle",
+      "address": 2816,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "minstret",
+      "address": 2818,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter3",
+      "address": 2819,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter4",
+      "address": 2820,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter5",
+      "address": 2821,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter6",
+      "address": 2822,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter7",
+      "address": 2823,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter8",
+      "address": 2824,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter9",
+      "address": 2825,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter10",
+      "address": 2826,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter11",
+      "address": 2827,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter12",
+      "address": 2828,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter13",
+      "address": 2829,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter14",
+      "address": 2830,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter15",
+      "address": 2831,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter16",
+      "address": 2832,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter17",
+      "address": 2833,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter18",
+      "address": 2834,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter19",
+      "address": 2835,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter20",
+      "address": 2836,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter21",
+      "address": 2837,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter22",
+      "address": 2838,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter23",
+      "address": 2839,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter24",
+      "address": 2840,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter25",
+      "address": 2841,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter26",
+      "address": 2842,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter27",
+      "address": 2843,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter28",
+      "address": 2844,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter29",
+      "address": 2845,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter30",
+      "address": 2846,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter31",
+      "address": 2847,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "64",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mcycleh",
+      "address": 2944,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "minstreth",
+      "address": 2946,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "mhpmcounter3h",
+      "address": 2947,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter4h",
+      "address": 2948,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter5h",
+      "address": 2949,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter6h",
+      "address": 2950,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter7h",
+      "address": 2951,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter8h",
+      "address": 2952,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter9h",
+      "address": 2953,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter10h",
+      "address": 2954,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter11h",
+      "address": 2955,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter12h",
+      "address": 2956,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter13h",
+      "address": 2957,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter14h",
+      "address": 2958,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter15h",
+      "address": 2959,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter16h",
+      "address": 2960,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter17h",
+      "address": 2961,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter18h",
+      "address": 2962,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter19h",
+      "address": 2963,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter20h",
+      "address": 2964,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter21h",
+      "address": 2965,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter22h",
+      "address": 2966,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter23h",
+      "address": 2967,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter24h",
+      "address": 2968,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter25h",
+      "address": 2969,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter26h",
+      "address": 2970,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter27h",
+      "address": 2971,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter28h",
+      "address": 2972,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter29h",
+      "address": 2973,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter30h",
+      "address": 2974,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhpmcounter31h",
+      "address": 2975,
+      "writable": true,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "cycle",
+      "address": 3072,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "time",
+      "address": 3073,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "instret",
+      "address": 3074,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "hpmcounter3",
+      "address": 3075,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter4",
+      "address": 3076,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter5",
+      "address": 3077,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter6",
+      "address": 3078,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter7",
+      "address": 3079,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter8",
+      "address": 3080,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter9",
+      "address": 3081,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter10",
+      "address": 3082,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter11",
+      "address": 3083,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter12",
+      "address": 3084,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter13",
+      "address": 3085,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter14",
+      "address": 3086,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter15",
+      "address": 3087,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter16",
+      "address": 3088,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter17",
+      "address": 3089,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter18",
+      "address": 3090,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter19",
+      "address": 3091,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter20",
+      "address": 3092,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter21",
+      "address": 3093,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter22",
+      "address": 3094,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter23",
+      "address": 3095,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter24",
+      "address": 3096,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter25",
+      "address": 3097,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter26",
+      "address": 3098,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter27",
+      "address": 3099,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter28",
+      "address": 3100,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter29",
+      "address": 3101,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter30",
+      "address": 3102,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter31",
+      "address": 3103,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "64",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "vl",
+      "address": 3104,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "vtype",
+      "address": 3105,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "vlenb",
+      "address": 3106,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Zvl32b"
+      ]
+    },
+    {
+      "name": "cycleh",
+      "address": 3200,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "timeh",
+      "address": 3201,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "instreth",
+      "address": 3202,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zicntr"
+      ]
+    },
+    {
+      "name": "hpmcounter3h",
+      "address": 3203,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter4h",
+      "address": 3204,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter5h",
+      "address": 3205,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter6h",
+      "address": 3206,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter7h",
+      "address": 3207,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter8h",
+      "address": 3208,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter9h",
+      "address": 3209,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter10h",
+      "address": 3210,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter11h",
+      "address": 3211,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter12h",
+      "address": 3212,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter13h",
+      "address": 3213,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter14h",
+      "address": 3214,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter15h",
+      "address": 3215,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter16h",
+      "address": 3216,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter17h",
+      "address": 3217,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter18h",
+      "address": 3218,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter19h",
+      "address": 3219,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter20h",
+      "address": 3220,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter21h",
+      "address": 3221,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter22h",
+      "address": 3222,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter23h",
+      "address": 3223,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter24h",
+      "address": 3224,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter25h",
+      "address": 3225,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter26h",
+      "address": 3226,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter27h",
+      "address": 3227,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter28h",
+      "address": 3228,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter29h",
+      "address": 3229,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter30h",
+      "address": 3230,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "hpmcounter31h",
+      "address": 3231,
+      "writable": false,
+      "privilege_mode": "U",
+      "length": "32",
+      "defined_by_extensions": [
+        "Zihpm"
+      ]
+    },
+    {
+      "name": "scountovf",
+      "address": 3488,
+      "writable": false,
+      "privilege_mode": "S",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sscofpmf"
+      ]
+    },
+    {
+      "name": "mvendorid",
+      "address": 3857,
+      "writable": false,
+      "privilege_mode": "M",
+      "length": "32",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "marchid",
+      "address": 3858,
+      "writable": false,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mimpid",
+      "address": 3859,
+      "writable": false,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mhartid",
+      "address": 3860,
+      "writable": false,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    },
+    {
+      "name": "mconfigptr",
+      "address": 3861,
+      "writable": false,
+      "privilege_mode": "M",
+      "length": "MXLEN",
+      "defined_by_extensions": [
+        "Sm"
+      ]
+    }
+  ]
+}

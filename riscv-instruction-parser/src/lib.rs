@@ -1,3 +1,4 @@
+pub mod csr_catalog;
 pub mod extension_catalog;
 mod extension_requirements;
 pub mod floating_point;

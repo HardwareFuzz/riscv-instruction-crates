@@ -1,8 +1,10 @@
 use riscv_instruction_parser::{
+    csr_catalog::{parse_csr_catalog, save_csr_catalog},
     extension_catalog::parse_extension_catalog,
     floating_point::annotate_floating_point_operand_formats,
     instruction_fixer::fix_instructions_and_write_audit_reports,
-    memory_access::with_memory_access_info, parser::parse_insts_from_riscv_unified_db,
+    memory_access::with_memory_access_info,
+    parser::parse_insts_from_riscv_unified_db,
     report_generator::generate_detailed_extension_report,
 };
 use riscv_instruction_schema::{save_extension_catalog_to_json, save_instructions_to_json};
@@ -20,6 +22,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| PathBuf::from("assets"));
 
     fs::create_dir_all(&output_dir)?;
+
+    let csr_catalog = parse_csr_catalog(&input_path)?;
+    let csr_catalog_path = output_dir.join("riscv_csrs.json");
+    save_csr_catalog(&csr_catalog, &csr_catalog_path)?;
+    println!(
+        "已保存 CSR 目录 {} ({} 个 CSR)",
+        csr_catalog_path.display(),
+        csr_catalog.csrs.len()
+    );
 
     let extension_catalog = parse_extension_catalog(&input_path)?;
     let extension_catalog_path = output_dir.join("riscv_extensions.json");
