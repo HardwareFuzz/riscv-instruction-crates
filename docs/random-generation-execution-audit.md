@@ -62,6 +62,47 @@ Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32
 `Zilsd` 并在 GNU/Spike 上通过。完整 JSON、Markdown 和逐失败 replay artifacts 由命令输出，定向回归
 继续作为 family adapter 的回归锚点。
 
+## 分层数值生成与无饥饿覆盖调度
+
+通用 integer sampler 不再维护一组与 catalog plan 脱节的匿名常量，而是使用
+`ScalarIntegerValuePattern` 的 16 个 typed value class：zero、one、negative/all-ones、signed
+minimum/maximum 及相邻值、最低/最高单 bit、两种交替位、稀疏/稠密位、`2^n±1` 邻域、seeded
+high-entropy，以及 RV64 low-word 加无关 high-word noise。signed/unsigned/immediate/memory-data
+sampler 会先按真实 encoded/architectural width 和合法范围过滤 pattern；空 pattern 不会被换成另一种
+值，普通 random lane 仍保留全范围高熵采样。
+
+`GenerationCoverageConfig` 提供两种互不混淆的选择方式：
+
+- `Random`：继续消费调用者的 seeded RNG，适合长时间 fuzz；
+- `CoverageCycle`：使用稳定 domain salt 和显式 `cycle_index`，连续 cycle 在重复前遍历每个合法
+  candidate，适合 catalog value sweep 和 CI。
+
+coverage cycle 已接到整数 family、LR/SC、浮点 source/NaN/boxing/rounding/fflags、向量
+SEW/LMUL/VL、mask/value/register-group、memory address，以及 branch/jump topology。对于包含多个
+维度的 family，不再把 scenario × register relationship × immediate 压平后只抽一个大向量下标；
+scenario、relationship 和 immediate 分别做 coverage-balanced 选择，再从匹配的合法 assignment 中
+选择，因此 16 个通用 cycle 不会只落在某一个 AES/SM4 scenario 或某一类 alias 上。非法组合仍先被
+typed metadata 过滤，过滤后空域直接返回结构化错误。
+
+`riscv-catalog-audit --mode value-sweep` 会自动执行至少 16 个 cycle，并在每个 RV32/RV64 variant
+中记录 coverage index、planned value/state domains，以及从 Spike commit stream 重建的目标执行前
+integer/floating register raw value。向量 provider trace 尚不能暴露完整 vector register content 时，
+报告保留确定性的 staging pattern，不伪造 observed value。`catalog_stress.json` 和
+`catalog_value_coverage.md` 分别提供机器可读和人类可读统计。
+
+2026-07-30 的 frozen `2182be2` value sweep 执行了 `2575 × 16 = 41200` 个 variant attempts：
+
+- `reported_variant_attempt_total=41200`，`silently_omitted_variant_attempts=0`；
+- 39728 个 attempt 完整 PASS；
+- 960 个 GNU assembler unsupported attempts，对应原有 30 条 catalog capability gap 的 16 个 cycle；
+- 512 个 Spike unsupported attempts，对应原有 32 条 RV32 indexed EEW=64 capability gap 的 16 个 cycle；
+- generation/dependency/exception/marker/timeout/trace/normal-exit 失败均为 0；
+- 40240 个 GNU 可汇编 attempt 全部到达 continuation marker 并完成成功 `tohost` 退出；
+- 38816 个 attempt 重建出了目标执行前 operand raw values。
+
+因此 baseline 的 catalog 分母和最终状态没有被 value sweep 改变；新增数值覆盖没有通过删除目标、
+替换 opcode、自动补扩展或把执行失败降级为 unsupported 来维持退出。
+
 ## 已经有明确模型和回归证据的部分
 
 - 标量立即数已经按有符号、无符号、shift、压缩、向量立即数等类型限制编码位宽，并有零、
