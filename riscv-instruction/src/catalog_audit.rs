@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RV32Extensions, RV64Extensions};
 
-pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 1;
+pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditPlan {
@@ -170,6 +170,12 @@ pub struct CatalogAuditAttempt {
     pub isa_base: ISABase,
     pub exact_requested_extension_set: Vec<String>,
     pub generation_seed: u64,
+    /// Deterministic semantic coverage-cycle index, or `None` for ordinary random sampling.
+    #[serde(default)]
+    pub value_coverage_cycle_index: Option<u64>,
+    /// Stable description of the value/state domains enabled for this attempt.
+    #[serde(default)]
+    pub planned_value_coverage: Vec<String>,
     pub generated_instruction_sequence: Vec<String>,
     pub original_typed_opcode: Option<String>,
     pub assembler_validation: StageValidationResult,
@@ -179,12 +185,28 @@ pub struct CatalogAuditAttempt {
     pub target_pc: Option<u64>,
     pub last_committed_pc: Option<u64>,
     pub target_exception_result: Vec<String>,
+    /// Register values reconstructed immediately before the target instruction executes.
+    /// Vector values can remain unavailable when the provider trace does not expose vector writes;
+    /// their deterministic staging pattern is still recorded in `planned_value_coverage`.
+    #[serde(default)]
+    pub target_operand_values: Vec<CatalogObservedOperandValue>,
     pub continuation_marker: String,
     pub continuation_marker_reached: bool,
     pub final_normal_exit: bool,
     pub final_status: CatalogAuditStatus,
     pub failure_detail: Option<String>,
     pub artifact_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogObservedOperandValue {
+    pub operand_name: String,
+    pub register: String,
+    pub register_bank: String,
+    /// Full architectural raw value rendered as hexadecimal, without JSON number truncation.
+    pub raw_value_hex: Option<String>,
+    #[serde(default)]
+    pub value_classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -826,10 +848,14 @@ fn automatic_boundaries(
                     "ALL_ONES",
                     "SIGNED_MINIMUM",
                     "SIGNED_MAXIMUM",
+                    "SIGNED_BOUNDARY_NEIGHBORS",
                     "LEAST_SIGNIFICANT_ONE",
                     "MOST_SIGNIFICANT_ONE",
-                    "ALTERNATING_BITS",
+                    "ALTERNATING_BITS_LOW",
+                    "ALTERNATING_BITS_HIGH",
                     "SPARSE_BITS",
+                    "DENSE_BITS",
+                    "POWER_OF_TWO_NEIGHBORHOOD",
                     "SEEDED_HIGH_ENTROPY",
                     "RV64_LOW_WORD_WITH_HIGH_WORD_NOISE",
                 ]

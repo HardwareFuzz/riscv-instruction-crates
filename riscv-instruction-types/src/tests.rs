@@ -239,14 +239,22 @@ fn rounding_mode_random_generation_excludes_reserved_encodings() {
 #[test]
 fn scalar_float_and_vector_samplers_honor_forced_edge_mode() {
     let mut rng = rand::rng();
-    let config = RandomConfig {
+    let mut config = RandomConfig {
         edge_case_probability: 1.0,
         ..RandomConfig::default()
     };
-
-    let signed_edges = [
-        -2048, -2047, -129, -128, -2, -1, 0, 1, 2, 127, 128, 2046, 2047,
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns = vec![
+        ScalarIntegerValuePattern::Zero,
+        ScalarIntegerValuePattern::One,
+        ScalarIntegerValuePattern::NegativeOne,
+        ScalarIntegerValuePattern::SignedMinimum,
+        ScalarIntegerValuePattern::SignedMaximum,
+        ScalarIntegerValuePattern::SignedBoundaryNeighbors,
     ];
+
+    let signed_edges = [-2048, -2047, -1, 0, 1, 2046, 2047];
     for _ in 0..128 {
         assert!(signed_edges.contains(&sample_signed_value(&mut rng, -2048, 2047, 12, &config)));
     }
@@ -297,11 +305,21 @@ fn scalar_float_and_vector_samplers_honor_forced_edge_mode() {
 #[test]
 fn xlen_immediates_include_full_width_signed_edges() {
     let mut rng = rand::rng();
-    let config = RandomConfig {
+    let mut config = RandomConfig {
         isa_profile: IsaProfile::rv64(),
         edge_case_probability: 1.0,
         ..RandomConfig::default()
     };
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns = vec![
+        ScalarIntegerValuePattern::Zero,
+        ScalarIntegerValuePattern::One,
+        ScalarIntegerValuePattern::NegativeOne,
+        ScalarIntegerValuePattern::SignedMinimum,
+        ScalarIntegerValuePattern::SignedMaximum,
+        ScalarIntegerValuePattern::SignedBoundaryNeighbors,
+    ];
     let expected = [
         i64::MIN,
         i64::MIN + 1,
@@ -334,6 +352,78 @@ fn xlen_immediates_include_full_width_signed_edges() {
             .as_i64();
         assert!(expected.contains(&value), "unexpected RV64 edge {value}");
     }
+}
+
+#[test]
+fn coverage_cycle_visits_every_semantic_candidate_without_random_starvation() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig {
+        edge_case_probability: 1.0,
+        generation_coverage_config: GenerationCoverageConfig {
+            selection_mode: GenerationSelectionMode::CoverageCycle,
+            cycle_index: 0,
+        },
+        ..RandomConfig::default()
+    };
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns = vec![
+        ScalarIntegerValuePattern::Zero,
+        ScalarIntegerValuePattern::AllOnes,
+        ScalarIntegerValuePattern::AlternatingBitsLow,
+        ScalarIntegerValuePattern::SparseBits,
+    ];
+
+    let expected = std::collections::BTreeSet::from([
+        0u64,
+        u64::MAX,
+        0x5555_5555_5555_5555,
+        0x8000_0100_0010_0001,
+    ]);
+    let observed = (0..4)
+        .map(|cycle_index| {
+            config.generation_coverage_config.cycle_index = cycle_index;
+            sample_unsigned_value(&mut rng, 0, u64::MAX, 64, &config)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(observed, expected);
+
+    let chosen = (0..7)
+        .map(|cycle_index| {
+            config.generation_coverage_config.cycle_index = cycle_index;
+            choose_generation_candidate_index(&mut rng, &config, 7, "test-domain")
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(chosen, (0..7).collect());
+}
+
+#[test]
+fn comprehensive_integer_profile_is_valid_and_rejects_ambiguous_value_domains() {
+    let mut config = RandomConfig {
+        scalar_integer_execution_config: ScalarIntegerExecutionConfig::comprehensive_directed(),
+        lr_sc_execution_config: LrScExecutionConfig {
+            store_conditional_scenarios: vec![
+                StoreConditionalScenario::ConstrainedLoopEventuallySucceeds,
+                StoreConditionalScenario::ForcedFailureByInterveningSc,
+            ],
+            eventuality_region: true,
+            reservation_set_has_no_external_writers: true,
+            trap_handlers_preserve_forced_failure: true,
+        },
+        ..RandomConfig::default()
+    };
+    config
+        .validate()
+        .expect("comprehensive directed integer profile must be structurally valid");
+
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns
+        .push(ScalarIntegerValuePattern::Zero);
+    let error = config
+        .validate()
+        .expect_err("duplicate value patterns must not create implicit weighting");
+    assert!(error.to_string().contains("generic_value_patterns"));
 }
 
 #[test]

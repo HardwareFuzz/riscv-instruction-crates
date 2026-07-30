@@ -65,6 +65,29 @@ impl IsaProfile {
     }
 }
 
+/// Selection policy used by semantic candidate domains during random sequence generation.
+///
+/// `CoverageCycle` is deliberately deterministic: for a fixed `cycle_index`, every candidate
+/// domain chooses a stable member, and advancing the index walks every member of each domain
+/// before repeating.  This lets catalog sweeps guarantee value-class coverage without replacing
+/// the ordinary seeded-random mode used by long fuzz campaigns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum GenerationSelectionMode {
+    #[default]
+    Random,
+    CoverageCycle,
+}
+
+/// Global scheduling coordinates for semantic value, register-relationship, and state domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GenerationCoverageConfig {
+    #[serde(default)]
+    pub selection_mode: GenerationSelectionMode,
+    /// Zero-based coverage-cycle index. It is ignored in [`GenerationSelectionMode::Random`].
+    #[serde(default)]
+    pub cycle_index: u64,
+}
+
 /// Constrains which architectural register numbers may appear in operand
 /// positions of the main instruction.
 ///
@@ -578,6 +601,56 @@ impl Default for CsrExecutionConfig {
     }
 }
 
+/// Generic scalar integer raw-value classes used by typed numeric samplers.
+///
+/// Family adapters can replace these independent values with correlated operands, while generic
+/// instructions still receive reproducible architectural boundaries instead of depending on
+/// astronomically unlikely uniform-random hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScalarIntegerValuePattern {
+    Zero,
+    One,
+    NegativeOne,
+    AllOnes,
+    SignedMinimum,
+    SignedMaximum,
+    SignedBoundaryNeighbors,
+    LeastSignificantOne,
+    MostSignificantOne,
+    AlternatingBitsLow,
+    AlternatingBitsHigh,
+    SparseBits,
+    DenseBits,
+    /// Values immediately below, at, and above powers of two that fit the operand domain.
+    PowerOfTwoNeighborhood,
+    /// A full-width reproducible random bit pattern.
+    SeededHighEntropy,
+    /// RV64 value with meaningful low-word sign boundaries and unrelated nonzero upper bits.
+    Rv64LowWordWithHighWordNoise,
+}
+
+impl ScalarIntegerValuePattern {
+    pub const ALL: [Self; 16] = [
+        Self::Zero,
+        Self::One,
+        Self::NegativeOne,
+        Self::AllOnes,
+        Self::SignedMinimum,
+        Self::SignedMaximum,
+        Self::SignedBoundaryNeighbors,
+        Self::LeastSignificantOne,
+        Self::MostSignificantOne,
+        Self::AlternatingBitsLow,
+        Self::AlternatingBitsHigh,
+        Self::SparseBits,
+        Self::DenseBits,
+        Self::PowerOfTwoNeighborhood,
+        Self::SeededHighEntropy,
+        Self::Rv64LowWordWithHighWordNoise,
+    ];
+}
+
 /// Directed operand relationships for scalar integer divide and remainder instructions.
 ///
 /// These scenarios describe architectural input values, not expected exceptions: RISC-V
@@ -871,8 +944,13 @@ pub enum IntegerCryptoRegisterScenario {
 ///
 /// An empty scenario list preserves unconstrained register initialization. This is an explicit
 /// opt-out from directed arithmetic setup, not an implied fallback used after an invalid list.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScalarIntegerExecutionConfig {
+    /// Generic full-width value classes used by integer-register initialization, memory data,
+    /// and typed integer/immediate samplers when `edge_case_probability` selects the directed
+    /// lane. Family adapters below may replace these independent values with correlated operands.
+    #[serde(default = "ScalarIntegerExecutionConfig::default_generic_value_patterns")]
+    pub generic_value_patterns: Vec<ScalarIntegerValuePattern>,
     #[serde(default)]
     pub division_scenarios: Vec<IntegerDivisionScenario>,
     #[serde(default)]
@@ -905,6 +983,182 @@ pub struct ScalarIntegerExecutionConfig {
     /// Exact `rnum` encodings for AES64KS1I. Values 11..=15 are reserved.
     #[serde(default)]
     pub aes_key_schedule_round_numbers: Vec<u8>,
+}
+
+impl ScalarIntegerExecutionConfig {
+    fn default_generic_value_patterns() -> Vec<ScalarIntegerValuePattern> {
+        ScalarIntegerValuePattern::ALL.to_vec()
+    }
+
+    /// Complete directed value/relationship profile used by execution fuzzers and catalog
+    /// coverage sweeps. Individual instruction adapters filter this profile to compatible cases;
+    /// an empty compatible set is reported instead of silently falling back to ordinary random
+    /// operands.
+    pub fn comprehensive_directed() -> Self {
+        Self {
+            generic_value_patterns: Self::default_generic_value_patterns(),
+            division_scenarios: vec![
+                IntegerDivisionScenario::ZeroDividend,
+                IntegerDivisionScenario::ZeroDivisor,
+                IntegerDivisionScenario::EqualNonzero,
+                IntegerDivisionScenario::DividendLessThanDivisor,
+                IntegerDivisionScenario::SignedOverflow,
+                IntegerDivisionScenario::SignedExtremes,
+                IntegerDivisionScenario::UnsignedExtremes,
+                IntegerDivisionScenario::AlternatingBits,
+                IntegerDivisionScenario::WordHighBitsNoise,
+            ],
+            add_sub_scenarios: vec![
+                IntegerAddSubScenario::ZeroIdentity,
+                IntegerAddSubScenario::EqualNonzero,
+                IntegerAddSubScenario::UnsignedCarryOut,
+                IntegerAddSubScenario::UnsignedBorrow,
+                IntegerAddSubScenario::NoCarryOrBorrow,
+                IntegerAddSubScenario::SignedPositiveOverflow,
+                IntegerAddSubScenario::SignedNegativeOverflow,
+                IntegerAddSubScenario::AlternatingBits,
+                IntegerAddSubScenario::WordHighBitsNoise,
+            ],
+            comparison_scenarios: vec![
+                IntegerComparisonScenario::EqualNonzero,
+                IntegerComparisonScenario::LowAscending,
+                IntegerComparisonScenario::LowDescending,
+                IntegerComparisonScenario::SignBitVsZero,
+                IntegerComparisonScenario::ZeroVsSignBit,
+                IntegerComparisonScenario::SignedMaxVsSignedMin,
+                IntegerComparisonScenario::SignedMinVsSignedMax,
+                IntegerComparisonScenario::AlternatingBits,
+            ],
+            multiply_scenarios: vec![
+                IntegerMultiplyScenario::ZeroProduct,
+                IntegerMultiplyScenario::OneIdentity,
+                IntegerMultiplyScenario::EqualNonzero,
+                IntegerMultiplyScenario::PowerOfTwoCrossTerm,
+                IntegerMultiplyScenario::SignedMinTimesNegativeOne,
+                IntegerMultiplyScenario::SignedMinSquared,
+                IntegerMultiplyScenario::SignedNegativeTimesUnsignedMax,
+                IntegerMultiplyScenario::UnsignedMaxSquared,
+                IntegerMultiplyScenario::AlternatingBits,
+                IntegerMultiplyScenario::WordHighBitsNoise,
+            ],
+            shift_scenarios: vec![
+                IntegerShiftScenario::ZeroAmountIdentity,
+                IntegerShiftScenario::OneBitBoundary,
+                IntegerShiftScenario::MaximumEffectiveAmount,
+                IntegerShiftScenario::MaskedWidthAmount,
+                IntegerShiftScenario::MaskedWidthPlusOne,
+                IntegerShiftScenario::AllOnesAmount,
+                IntegerShiftScenario::EqualNonzero,
+                IntegerShiftScenario::WordHighBitsNoise,
+            ],
+            shamt_scenarios: vec![
+                IntegerShamtScenario::ZeroAmountIdentity,
+                IntegerShamtScenario::OneBitBoundary,
+                IntegerShamtScenario::MidpointAmount,
+                IntegerShamtScenario::MaximumAmount,
+                IntegerShamtScenario::AlternatingBits,
+                IntegerShamtScenario::WordHighBitsNoise,
+            ],
+            shamt_register_scenarios: vec![
+                IntegerShamtRegisterScenario::DistinctSourceDestination,
+                IntegerShamtRegisterScenario::SourceAliasesDestination,
+            ],
+            bitmanip_scenarios: vec![
+                IntegerBitManipScenario::ZeroBoundary,
+                IntegerBitManipScenario::OnesBoundary,
+                IntegerBitManipScenario::AlternatingBits,
+                IntegerBitManipScenario::EqualNonzero,
+                IntegerBitManipScenario::SignedExtremes,
+                IntegerBitManipScenario::UnsignedExtremes,
+                IntegerBitManipScenario::CarrylessCrossHalf,
+                IntegerBitManipScenario::ConditionalZero,
+                IntegerBitManipScenario::ConditionalNonzero,
+                IntegerBitManipScenario::WordHighBitsNoise,
+            ],
+            bitmanip_register_scenarios: vec![
+                IntegerBitManipRegisterScenario::AllDistinct,
+                IntegerBitManipRegisterScenario::DestinationAliasesSource1,
+                IntegerBitManipRegisterScenario::DestinationAliasesSource2,
+                IntegerBitManipRegisterScenario::SourcesAliasDestinationDistinct,
+                IntegerBitManipRegisterScenario::AllAlias,
+                IntegerBitManipRegisterScenario::Source1IsZeroRegister,
+                IntegerBitManipRegisterScenario::Source2IsZeroRegister,
+            ],
+            unary_bitmanip_scenarios: vec![
+                IntegerUnaryBitManipScenario::Zero,
+                IntegerUnaryBitManipScenario::AllOnes,
+                IntegerUnaryBitManipScenario::LeastSignificantOne,
+                IntegerUnaryBitManipScenario::MostSignificantOne,
+                IntegerUnaryBitManipScenario::AlternatingBits,
+                IntegerUnaryBitManipScenario::SparseBytes,
+                IntegerUnaryBitManipScenario::PositiveExtensionBoundary,
+                IntegerUnaryBitManipScenario::NegativeExtensionBoundary,
+                IntegerUnaryBitManipScenario::WordHighBitsNoise,
+                IntegerUnaryBitManipScenario::InterleaveHalves,
+            ],
+            unary_bitmanip_register_scenarios: vec![
+                IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination,
+                IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination,
+                IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister,
+            ],
+            crypto_scenarios: vec![
+                IntegerCryptoScenario::Zero,
+                IntegerCryptoScenario::AllOnes,
+                IntegerCryptoScenario::AlternatingBits,
+                IntegerCryptoScenario::LeastSignificantOne,
+                IntegerCryptoScenario::MostSignificantOne,
+                IntegerCryptoScenario::EqualNonzero,
+                IntegerCryptoScenario::PackHalfwordBoundaries,
+                IntegerCryptoScenario::PackByteBoundaries,
+                IntegerCryptoScenario::XpermIdentity,
+                IntegerCryptoScenario::XpermReverse,
+                IntegerCryptoScenario::XpermOutOfRange,
+                IntegerCryptoScenario::HashKnownPattern,
+                IntegerCryptoScenario::WordHighBitsNoise,
+                IntegerCryptoScenario::Sha512CrossWord,
+                IntegerCryptoScenario::CipherKnownPattern,
+                IntegerCryptoScenario::ByteSelectDistinct,
+                IntegerCryptoScenario::AesKeyScheduleKnownPattern,
+            ],
+            crypto_register_scenarios: vec![
+                IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
+                IntegerCryptoRegisterScenario::UnarySourceAliasesDestination,
+                IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister,
+                IntegerCryptoRegisterScenario::BinaryAllDistinct,
+                IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource1,
+                IntegerCryptoRegisterScenario::BinaryDestinationAliasesSource2,
+                IntegerCryptoRegisterScenario::BinarySourcesAliasDestinationDistinct,
+                IntegerCryptoRegisterScenario::BinaryAllAlias,
+                IntegerCryptoRegisterScenario::BinarySource1IsZeroRegister,
+                IntegerCryptoRegisterScenario::BinarySource2IsZeroRegister,
+            ],
+            crypto_byte_select_values: vec![0, 1, 2, 3],
+            aes_key_schedule_round_numbers: (0..=10).collect(),
+        }
+    }
+}
+
+impl Default for ScalarIntegerExecutionConfig {
+    fn default() -> Self {
+        Self {
+            generic_value_patterns: Self::default_generic_value_patterns(),
+            division_scenarios: Vec::new(),
+            add_sub_scenarios: Vec::new(),
+            comparison_scenarios: Vec::new(),
+            multiply_scenarios: Vec::new(),
+            shift_scenarios: Vec::new(),
+            shamt_scenarios: Vec::new(),
+            shamt_register_scenarios: Vec::new(),
+            bitmanip_scenarios: Vec::new(),
+            bitmanip_register_scenarios: Vec::new(),
+            unary_bitmanip_scenarios: Vec::new(),
+            unary_bitmanip_register_scenarios: Vec::new(),
+            crypto_scenarios: Vec::new(),
+            crypto_register_scenarios: Vec::new(),
+            crypto_byte_select_values: Vec::new(),
+            aes_key_schedule_round_numbers: Vec::new(),
+        }
+    }
 }
 
 /// A true register dependency enforced between adjacent generated scalar instructions.
@@ -1760,6 +2014,9 @@ pub struct RandomConfig {
     /// Directed cross-operand relationships for scalar integer instructions.
     #[serde(default)]
     pub scalar_integer_execution_config: ScalarIntegerExecutionConfig,
+    /// Deterministic coverage-cycle coordinates or ordinary seeded-random selection policy.
+    #[serde(default)]
+    pub generation_coverage_config: GenerationCoverageConfig,
     /// Directed cross-instruction RAW/WAR/WAW/result-feedback chains.
     #[serde(default)]
     pub register_dependency_config: RegisterDependencyConfig,
@@ -1812,6 +2069,7 @@ impl Default for RandomConfig {
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
             scalar_integer_execution_config: ScalarIntegerExecutionConfig::default(),
+            generation_coverage_config: GenerationCoverageConfig::default(),
             register_dependency_config: RegisterDependencyConfig::default(),
             vector_register_dependency_config: RegisterDependencyConfig::default(),
             floating_point_execution_config: FloatingPointExecutionConfig::default(),
@@ -1867,6 +2125,10 @@ impl RandomConfig {
     /// silently interpreted by individual samplers.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         validate_probability("edge_case_probability", self.edge_case_probability)?;
+        validate_unique_entries(
+            "scalar_integer_execution_config.generic_value_patterns",
+            &self.scalar_integer_execution_config.generic_value_patterns,
+        )?;
         validate_probability(
             "control_flow_execution_config.conditional_branch_taken_probability",
             self.control_flow_execution_config

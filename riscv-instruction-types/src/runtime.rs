@@ -1256,7 +1256,12 @@ where
             ),
         ));
     }
-    let number = candidates[rng.random_range(0..candidates.len())];
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "scalar-memory-base-register",
+    )];
     main_instruction
         .set_memory_base_register(
             memory.index,
@@ -1324,15 +1329,12 @@ where
             RuntimeMemoryAccess::Fixed { bytes } if bytes > 1
         );
         let candidates = scalar_memory_base_candidates(domain, allow_misaligned, rng, config)?;
-        let index = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
-            if rng.random::<bool>() {
-                0
-            } else {
-                candidates.len() - 1
-            }
-        } else {
-            rng.random_range(0..candidates.len())
-        };
+        let index = crate::choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "scalar-memory-address",
+        );
         let address = XLenAddress::from_u64_for(config.isa_profile, candidates[index])?;
         pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
             rd,
@@ -1395,7 +1397,12 @@ where
             ),
         ));
     }
-    let number = candidates[rng.random_range(0..candidates.len())];
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "store-conditional-status-register",
+    )];
     main_instruction
         .set_register_operand(
             "xd",
@@ -1455,7 +1462,12 @@ where
             "lr_sc_execution_config.store_conditional_scenarios is empty; SC requires an explicit success or forced-failure outcome contract",
         ));
     }
-    let scenario = scenarios[rng.random_range(0..scenarios.len())];
+    let scenario = scenarios[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        scenarios.len(),
+        "store-conditional-scenario",
+    )];
     match scenario {
         crate::StoreConditionalScenario::ConstrainedLoopEventuallySucceeds => {
             if !config.lr_sc_execution_config.eventuality_region
@@ -1763,7 +1775,12 @@ fn choose_directed_integer_source_register<R: rand::Rng, S: fmt::Debug>(
             ),
         ));
     }
-    Ok(candidates[rng.random_range(0..candidates.len())])
+    Ok(candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "directed-integer-source-register",
+    )])
 }
 
 fn append_directed_binary_integer_setup<T, R, S>(
@@ -1874,7 +1891,12 @@ where
             ),
         ));
     }
-    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let scenario = compatible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        compatible.len(),
+        "integer-add-sub-scenario",
+    )];
     let (lhs, rhs, alias_sources) = add_sub_scenario_operands(scenario, operation, config);
     append_directed_binary_integer_setup(
         "integer add/sub sequence",
@@ -1907,7 +1929,12 @@ where
     if configured.is_empty() {
         return Ok(());
     }
-    let scenario = configured[rng.random_range(0..configured.len())];
+    let scenario = configured[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        configured.len(),
+        "integer-comparison-scenario",
+    )];
     let (lhs, rhs, alias_sources) = comparison_scenario_operands(scenario, config);
     append_directed_binary_integer_setup(
         "integer comparison sequence",
@@ -1954,7 +1981,12 @@ where
             ),
         ));
     }
-    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let scenario = compatible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        compatible.len(),
+        "integer-multiply-scenario",
+    )];
     let (lhs, rhs, alias_sources) = multiply_scenario_operands(scenario, operation, config);
     append_directed_binary_integer_setup(
         "integer multiply sequence",
@@ -2073,7 +2105,12 @@ where
             ),
         ));
     }
-    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let scenario = compatible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        compatible.len(),
+        "integer-shift-scenario",
+    )];
     let (value, amount, alias_sources) = shift_scenario_operands(scenario, operation, config);
     append_directed_binary_integer_setup(
         "integer shift/rotate sequence",
@@ -2238,8 +2275,18 @@ where
         ));
     }
 
-    let (_, _, amount, source_bits, pairs) = &feasible[rng.random_range(0..feasible.len())];
-    let (source_number, destination_number) = pairs[rng.random_range(0..pairs.len())];
+    let (_, _, amount, source_bits, pairs) = &feasible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        feasible.len(),
+        "integer-shamt-feasible-case",
+    )];
+    let (source_number, destination_number) = pairs[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        pairs.len(),
+        "integer-shamt-register-pair",
+    )];
     let source_operand_name = setup.operation.source_operand_name();
     main_instruction
         .set_register_operand(
@@ -2543,9 +2590,19 @@ where
         ));
     }
 
-    let (scenario, relationship, lhs, rhs) = feasible[rng.random_range(0..feasible.len())];
+    let (scenario, relationship, lhs, rhs) = feasible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        feasible.len(),
+        "integer-bitmanip-feasible-case",
+    )];
     let triples = bitmanip_register_triples(relationship, lhs, rhs, config);
-    let (xs1, xs2, xd) = triples[rng.random_range(0..triples.len())];
+    let (xs1, xs2, xd) = triples[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        triples.len(),
+        "integer-bitmanip-register-triple",
+    )];
     for (operand_name, register_number) in [("xs1", xs1), ("xs2", xs2), ("xd", xd)] {
         main_instruction
             .set_register_operand(
@@ -2737,8 +2794,19 @@ where
         ));
     }
 
-    let (scenario, relationship, source, pairs) = &feasible[rng.random_range(0..feasible.len())];
-    let (xs1, xd) = pairs[rng.random_range(0..pairs.len())];
+    let (scenario, relationship, source, pairs) = &feasible
+        [crate::choose_generation_candidate_index(
+            rng,
+            config,
+            feasible.len(),
+            "integer-unary-bitmanip-feasible-case",
+        )];
+    let (xs1, xd) = pairs[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        pairs.len(),
+        "integer-unary-bitmanip-register-pair",
+    )];
     for (operand_name, register_number) in [("xs1", xs1), ("xd", xd)] {
         main_instruction
             .set_register_operand(
@@ -3075,9 +3143,19 @@ where
         ));
     }
 
-    let (scenario, relationship, lhs, rhs, immediate, assignments) =
-        &feasible[rng.random_range(0..feasible.len())];
-    let (xs1, xs2, xd) = assignments[rng.random_range(0..assignments.len())];
+    let (scenario, relationship, lhs, rhs, immediate, assignments) = &feasible
+        [crate::choose_generation_candidate_index(
+            rng,
+            config,
+            feasible.len(),
+            "integer-crypto-feasible-case",
+        )];
+    let (xs1, xs2, xd) = assignments[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        assignments.len(),
+        "integer-crypto-register-assignment",
+    )];
     let mut registers = vec![("xs1", xs1), ("xd", xd)];
     if let Some(xs2) = xs2 {
         registers.push(("xs2", xs2));
@@ -3179,7 +3257,12 @@ where
             ),
         ));
     }
-    let scenario = compatible[rng.random_range(0..compatible.len())];
+    let scenario = compatible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        compatible.len(),
+        "integer-division-scenario",
+    )];
     let (dividend, divisor, alias_sources) =
         division_scenario_operands(scenario, operation, config);
 
@@ -3274,7 +3357,12 @@ where
 
     let scratch_number =
         floating_capsule_scratch_registers(main_instruction, config, 1, sequence_kind)?[0];
-    let selected_frm = dynamic_modes[rng.random_range(0..dynamic_modes.len())];
+    let selected_frm = dynamic_modes[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        dynamic_modes.len(),
+        "floating-dynamic-rounding-mode",
+    )];
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
         XLen::X64 => IsaDecodeContext::RV64,
@@ -3370,7 +3458,12 @@ where
     )?;
     let saved_register = scratch[frm_scratch_count];
     let captured_register = scratch[frm_scratch_count + 1];
-    let initial_fflags = initial_values[rng.random_range(0..initial_values.len())];
+    let initial_fflags = initial_values[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        initial_values.len(),
+        "floating-initial-fflags",
+    )];
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
         XLen::X64 => IsaDecodeContext::RV64,
@@ -3689,7 +3782,12 @@ where
             ));
         }
         let pattern: ScalarFloatingPointValuePattern = floating.source_value_patterns
-            [rng.random_range(0..floating.source_value_patterns.len())];
+            [crate::choose_generation_candidate_index(
+                rng,
+                config,
+                floating.source_value_patterns.len(),
+                "floating-source-value-pattern",
+            )];
         let raw_bits = if pattern.is_nan() {
             if floating.source_nan_payload_patterns.is_empty() {
                 return Err(RandomGenerationError::new(
@@ -3704,9 +3802,18 @@ where
                 ));
             }
             let payload_pattern = floating.source_nan_payload_patterns
-                [rng.random_range(0..floating.source_nan_payload_patterns.len())];
-            let nan_sign =
-                floating.source_nan_signs[rng.random_range(0..floating.source_nan_signs.len())];
+                [crate::choose_generation_candidate_index(
+                    rng,
+                    config,
+                    floating.source_nan_payload_patterns.len(),
+                    "floating-nan-payload-pattern",
+                )];
+            let nan_sign = floating.source_nan_signs[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                floating.source_nan_signs.len(),
+                "floating-nan-sign",
+            )];
             sample_scalar_floating_point_bits_with_nan_strategy(
                 rng,
                 format,
@@ -3717,8 +3824,12 @@ where
         } else {
             sample_scalar_floating_point_bits(rng, format, pattern)
         };
-        let boxing_pattern =
-            compatible_boxing_patterns[rng.random_range(0..compatible_boxing_patterns.len())];
+        let boxing_pattern = compatible_boxing_patterns[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            compatible_boxing_patterns.len(),
+            "floating-boxing-pattern",
+        )];
         let (storage_bits, (chunk_bits, store, chunk_count, load)) =
             if boxing_pattern == ScalarFloatingPointBoxingPattern::Valid {
                 // Zfbfmin depends on F, not Zfhmin. Construct a BF16 NaN-box with SW/FLW so a
@@ -4196,15 +4307,12 @@ fn vector_mask_initialization<R: rand::Rng>(
         ));
     }
 
-    let index = if crate::should_prefer_edge_case(rng, config, patterns.len() > 1) {
-        if rng.random::<bool>() {
-            0
-        } else {
-            patterns.len() - 1
-        }
-    } else {
-        rng.random_range(0..patterns.len())
-    };
+    let index = crate::choose_generation_candidate_index(
+        rng,
+        config,
+        patterns.len(),
+        "vector-mask-pattern",
+    );
 
     // A mask occupies one bit per active element, independent of SEW and
     // LMUL. Initialize the corresponding bytes under an e8,m1 VTYPE so the
@@ -4539,15 +4647,12 @@ fn vector_context_for_instruction<R: rand::Rng>(
         ));
     }
 
-    let candidate_index = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
-        if rng.random::<bool>() {
-            0
-        } else {
-            candidates.len() - 1
-        }
-    } else {
-        rng.random_range(0..candidates.len())
-    };
+    let candidate_index = crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "vector-sew-lmul-vl-candidate",
+    );
     let (sew, lmul, allowed_min, allowed_max) = candidates[candidate_index];
 
     let vtype = VectorTypeImmediate::from_fields(
@@ -5564,15 +5669,12 @@ where
                 ),
             ));
         }
-        let start = if crate::should_prefer_edge_case(rng, config, candidates.len() > 1) {
-            if rng.random::<bool>() {
-                candidates[0]
-            } else {
-                *candidates.last().expect("nonempty candidate list")
-            }
-        } else {
-            candidates[rng.random_range(0..candidates.len())]
-        };
+        let start = candidates[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "vector-register-group-start",
+        )];
         starts[index] = Some(start);
     }
 
@@ -6201,7 +6303,12 @@ fn vector_safe_base_address<R: rand::Rng>(
         }
         candidates.sort_unstable();
         candidates.dedup();
-        candidates[rng.random_range(0..candidates.len())]
+        candidates[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "vector-memory-boundary-address",
+        )]
     } else {
         first + rng.random_range(0..=slots) * alignment
     };
@@ -6277,7 +6384,12 @@ where
             ),
         ));
     }
-    let number = candidates[rng.random_range(0..candidates.len())];
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "vector-integer-helper-register",
+    )];
     main_instruction
         .set_register_operand(
             operand_name,
@@ -6341,15 +6453,7 @@ fn choose_vector_state_index<R: rand::Rng>(
     rng: &mut R,
     config: &RandomConfig,
 ) -> usize {
-    if crate::should_prefer_edge_case(rng, config, candidate_count > 1) {
-        if rng.random::<bool>() {
-            0
-        } else {
-            candidate_count - 1
-        }
-    } else {
-        rng.random_range(0..candidate_count)
-    }
+    crate::choose_generation_candidate_index(rng, config, candidate_count, "vector-state-candidate")
 }
 
 fn vector_vstart_value<R: rand::Rng>(
@@ -7105,8 +7209,18 @@ where
         ));
     }
 
-    let (_, pairs) = &feasible[rng.random_range(0..feasible.len())];
-    let (target_number, link_number) = pairs[rng.random_range(0..pairs.len())];
+    let (_, pairs) = &feasible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        feasible.len(),
+        "indirect-jump-feasible-case",
+    )];
+    let (target_number, link_number) = pairs[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        pairs.len(),
+        "indirect-jump-register-pair",
+    )];
     let target_register = if let Some(operand_name) = setup.target_operand_name {
         assign_indirect_control_flow_register(main_instruction, operand_name, target_number)?
     } else {
@@ -7128,8 +7242,12 @@ where
             ),
         ));
     }
-    let control_flow_scenario =
-        control_flow_scenarios[rng.random_range(0..control_flow_scenarios.len())];
+    let control_flow_scenario = control_flow_scenarios[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        control_flow_scenarios.len(),
+        "indirect-jump-control-flow-scenario",
+    )];
     if control_flow_scenario == IndirectJumpControlFlowScenario::LocalContinuation {
         let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
         pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
@@ -7172,7 +7290,12 @@ where
     }
     let mut scratch = Vec::with_capacity(7);
     for _ in 0..7 {
-        let index = rng.random_range(0..scratch_candidates.len());
+        let index = crate::choose_generation_candidate_index(
+            rng,
+            config,
+            scratch_candidates.len(),
+            "indirect-jump-scratch-register",
+        );
         let number = scratch_candidates.swap_remove(index);
         scratch.push(IntegerRegister::new(number).map_err(|error| {
             RandomGenerationError::new(
@@ -7376,7 +7499,12 @@ fn select_conditional_branch_loop_counter<R: rand::Rng>(
             ),
         ));
     }
-    let number = candidates[rng.random_range(0..candidates.len())];
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "table-jump-scratch-register",
+    )];
     IntegerRegister::new(number).map_err(|error| {
         RandomGenerationError::new(
             "direct control-flow sequence",
@@ -7637,8 +7765,18 @@ where
         ));
     }
 
-    let (_, candidates) = &feasible[rng.random_range(0..feasible.len())];
-    let link_number = candidates[rng.random_range(0..candidates.len())];
+    let (_, candidates) = &feasible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        feasible.len(),
+        "direct-jump-link-feasible-case",
+    )];
+    let link_number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "direct-jump-link-register",
+    )];
     if let Some(operand_name) = setup.link_operand_name {
         assign_direct_control_flow_register(main_instruction, operand_name, link_number)?;
     }
@@ -7761,7 +7899,12 @@ where
                 ),
             ));
         }
-        let scenario = feasible[rng.random_range(0..feasible.len())];
+        let scenario = feasible[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            feasible.len(),
+            "direct-jump-control-flow-scenario",
+        )];
         let require_nonzero = matches!(
             scenario,
             DirectJumpControlFlowScenario::CallAndReturn
@@ -7791,7 +7934,12 @@ where
                     ),
                 ));
             }
-            let scratch_number = candidates[rng.random_range(0..candidates.len())];
+            let scratch_number = candidates[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                candidates.len(),
+                "direct-jump-scratch-register",
+            )];
             Some(IntegerRegister::new(scratch_number).map_err(|error| {
                 RandomGenerationError::new(
                     "direct control-flow sequence",
@@ -7818,7 +7966,14 @@ where
                 ),
             ));
         }
-        Some(scenarios[rng.random_range(0..scenarios.len())])
+        Some(
+            scenarios[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                scenarios.len(),
+                "conditional-branch-control-flow-scenario",
+            )],
+        )
     } else {
         None
     };
@@ -7900,7 +8055,12 @@ where
                 ),
             ));
         }
-        let scenario = scenarios[rng.random_range(0..scenarios.len())];
+        let scenario = scenarios[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            scenarios.len(),
+            "conditional-branch-operand-scenario",
+        )];
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         let mut candidates = (minimum.max(1)..=maximum.min(31))
             .filter(|number| !compressed || (8..=15).contains(number))
@@ -7916,7 +8076,12 @@ where
                 ),
             ));
         }
-        let first_index = rng.random_range(0..candidates.len());
+        let first_index = crate::choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "conditional-branch-first-register",
+        );
         let first_number = candidates.swap_remove(first_index);
         let first = assign_direct_control_flow_register(main_instruction, "xs1", first_number)?;
         branch_source_registers.push(first);
@@ -7936,7 +8101,12 @@ where
         }));
         if let Some(second_value) = values.1 {
             branch_source_values.push(second_value);
-            let second_number = candidates[rng.random_range(0..candidates.len())];
+            let second_number = candidates[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                candidates.len(),
+                "conditional-branch-second-register",
+            )];
             let second =
                 assign_direct_control_flow_register(main_instruction, "xs2", second_number)?;
             branch_source_registers.push(second);
@@ -9189,7 +9359,12 @@ fn random_nonzero_integer_register_excluding<R: rand::Rng>(
             ),
         ));
     }
-    let number = candidates[rng.random_range(0..candidates.len())];
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "stack-frame-scratch-register",
+    )];
     IntegerRegister::new(number).map_err(|error| {
         RandomGenerationError::new(
             "stack-frame sequence",

@@ -1,10 +1,45 @@
 use rand::seq::IndexedRandom as _;
 
 use crate::{
-    NumericOperandMutation, RandomConfig, RandomGenerationError, ScalarFloatingPointFormat,
-    ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
-    ScalarFloatingPointValuePattern,
+    GenerationSelectionMode, NumericOperandMutation, RandomConfig, RandomGenerationError,
+    ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+    ScalarFloatingPointValuePattern, ScalarIntegerValuePattern,
 };
+
+fn stable_domain_salt(domain: &str) -> u64 {
+    domain.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Select one member from a semantic candidate domain.
+///
+/// In random mode this consumes the caller's seeded RNG. In coverage-cycle mode the result is a
+/// stable permutation of `cycle_index % candidate_count`, so consecutive audit attempts cover
+/// every candidate in a domain without relying on probabilistic sampling.
+pub fn choose_generation_candidate_index<R: rand::Rng>(
+    rng: &mut R,
+    config: &RandomConfig,
+    candidate_count: usize,
+    domain: &str,
+) -> usize {
+    assert!(candidate_count > 0, "candidate domains must be nonempty");
+    match config.generation_coverage_config.selection_mode {
+        GenerationSelectionMode::Random => rng.random_range(0..candidate_count),
+        GenerationSelectionMode::CoverageCycle => {
+            let count = u64::try_from(candidate_count).expect("candidate count must fit u64");
+            let offset = stable_domain_salt(domain) % count;
+            usize::try_from(
+                config
+                    .generation_coverage_config
+                    .cycle_index
+                    .wrapping_add(offset)
+                    % count,
+            )
+            .expect("coverage candidate index must fit usize")
+        }
+    }
+}
 
 impl NumericOperandMutation for bool {
     fn mutate_numeric_operands<R: rand::Rng>(
@@ -44,56 +79,27 @@ pub fn sample_signed_value<R: rand::Rng>(
     bits: u8,
     config: &RandomConfig,
 ) -> i64 {
-    let bounds = [
-        0i64,
-        1,
-        -1,
-        2,
-        -2,
-        0x7f,
-        -0x80,
-        0x80,
-        -0x81,
-        0x7ff,
-        -0x800,
-        0x800,
-        -0x801,
-        0x7fff,
-        -0x8000,
-        0x8000,
-        -0x8001,
-        0x7fffffff,
-        -0x80000000,
-        0x80000000,
-    ];
-    let mut candidates: Vec<i64> = bounds
-        .iter()
-        .copied()
-        .filter(|v| *v >= min && *v <= max)
-        .collect();
-
-    if bits == 64 {
-        candidates.extend_from_slice(&[i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX]);
-    } else if bits > 0 && bits <= 63 {
-        let high = (1i64 << (bits - 1)) - 1;
-        let low = -(1i64 << (bits - 1));
-        for &v in &[low, low + 1, high - 1, high] {
-            if v >= min && v <= max {
-                candidates.push(v);
-            }
+    let patterns = signed_pattern_candidates(min, max, bits, config);
+    if should_prefer_edge_case(rng, config, !patterns.is_empty()) {
+        let pattern_index = choose_generation_candidate_index(
+            rng,
+            config,
+            patterns.len(),
+            "scalar-signed-value-pattern",
+        );
+        let (pattern, candidates) = &patterns[pattern_index];
+        if *pattern == ScalarIntegerValuePattern::SeededHighEntropy {
+            return random_signed_inclusive(rng, min, max);
         }
+        let value_index = choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "scalar-signed-value-within-pattern",
+        );
+        return candidates[value_index];
     }
-
-    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        if let Some(choice) = candidates.choose(rng) {
-            return *choice;
-        }
-    }
-
-    if min == max {
-        return min;
-    }
-    rng.random_range(min..=max)
+    random_signed_inclusive(rng, min, max)
 }
 
 pub fn sample_unsigned_value<R: rand::Rng>(
@@ -103,35 +109,169 @@ pub fn sample_unsigned_value<R: rand::Rng>(
     bits: u8,
     config: &RandomConfig,
 ) -> u64 {
-    let bounds = [
-        0u64, 1, 2, 3, 0x7f, 0x80, 0xff, 0x100, 0x7ff, 0x800, 0xfff, 0x1000, 0x7fff, 0x8000,
-        0xffff, 0x1_0000, 0x7fffffff, 0x80000000, 0xffffffff,
-    ];
-    let mut candidates: Vec<u64> = bounds
+    let patterns = unsigned_pattern_candidates(min, max, bits, config);
+    if should_prefer_edge_case(rng, config, !patterns.is_empty()) {
+        let pattern_index = choose_generation_candidate_index(
+            rng,
+            config,
+            patterns.len(),
+            "scalar-unsigned-value-pattern",
+        );
+        let (pattern, candidates) = &patterns[pattern_index];
+        if *pattern == ScalarIntegerValuePattern::SeededHighEntropy {
+            return random_unsigned_inclusive(rng, min, max);
+        }
+        let value_index = choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "scalar-unsigned-value-within-pattern",
+        );
+        return candidates[value_index];
+    }
+    random_unsigned_inclusive(rng, min, max)
+}
+
+fn random_signed_inclusive<R: rand::Rng>(rng: &mut R, min: i64, max: i64) -> i64 {
+    if min == max {
+        min
+    } else {
+        rng.random_range(min..=max)
+    }
+}
+
+fn random_unsigned_inclusive<R: rand::Rng>(rng: &mut R, min: u64, max: u64) -> u64 {
+    if min == max {
+        min
+    } else {
+        rng.random_range(min..=max)
+    }
+}
+
+fn integer_width_mask(bits: u8) -> u64 {
+    match bits {
+        0 => 0,
+        64.. => u64::MAX,
+        _ => (1u64 << bits) - 1,
+    }
+}
+
+fn architectural_power_boundaries(bits: u8) -> impl Iterator<Item = u8> {
+    [1u8, 2, 3, 4, 5, 6, 7, 8, 11, 12, 15, 16, 31, 32, 63]
+        .into_iter()
+        .filter(move |exponent| *exponent < bits)
+}
+
+fn unsigned_values_for_pattern(pattern: ScalarIntegerValuePattern, bits: u8) -> Vec<u64> {
+    let mask = integer_width_mask(bits);
+    let sign_bit = bits.checked_sub(1).map_or(0, |shift| 1u64 << shift);
+    let mut values = match pattern {
+        ScalarIntegerValuePattern::Zero => vec![0],
+        ScalarIntegerValuePattern::One | ScalarIntegerValuePattern::LeastSignificantOne => vec![1],
+        ScalarIntegerValuePattern::NegativeOne | ScalarIntegerValuePattern::AllOnes => vec![mask],
+        ScalarIntegerValuePattern::SignedMinimum
+        | ScalarIntegerValuePattern::MostSignificantOne => vec![sign_bit],
+        ScalarIntegerValuePattern::SignedMaximum => vec![sign_bit.saturating_sub(1)],
+        ScalarIntegerValuePattern::SignedBoundaryNeighbors => vec![
+            sign_bit.saturating_sub(2),
+            sign_bit.saturating_sub(1),
+            sign_bit,
+            sign_bit.saturating_add(1) & mask,
+        ],
+        ScalarIntegerValuePattern::AlternatingBitsLow => {
+            vec![0x5555_5555_5555_5555 & mask]
+        }
+        ScalarIntegerValuePattern::AlternatingBitsHigh => {
+            vec![0xaaaa_aaaa_aaaa_aaaa & mask]
+        }
+        ScalarIntegerValuePattern::SparseBits => vec![0x8000_0100_0010_0001 & mask],
+        ScalarIntegerValuePattern::DenseBits => vec![0xfffe_ffff_feff_ff7f & mask],
+        ScalarIntegerValuePattern::PowerOfTwoNeighborhood => architectural_power_boundaries(bits)
+            .flat_map(|exponent| {
+                let power = 1u64 << exponent;
+                [power - 1, power, power.saturating_add(1) & mask]
+            })
+            .collect(),
+        ScalarIntegerValuePattern::SeededHighEntropy => vec![0],
+        ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise if bits == 64 => vec![
+            0xa5a5_5a5a_0000_0000,
+            0x5a5a_a5a5_7fff_ffff,
+            0xa5a5_5a5a_8000_0000,
+            0x5a5a_a5a5_ffff_ffff,
+        ],
+        ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise => Vec::new(),
+    };
+    values.retain(|value| *value <= mask);
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn signed_pattern_candidates(
+    min: i64,
+    max: i64,
+    bits: u8,
+    config: &RandomConfig,
+) -> Vec<(ScalarIntegerValuePattern, Vec<i64>)> {
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns
         .iter()
         .copied()
-        .filter(|v| *v >= min && *v <= max)
-        .collect();
-
-    if bits > 0 && bits <= 63 {
-        let high = (1u64 << bits) - 1;
-        for &v in &[high, high.saturating_sub(1)] {
-            if v >= min && v <= max {
-                candidates.push(v);
+        .filter_map(|pattern| {
+            if pattern == ScalarIntegerValuePattern::SeededHighEntropy {
+                return Some((pattern, vec![min]));
             }
-        }
-    }
+            let mut values = unsigned_values_for_pattern(pattern, bits)
+                .into_iter()
+                .map(|value| sign_extend(value, bits))
+                .filter(|value| *value >= min && *value <= max)
+                .collect::<Vec<_>>();
+            if pattern == ScalarIntegerValuePattern::SignedBoundaryNeighbors {
+                values.extend(
+                    [min, min.saturating_add(1), max.saturating_sub(1), max]
+                        .into_iter()
+                        .filter(|value| *value >= min && *value <= max),
+                );
+            }
+            values.sort_unstable();
+            values.dedup();
+            (!values.is_empty()).then_some((pattern, values))
+        })
+        .collect()
+}
 
-    if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        if let Some(choice) = candidates.choose(rng) {
-            return *choice;
-        }
-    }
-
-    if min == max {
-        return min;
-    }
-    rng.random_range(min..=max)
+fn unsigned_pattern_candidates(
+    min: u64,
+    max: u64,
+    bits: u8,
+    config: &RandomConfig,
+) -> Vec<(ScalarIntegerValuePattern, Vec<u64>)> {
+    config
+        .scalar_integer_execution_config
+        .generic_value_patterns
+        .iter()
+        .copied()
+        .filter_map(|pattern| {
+            if pattern == ScalarIntegerValuePattern::SeededHighEntropy {
+                return Some((pattern, vec![min]));
+            }
+            let mut values = unsigned_values_for_pattern(pattern, bits)
+                .into_iter()
+                .filter(|value| *value >= min && *value <= max)
+                .collect::<Vec<_>>();
+            if pattern == ScalarIntegerValuePattern::SignedBoundaryNeighbors {
+                values.extend(
+                    [min, min.saturating_add(1), max.saturating_sub(1), max]
+                        .into_iter()
+                        .filter(|value| *value >= min && *value <= max),
+                );
+            }
+            values.sort_unstable();
+            values.dedup();
+            (!values.is_empty()).then_some((pattern, values))
+        })
+        .collect()
 }
 
 pub fn sample_shamt_value<R: rand::Rng>(
@@ -160,7 +300,12 @@ pub fn sample_shamt_value<R: rand::Rng>(
     candidates.dedup();
 
     if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        return *candidates.choose(rng).unwrap();
+        return candidates[choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "shift-amount-edge",
+        )];
     }
 
     if min == max {
@@ -196,7 +341,12 @@ pub fn sample_compressed_signed_immediate<R: rand::Rng>(
     candidates.dedup();
 
     if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        return *candidates.choose(rng).unwrap();
+        return candidates[choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "compressed-signed-immediate-edge",
+        )];
     }
 
     if min == max {
@@ -229,7 +379,12 @@ pub fn sample_compressed_unsigned_immediate<R: rand::Rng>(
     candidates.dedup();
 
     if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        return *candidates.choose(rng).unwrap();
+        return candidates[choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "compressed-unsigned-immediate-edge",
+        )];
     }
 
     if min == max {
@@ -276,7 +431,12 @@ pub fn sample_vector_signed_immediate<R: rand::Rng>(
     candidates.retain(|v| *v >= min && *v <= max);
 
     if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        return *candidates.choose(rng).unwrap();
+        return candidates[choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "vector-signed-immediate-edge",
+        )];
     }
 
     if min == max {
@@ -307,7 +467,12 @@ pub fn sample_vector_unsigned_immediate<R: rand::Rng>(
     candidates.retain(|v| *v >= min && *v <= max);
 
     if should_prefer_edge_case(rng, config, !candidates.is_empty()) {
-        return *candidates.choose(rng).unwrap();
+        return candidates[choose_generation_candidate_index(
+            rng,
+            config,
+            candidates.len(),
+            "vector-unsigned-immediate-edge",
+        )];
     }
 
     if min == max {
@@ -354,7 +519,12 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
         ];
 
         if should_prefer_edge_case(rng, config, true) {
-            return *specials.choose(rng).unwrap() as u64;
+            return specials[choose_generation_candidate_index(
+                rng,
+                config,
+                specials.len(),
+                "float32-initialization-edge",
+            )] as u64;
         }
         return rng.random::<u32>() as u64;
     }
@@ -393,7 +563,12 @@ pub fn sample_float_bits<R: rand::Rng>(rng: &mut R, width_bits: u8, config: &Ran
                     rng.random::<bool>(),
                 );
             }
-            return *specials.choose(rng).unwrap();
+            return specials[choose_generation_candidate_index(
+                rng,
+                config,
+                specials.len(),
+                "float64-initialization-edge",
+            )];
         }
         return rng.random::<u64>();
     }
@@ -545,7 +720,12 @@ pub fn sample_vector_pattern<R: rand::Rng>(
         0xf0f0_f0f0_f0f0_f0f0 & mask,
         0x0101_0101_0101_0101 & mask,
     ];
-    *patterns.choose(rng).unwrap()
+    patterns[choose_generation_candidate_index(
+        rng,
+        config,
+        patterns.len(),
+        "vector-initialization-edge",
+    )]
 }
 
 fn mutate_validated_i32<V, R>(value: &mut V, rng: &mut R, range_start: i32, range_end: i32) -> bool
