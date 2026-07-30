@@ -65,11 +65,20 @@ Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32
 ## 分层数值生成与无饥饿覆盖调度
 
 通用 integer sampler 不再维护一组与 catalog plan 脱节的匿名常量，而是使用
-`ScalarIntegerValuePattern` 的 16 个 typed value class：zero、one、negative/all-ones、signed
-minimum/maximum 及相邻值、最低/最高单 bit、两种交替位、稀疏/稠密位、`2^n±1` 邻域、seeded
-high-entropy，以及 RV64 low-word 加无关 high-word noise。signed/unsigned/immediate/memory-data
-sampler 会先按真实 encoded/architectural width 和合法范围过滤 pattern；空 pattern 不会被换成另一种
-值，普通 random lane 仍保留全范围高熵采样。
+`ScalarIntegerValuePattern` 的 26 个 typed value class：zero、one、negative/all-ones、signed
+minimum/maximum 及相邻值、最低/最高单 bit、两种交替位、稀疏/稠密位、`2^n±1` 邻域、small signed
+magnitudes、byte/halfword/word 边界邻域、窄值 sign/zero extension、长 carry/borrow propagation、
+walking-one/walking-zero、非对称 byte-lane sentinel、seeded high-entropy，以及 RV64 low-word 加无关
+high-word noise。signed/unsigned/immediate/memory-data sampler 会先按真实 encoded/architectural width
+和合法范围过滤 pattern；空 pattern 不会被换成另一种值，普通 random lane 仍保留全范围高熵采样。
+生成器和报告共用同一套 `scalar_integer_values_for_pattern`/`classify_scalar_integer_value` 权威定义，
+避免审计端复制常量后与实际生成域漂移。
+
+浮点 source 域同时覆盖 H/BF16/S/D/Q 的正负零、正负一、正负二、正负 0.5、正负 infinity、正负
+最小/最大 subnormal、正负最小 normal、正负最大 finite、`+1/-1` 两侧各一个 ULP、qNaN/sNaN 的
+payload/sign，以及 full-width random bits。向量 operand 域在 zero/ones/sign/alternating/lane index 的
+基础上增加 walking-zero、small-signed lane cycle、byte-lane sentinel、carry propagation 和 rounding
+tie 的 `-1/exact/+1` 三点邻域。
 
 `GenerationCoverageConfig` 提供两种互不混淆的选择方式：
 
@@ -81,10 +90,10 @@ coverage cycle 已接到整数 family、LR/SC、浮点 source/NaN/boxing/roundin
 SEW/LMUL/VL、mask/value/register-group、memory address，以及 branch/jump topology。对于包含多个
 维度的 family，不再把 scenario × register relationship × immediate 压平后只抽一个大向量下标；
 scenario、relationship 和 immediate 分别做 coverage-balanced 选择，再从匹配的合法 assignment 中
-选择，因此 16 个通用 cycle 不会只落在某一个 AES/SM4 scenario 或某一类 alias 上。非法组合仍先被
+选择，因此 26 个通用 cycle 不会只落在某一个 AES/SM4 scenario 或某一类 alias 上。非法组合仍先被
 typed metadata 过滤，过滤后空域直接返回结构化错误。
 
-`riscv-catalog-audit --mode value-sweep` 会自动执行至少 16 个 cycle，并在每个 RV32/RV64 variant
+`riscv-catalog-audit --mode value-sweep` 会自动执行至少 26 个 cycle，并在每个 RV32/RV64 variant
 中记录 coverage index、planned value/state domains，以及从 Spike commit stream 重建的目标执行前
 integer/floating register raw value。向量 provider trace 尚不能暴露完整 vector register content 时，
 报告保留确定性的 staging pattern，不伪造 observed value。`catalog_stress.json` 和
@@ -108,16 +117,19 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 - 标量立即数已经按有符号、无符号、shift、压缩、向量立即数等类型限制编码位宽，并有零、
   正负一、边界、交替位等 edge-case 偏置。
 - 8 条 M 扩展的 `div/divu/rem/remu/divw/divuw/remw/remuw` catalog 记录现在携带结构化的
-  signed/unsigned/full-width/word metadata。9 种显式 operand relationship 覆盖零被除数、零除数、
-  同寄存器相等非零源、被除数小于除数、signed overflow、signed/unsigned extremes、交替位以及
-  RV64 word 高 32 位噪声。12 个 RV32/RV64 指令变体共 82 个合法“变体 × 场景”组合逐一构造并
+  signed/unsigned/full-width/word metadata。14 种显式 operand relationship 覆盖零被除数、零除数、
+  同寄存器相等非零源、被除数小于除数、除数 `1/-1`、非平凡 exact quotient、非零 remainder、异号
+  signed operands、signed overflow、signed/unsigned extremes、交替位以及 RV64 word 高 32 位噪声。
+  12 个 RV32/RV64 指令变体共 130 个合法“变体 × 场景”组合逐一构造并
   往返；不兼容场景空域或缺少所需不同寄存器会返回错误，不扩大寄存器范围或换成普通随机值。
-- `add/sub/addw/subw` 现在携带 add/sub/full-width/word 结构化 metadata，并有 9 种显式数值关系：
-  zero identity、同寄存器相等非零源、unsigned carry、unsigned borrow、无 carry/borrow、正/负
-  signed overflow、交替位以及 RV64 W 高 32 位噪声。`slt/sltu` 携带 signed/unsigned metadata，
+- `add/sub/addw/subw` 现在携带 add/sub/full-width/word 结构化 metadata，并有 13 种显式数值关系：
+  zero identity、同寄存器相等非零源、unsigned carry、unsigned borrow、无 carry/borrow、内部长链
+  carry/borrow、异号极值产生全一、精确 cancellation-to-zero、正/负 signed overflow、交替位以及
+  RV64 W 高 32 位噪声。`slt/sltu` 携带 signed/unsigned metadata，
   8 种比较关系覆盖相等、低值升/降序、sign-bit 与零的双向比较、`INT_MAX/INT_MIN` 双向比较和交替位。
-  44 个 add/sub 与 32 个 comparison 合法实例逐一构造、检查精确源值与 alias 并往返；RV32 30 个、
-  RV64 46 个实例还逐一进入 Spike，原始指令与唯一 marker 的 trace multiset 数量完全匹配、无异常并
+  62 个 add/sub 与 32 个 comparison 合法实例逐一构造、检查精确源值与 alias 并往返；这些新增矩阵
+  进入 fuzz 侧 Spike 回归前仍保留原有 RV32/RV64 定向执行锚点，原始指令与唯一 marker 的 trace
+  multiset 数量完全匹配、无异常并
   正常退出。carry-only 配 sub、borrow-only 配 add、word-only 配非 W 指令或寄存器空域会返回错误。
 - `mul/mulh/mulhsu/mulhu/mulw` 携带 low/signed-high/signed×unsigned-high/unsigned-high/word
   metadata。10 种配置场景覆盖零、乘一、同寄存器相等源、跨 low/high half 的 `2^(N-1) × 2`、
