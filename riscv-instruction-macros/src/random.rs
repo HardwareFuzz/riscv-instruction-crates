@@ -1604,6 +1604,27 @@ fn generate_sequence_hints_impl(
                     unreachable!("one CSR instruction cannot have two write sources")
                 }
             };
+            let csr_access_kind_body = match sequence_args.catalog_instruction.as_deref() {
+                Some("csrrw" | "csrrwi") => {
+                    quote! { ::riscv_instruction_types::CsrAccessKind::Swap }
+                }
+                Some("csrrs" | "csrrsi") => {
+                    quote! { ::riscv_instruction_types::CsrAccessKind::SetBits }
+                }
+                Some("csrrc" | "csrrci") => {
+                    quote! { ::riscv_instruction_types::CsrAccessKind::ClearBits }
+                }
+                _ if csr_field_ident.is_none() => {
+                    quote! { ::riscv_instruction_types::CsrAccessKind::Swap }
+                }
+                _ => unreachable!("CSR instruction must have a known typed access kind"),
+            };
+            let csr_immediate_source_body = match csr_immediate_field_ident.as_ref() {
+                Some(field_ident) => quote! {
+                    Some(::riscv_instruction_types::ValidatedValue::get(&self.#field_ident) as u8)
+                },
+                None => quote! { None },
+            };
             let csr_write_setup_body = match (
                 csr_field_ident.as_ref(),
                 csr_source_field_ident.as_ref(),
@@ -1611,17 +1632,21 @@ fn generate_sequence_hints_impl(
                 (Some(csr_field_ident), Some(csr_source_field_ident)) => quote! {
                     Some(#csr_setup_ident {
                         csr: ::core::convert::Into::into(self.#csr_field_ident),
+                        access_kind: #csr_access_kind_body,
                         rs1: Some(
                             #sequence_register_operand_ident::sequence_integer_register(self.#csr_source_field_ident)
                                 .expect("sequence csr_source must map to an integer register"),
                         ),
+                        immediate_source: #csr_immediate_source_body,
                         write_source_is_zero: #csr_write_source_is_zero_body,
                     })
                 },
                 (Some(csr_field_ident), None) => quote! {
                     Some(#csr_setup_ident {
                         csr: ::core::convert::Into::into(self.#csr_field_ident),
+                        access_kind: #csr_access_kind_body,
                         rs1: None,
+                        immediate_source: #csr_immediate_source_body,
                         write_source_is_zero: #csr_write_source_is_zero_body,
                     })
                 },
@@ -1638,6 +1663,32 @@ fn generate_sequence_hints_impl(
                     changed
                 },
                 (None, None) => quote! { false },
+                (Some(_), Some(_)) => {
+                    unreachable!("one CSR instruction cannot have two write sources")
+                }
+            };
+            let set_csr_source_encoded_value_body = match (
+                csr_source_field_ident.as_ref(),
+                csr_immediate_field_ident.as_ref(),
+            ) {
+                (Some(field_ident), None) | (None, Some(field_ident)) => quote! {
+                    let previous = ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident);
+                    ::riscv_instruction_types::ValidatedValue::set(
+                        &mut self.#field_ident,
+                        value.into(),
+                    )
+                    .map_err(|error| ::riscv_instruction_types::OperandAccessError::new(
+                        "CSR source operand",
+                        format!("cannot assign encoded value {value}: {error}"),
+                    ))?;
+                    Ok(previous != ::riscv_instruction_types::ValidatedValue::get(&self.#field_ident))
+                },
+                (None, None) => quote! {
+                    Err(::riscv_instruction_types::OperandAccessError::new(
+                        "CSR source operand",
+                        "instruction does not expose a mutable CSR source",
+                    ))
+                },
                 (Some(_), Some(_)) => {
                     unreachable!("one CSR instruction cannot have two write sources")
                 }
@@ -2143,6 +2194,13 @@ fn generate_sequence_hints_impl(
                         #disable_csr_write_body
                     }
 
+                    fn sequence_set_csr_source_encoded_value(
+                        &mut self,
+                        value: u8,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        #set_csr_source_encoded_value_body
+                    }
+
                     fn sequence_pc_relative_register(&self) -> Option<#integer_register_ident> {
                         #pc_relative_body
                     }
@@ -2335,6 +2393,33 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => false },
                 }
             });
+            let set_csr_source_encoded_value_match_arms =
+                data_enum.variants.iter().map(|variant| {
+                    let variant_ident = &variant.ident;
+                    match &variant.fields {
+                        Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                            quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_set_csr_source_encoded_value(inner, value) }
+                        }
+                        Fields::Named(_) => quote! {
+                            Self::#variant_ident { .. } => Err(::riscv_instruction_types::OperandAccessError::new(
+                                "CSR source operand",
+                                "instruction does not expose a mutable CSR source",
+                            ))
+                        },
+                        Fields::Unnamed(_) => quote! {
+                            Self::#variant_ident(..) => Err(::riscv_instruction_types::OperandAccessError::new(
+                                "CSR source operand",
+                                "instruction does not expose a mutable CSR source",
+                            ))
+                        },
+                        Fields::Unit => quote! {
+                            Self::#variant_ident => Err(::riscv_instruction_types::OperandAccessError::new(
+                                "CSR source operand",
+                                "instruction does not expose a mutable CSR source",
+                            ))
+                        },
+                    }
+                });
             let pc_relative_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -2703,6 +2788,15 @@ fn generate_sequence_hints_impl(
                     fn sequence_disable_csr_write(&mut self) -> bool {
                         match self {
                             #(#disable_csr_write_match_arms),*
+                        }
+                    }
+
+                    fn sequence_set_csr_source_encoded_value(
+                        &mut self,
+                        value: u8,
+                    ) -> Result<bool, ::riscv_instruction_types::OperandAccessError> {
+                        match self {
+                            #(#set_csr_source_encoded_value_match_arms),*
                         }
                     }
 

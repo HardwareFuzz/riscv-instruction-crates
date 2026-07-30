@@ -15,11 +15,12 @@ pub use riscv_instruction_schema::{
     ExtensionCatalog, ISABase, Instruction, MemoryAccessKind, OperandKind, OperandUsage,
     RegisterBank, UnifiedDbSource,
 };
+use riscv_instruction_types::{CsrAccessKind, CsrBehavior, CsrValuePattern};
 use serde::{Deserialize, Serialize};
 
 use crate::{RV32Extensions, RV64Extensions};
 
-pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 2;
+pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditPlan {
@@ -165,6 +166,31 @@ pub enum StageValidationResult {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CatalogCsrSourceKind {
+    Register,
+    Immediate,
+}
+
+/// Typed CSR access and readback evidence for one generated attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogCsrAttemptObservation {
+    pub address: String,
+    pub access_kind: CsrAccessKind,
+    pub source_kind: CatalogCsrSourceKind,
+    pub source_encoded_value: u8,
+    pub source_value_hex: Option<String>,
+    pub pure_read: bool,
+    pub write_attempted: bool,
+    pub architecturally_read_only: bool,
+    pub selected_value_pattern: Option<CsrValuePattern>,
+    pub behavior: Option<CsrBehavior>,
+    pub readback_register: Option<String>,
+    pub readback_value_hex: Option<String>,
+    pub restore_instruction: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditAttempt {
     pub isa_base: ISABase,
@@ -190,6 +216,10 @@ pub struct CatalogAuditAttempt {
     /// their deterministic staging pattern is still recorded in `planned_value_coverage`.
     #[serde(default)]
     pub target_operand_values: Vec<CatalogObservedOperandValue>,
+    /// Typed CSR access, value class, post-write readback, and restoration
+    /// evidence. Non-CSR attempts serialize this as `null`.
+    #[serde(default)]
+    pub csr_observation: Option<CatalogCsrAttemptObservation>,
     pub continuation_marker: String,
     pub continuation_marker_reached: bool,
     pub final_normal_exit: bool,
@@ -927,12 +957,24 @@ fn automatic_boundaries(
                 [
                     "PRESENT",
                     "ABSENT",
-                    "READ_ONLY",
-                    "WRITEABLE",
+                    "PURE_READ",
+                    "WRITE",
+                    "ZERO",
+                    "ALL_WRITABLE_BITS",
+                    "WALKING_ONE",
+                    "WALKING_ZERO",
+                    "ALTERNATING_BITS_LOW",
+                    "ALTERNATING_BITS_HIGH",
+                    "LEAST_FIELD_BOUNDARY",
+                    "GREATEST_FIELD_BOUNDARY",
+                    "XLEN_MOST_SIGNIFICANT_BIT",
+                    "SEEDED_LEGAL",
                     "WARL_LEGAL",
-                    "WARL_ILLEGAL_COERCED",
+                    "WARL_COERCION_EXPLICIT_ONLY",
                     "WLRL_LEGAL",
                     "WPRI_PRESERVED",
+                    "POST_WRITE_READBACK",
+                    "SAVE_RESTORE",
                     "PRIVILEGE_VIOLATION",
                     "STATEEN_DELEGATION_GATING",
                 ]

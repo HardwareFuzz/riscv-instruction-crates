@@ -789,19 +789,17 @@ impl Instruction {
     }
 
     pub fn csr_source_immediate_operand_name(&self) -> Option<&str> {
-        matches!(
-            self.csr_write_kind(),
-            Some(CsrWriteKind::SetBits | CsrWriteKind::ClearBits)
-        )
-        .then(|| {
-            self.operands.iter().find(|operand| {
-                operand.name != "csr"
-                    && matches!(operand.kind, OperandKind::Immediate(_))
-                    && operand.name.to_ascii_lowercase().contains("imm")
+        self.csr_write_kind()
+            .is_some()
+            .then(|| {
+                self.operands.iter().find(|operand| {
+                    operand.name != "csr"
+                        && matches!(operand.kind, OperandKind::Immediate(_))
+                        && operand.name.to_ascii_lowercase().contains("imm")
+                })
             })
-        })
-        .flatten()
-        .map(|operand| operand.name.as_str())
+            .flatten()
+            .map(|operand| operand.name.as_str())
     }
 
     pub fn csr_source_register_operand_name(&self) -> Option<&str> {

@@ -20,24 +20,25 @@ mod test {
     };
     use riscv_instruction_types::{
         AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
-        ConditionalBranchOperandScenario, DirectJumpControlFlowScenario, DirectJumpLinkScenario,
-        FLen, FloatingPointOperandFormat, FloatingPointOperandFormatHint,
-        IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario, InstructionSequence,
-        InstructionSequenceHints, IntegerAddSubOperation, IntegerAddSubScenario,
-        IntegerBitManipOperation, IntegerBitManipRegisterScenario, IntegerBitManipScenario,
-        IntegerComparisonOperation, IntegerComparisonScenario, IntegerCryptoOperation,
-        IntegerCryptoRegisterScenario, IntegerCryptoScenario, IntegerDivisionOperation,
-        IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
-        IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
-        IntegerShiftOperation, IntegerShiftScenario, IntegerUnaryBitManipOperation,
-        IntegerUnaryBitManipRegisterScenario, IntegerUnaryBitManipScenario, IsaDecodeContext,
-        IsaProfile, LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction,
-        PseudoInstruction, Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-        RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-        RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-        ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern,
-        ScalarFloatingPointNanSign, ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass,
-        ValidatedValue, XLen, XLenImmediate, build_instruction_sequence,
+        ConditionalBranchOperandScenario, CsrAccessScenario, CsrValuePattern,
+        DirectJumpControlFlowScenario, DirectJumpLinkScenario, FLen, FloatingPointOperandFormat,
+        FloatingPointOperandFormatHint, IndirectJumpControlFlowScenario,
+        IndirectJumpRegisterScenario, InstructionSequence, InstructionSequenceHints,
+        IntegerAddSubOperation, IntegerAddSubScenario, IntegerBitManipOperation,
+        IntegerBitManipRegisterScenario, IntegerBitManipScenario, IntegerComparisonOperation,
+        IntegerComparisonScenario, IntegerCryptoOperation, IntegerCryptoRegisterScenario,
+        IntegerCryptoScenario, IntegerDivisionOperation, IntegerDivisionScenario,
+        IntegerMultiplyOperation, IntegerMultiplyScenario, IntegerShamtOperation,
+        IntegerShamtRegisterScenario, IntegerShamtScenario, IntegerShiftOperation,
+        IntegerShiftScenario, IntegerUnaryBitManipOperation, IntegerUnaryBitManipRegisterScenario,
+        IntegerUnaryBitManipScenario, IsaDecodeContext, IsaProfile, LoadImmediatePurpose,
+        MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, Random,
+        RandomGenerationError, RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch,
+        RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+        ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
+        ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+        ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
+        XLenImmediate, build_instruction_sequence,
     };
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::path::{Path, PathBuf};
@@ -12000,15 +12001,16 @@ mod test {
     fn register_and_immediate_csr_writes_restore_state_before_continuing() {
         let mut config = test_random_config();
         config.isa_profile = IsaProfile::rv64();
+        config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
         let mut rng = StdRng::seed_from_u64(0x4353_5257_5249_5445);
 
-        for (asm, source_setup) in [
-            ("csrrw x13, mtvec, x14", true),
-            ("csrrwi x15, mstatus, 31", false),
-            ("csrrs x16, mie, x17", true),
-            ("csrrsi x18, mscratch, 31", false),
-            ("csrrc x19, mepc, x20", true),
-            ("csrrci x13, mcause, 31", false),
+        for asm in [
+            "csrrw x13, mtvec, x14",
+            "csrrwi x15, mstatus, 31",
+            "csrrs x16, mie, x17",
+            "csrrsi x18, mscratch, 31",
+            "csrrc x19, mepc, x20",
+            "csrrci x13, mcause, 31",
         ] {
             let instruction =
                 RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
@@ -12026,10 +12028,8 @@ mod test {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
 
-            let capsule_start = usize::from(source_setup);
-            if source_setup {
-                assert!(pre[0].starts_with("li "), "{asm}: {pre:?}");
-            }
+            let capsule_start = 1;
+            assert!(pre[0].starts_with("li "), "{asm}: {pre:?}");
             assert_eq!(pre[capsule_start], "csrrci x28, mstatus, 8", "{asm}");
             assert_eq!(pre[capsule_start + 1], "csrrw x29, mie, x0", "{asm}");
             assert!(
@@ -12037,7 +12037,7 @@ mod test {
                 "{asm}: {pre:?}"
             );
             assert_eq!(post.len(), 3, "{asm}: {post:?}");
-            assert!(post[0].starts_with("csrrw x0, "), "{asm}: {post:?}");
+            assert!(post[0].starts_with("csrrw x31, "), "{asm}: {post:?}");
             assert_eq!(post[1], "csrrw x0, mie, x29", "{asm}");
             assert_eq!(post[2], "csrrw x0, mstatus, x28", "{asm}");
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
@@ -12071,6 +12071,95 @@ mod test {
             assert_eq!(sequence.instruction.to_string(), expected);
             assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
         }
+    }
+
+    #[test]
+    fn writable_set_clear_csrs_can_execute_as_pure_reads_without_a_restore_capsule() {
+        let mut config = test_random_config();
+        config.register_operand_config.integer_register_number_range = (0, 20);
+        config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::PureRead];
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_5055_5245);
+
+        for (asm, expected) in [
+            ("csrrs x13, mstatus, x14", "csrrs x13, mstatus, x0"),
+            ("csrrc x14, mtvec, x15", "csrrc x14, mtvec, x0"),
+            ("csrrsi x15, mie, 31", "csrrsi x15, mie, 0"),
+            ("csrrci x16, mip, 31", "csrrci x16, mip, 0"),
+        ] {
+            let instruction =
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+            let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+                .unwrap_or_else(|error| panic!("build pure read `{asm}`: {error}"));
+            assert_eq!(sequence.instruction.to_string(), expected);
+            assert!(sequence.pre_instructions.is_empty(), "{asm}: {sequence:#?}");
+            assert!(
+                sequence.post_instructions.is_empty(),
+                "{asm}: {sequence:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn csr_write_patterns_are_typed_and_post_write_readback_is_atomic_with_restore() {
+        let mut config = test_random_config();
+        config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
+        config.csr_execution_config.write_value_patterns = vec![CsrValuePattern::AllWritableBits];
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_5041_5454);
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "csrrw x13, mtvec, x14",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode directed CSR write");
+
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("build directed CSR write/readback capsule");
+        assert!(matches!(
+            &sequence.pre_instructions[0],
+            RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                purpose: LoadImmediatePurpose::CsrOperandValue {
+                    pattern: CsrValuePattern::AllWritableBits,
+                },
+                ..
+            })
+        ));
+        assert_eq!(
+            sequence.post_instructions[0].to_string(),
+            "csrrw x31, mtvec, x30"
+        );
+        assert_eq!(
+            sequence.post_instructions[1].to_string(),
+            "csrrw x0, mie, x29"
+        );
+        assert_eq!(
+            sequence.post_instructions[2].to_string(),
+            "csrrw x0, mstatus, x28"
+        );
+    }
+
+    #[test]
+    fn csr_readback_contract_requires_a_fourth_disjoint_scratch_register() {
+        let mut config = test_random_config();
+        config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
+        config.csr_execution_config.scratch_register_number_range = (28, 30);
+        let instruction = RiscvInstruction::decode_asm_with_context(
+            "csrrw x13, mscratch, x14",
+            IsaDecodeContext::RV64,
+        )
+        .expect("decode CSR write");
+        let mut rng = StdRng::seed_from_u64(0x4353_525f_5343_5241);
+
+        let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
+            .expect_err("readback needs four scratch registers");
+        assert!(error.to_string().contains("does not contain 4"), "{error}");
+
+        config.csr_execution_config.capture_write_readback = false;
+        let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+            .expect("three registers suffice when readback is explicitly disabled");
+        assert_eq!(
+            sequence.post_instructions[0].to_string(),
+            "csrrw x0, mscratch, x30"
+        );
     }
 
     #[test]
@@ -12134,6 +12223,7 @@ mod test {
         .expect("decode PMP CSRRW");
         let mut config = test_random_config();
         config.csr_execution_config.pmp_entries_unlocked = false;
+        config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
         let mut rng = StdRng::seed_from_u64(0x504d_505f_4c4f_434b);
 
         let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
@@ -12151,7 +12241,7 @@ mod test {
         assert_eq!(sequence.instruction.to_string(), "csrrw x13, pmpcfg0, x14");
         assert_eq!(
             sequence.post_instructions[0].to_string(),
-            "csrrw x0, pmpcfg0, x30"
+            "csrrw x31, pmpcfg0, x30"
         );
     }
 

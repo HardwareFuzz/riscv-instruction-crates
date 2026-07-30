@@ -1,6 +1,6 @@
 use crate::{
-    AsmDecode, AsmEncode, AsmParseError, CsrSelectionConfig, NumericOperandMutation, Random,
-    RandomConfig, RandomGenerationError,
+    AsmDecode, AsmEncode, AsmParseError, CsrSelectionConfig, CsrValuePattern,
+    NumericOperandMutation, Random, RandomConfig, RandomGenerationError,
 };
 use rand::Rng;
 use rand::seq::IndexedRandom as _;
@@ -18,6 +18,41 @@ enum CsrDomain {
     Vector,
     Debug,
     TableJump,
+}
+
+/// How dangerous a temporary CSR value is to the surrounding linear program.
+///
+/// Every writable class is restored by the generic CSR capsule. The risk class
+/// is retained as typed metadata so runners can report what had to be isolated
+/// and can reject a future target that lacks an adequate capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CsrExecutionRisk {
+    Passive,
+    Status,
+    IsaControl,
+    TrapVector,
+    ExceptionPc,
+    Delegation,
+    AddressTranslation,
+    InterruptControl,
+    Pmp,
+    Debug,
+    Rnmi,
+    CounterControl,
+    FloatingState,
+    VectorState,
+    TableJump,
+}
+
+/// Architectural field behavior relevant to generated writes and readback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CsrBehavior {
+    pub warl: bool,
+    pub wlrl: bool,
+    pub has_wpri_fields: bool,
+    pub has_sticky_bits: bool,
+    pub execution_risk: CsrExecutionRisk,
 }
 
 impl CsrDomain {
@@ -136,7 +171,7 @@ macro_rules! impl_filtered_csr_selector {
 }
 
 /// Writable CSRs that the generator can legally target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WritableCsr {
     Mstatus,
     Misa,
@@ -328,7 +363,9 @@ impl WritableCsr {
             | Self::Mcounteren
             | Self::Menvcfg
             | Self::Menvcfgh
-            | Self::Mtval2 => CsrDomain::Machine,
+            | Self::Mtval2
+            | Self::Medeleg
+            | Self::Mideleg => CsrDomain::Machine,
             Self::Pmpcfg0
             | Self::Pmpcfg1
             | Self::Pmpcfg2
@@ -349,9 +386,7 @@ impl WritableCsr {
             | Self::Pmpaddr13
             | Self::Pmpaddr14
             | Self::Pmpaddr15 => CsrDomain::Pmp,
-            Self::Medeleg
-            | Self::Mideleg
-            | Self::Scounteren
+            Self::Scounteren
             | Self::Sstatus
             | Self::Sie
             | Self::Sip
@@ -391,6 +426,94 @@ impl WritableCsr {
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
             Self::Jvt => CsrDomain::TableJump,
+        }
+    }
+
+    pub fn execution_risk(self) -> CsrExecutionRisk {
+        match self {
+            Self::Mstatus | Self::Sstatus | Self::Hstatus | Self::Vsstatus => {
+                CsrExecutionRisk::Status
+            }
+            Self::Misa => CsrExecutionRisk::IsaControl,
+            Self::Mtvec | Self::Stvec | Self::Vstvec => CsrExecutionRisk::TrapVector,
+            Self::Mepc | Self::Sepc | Self::Vsepc => CsrExecutionRisk::ExceptionPc,
+            Self::Medeleg | Self::Mideleg | Self::Hedeleg | Self::Hideleg => {
+                CsrExecutionRisk::Delegation
+            }
+            Self::Satp | Self::Hgatp | Self::Vsatp => CsrExecutionRisk::AddressTranslation,
+            Self::Mie
+            | Self::Mip
+            | Self::Sie
+            | Self::Sip
+            | Self::Hie
+            | Self::Hip
+            | Self::Hvip
+            | Self::Hgeie
+            | Self::Vsie
+            | Self::Vsip => CsrExecutionRisk::InterruptControl,
+            Self::Pmpcfg0
+            | Self::Pmpcfg1
+            | Self::Pmpcfg2
+            | Self::Pmpcfg3
+            | Self::Pmpaddr0
+            | Self::Pmpaddr1
+            | Self::Pmpaddr2
+            | Self::Pmpaddr3
+            | Self::Pmpaddr4
+            | Self::Pmpaddr5
+            | Self::Pmpaddr6
+            | Self::Pmpaddr7
+            | Self::Pmpaddr8
+            | Self::Pmpaddr9
+            | Self::Pmpaddr10
+            | Self::Pmpaddr11
+            | Self::Pmpaddr12
+            | Self::Pmpaddr13
+            | Self::Pmpaddr14
+            | Self::Pmpaddr15 => CsrExecutionRisk::Pmp,
+            Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrExecutionRisk::Debug,
+            Self::Mnstatus | Self::Mnscratch | Self::Mnepc | Self::Mncause => {
+                CsrExecutionRisk::Rnmi
+            }
+            Self::Mcounteren | Self::Scounteren | Self::Hcounteren => {
+                CsrExecutionRisk::CounterControl
+            }
+            Self::Fflags | Self::Frm | Self::Fcsr => CsrExecutionRisk::FloatingState,
+            Self::Vstart | Self::Vxrm | Self::Vxsat => CsrExecutionRisk::VectorState,
+            Self::Jvt => CsrExecutionRisk::TableJump,
+            _ => CsrExecutionRisk::Passive,
+        }
+    }
+
+    pub fn behavior(self) -> CsrBehavior {
+        let wlrl = matches!(
+            self,
+            Self::Mcause | Self::Scause | Self::Vscause | Self::Mncause
+        );
+        let has_sticky_bits = matches!(self, Self::Vxsat | Self::Mnstatus);
+        let warl = !matches!(
+            self,
+            Self::Mscratch
+                | Self::Mtval
+                | Self::Mtval2
+                | Self::Sscratch
+                | Self::Stval
+                | Self::Dscratch0
+                | Self::Dscratch1
+                | Self::Htval
+                | Self::Htinst
+                | Self::Htimedelta
+                | Self::Htimedeltah
+                | Self::Vsscratch
+                | Self::Vstval
+                | Self::Mnscratch
+        );
+        CsrBehavior {
+            warl,
+            wlrl,
+            has_wpri_fields: warl,
+            has_sticky_bits,
+            execution_risk: self.execution_risk(),
         }
     }
 
@@ -502,14 +625,29 @@ impl WritableCsr {
     }
 
     /// Randomly pick one writable CSR variant allowed by the provided extensions.
-    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
-        let choices: Vec<_> = WRITABLE_CSRS
+    fn enabled_values(config: &RandomConfig) -> Vec<Self> {
+        WRITABLE_CSRS
             .iter()
             .copied()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
-            .collect();
-        choices.choose(rng).copied()
+            .collect()
+    }
+
+    pub fn enabled_count(config: &RandomConfig) -> usize {
+        Self::enabled_values(config).len()
+    }
+
+    pub fn random_enabled<R: Rng>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
+        let choices = Self::enabled_values(config);
+        (!choices.is_empty()).then(|| {
+            choices[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                choices.len(),
+                "writable-csr-address",
+            )]
+        })
     }
 
     /// Generate a random legal value for the current CSR variant.
@@ -592,6 +730,187 @@ impl WritableCsr {
             Self::Jvt => rng.random::<u64>() & !0x3f,
         }
     }
+
+    /// Generate one typed directed value for this CSR. Safe patterns are
+    /// normalized through the CSR's writable field model; the coercion pattern
+    /// deliberately selects an unsupported/reserved encoding but still avoids
+    /// irreversible state such as PMP L.
+    pub fn value_for_pattern<R: Rng>(
+        self,
+        pattern: CsrValuePattern,
+        rng: &mut R,
+        config: &RandomConfig,
+    ) -> u64 {
+        if pattern == CsrValuePattern::SeededLegal {
+            return self.random_legal_value(rng, config) & xlen_mask(config);
+        }
+        if pattern == CsrValuePattern::WarlCoercionProbe {
+            return self.warl_coercion_value(config) & xlen_mask(config);
+        }
+
+        let mask = self.writable_mask(config) & xlen_mask(config);
+        let raw = match pattern {
+            CsrValuePattern::Zero => 0,
+            CsrValuePattern::AllWritableBits => mask,
+            CsrValuePattern::WalkingOne => {
+                let bit = crate::choose_generation_candidate_index(
+                    rng,
+                    config,
+                    usize::from(config.xlen_bits()),
+                    "csr-walking-one-bit",
+                );
+                1u64 << bit
+            }
+            CsrValuePattern::WalkingZero => {
+                let bit = crate::choose_generation_candidate_index(
+                    rng,
+                    config,
+                    usize::from(config.xlen_bits()),
+                    "csr-walking-zero-bit",
+                );
+                mask & !(1u64 << bit)
+            }
+            CsrValuePattern::AlternatingBitsLow => 0x5555_5555_5555_5555,
+            CsrValuePattern::AlternatingBitsHigh => 0xaaaa_aaaa_aaaa_aaaa,
+            CsrValuePattern::LeastFieldBoundary => mask & mask.wrapping_neg(),
+            CsrValuePattern::GreatestFieldBoundary => (mask != 0)
+                .then(|| 1u64 << (63 - mask.leading_zeros()))
+                .unwrap_or(0),
+            CsrValuePattern::XlenMostSignificantBit => 1u64 << (config.xlen_bits() - 1),
+            CsrValuePattern::SeededLegal | CsrValuePattern::WarlCoercionProbe => unreachable!(),
+        };
+        self.normalize_safe_value(raw & mask, config)
+    }
+
+    fn writable_mask(self, config: &RandomConfig) -> u64 {
+        let full = xlen_mask(config);
+        match self {
+            Self::Mstatus | Self::Mnstatus => {
+                SIMPLE_MSTATUS_MASK
+                    | (1 << 8)
+                    | (0b11 << 11)
+                    | (0b11 << 13)
+                    | (0b11 << 15)
+                    | if config.is_rv64() { 0b1111 << 32 } else { 0 }
+            }
+            Self::Misa => {
+                let mxl = if config.is_rv32() {
+                    0b11 << 30
+                } else {
+                    0b11 << 62
+                };
+                mxl | ((1 << 26) - 1)
+            }
+            Self::Mtvec | Self::Stvec | Self::Vstvec => full,
+            Self::Medeleg | Self::Hedeleg => MEDELEG_MASK,
+            Self::Mideleg | Self::Hideleg => MIDELEG_MASK,
+            Self::Mie | Self::Mip => INTERRUPT_MASK,
+            Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
+            Self::Menvcfg | Self::Menvcfgh => MENV_CFG_MASK,
+            Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
+                if config.is_rv32() {
+                    0x7f7f_7f7f
+                } else {
+                    0x7f7f_7f7f_7f7f_7f7f
+                }
+            }
+            Self::Pmpaddr0
+            | Self::Pmpaddr1
+            | Self::Pmpaddr2
+            | Self::Pmpaddr3
+            | Self::Pmpaddr4
+            | Self::Pmpaddr5
+            | Self::Pmpaddr6
+            | Self::Pmpaddr7
+            | Self::Pmpaddr8
+            | Self::Pmpaddr9
+            | Self::Pmpaddr10
+            | Self::Pmpaddr11
+            | Self::Pmpaddr12
+            | Self::Pmpaddr13
+            | Self::Pmpaddr14
+            | Self::Pmpaddr15 => {
+                if config.is_rv32() {
+                    u64::from(u32::MAX)
+                } else {
+                    (1u64 << 54) - 1
+                }
+            }
+            Self::Sstatus | Self::Vsstatus => SSTATUS_VISIBLE_MASK,
+            Self::Sie | Self::Sip | Self::Vsie | Self::Vsip => SUPERVISOR_INTERRUPT_MASK,
+            Self::Vstart => 0x7ff,
+            Self::Vxrm => 0b11,
+            Self::Vxsat => 1,
+            Self::Fflags => 0x1f,
+            Self::Frm => 0b111,
+            Self::Fcsr => 0xff,
+            Self::Dcsr => 0x0f0f_fddc,
+            Self::Hstatus => HSTATUS_VISIBLE_MASK,
+            Self::Hie | Self::Hip | Self::Hvip | Self::Hgeie => HYPERVISOR_INTERRUPT_MASK,
+            Self::Hvictl => 0xffff,
+            Self::Henvcfg | Self::Henvcfgh => HENVCFG_MASK,
+            Self::Jvt => full & !0x3f,
+            _ => full,
+        }
+    }
+
+    fn normalize_safe_value(self, raw: u64, config: &RandomConfig) -> u64 {
+        match self {
+            Self::Mstatus => normalize_mstatus(raw, config),
+            Self::Misa => normalize_misa(raw, config),
+            Self::Mtvec | Self::Stvec | Self::Vstvec => (raw & !0b11) | (raw & 1),
+            Self::Mepc | Self::Sepc | Self::Vsepc | Self::Dpc | Self::Mnepc => raw & !0b11,
+            Self::Mcause | Self::Scause | Self::Vscause | Self::Mncause => {
+                normalize_cause(raw, config)
+            }
+            Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
+                normalize_pmpcfg(raw, config)
+            }
+            Self::Satp | Self::Vsatp => normalize_satp(raw, config),
+            Self::Vstart => raw & 0x7ff,
+            Self::Vxrm => raw & 0b11,
+            Self::Vxsat => raw & 1,
+            Self::Fflags => raw & 0x1f,
+            Self::Frm => raw % 5,
+            Self::Fcsr => ((raw >> 5) % 5) << 5 | (raw & 0x1f),
+            Self::Dcsr => normalize_dcsr(raw),
+            Self::Hstatus => normalize_hstatus(raw, config),
+            Self::Hgatp => normalize_hgatp(raw, config),
+            Self::Mnstatus => normalize_mstatus(raw, config),
+            Self::Jvt => raw & !0x3f,
+            _ => raw & self.writable_mask(config),
+        }
+    }
+
+    fn warl_coercion_value(self, config: &RandomConfig) -> u64 {
+        let full = xlen_mask(config);
+        match self {
+            Self::Mstatus | Self::Sstatus | Self::Vsstatus | Self::Mnstatus => 0b10 << 11,
+            Self::Misa => {
+                if config.is_rv32() {
+                    1u64 << 30
+                } else {
+                    2u64 << 62
+                }
+            }
+            Self::Mtvec | Self::Stvec | Self::Vstvec => 0b10,
+            Self::Satp | Self::Vsatp | Self::Hgatp => {
+                if config.is_rv32() {
+                    0b11 << 30
+                } else {
+                    0xf << 60
+                }
+            }
+            Self::Frm => 0b101,
+            Self::Fcsr => 0b101 << 5,
+            Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => 0b10,
+            Self::Jvt => 1,
+            _ => {
+                let reserved = full & !self.writable_mask(config);
+                if reserved != 0 { reserved } else { full }
+            }
+        }
+    }
 }
 
 impl_filtered_csr_selector!(
@@ -607,8 +926,11 @@ impl AsmEncode for WritableCsr {
     }
 }
 
-/// CSRs that must exist per the privileged specification and are always readable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// CSR addresses that may be selected for a read when their domain capability
+/// is explicitly enabled. Optional counters/vector/debug addresses remain
+/// gated by the exact execution configuration and may still be reported as an
+/// implementation capability gap by an external runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ReadableCsr {
     Mstatus,
     Misa,
@@ -835,6 +1157,8 @@ impl ReadableCsr {
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
+            | Self::Medeleg
+            | Self::Mideleg
             | Self::Cycle
             | Self::Instret
             | Self::Time
@@ -862,9 +1186,7 @@ impl ReadableCsr {
             | Self::Pmpaddr13
             | Self::Pmpaddr14
             | Self::Pmpaddr15 => CsrDomain::Pmp,
-            Self::Medeleg
-            | Self::Mideleg
-            | Self::Scounteren
+            Self::Scounteren
             | Self::Satp
             | Self::Sstatus
             | Self::Sie
@@ -928,6 +1250,10 @@ impl ReadableCsr {
     /// pending-interrupt views return `None`.
     pub fn as_writable(self) -> Option<WritableCsr> {
         WritableCsr::from_name(&self.encode_asm())
+    }
+
+    pub fn is_architecturally_read_only(self) -> bool {
+        self.as_writable().is_none()
     }
 
     pub(crate) fn validate_read_execution(
@@ -1004,18 +1330,33 @@ impl ReadableCsr {
     }
 
     /// Randomly pick one readable CSR variant allowed by the provided configuration.
-    pub fn random_enabled<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
+    fn enabled_values(config: &RandomConfig) -> Vec<Self> {
         let (integer_min, integer_max) =
             config.register_operand_config.integer_register_number_range;
         let source_zero_is_available = integer_min == 0 && integer_min <= integer_max;
-        let choices: Vec<_> = READABLE_CSRS
+        READABLE_CSRS
             .iter()
             .copied()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
             .filter(|csr| csr.as_writable().is_some() || source_zero_is_available)
-            .collect();
-        choices.choose(rng).copied()
+            .collect()
+    }
+
+    pub fn enabled_count(config: &RandomConfig) -> usize {
+        Self::enabled_values(config).len()
+    }
+
+    pub fn random_enabled<R: Rng>(rng: &mut R, config: &RandomConfig) -> Option<Self> {
+        let choices = Self::enabled_values(config);
+        (!choices.is_empty()).then(|| {
+            choices[crate::choose_generation_candidate_index(
+                rng,
+                config,
+                choices.len(),
+                "readable-csr-address",
+            )]
+        })
     }
 }
 
@@ -1031,11 +1372,22 @@ pub enum CsrSequenceOperand {
 }
 
 impl CsrSequenceOperand {
-    pub(crate) fn writable(self) -> Option<WritableCsr> {
+    pub fn writable(self) -> Option<WritableCsr> {
         match self {
             Self::Writable(csr) => Some(csr),
             Self::Readable(csr) => csr.as_writable(),
         }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Writable(csr) => csr.encode_asm(),
+            Self::Readable(csr) => csr.encode_asm(),
+        }
+    }
+
+    pub fn is_architecturally_read_only(self) -> bool {
+        matches!(self, Self::Readable(csr) if csr.is_architecturally_read_only())
     }
 
     pub(crate) fn validate_read_execution(
@@ -1157,6 +1509,137 @@ const HEDELEG_MASK: u64 = MEDELEG_MASK;
 const HIDELEG_MASK: u64 = MIDELEG_MASK;
 const HYPERVISOR_INTERRUPT_MASK: u64 = INTERRUPT_MASK;
 const HSTATUS_VISIBLE_MASK: u64 = (0b11 << 32) | (1 << 9) | (1 << 8) | (1 << 6) | (1 << 5);
+
+fn xlen_mask(config: &RandomConfig) -> u64 {
+    if config.is_rv32() {
+        u64::from(u32::MAX)
+    } else {
+        u64::MAX
+    }
+}
+
+fn normalize_mstatus(raw: u64, config: &RandomConfig) -> u64 {
+    let mut value = raw & SIMPLE_MSTATUS_MASK;
+    value |= raw & (1 << 8);
+    let mpp = match (raw >> 11) & 0b11 {
+        0b10 => 0b11,
+        legal => legal,
+    };
+    value |= mpp << 11;
+    value |= raw & ((0b11 << 13) | (0b11 << 15));
+    if config.is_rv64() {
+        let legal_xlen = |encoded: u64| match encoded & 0b11 {
+            0 | 3 => 2,
+            legal => legal,
+        };
+        value |= legal_xlen(raw >> 32) << 32;
+        value |= legal_xlen(raw >> 34) << 34;
+    }
+    value & xlen_mask(config)
+}
+
+fn normalize_misa(raw: u64, config: &RandomConfig) -> u64 {
+    let isa_bit = |letter: char| -> u64 { 1u64 << (letter as u32 - 'A' as u32) };
+    let mut value = if config.is_rv32() {
+        1u64 << 30
+    } else {
+        2u64 << 62
+    };
+    value |= isa_bit('I');
+    for extension in ['M', 'A', 'C', 'F', 'D', 'S', 'U', 'V'] {
+        if raw & isa_bit(extension) != 0 {
+            value |= isa_bit(extension);
+        }
+    }
+    if value & isa_bit('D') != 0 {
+        value |= isa_bit('F');
+    }
+    if value & isa_bit('V') != 0 {
+        value |= isa_bit('F') | isa_bit('D');
+    }
+    if value & isa_bit('S') != 0 {
+        value |= isa_bit('U');
+    }
+    value & xlen_mask(config)
+}
+
+fn normalize_pmpcfg(raw: u64, config: &RandomConfig) -> u64 {
+    let entry_count = if config.is_rv32() { 4 } else { 8 };
+    let mut value = 0u64;
+    for index in 0..entry_count {
+        let source = ((raw >> (index * 8)) & 0x7f) as u8;
+        let r = source & 1;
+        let w = ((source >> 1) & 1) & r;
+        let x = (source >> 2) & 1;
+        let a = (source >> 3) & 0b11;
+        value |= u64::from(r | (w << 1) | (x << 2) | (a << 3)) << (index * 8);
+    }
+    value
+}
+
+fn normalize_satp(raw: u64, config: &RandomConfig) -> u64 {
+    if config.is_rv32() {
+        let mode = (raw >> 31) & 1;
+        let asid = (raw >> 22) & 0x1ff;
+        let ppn = raw & ((1u64 << 22) - 1);
+        (mode << 31) | (asid << 22) | ppn
+    } else {
+        let requested_mode = (raw >> 60) & 0xf;
+        let mode = match requested_mode {
+            8..=10 => requested_mode,
+            _ => 0,
+        };
+        let asid = (raw >> 44) & 0xffff;
+        let ppn = raw & ((1u64 << 44) - 1);
+        (mode << 60) | (asid << 44) | ppn
+    }
+}
+
+fn normalize_hgatp(raw: u64, config: &RandomConfig) -> u64 {
+    if config.is_rv32() {
+        let mode = (raw >> 31) & 1;
+        let vmid = (raw >> 22) & 0x7f;
+        let ppn = raw & ((1u64 << 22) - 1);
+        (mode << 31) | (vmid << 22) | ppn
+    } else {
+        let requested_mode = (raw >> 60) & 0xf;
+        let mode = match requested_mode {
+            8..=10 => requested_mode,
+            _ => 0,
+        };
+        let vmid = (raw >> 44) & 0x3fff;
+        let ppn = raw & ((1u64 << 44) - 1);
+        (mode << 60) | (vmid << 44) | ppn
+    }
+}
+
+fn normalize_cause(raw: u64, config: &RandomConfig) -> u64 {
+    let interrupt_bit = u32::from(config.xlen_bits() - 1);
+    (raw & (1u64 << interrupt_bit)) | (raw & 0x1f)
+}
+
+fn normalize_hstatus(raw: u64, config: &RandomConfig) -> u64 {
+    let base = raw & (HSTATUS_VISIBLE_MASK & !(0b11 << 32));
+    if config.is_rv32() {
+        base
+    } else {
+        let vsxl = match (raw >> 32) & 0b11 {
+            1 => 1,
+            _ => 2,
+        };
+        base | (vsxl << 32)
+    }
+}
+
+fn normalize_dcsr(raw: u64) -> u64 {
+    let mut value = raw & 0x0f0f_fddc;
+    value &= !(0b111 << 6);
+    let cause = match (raw >> 6) & 0b111 {
+        0 | 6 => 1,
+        legal => legal,
+    };
+    value | (cause << 6) | (4 << 28)
+}
 
 fn random_masked<R: Rng + ?Sized>(rng: &mut R, mask: u64) -> u64 {
     rng.random::<u64>() & mask

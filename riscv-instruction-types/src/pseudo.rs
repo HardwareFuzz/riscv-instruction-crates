@@ -219,6 +219,9 @@ pub enum LoadImmediatePurpose {
     VectorOperandSourceAddress { hart_stride_bytes: u32 },
     /// Seed the source register value consumed by a CSR write instruction.
     CsrValue,
+    /// Seed a generic CSR operand with a typed directed value class. This is
+    /// distinct from helper CSR values used by privileged-return capsules.
+    CsrOperandValue { pattern: CsrValuePattern },
     /// Generic/unspecified `li` usage.
     Generic,
 }

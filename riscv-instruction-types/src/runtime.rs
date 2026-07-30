@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
-    ConditionalBranchOperandScenario, CsrSequenceOperand, DirectJumpControlFlowScenario,
-    DirectJumpLinkScenario, FLen, IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario,
-    InstructionSequence, IntegerRegister, IsaDecodeContext, LoadImmediatePurpose,
-    PseudoInstruction, Random, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterRenderStyle, ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern,
-    ValidatedValue, VectorLmul, VectorOperandValuePattern, VectorRegisterGroupRelationship,
-    VectorTypeImmediate, XLen, XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
-    sample_scalar_floating_point_bits_with_nan_strategy,
+    ConditionalBranchOperandScenario, CsrAccessScenario, CsrSequenceOperand,
+    DirectJumpControlFlowScenario, DirectJumpLinkScenario, FLen, IndirectJumpControlFlowScenario,
+    IndirectJumpRegisterScenario, InstructionSequence, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
+    RegisterBank, RegisterRenderStyle, ScalarFloatingPointBoxingPattern,
+    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorOperandValuePattern,
+    VectorRegisterGroupRelationship, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
+    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -48,14 +48,31 @@ pub struct FloatingPointOperandFormatHint {
 }
 
 /// Runtime hints used when assembling a safe random instruction sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CsrAccessKind {
+    Swap,
+    SetBits,
+    ClearBits,
+}
+
+impl CsrAccessKind {
+    pub const fn always_writes(self) -> bool {
+        matches!(self, Self::Swap)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsrWriteSequenceSetup {
     pub csr: CsrSequenceOperand,
+    pub access_kind: CsrAccessKind,
     /// Register source used by CSRRW/CSRRS/CSRRC, or `None` for immediate CSR
     /// forms. Immediate forms still need the same state-preservation capsule.
     pub rs1: Option<IntegerRegister>,
-    /// Whether the conditional register/immediate source is currently zero.
-    /// Swap forms report false because they cannot suppress their write.
+    /// Encoded five-bit source used by CSRRWI/CSRRSI/CSRRCI.
+    pub immediate_source: Option<u8>,
+    /// Whether the encoded register/immediate source is currently zero. This
+    /// suppresses set/clear writes; swap forms still write even when true.
     pub write_source_is_zero: bool,
 }
 
@@ -685,6 +702,19 @@ pub trait InstructionSequenceHints {
     /// accessed without attempting a write. Returns whether a source changed.
     fn sequence_disable_csr_write(&mut self) -> bool {
         false
+    }
+
+    /// Rewrite the encoded register number or immediate CSR source. Register
+    /// callers pass an explicitly configured architectural register number;
+    /// immediate callers pass a value in 0..=31.
+    fn sequence_set_csr_source_encoded_value(
+        &mut self,
+        _value: u8,
+    ) -> Result<bool, OperandAccessError> {
+        Err(OperandAccessError::new(
+            "CSR source operand",
+            "instruction does not expose a mutable CSR source",
+        ))
     }
 
     fn sequence_pc_relative_register(&self) -> Option<IntegerRegister> {
@@ -4192,47 +4222,161 @@ where
         append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
-    if let Some(csr_setup) = csr_write_setup
-        && csr_setup.csr.writable().is_none()
-    {
-        csr_setup.csr.validate_read_execution(config)?;
-        if csr_setup
-            .rs1
-            .is_some_and(|rs1| ValidatedValue::get(&rs1) != 0)
-            && config
-                .register_operand_config
-                .integer_register_number_range
-                .0
-                != 0
-        {
-            return Err(RandomGenerationError::new(
-                "CSR read sequence",
-                "a read-only CSR register form requires x0 in register_operand_config.integer_register_number_range",
-            ));
+    if let Some(initial_setup) = csr_write_setup {
+        initial_setup.csr.validate_read_execution(config)?;
+        let read_only = initial_setup.csr.is_architecturally_read_only();
+        let (integer_min, integer_max) =
+            config.register_operand_config.integer_register_number_range;
+        let register_zero_available = integer_min == 0 && integer_min <= integer_max;
+        let pure_read_encodable = initial_setup.rs1.is_none() || register_zero_available;
+        let compatible_scenarios = config
+            .csr_execution_config
+            .access_scenarios
+            .iter()
+            .copied()
+            .filter(|scenario| match scenario {
+                CsrAccessScenario::PureRead => {
+                    !initial_setup.access_kind.always_writes() && pure_read_encodable
+                }
+                CsrAccessScenario::Write => !read_only,
+            })
+            .collect::<Vec<_>>();
+        if compatible_scenarios.is_empty() {
+            let detail = if read_only
+                && !config
+                    .csr_execution_config
+                    .access_scenarios
+                    .contains(&CsrAccessScenario::PureRead)
+            {
+                "the selected read-only CSR requires PURE_READ in csr_execution_config.access_scenarios"
+            } else if !pure_read_encodable
+                && !initial_setup.access_kind.always_writes()
+                && config
+                    .csr_execution_config
+                    .access_scenarios
+                    .contains(&CsrAccessScenario::PureRead)
+            {
+                "a register-form PURE_READ CSR scenario requires x0 in register_operand_config.integer_register_number_range"
+            } else {
+                "no configured CSR access scenario is compatible with the selected opcode and CSR address"
+            };
+            return Err(RandomGenerationError::new("CSR access scenario", detail));
         }
-        main_instruction.sequence_disable_csr_write();
+        let scenario = compatible_scenarios[crate::choose_generation_candidate_index(
+            rng,
+            config,
+            compatible_scenarios.len(),
+            "csr-access-scenario",
+        )];
+
+        match scenario {
+            CsrAccessScenario::PureRead => {
+                main_instruction
+                    .sequence_set_csr_source_encoded_value(0)
+                    .map_err(|error| {
+                        RandomGenerationError::new(
+                            "CSR read sequence",
+                            format!("failed to select the architectural zero source: {error}"),
+                        )
+                    })?;
+            }
+            CsrAccessScenario::Write => {
+                let writable_csr = initial_setup.csr.writable().ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "CSR write sequence",
+                        "a WRITE scenario cannot target an architecturally read-only CSR",
+                    )
+                })?;
+                let immediate_form = initial_setup.rs1.is_none();
+                let mut candidates = Vec::new();
+                for &pattern in &config.csr_execution_config.write_value_patterns {
+                    let full_value = writable_csr.value_for_pattern(pattern, rng, config);
+                    let source_value = if immediate_form {
+                        full_value & 0x1f
+                    } else {
+                        full_value
+                    };
+                    if initial_setup.access_kind.always_writes() || source_value != 0 {
+                        candidates.push((pattern, source_value));
+                    }
+                }
+                if candidates.is_empty() {
+                    return Err(RandomGenerationError::new(
+                        "CSR write sequence",
+                        format!(
+                            "{} has no nonzero value compatible with {:?} in csr_execution_config.write_value_patterns",
+                            initial_setup.csr.name(),
+                            initial_setup.access_kind,
+                        ),
+                    ));
+                }
+                let (pattern, source_value) = candidates[crate::choose_generation_candidate_index(
+                    rng,
+                    config,
+                    candidates.len(),
+                    "csr-write-value-pattern",
+                )];
+                if immediate_form {
+                    main_instruction
+                        .sequence_set_csr_source_encoded_value(source_value as u8)
+                        .map_err(|error| {
+                            RandomGenerationError::new(
+                                "CSR write sequence",
+                                format!("failed to set immediate CSR source: {error}"),
+                            )
+                        })?;
+                    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                        rd: IntegerRegister::new(0)
+                            .expect("x0 is an architectural integer register"),
+                        immediate: XLenImmediate::from_unsigned_bits_for(
+                            config.isa_profile,
+                            source_value,
+                        ),
+                        purpose: LoadImmediatePurpose::CsrOperandValue { pattern },
+                    }));
+                } else {
+                    if initial_setup
+                        .rs1
+                        .is_some_and(|rs1| ValidatedValue::get(&rs1) == 0)
+                    {
+                        let rs1 = random_nonzero_integer_register(rng, config)?;
+                        main_instruction
+                            .sequence_set_csr_source_encoded_value(ValidatedValue::get(&rs1))
+                            .map_err(|error| {
+                                RandomGenerationError::new(
+                                    "CSR write sequence",
+                                    format!(
+                                        "failed to select a nonzero CSR source register: {error}"
+                                    ),
+                                )
+                            })?;
+                    }
+                    let selected_setup = main_instruction
+                        .sequence_csr_write_setup()
+                        .expect("rewriting a CSR source must preserve its typed setup");
+                    let rs1 = selected_setup.rs1.expect("register form must retain rs1");
+                    let immediate =
+                        XLenImmediate::from_unsigned_bits_for(config.isa_profile, source_value);
+                    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                        rd: rs1,
+                        immediate,
+                        purpose: LoadImmediatePurpose::CsrOperandValue { pattern },
+                    }));
+                }
+            }
+        }
         csr_write_setup = main_instruction.sequence_csr_write_setup();
-        if !csr_write_setup.is_some_and(|setup| setup.write_source_is_zero) {
+        if !csr_write_setup.is_some_and(|setup| match scenario {
+            CsrAccessScenario::PureRead => setup.write_source_is_zero,
+            CsrAccessScenario::Write => {
+                setup.access_kind.always_writes() || !setup.write_source_is_zero
+            }
+        }) {
             return Err(RandomGenerationError::new(
-                "CSR read sequence",
-                "a read-only CSR requires a zero register/immediate source, but the generated instruction could not suppress its write",
+                "CSR access scenario",
+                "typed CSR source rewrite did not preserve the requested read/write semantics",
             ));
         }
-    }
-    if let Some(csr_setup) = csr_write_setup
-        && let Some(writable_csr) = csr_setup.csr.writable()
-        && let Some(rs1) = csr_setup.rs1
-        && ValidatedValue::get(&rs1) != 0
-    {
-        let immediate = XLenImmediate::from_unsigned_bits_for(
-            config.isa_profile,
-            writable_csr.random_legal_value(rng, config),
-        );
-        pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
-            rd: rs1,
-            immediate,
-            purpose: LoadImmediatePurpose::CsrValue,
-        }));
     }
 
     let mut csr_write_post = append_csr_write_sequence_setup(
@@ -8716,6 +8860,9 @@ where
         return Ok(Vec::new());
     };
     setup.csr.validate_read_execution(config)?;
+    if !setup.access_kind.always_writes() && setup.write_source_is_zero {
+        return Ok(Vec::new());
+    }
     let Some(writable_csr) = setup.csr.writable() else {
         return Ok(Vec::new());
     };
@@ -8743,10 +8890,16 @@ where
         return Err(RandomGenerationError::new(
             "CSR write sequence",
             format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve at least three disjoint nonzero registers"
+                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve disjoint nonzero registers"
             ),
         ));
     }
+
+    let required_scratch = if config.csr_execution_config.capture_write_readback {
+        4
+    } else {
+        3
+    };
 
     let used_registers = main_instruction
         .register_operands()
@@ -8756,7 +8909,7 @@ where
         .collect::<std::collections::BTreeSet<_>>();
     let scratch = (scratch_min..=scratch_max)
         .filter(|number| *number != 0 && !used_registers.contains(number))
-        .take(3)
+        .take(required_scratch)
         .map(|number| {
             IntegerRegister::new(number).map_err(|error| {
                 RandomGenerationError::new(
@@ -8766,17 +8919,22 @@ where
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if scratch.len() != 3 {
+    if scratch.len() != required_scratch {
         return Err(RandomGenerationError::new(
             "CSR write sequence",
             format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} does not contain three nonzero registers unused by the generated instruction"
+                "CSR scratch register range x{scratch_min}-x{scratch_max} does not contain {required_scratch} nonzero registers unused by the generated instruction"
             ),
         ));
     }
     let saved_mstatus = scratch[0];
     let saved_mie = scratch[1];
     let saved_csr = scratch[2];
+    let readback = if config.csr_execution_config.capture_write_readback {
+        Some(scratch[3])
+    } else {
+        None
+    };
 
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
@@ -8810,7 +8968,11 @@ where
     ))?);
 
     Ok(vec![
-        decode(&format!("csrrw x0, {csr}, {}", saved_csr.encode_asm()))?,
+        decode(&format!(
+            "csrrw {}, {csr}, {}",
+            readback.map_or_else(|| "x0".to_string(), |register| register.encode_asm()),
+            saved_csr.encode_asm(),
+        ))?,
         decode(&format!("csrrw x0, mie, {}", saved_mie.encode_asm()))?,
         // Restore mstatus last. If MIE was originally set, all other CSR state
         // and the original mie mask are already back in place before an

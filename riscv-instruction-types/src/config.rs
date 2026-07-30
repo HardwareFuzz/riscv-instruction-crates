@@ -512,7 +512,77 @@ impl Default for CsrSelectionConfig {
 /// the latter explicit so sequence generation never assumes a privilege mode,
 /// enabled extension state, writable PMP reset state, or disposable scratch
 /// registers on the caller's behalf.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CsrAccessScenario {
+    /// CSRRS/CSRRC and their immediate forms use a zero source, making the
+    /// instruction a pure architectural read. Swap forms are not compatible
+    /// with this scenario because CSRRW/CSRRWI always attempt a write.
+    PureRead,
+    /// Exercise the instruction's architectural write behavior. Set/clear
+    /// forms receive a nonzero source; swap forms may still deliberately write
+    /// zero when the selected value pattern requests it.
+    Write,
+}
+
+impl CsrAccessScenario {
+    pub const ALL: [Self; 2] = [Self::PureRead, Self::Write];
+}
+
+/// Directed source-value classes for generic CSR writes.
+///
+/// These are interpreted through the selected CSR's typed field model. For
+/// example, `ALL_WRITABLE_BITS` never sets the irreversible PMP L bit, and a
+/// MISA value always retains a base ISA so the restoration instruction remains
+/// decodable. `WARL_COERCION_PROBE` is kept out of the default domain and must
+/// be explicitly authorized because its purpose is to present a reserved or
+/// unsupported field encoding and observe the architectural readback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CsrValuePattern {
+    Zero,
+    AllWritableBits,
+    WalkingOne,
+    WalkingZero,
+    AlternatingBitsLow,
+    AlternatingBitsHigh,
+    LeastFieldBoundary,
+    GreatestFieldBoundary,
+    XlenMostSignificantBit,
+    SeededLegal,
+    WarlCoercionProbe,
+}
+
+impl CsrValuePattern {
+    pub const ALL: [Self; 11] = [
+        Self::Zero,
+        Self::AllWritableBits,
+        Self::WalkingOne,
+        Self::WalkingZero,
+        Self::AlternatingBitsLow,
+        Self::AlternatingBitsHigh,
+        Self::LeastFieldBoundary,
+        Self::GreatestFieldBoundary,
+        Self::XlenMostSignificantBit,
+        Self::SeededLegal,
+        Self::WarlCoercionProbe,
+    ];
+
+    pub const SAFE: [Self; 10] = [
+        Self::Zero,
+        Self::AllWritableBits,
+        Self::WalkingOne,
+        Self::WalkingZero,
+        Self::AlternatingBitsLow,
+        Self::AlternatingBitsHigh,
+        Self::LeastFieldBoundary,
+        Self::GreatestFieldBoundary,
+        Self::XlenMostSignificantBit,
+        Self::SeededLegal,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CsrExecutionConfig {
     /// Generated code starts in M-mode and may use `mstatus`/`mie` to close the
     /// asynchronous-interrupt window around a CSR write.
@@ -546,6 +616,24 @@ pub struct CsrExecutionConfig {
     /// exercise their WARL state and remain restorable within the sequence.
     #[serde(default = "CsrExecutionConfig::default_pmp_entries_unlocked")]
     pub pmp_entries_unlocked: bool,
+    /// Access modes selected for set/clear CSR instructions. Read-only CSR
+    /// addresses require `PURE_READ`; a caller that omits it receives a
+    /// structured generation error instead of a substituted CSR address.
+    #[serde(default = "CsrExecutionConfig::default_access_scenarios")]
+    pub access_scenarios: Vec<CsrAccessScenario>,
+    /// Directed source-value classes for writable CSR accesses.
+    #[serde(default = "CsrExecutionConfig::default_write_value_patterns")]
+    pub write_value_patterns: Vec<CsrValuePattern>,
+    /// Explicitly permit `WARL_COERCION_PROBE` values. This is separate from
+    /// selecting the pattern so serialized configurations cannot accidentally
+    /// turn a normal legal-value run into an intentional coercion run.
+    #[serde(default = "CsrExecutionConfig::default_intentional_warl_coercion")]
+    pub intentional_warl_coercion: bool,
+    /// Atomically capture the post-target CSR value while restoring the saved
+    /// ambient value. The capture provides Spike/DUT readback evidence for
+    /// WARL/WLRL/sticky behavior without extending the hazardous-state window.
+    #[serde(default = "CsrExecutionConfig::default_capture_write_readback")]
+    pub capture_write_readback: bool,
     /// Inclusive integer-register range reserved exclusively for CSR capsule
     /// bookkeeping.
     ///
@@ -582,6 +670,22 @@ impl CsrExecutionConfig {
         false
     }
 
+    fn default_access_scenarios() -> Vec<CsrAccessScenario> {
+        CsrAccessScenario::ALL.to_vec()
+    }
+
+    fn default_write_value_patterns() -> Vec<CsrValuePattern> {
+        CsrValuePattern::SAFE.to_vec()
+    }
+
+    const fn default_intentional_warl_coercion() -> bool {
+        false
+    }
+
+    const fn default_capture_write_readback() -> bool {
+        true
+    }
+
     const fn default_scratch_register_number_range() -> (u8, u8) {
         (28, 31)
     }
@@ -596,6 +700,10 @@ impl Default for CsrExecutionConfig {
             vector_state_enabled: Self::default_vector_state_enabled(),
             linearize_writes: Self::default_linearize_writes(),
             pmp_entries_unlocked: Self::default_pmp_entries_unlocked(),
+            access_scenarios: Self::default_access_scenarios(),
+            write_value_patterns: Self::default_write_value_patterns(),
+            intentional_warl_coercion: Self::default_intentional_warl_coercion(),
+            capture_write_readback: Self::default_capture_write_readback(),
             scratch_register_number_range: Self::default_scratch_register_number_range(),
         }
     }
@@ -2245,6 +2353,24 @@ impl RandomConfig {
             "scalar_integer_execution_config.generic_value_patterns",
             &self.scalar_integer_execution_config.generic_value_patterns,
         )?;
+        validate_unique_entries(
+            "csr_execution_config.access_scenarios",
+            &self.csr_execution_config.access_scenarios,
+        )?;
+        validate_unique_entries(
+            "csr_execution_config.write_value_patterns",
+            &self.csr_execution_config.write_value_patterns,
+        )?;
+        if self
+            .csr_execution_config
+            .write_value_patterns
+            .contains(&CsrValuePattern::WarlCoercionProbe)
+            && !self.csr_execution_config.intentional_warl_coercion
+        {
+            return Err(invalid_config(
+                "csr_execution_config.write_value_patterns contains WARL_COERCION_PROBE but intentional_warl_coercion is false",
+            ));
+        }
         validate_probability(
             "control_flow_execution_config.conditional_branch_taken_probability",
             self.control_flow_execution_config

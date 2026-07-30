@@ -1175,6 +1175,108 @@ fn writable_csr_selection_and_values_are_xlen_aware() {
 }
 
 #[test]
+fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig::default();
+    config.csr_selection_config.machine_csr_operands_enabled = true;
+    config.csr_execution_config.machine_mode_access = true;
+    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
+
+    let writable_count = WritableCsr::enabled_count(&config);
+    let mut writable = std::collections::BTreeSet::new();
+    for cycle in 0..writable_count {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        writable.insert(
+            WritableCsr::random_with_rng(&mut rng, &config)
+                .expect("coverage cycle must select a writable CSR"),
+        );
+    }
+    assert_eq!(writable.len(), writable_count);
+
+    let readable_count = ReadableCsr::enabled_count(&config);
+    let mut readable = std::collections::BTreeSet::new();
+    for cycle in 0..readable_count {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        readable.insert(
+            ReadableCsr::random_with_rng(&mut rng, &config)
+                .expect("coverage cycle must select a readable CSR"),
+        );
+    }
+    assert_eq!(readable.len(), readable_count);
+    assert!(readable.contains(&ReadableCsr::Cycle));
+    assert!(readable.contains(&ReadableCsr::Mhartid));
+}
+
+#[test]
+fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
+    let mut rng = rand::rng();
+    for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {
+        let config = RandomConfig {
+            isa_profile: profile,
+            ..RandomConfig::default()
+        };
+        for pattern in CsrValuePattern::SAFE {
+            let pmp = WritableCsr::Pmpcfg0.value_for_pattern(pattern, &mut rng, &config);
+            let entry_count = if config.is_rv32() { 4 } else { 8 };
+            for index in 0..entry_count {
+                let entry = ((pmp >> (index * 8)) & 0xff) as u8;
+                assert_eq!(entry & 0x80, 0, "{pattern:?} set irreversible PMP L");
+                assert!(entry & 0b10 == 0 || entry & 0b1 != 0, "{pattern:?}");
+            }
+
+            let frm = WritableCsr::Frm.value_for_pattern(pattern, &mut rng, &config);
+            assert!(frm <= 4, "safe {pattern:?} produced reserved frm={frm}");
+            let mtvec = WritableCsr::Mtvec.value_for_pattern(pattern, &mut rng, &config);
+            assert!(matches!(mtvec & 0b11, 0 | 1));
+            let mepc = WritableCsr::Mepc.value_for_pattern(pattern, &mut rng, &config);
+            assert_eq!(mepc & 0b11, 0);
+        }
+    }
+}
+
+#[test]
+fn csr_warl_coercion_requires_two_explicit_configuration_signals() {
+    let mut config = RandomConfig::default();
+    config.csr_execution_config.write_value_patterns = vec![CsrValuePattern::WarlCoercionProbe];
+    let error = config
+        .validate()
+        .expect_err("a coercion pattern without explicit authorization must fail");
+    assert!(error.to_string().contains("intentional_warl_coercion"));
+
+    config.csr_execution_config.intentional_warl_coercion = true;
+    config
+        .validate()
+        .expect("the explicit intentional coercion domain should validate");
+    let mut rng = rand::rng();
+    assert_eq!(
+        WritableCsr::Frm.value_for_pattern(CsrValuePattern::WarlCoercionProbe, &mut rng, &config,),
+        5
+    );
+}
+
+#[test]
+fn csr_behavior_metadata_separates_control_flow_risks_and_field_semantics() {
+    assert_eq!(
+        WritableCsr::Mtvec.execution_risk(),
+        CsrExecutionRisk::TrapVector
+    );
+    assert_eq!(
+        WritableCsr::Satp.execution_risk(),
+        CsrExecutionRisk::AddressTranslation
+    );
+    assert_eq!(
+        WritableCsr::Mepc.execution_risk(),
+        CsrExecutionRisk::ExceptionPc
+    );
+    assert!(WritableCsr::Mstatus.behavior().warl);
+    assert!(WritableCsr::Mcause.behavior().wlrl);
+    assert!(WritableCsr::Vxsat.behavior().has_sticky_bits);
+    assert!(ReadableCsr::Cycle.is_architecturally_read_only());
+    assert!(!ReadableCsr::Mstatus.is_architecturally_read_only());
+}
+
+#[test]
 fn parse_asm_sign_extended_literal_supports_c_lui_display_form() {
     let parsed = parse_asm_sign_extended_literal("0xfffff", 20)
         .expect("expected c.lui display literal to parse");
