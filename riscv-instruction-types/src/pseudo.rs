@@ -223,9 +223,10 @@ pub enum LoadImmediatePurpose {
     /// distinct from helper CSR values used by privileged-return capsules.
     CsrOperandValue { pattern: CsrValuePattern },
     /// Typed boundary between shared architectural-state initialization and
-    /// final per-hart GPR initialization. Multi-hart harnesses replace this
-    /// marker with a provider-neutral memory/fence rendezvous while retaining
-    /// the original no-op `li x0, 0` as the trace identity.
+    /// the provider-neutral memory/fence rendezvous that precedes final
+    /// per-hart GPR initialization. Harnesses use the metadata to provision
+    /// shared rendezvous storage; the no-op `li x0, 0` remains a stable trace
+    /// identity and is never replaced by hidden executable instructions.
     MultihartInitializationBoundary { hart_id: u32, hart_count: u32 },
     /// Generic/unspecified `li` usage.
     Generic,
