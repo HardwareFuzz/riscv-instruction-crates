@@ -99,15 +99,19 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 报告保留确定性的 staging pattern，不伪造 observed value。`catalog_stress.json` 和
 `catalog_value_coverage.md` 分别提供机器可读和人类可读统计。
 
-2026-07-30 的 frozen `2182be2` value sweep 执行了 `2575 × 16 = 41200` 个 variant attempts：
+2026-07-30 的 frozen `2182be2` value sweep 执行了 `2575 × 26 = 66950` 个 variant attempts：
 
-- `reported_variant_attempt_total=41200`，`silently_omitted_variant_attempts=0`；
-- 39728 个 attempt 完整 PASS；
-- 960 个 GNU assembler unsupported attempts，对应原有 30 条 catalog capability gap 的 16 个 cycle；
-- 512 个 Spike unsupported attempts，对应原有 32 条 RV32 indexed EEW=64 capability gap 的 16 个 cycle；
+- `reported_variant_attempt_total=66950`，`silently_omitted_variant_attempts=0`；
+- 64558 个 attempt 完整 PASS；
+- 1560 个 GNU assembler unsupported attempts，对应原有 60 个 RV32/RV64 capability-gap variants 的
+  26 个 cycle；
+- 832 个 Spike unsupported attempts，对应原有 32 条 RV32 indexed EEW=64 capability gap 的 26 个 cycle；
 - generation/dependency/exception/marker/timeout/trace/normal-exit 失败均为 0；
-- 40240 个 GNU 可汇编 attempt 全部到达 continuation marker 并完成成功 `tohost` 退出；
-- 38816 个 attempt 重建出了目标执行前 operand raw values。
+- 65390 个 GNU 可汇编 attempt 全部到达 continuation marker 并完成成功 `tohost` 退出；
+- 63076 个 attempt 重建出了目标执行前 operand raw values；
+- target 前实际观测到 small-signed 2445、walking-one 2620、walking-zero 310、word-boundary 1467、
+  sign-extended narrow 577、zero-extended narrow 1141、byte-lane sentinel 110、carry-propagation 75 和
+  RV64 low-word/high-noise 501 次，同时保留 31478 个 seeded high-entropy observations。
 
 因此 baseline 的 catalog 分母和最终状态没有被 value sweep 改变；新增数值覆盖没有通过删除目标、
 替换 opcode、自动补扩展或把执行失败降级为 unsupported 来维持退出。
