@@ -53,9 +53,21 @@ mod test {
             ScalarFloatingPointValuePattern::PositiveInfinity,
             ScalarFloatingPointValuePattern::NegativeInfinity,
             ScalarFloatingPointValuePattern::MinSubnormal,
+            ScalarFloatingPointValuePattern::NegativeMinSubnormal,
             ScalarFloatingPointValuePattern::MaxSubnormal,
+            ScalarFloatingPointValuePattern::NegativeMaxSubnormal,
             ScalarFloatingPointValuePattern::MinNormal,
+            ScalarFloatingPointValuePattern::NegativeMinNormal,
             ScalarFloatingPointValuePattern::MaxFinite,
+            ScalarFloatingPointValuePattern::NegativeMaxFinite,
+            ScalarFloatingPointValuePattern::PositiveHalf,
+            ScalarFloatingPointValuePattern::NegativeHalf,
+            ScalarFloatingPointValuePattern::PositiveTwo,
+            ScalarFloatingPointValuePattern::NegativeTwo,
+            ScalarFloatingPointValuePattern::PositiveOneBelow,
+            ScalarFloatingPointValuePattern::PositiveOneAbove,
+            ScalarFloatingPointValuePattern::NegativeOneTowardZero,
+            ScalarFloatingPointValuePattern::NegativeOneAwayFromZero,
             ScalarFloatingPointValuePattern::QuietNan,
             ScalarFloatingPointValuePattern::SignalingNan,
             ScalarFloatingPointValuePattern::RandomBits,
@@ -193,7 +205,13 @@ mod test {
                 riscv_instruction_types::VectorOperandValuePattern::LaneIndex,
                 riscv_instruction_types::VectorOperandValuePattern::ReverseLaneIndex,
                 riscv_instruction_types::VectorOperandValuePattern::WalkingOne,
+                riscv_instruction_types::VectorOperandValuePattern::WalkingZero,
+                riscv_instruction_types::VectorOperandValuePattern::SmallSignedCycle,
+                riscv_instruction_types::VectorOperandValuePattern::ByteLaneSentinel,
+                riscv_instruction_types::VectorOperandValuePattern::CarryPropagation,
                 riscv_instruction_types::VectorOperandValuePattern::RoundingTie,
+                riscv_instruction_types::VectorOperandValuePattern::RoundingTieMinusOne,
+                riscv_instruction_types::VectorOperandValuePattern::RoundingTiePlusOne,
                 riscv_instruction_types::VectorOperandValuePattern::RandomBits,
             ],
             operand_scratch_memory_address_range: Some((0x4000, 0x400f)),
@@ -1473,10 +1491,92 @@ mod test {
                 ),
                 positive_one
             );
+            let sign_bit = 1u128 << (width - 1);
+            let exponent_bias = (1u128 << (exponent_bits - 1)) - 1;
+            for (pattern, expected) in [
+                (ScalarFloatingPointValuePattern::MinSubnormal, 1),
+                (
+                    ScalarFloatingPointValuePattern::NegativeMinSubnormal,
+                    sign_bit | 1,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::MaxSubnormal,
+                    (1u128 << fraction_bits) - 1,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeMaxSubnormal,
+                    sign_bit | ((1u128 << fraction_bits) - 1),
+                ),
+                (
+                    ScalarFloatingPointValuePattern::MinNormal,
+                    1u128 << fraction_bits,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeMinNormal,
+                    sign_bit | (1u128 << fraction_bits),
+                ),
+                (
+                    ScalarFloatingPointValuePattern::PositiveOneBelow,
+                    positive_one - 1,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::PositiveOneAbove,
+                    positive_one + 1,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeOneTowardZero,
+                    sign_bit | (positive_one - 1),
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeOneAwayFromZero,
+                    sign_bit | (positive_one + 1),
+                ),
+                (
+                    ScalarFloatingPointValuePattern::PositiveHalf,
+                    (exponent_bias - 1) << fraction_bits,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeHalf,
+                    sign_bit | ((exponent_bias - 1) << fraction_bits),
+                ),
+                (
+                    ScalarFloatingPointValuePattern::PositiveTwo,
+                    (exponent_bias + 1) << fraction_bits,
+                ),
+                (
+                    ScalarFloatingPointValuePattern::NegativeTwo,
+                    sign_bit | ((exponent_bias + 1) << fraction_bits),
+                ),
+            ] {
+                assert_eq!(
+                    riscv_instruction_types::sample_scalar_floating_point_bits(
+                        &mut rng, format, pattern,
+                    ),
+                    expected,
+                    "{format:?} {pattern:?}"
+                );
+            }
             let exponent_ones = (1u128 << exponent_bits) - 1;
             let exponent_mask = exponent_ones << fraction_bits;
             let fraction_mask = (1u128 << fraction_bits) - 1;
             let quiet_bit = 1u128 << (fraction_bits - 1);
+            let max_finite = ((exponent_ones - 1) << fraction_bits) | fraction_mask;
+            assert_eq!(
+                riscv_instruction_types::sample_scalar_floating_point_bits(
+                    &mut rng,
+                    format,
+                    ScalarFloatingPointValuePattern::MaxFinite,
+                ),
+                max_finite
+            );
+            assert_eq!(
+                riscv_instruction_types::sample_scalar_floating_point_bits(
+                    &mut rng,
+                    format,
+                    ScalarFloatingPointValuePattern::NegativeMaxFinite,
+                ),
+                sign_bit | max_finite
+            );
             let quiet = riscv_instruction_types::sample_scalar_floating_point_bits(
                 &mut rng,
                 format,
@@ -2617,8 +2717,32 @@ mod test {
                 [0x0000_0002_0000_0001, 0x0000_0008_0000_0004],
             ),
             (
+                Pattern::WalkingZero,
+                [0xffff_fffd_ffff_fffe, 0xffff_fff7_ffff_fffb],
+            ),
+            (
+                Pattern::SmallSignedCycle,
+                [0xffff_ffff_ffff_fffe, 0x0000_0001_0000_0000],
+            ),
+            (
+                Pattern::ByteLaneSentinel,
+                [0x0302_0100_0405_0607, 0x7654_3210_89ab_cdef],
+            ),
+            (
+                Pattern::CarryPropagation,
+                [0x0000_0003_0000_0001, 0x0000_000f_0000_0007],
+            ),
+            (
                 Pattern::RoundingTie,
                 [0x0001_0001_0001_0001, 0x0001_0001_0001_0001],
+            ),
+            (
+                Pattern::RoundingTieMinusOne,
+                [0x0001_0000_0001_0000, 0x0001_0000_0001_0000],
+            ),
+            (
+                Pattern::RoundingTiePlusOne,
+                [0x0001_0002_0001_0002, 0x0001_0002_0001_0002],
             ),
         ];
         for (pattern, expected_chunks) in cases {
@@ -6130,14 +6254,18 @@ mod test {
             IntegerAddSubScenario::ZeroIdentity,
             IntegerAddSubScenario::EqualNonzero,
             IntegerAddSubScenario::NoCarryOrBorrow,
+            IntegerAddSubScenario::SignBitTransition,
+            IntegerAddSubScenario::CancellationToZero,
             IntegerAddSubScenario::SignedPositiveOverflow,
             IntegerAddSubScenario::SignedNegativeOverflow,
             IntegerAddSubScenario::AlternatingBits,
         ];
         let mut add_scenarios = common.clone();
         add_scenarios.push(IntegerAddSubScenario::UnsignedCarryOut);
+        add_scenarios.push(IntegerAddSubScenario::LongCarryPropagation);
         let mut subtract_scenarios = common;
         subtract_scenarios.push(IntegerAddSubScenario::UnsignedBorrow);
+        subtract_scenarios.push(IntegerAddSubScenario::LongBorrowPropagation);
         let mut add_word_scenarios = add_scenarios.clone();
         add_word_scenarios.push(IntegerAddSubScenario::WordHighBitsNoise);
         let mut subtract_word_scenarios = subtract_scenarios.clone();
@@ -6251,6 +6379,38 @@ mod test {
                             assert_eq!((low_xs1, low_xs2, result), (mask, 1, mask - 1));
                         }
                     }
+                    IntegerAddSubScenario::LongCarryPropagation => {
+                        let first_clear = 1u64 << if width == 64 { 48 } else { 24 };
+                        assert_eq!(
+                            (low_xs1, low_xs2, result),
+                            (first_clear - 1, 1, first_clear)
+                        );
+                    }
+                    IntegerAddSubScenario::LongBorrowPropagation => {
+                        let first_clear = 1u64 << if width == 64 { 48 } else { 24 };
+                        assert_eq!(
+                            (low_xs1, low_xs2, result),
+                            (first_clear, 1, first_clear - 1)
+                        );
+                    }
+                    IntegerAddSubScenario::SignBitTransition => {
+                        if add_sub_operation_is_add(operation) {
+                            assert_eq!((low_xs1, low_xs2, result), (sign_bit, signed_max, mask));
+                        } else {
+                            assert_eq!((low_xs1, low_xs2, result), (signed_max, sign_bit, mask));
+                        }
+                    }
+                    IntegerAddSubScenario::CancellationToZero => {
+                        assert_eq!(result, 0);
+                        if add_sub_operation_is_add(operation) {
+                            assert_eq!(low_xs1, 0x1234);
+                            assert_eq!(low_xs2, mask.wrapping_add(1).wrapping_sub(0x1234));
+                            assert_ne!(xs1_register, xs2_register);
+                        } else {
+                            assert_eq!((low_xs1, low_xs2), (0x1234, 0x1234));
+                            assert_eq!(xs1_register, xs2_register);
+                        }
+                    }
                     IntegerAddSubScenario::SignedPositiveOverflow => {
                         assert_eq!(low_xs1, signed_max);
                         assert_eq!(result, sign_bit);
@@ -6274,14 +6434,17 @@ mod test {
                         }
                     }
                 }
-                if scenario != IntegerAddSubScenario::EqualNonzero {
+                if scenario != IntegerAddSubScenario::EqualNonzero
+                    && !(scenario == IntegerAddSubScenario::CancellationToZero
+                        && !add_sub_operation_is_add(operation))
+                {
                     assert_ne!(xs1_register, xs2_register);
                 }
                 assert_sequence_roundtrip_with_context(&sequence, context);
                 generated += 1;
             }
         }
-        assert_eq!(generated, 44);
+        assert_eq!(generated, 62);
     }
 
     fn signed_value(bits: u64, width: u8) -> i128 {
@@ -9568,6 +9731,11 @@ mod test {
             IntegerDivisionScenario::ZeroDivisor,
             IntegerDivisionScenario::EqualNonzero,
             IntegerDivisionScenario::DividendLessThanDivisor,
+            IntegerDivisionScenario::UnitDivisor,
+            IntegerDivisionScenario::NegativeOneDivisor,
+            IntegerDivisionScenario::ExactMultiple,
+            IntegerDivisionScenario::NonzeroRemainder,
+            IntegerDivisionScenario::OppositeSigns,
             IntegerDivisionScenario::SignedOverflow,
             IntegerDivisionScenario::SignedExtremes,
             IntegerDivisionScenario::AlternatingBits,
@@ -9577,6 +9745,9 @@ mod test {
             IntegerDivisionScenario::ZeroDivisor,
             IntegerDivisionScenario::EqualNonzero,
             IntegerDivisionScenario::DividendLessThanDivisor,
+            IntegerDivisionScenario::UnitDivisor,
+            IntegerDivisionScenario::ExactMultiple,
+            IntegerDivisionScenario::NonzeroRemainder,
             IntegerDivisionScenario::UnsignedExtremes,
             IntegerDivisionScenario::AlternatingBits,
         ];
@@ -9680,6 +9851,28 @@ mod test {
                         }
                         IntegerDivisionScenario::DividendLessThanDivisor => {
                             assert_eq!((low_xs1, low_xs2), (2, 3));
+                        }
+                        IntegerDivisionScenario::UnitDivisor => {
+                            assert_eq!(low_xs2, 1);
+                            assert_ne!(low_xs1, 0);
+                        }
+                        IntegerDivisionScenario::NegativeOneDivisor => {
+                            assert_eq!(low_xs1, (1u64 << (width - 1)) - 1);
+                            assert_eq!(low_xs2, mask);
+                        }
+                        IntegerDivisionScenario::ExactMultiple => {
+                            assert_eq!((low_xs1, low_xs2), (0x1234 * 17, 17));
+                            assert_eq!(low_xs1 % low_xs2, 0);
+                        }
+                        IntegerDivisionScenario::NonzeroRemainder => {
+                            assert_eq!((low_xs1, low_xs2), (0x1234 * 17 + 5, 17));
+                            assert_eq!(low_xs1 % low_xs2, 5);
+                        }
+                        IntegerDivisionScenario::OppositeSigns => {
+                            assert_eq!(low_xs1, mask.wrapping_add(1).wrapping_sub(12_345));
+                            assert_eq!(low_xs2, 37);
+                            assert!(signed_value(low_xs1, width) < 0);
+                            assert!(signed_value(low_xs2, width) > 0);
                         }
                         IntegerDivisionScenario::SignedOverflow => {
                             assert_eq!(low_xs1, 1u64 << (width - 1));

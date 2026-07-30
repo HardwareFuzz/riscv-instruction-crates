@@ -1519,15 +1519,19 @@ fn division_scenario_is_compatible(
     use crate::IntegerDivisionScenario;
 
     match scenario {
-        IntegerDivisionScenario::SignedOverflow | IntegerDivisionScenario::SignedExtremes => {
-            operation.is_signed()
-        }
+        IntegerDivisionScenario::SignedOverflow
+        | IntegerDivisionScenario::SignedExtremes
+        | IntegerDivisionScenario::NegativeOneDivisor
+        | IntegerDivisionScenario::OppositeSigns => operation.is_signed(),
         IntegerDivisionScenario::UnsignedExtremes => !operation.is_signed(),
         IntegerDivisionScenario::WordHighBitsNoise => operation.is_word(),
         IntegerDivisionScenario::ZeroDividend
         | IntegerDivisionScenario::ZeroDivisor
         | IntegerDivisionScenario::EqualNonzero
         | IntegerDivisionScenario::DividendLessThanDivisor
+        | IntegerDivisionScenario::UnitDivisor
+        | IntegerDivisionScenario::ExactMultiple
+        | IntegerDivisionScenario::NonzeroRemainder
         | IntegerDivisionScenario::AlternatingBits => true,
     }
 }
@@ -1571,6 +1575,13 @@ fn division_scenario_operands(
         IntegerDivisionScenario::ZeroDivisor => (0xa5a5_5a5a_a5a5_5a5au64 & mask, 0, false),
         IntegerDivisionScenario::EqualNonzero => (3, 3, true),
         IntegerDivisionScenario::DividendLessThanDivisor => (2, 3, false),
+        IntegerDivisionScenario::UnitDivisor => (alternating, 1, false),
+        IntegerDivisionScenario::NegativeOneDivisor => (signed_max, mask, false),
+        IntegerDivisionScenario::ExactMultiple => (0x1234 * 17, 17, false),
+        IntegerDivisionScenario::NonzeroRemainder => (0x1234 * 17 + 5, 17, false),
+        IntegerDivisionScenario::OppositeSigns => {
+            (mask.wrapping_add(1).wrapping_sub(12_345), 37, false)
+        }
         IntegerDivisionScenario::SignedOverflow => (signed_min, mask, false),
         IntegerDivisionScenario::SignedExtremes => (signed_max, signed_min, false),
         IntegerDivisionScenario::UnsignedExtremes => (mask, signed_min, false),
@@ -1593,10 +1604,14 @@ fn add_sub_scenario_is_compatible(
     match scenario {
         IntegerAddSubScenario::UnsignedCarryOut => operation.is_add(),
         IntegerAddSubScenario::UnsignedBorrow => !operation.is_add(),
+        IntegerAddSubScenario::LongCarryPropagation => operation.is_add(),
+        IntegerAddSubScenario::LongBorrowPropagation => !operation.is_add(),
         IntegerAddSubScenario::WordHighBitsNoise => operation.is_word(),
         IntegerAddSubScenario::ZeroIdentity
         | IntegerAddSubScenario::EqualNonzero
         | IntegerAddSubScenario::NoCarryOrBorrow
+        | IntegerAddSubScenario::SignBitTransition
+        | IntegerAddSubScenario::CancellationToZero
         | IntegerAddSubScenario::SignedPositiveOverflow
         | IntegerAddSubScenario::SignedNegativeOverflow
         | IntegerAddSubScenario::AlternatingBits => true,
@@ -1618,6 +1633,8 @@ fn add_sub_scenario_operands(
     };
     let signed_min = 1u64 << (width - 1);
     let signed_max = signed_min - 1;
+    let internal_boundary = if width == 64 { 48 } else { 24 };
+    let internal_first_clear = 1u64 << internal_boundary;
 
     if scenario == IntegerAddSubScenario::WordHighBitsNoise {
         return if operation.is_add() {
@@ -1634,6 +1651,16 @@ fn add_sub_scenario_operands(
         IntegerAddSubScenario::UnsignedBorrow => (0, 1, false),
         IntegerAddSubScenario::NoCarryOrBorrow if operation.is_add() => (mask - 1, 1, false),
         IntegerAddSubScenario::NoCarryOrBorrow => (mask, 1, false),
+        IntegerAddSubScenario::LongCarryPropagation => (internal_first_clear - 1, 1, false),
+        IntegerAddSubScenario::LongBorrowPropagation => (internal_first_clear, 1, false),
+        IntegerAddSubScenario::SignBitTransition if operation.is_add() => {
+            (signed_min, signed_max, false)
+        }
+        IntegerAddSubScenario::SignBitTransition => (signed_max, signed_min, false),
+        IntegerAddSubScenario::CancellationToZero if operation.is_add() => {
+            (0x1234, mask.wrapping_add(1).wrapping_sub(0x1234), false)
+        }
+        IntegerAddSubScenario::CancellationToZero => (0x1234, 0x1234, true),
         IntegerAddSubScenario::SignedPositiveOverflow if operation.is_add() => {
             (signed_max, 1, false)
         }
@@ -5878,6 +5905,8 @@ fn vector_operand_pattern_value<R: rand::Rng>(
         (1u128 << element_bits) - 1
     };
     let high_bit = 1u128 << (element_bits - 1);
+    let walking_bit = 1u128 << (lane % u64::from(element_bits));
+    let tie = (1u128 << u32::from(element_bits / 2).max(1)) | 1;
     let value = match pattern {
         VectorOperandValuePattern::Zero => 0,
         VectorOperandValuePattern::One => 1,
@@ -5890,8 +5919,28 @@ fn vector_operand_pattern_value<R: rand::Rng>(
         VectorOperandValuePattern::ReverseLaneIndex => {
             u128::from(lane_count.saturating_sub(1).saturating_sub(lane))
         }
-        VectorOperandValuePattern::WalkingOne => 1u128 << (lane % u64::from(element_bits)),
-        VectorOperandValuePattern::RoundingTie => (1u128 << u32::from(element_bits / 2).max(1)) | 1,
+        VectorOperandValuePattern::WalkingOne => walking_bit,
+        VectorOperandValuePattern::WalkingZero => mask ^ walking_bit,
+        VectorOperandValuePattern::SmallSignedCycle => match lane % 5 {
+            0 => mask.wrapping_sub(1),
+            1 => mask,
+            2 => 0,
+            3 => 1,
+            _ => 2,
+        },
+        VectorOperandValuePattern::ByteLaneSentinel => [
+            0x0001_0203_0405_0607u128,
+            0x0706_0504_0302_0100,
+            0x0123_4567_89ab_cdef,
+            0xfedc_ba98_7654_3210,
+        ][usize::try_from(lane % 4).expect("lane sentinel index fits usize")],
+        VectorOperandValuePattern::CarryPropagation => {
+            let run_bits = 1 + (lane % u64::from(element_bits.saturating_sub(1).max(1)));
+            (1u128 << run_bits) - 1
+        }
+        VectorOperandValuePattern::RoundingTie => tie,
+        VectorOperandValuePattern::RoundingTieMinusOne => tie.saturating_sub(1),
+        VectorOperandValuePattern::RoundingTiePlusOne => tie.wrapping_add(1),
         VectorOperandValuePattern::RandomBits => rng.random::<u128>(),
     };
     value & mask

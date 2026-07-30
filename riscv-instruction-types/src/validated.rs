@@ -162,7 +162,28 @@ fn architectural_power_boundaries(bits: u8) -> impl Iterator<Item = u8> {
         .filter(move |exponent| *exponent < bits)
 }
 
-fn unsigned_values_for_pattern(pattern: ScalarIntegerValuePattern, bits: u8) -> Vec<u64> {
+fn sign_extend_narrow_to_width(value: u64, narrow_bits: u8, width_bits: u8) -> Option<u64> {
+    if narrow_bits == 0 || narrow_bits > width_bits || width_bits == 0 {
+        return None;
+    }
+    let narrow_mask = integer_width_mask(narrow_bits);
+    let width_mask = integer_width_mask(width_bits);
+    let narrow = value & narrow_mask;
+    let sign_bit = 1u64 << (narrow_bits - 1);
+    Some(if narrow & sign_bit == 0 {
+        narrow
+    } else {
+        narrow | (width_mask ^ narrow_mask)
+    })
+}
+
+/// Return every deterministic raw candidate belonging to one generic scalar value class.
+///
+/// Values are always masked to `bits`, sorted, and deduplicated. An empty result means that the
+/// class is inapplicable to that width (for example RV64 high-word noise at 32 bits). The
+/// high-entropy class is represented by a placeholder here because its concrete value must be
+/// drawn from the caller's seeded RNG.
+pub fn scalar_integer_values_for_pattern(pattern: ScalarIntegerValuePattern, bits: u8) -> Vec<u64> {
     let mask = integer_width_mask(bits);
     let sign_bit = bits.checked_sub(1).map_or(0, |shift| 1u64 << shift);
     let mut values = match pattern {
@@ -192,6 +213,78 @@ fn unsigned_values_for_pattern(pattern: ScalarIntegerValuePattern, bits: u8) -> 
                 [power - 1, power, power.saturating_add(1) & mask]
             })
             .collect(),
+        ScalarIntegerValuePattern::SmallSignedMagnitudes => vec![
+            2,
+            3,
+            4,
+            7,
+            8,
+            mask.wrapping_sub(1),
+            mask.wrapping_sub(2),
+            mask.wrapping_sub(3),
+            mask.wrapping_sub(6),
+            mask.wrapping_sub(7),
+        ],
+        ScalarIntegerValuePattern::ByteBoundaryNeighborhood => {
+            vec![0x7e, 0x7f, 0x80, 0x81, 0xfe, 0xff, 0x100, 0x101]
+        }
+        ScalarIntegerValuePattern::HalfwordBoundaryNeighborhood => vec![
+            0x7ffe, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff, 0x1_0000, 0x1_0001,
+        ],
+        ScalarIntegerValuePattern::WordBoundaryNeighborhood => vec![
+            0x7fff_fffe,
+            0x7fff_ffff,
+            0x8000_0000,
+            0x8000_0001,
+            0xffff_fffe,
+            0xffff_ffff,
+            0x1_0000_0000,
+            0x1_0000_0001,
+        ],
+        ScalarIntegerValuePattern::SignExtendedNarrow => [
+            (0x80, 8),
+            (0x81, 8),
+            (0xfe, 8),
+            (0x8000, 16),
+            (0x8001, 16),
+            (0xfffe, 16),
+            (0x8000_0000, 32),
+            (0x8000_0001, 32),
+            (0xffff_fffe, 32),
+        ]
+        .into_iter()
+        .filter_map(|(value, narrow_bits)| sign_extend_narrow_to_width(value, narrow_bits, bits))
+        .collect(),
+        ScalarIntegerValuePattern::ZeroExtendedNarrow => vec![
+            0x7f,
+            0x80,
+            0xff,
+            0x7fff,
+            0x8000,
+            0xffff,
+            0x7fff_ffff,
+            0x8000_0000,
+            0xffff_ffff,
+        ],
+        ScalarIntegerValuePattern::CarryPropagation => [8u8, 16, 24, 32, 48, 56]
+            .into_iter()
+            .filter(|boundary| *boundary < bits)
+            .flat_map(|boundary| {
+                let first_clear = 1u64 << boundary;
+                let lower_ones = first_clear - 1;
+                [lower_ones.saturating_sub(1), lower_ones, first_clear]
+            })
+            .collect(),
+        ScalarIntegerValuePattern::WalkingOne => (0..bits).map(|bit| 1u64 << bit).collect(),
+        ScalarIntegerValuePattern::WalkingZero => {
+            (0..bits).map(|bit| mask ^ (1u64 << bit)).collect()
+        }
+        ScalarIntegerValuePattern::ByteLaneSentinel => vec![
+            0x0001_0203_0405_0607,
+            0x0706_0504_0302_0100,
+            0x0123_4567_89ab_cdef,
+            0xfedc_ba98_7654_3210,
+        ],
         ScalarIntegerValuePattern::SeededHighEntropy => vec![0],
         ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise if bits == 64 => vec![
             0xa5a5_5a5a_0000_0000,
@@ -205,6 +298,36 @@ fn unsigned_values_for_pattern(pattern: ScalarIntegerValuePattern, bits: u8) -> 
     values.sort_unstable();
     values.dedup();
     values
+}
+
+/// Classify a full-width raw integer value using the exact same authoritative domains as the
+/// generator. The high-entropy class is the fallback only when no deterministic class matches.
+pub fn classify_scalar_integer_value(value: u64, bits: u8) -> Vec<ScalarIntegerValuePattern> {
+    let raw = value & integer_width_mask(bits);
+    let mut classes = ScalarIntegerValuePattern::ALL
+        .into_iter()
+        .filter(|pattern| {
+            !matches!(
+                pattern,
+                ScalarIntegerValuePattern::SeededHighEntropy
+                    | ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise
+            ) && scalar_integer_values_for_pattern(*pattern, bits).contains(&raw)
+        })
+        .collect::<Vec<_>>();
+    if bits == 64 {
+        let high = raw >> 32;
+        let low = raw & u64::from(u32::MAX);
+        if high != 0
+            && high != u64::from(u32::MAX)
+            && matches!(low, 0 | 0x7fff_ffff | 0x8000_0000 | 0xffff_ffff)
+        {
+            classes.push(ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise);
+        }
+    }
+    if classes.is_empty() {
+        classes.push(ScalarIntegerValuePattern::SeededHighEntropy);
+    }
+    classes
 }
 
 fn signed_pattern_candidates(
@@ -222,7 +345,7 @@ fn signed_pattern_candidates(
             if pattern == ScalarIntegerValuePattern::SeededHighEntropy {
                 return Some((pattern, vec![min]));
             }
-            let mut values = unsigned_values_for_pattern(pattern, bits)
+            let mut values = scalar_integer_values_for_pattern(pattern, bits)
                 .into_iter()
                 .map(|value| sign_extend(value, bits))
                 .filter(|value| *value >= min && *value <= max)
@@ -256,7 +379,7 @@ fn unsigned_pattern_candidates(
             if pattern == ScalarIntegerValuePattern::SeededHighEntropy {
                 return Some((pattern, vec![min]));
             }
-            let mut values = unsigned_values_for_pattern(pattern, bits)
+            let mut values = scalar_integer_values_for_pattern(pattern, bits)
                 .into_iter()
                 .filter(|value| *value >= min && *value <= max)
                 .collect::<Vec<_>>();
@@ -615,11 +738,29 @@ pub fn sample_scalar_floating_point_bits<R: rand::Rng>(
         ScalarFloatingPointValuePattern::PositiveInfinity => positive_infinity,
         ScalarFloatingPointValuePattern::NegativeInfinity => sign | positive_infinity,
         ScalarFloatingPointValuePattern::MinSubnormal => 1,
+        ScalarFloatingPointValuePattern::NegativeMinSubnormal => sign | 1,
         ScalarFloatingPointValuePattern::MaxSubnormal => fraction_mask,
+        ScalarFloatingPointValuePattern::NegativeMaxSubnormal => sign | fraction_mask,
         ScalarFloatingPointValuePattern::MinNormal => 1u128 << fraction_bits,
+        ScalarFloatingPointValuePattern::NegativeMinNormal => sign | (1u128 << fraction_bits),
         ScalarFloatingPointValuePattern::MaxFinite => {
             ((exponent_ones - 1) << fraction_bits) | fraction_mask
         }
+        ScalarFloatingPointValuePattern::NegativeMaxFinite => {
+            sign | ((exponent_ones - 1) << fraction_bits) | fraction_mask
+        }
+        ScalarFloatingPointValuePattern::PositiveHalf => (exponent_bias - 1) << fraction_bits,
+        ScalarFloatingPointValuePattern::NegativeHalf => {
+            sign | ((exponent_bias - 1) << fraction_bits)
+        }
+        ScalarFloatingPointValuePattern::PositiveTwo => (exponent_bias + 1) << fraction_bits,
+        ScalarFloatingPointValuePattern::NegativeTwo => {
+            sign | ((exponent_bias + 1) << fraction_bits)
+        }
+        ScalarFloatingPointValuePattern::PositiveOneBelow => positive_one - 1,
+        ScalarFloatingPointValuePattern::PositiveOneAbove => positive_one + 1,
+        ScalarFloatingPointValuePattern::NegativeOneTowardZero => sign | (positive_one - 1),
+        ScalarFloatingPointValuePattern::NegativeOneAwayFromZero => sign | (positive_one + 1),
         ScalarFloatingPointValuePattern::QuietNan => exponent_mask | quiet_bit | 1,
         ScalarFloatingPointValuePattern::SignalingNan => exponent_mask | 1,
         ScalarFloatingPointValuePattern::RandomBits => rng.random::<u128>() & width_mask,

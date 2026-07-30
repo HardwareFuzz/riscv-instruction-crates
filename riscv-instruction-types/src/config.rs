@@ -624,6 +624,26 @@ pub enum ScalarIntegerValuePattern {
     DenseBits,
     /// Values immediately below, at, and above powers of two that fit the operand domain.
     PowerOfTwoNeighborhood,
+    /// Small positive and negative magnitudes that expose short carry, borrow, and sign paths.
+    SmallSignedMagnitudes,
+    /// Values around 7/8-bit and 8/9-bit boundaries, including 0x7f, 0x80, 0xff, and 0x100.
+    ByteBoundaryNeighborhood,
+    /// Values around 15/16-bit and 16/17-bit boundaries.
+    HalfwordBoundaryNeighborhood,
+    /// Values around 31/32-bit and, on RV64, 32/33-bit boundaries.
+    WordBoundaryNeighborhood,
+    /// Negative byte, halfword, and word values sign-extended across the architectural width.
+    SignExtendedNarrow,
+    /// Byte, halfword, and word sign-bit/all-one values kept zero-extended.
+    ZeroExtendedNarrow,
+    /// Long internal runs of ones or zeros that force multi-stage carry/borrow propagation.
+    CarryPropagation,
+    /// Exactly one set bit, with the position selected from the complete operand width.
+    WalkingOne,
+    /// Exactly one clear bit, with the position selected from the complete operand width.
+    WalkingZero,
+    /// Non-symmetric byte/lane sentinels that expose endian, shuffle, and truncation mistakes.
+    ByteLaneSentinel,
     /// A full-width reproducible random bit pattern.
     SeededHighEntropy,
     /// RV64 value with meaningful low-word sign boundaries and unrelated nonzero upper bits.
@@ -631,7 +651,7 @@ pub enum ScalarIntegerValuePattern {
 }
 
 impl ScalarIntegerValuePattern {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 26] = [
         Self::Zero,
         Self::One,
         Self::NegativeOne,
@@ -646,9 +666,51 @@ impl ScalarIntegerValuePattern {
         Self::SparseBits,
         Self::DenseBits,
         Self::PowerOfTwoNeighborhood,
+        Self::SmallSignedMagnitudes,
+        Self::ByteBoundaryNeighborhood,
+        Self::HalfwordBoundaryNeighborhood,
+        Self::WordBoundaryNeighborhood,
+        Self::SignExtendedNarrow,
+        Self::ZeroExtendedNarrow,
+        Self::CarryPropagation,
+        Self::WalkingOne,
+        Self::WalkingZero,
+        Self::ByteLaneSentinel,
         Self::SeededHighEntropy,
         Self::Rv64LowWordWithHighWordNoise,
     ];
+
+    /// Stable machine-readable name shared by generated reports and configuration files.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Zero => "ZERO",
+            Self::One => "ONE",
+            Self::NegativeOne => "NEGATIVE_ONE",
+            Self::AllOnes => "ALL_ONES",
+            Self::SignedMinimum => "SIGNED_MINIMUM",
+            Self::SignedMaximum => "SIGNED_MAXIMUM",
+            Self::SignedBoundaryNeighbors => "SIGNED_BOUNDARY_NEIGHBORS",
+            Self::LeastSignificantOne => "LEAST_SIGNIFICANT_ONE",
+            Self::MostSignificantOne => "MOST_SIGNIFICANT_ONE",
+            Self::AlternatingBitsLow => "ALTERNATING_BITS_LOW",
+            Self::AlternatingBitsHigh => "ALTERNATING_BITS_HIGH",
+            Self::SparseBits => "SPARSE_BITS",
+            Self::DenseBits => "DENSE_BITS",
+            Self::PowerOfTwoNeighborhood => "POWER_OF_TWO_NEIGHBORHOOD",
+            Self::SmallSignedMagnitudes => "SMALL_SIGNED_MAGNITUDES",
+            Self::ByteBoundaryNeighborhood => "BYTE_BOUNDARY_NEIGHBORHOOD",
+            Self::HalfwordBoundaryNeighborhood => "HALFWORD_BOUNDARY_NEIGHBORHOOD",
+            Self::WordBoundaryNeighborhood => "WORD_BOUNDARY_NEIGHBORHOOD",
+            Self::SignExtendedNarrow => "SIGN_EXTENDED_NARROW",
+            Self::ZeroExtendedNarrow => "ZERO_EXTENDED_NARROW",
+            Self::CarryPropagation => "CARRY_PROPAGATION",
+            Self::WalkingOne => "WALKING_ONE",
+            Self::WalkingZero => "WALKING_ZERO",
+            Self::ByteLaneSentinel => "BYTE_LANE_SENTINEL",
+            Self::SeededHighEntropy => "SEEDED_HIGH_ENTROPY",
+            Self::Rv64LowWordWithHighWordNoise => "RV64_LOW_WORD_WITH_HIGH_WORD_NOISE",
+        }
+    }
 }
 
 /// Directed operand relationships for scalar integer divide and remainder instructions.
@@ -667,6 +729,16 @@ pub enum IntegerDivisionScenario {
     EqualNonzero,
     /// `2 / 3`: quotient zero with a nonzero remainder.
     DividendLessThanDivisor,
+    /// A nontrivial dividend divided by one, exercising the exact identity path.
+    UnitDivisor,
+    /// A signed non-minimum dividend divided by -1 without taking the overflow special case.
+    NegativeOneDivisor,
+    /// A nontrivial exact multiple whose quotient is neither zero nor one.
+    ExactMultiple,
+    /// A nontrivial division whose architectural remainder is small and nonzero.
+    NonzeroRemainder,
+    /// Signed operands with opposite signs and a nontrivial quotient/remainder.
+    OppositeSigns,
     /// Signed `INT_MIN / -1`, the architecturally defined overflow case.
     SignedOverflow,
     /// Signed `INT_MAX / INT_MIN`, exercising opposite signed extremes.
@@ -692,6 +764,14 @@ pub enum IntegerAddSubScenario {
     UnsignedBorrow,
     /// A near-boundary operation that produces neither carry nor borrow.
     NoCarryOrBorrow,
+    /// Propagate a carry through a long internal run of low-order ones without wrapping XLEN.
+    LongCarryPropagation,
+    /// Propagate a borrow through a long internal run of low-order zeros without wrapping XLEN.
+    LongBorrowPropagation,
+    /// Combine opposite signed extrema to produce all ones through distinct add/sub datapaths.
+    SignBitTransition,
+    /// Select operands that cancel exactly to zero.
+    CancellationToZero,
     /// Positive signed overflow (`INT_MAX + 1` or `INT_MAX - (-1)`).
     SignedPositiveOverflow,
     /// Negative signed overflow (`INT_MIN + (-1)` or `INT_MIN - 1`).
@@ -1002,6 +1082,11 @@ impl ScalarIntegerExecutionConfig {
                 IntegerDivisionScenario::ZeroDivisor,
                 IntegerDivisionScenario::EqualNonzero,
                 IntegerDivisionScenario::DividendLessThanDivisor,
+                IntegerDivisionScenario::UnitDivisor,
+                IntegerDivisionScenario::NegativeOneDivisor,
+                IntegerDivisionScenario::ExactMultiple,
+                IntegerDivisionScenario::NonzeroRemainder,
+                IntegerDivisionScenario::OppositeSigns,
                 IntegerDivisionScenario::SignedOverflow,
                 IntegerDivisionScenario::SignedExtremes,
                 IntegerDivisionScenario::UnsignedExtremes,
@@ -1014,6 +1099,10 @@ impl ScalarIntegerExecutionConfig {
                 IntegerAddSubScenario::UnsignedCarryOut,
                 IntegerAddSubScenario::UnsignedBorrow,
                 IntegerAddSubScenario::NoCarryOrBorrow,
+                IntegerAddSubScenario::LongCarryPropagation,
+                IntegerAddSubScenario::LongBorrowPropagation,
+                IntegerAddSubScenario::SignBitTransition,
+                IntegerAddSubScenario::CancellationToZero,
                 IntegerAddSubScenario::SignedPositiveOverflow,
                 IntegerAddSubScenario::SignedNegativeOverflow,
                 IntegerAddSubScenario::AlternatingBits,
@@ -1231,9 +1320,25 @@ pub enum ScalarFloatingPointValuePattern {
     PositiveInfinity,
     NegativeInfinity,
     MinSubnormal,
+    NegativeMinSubnormal,
     MaxSubnormal,
+    NegativeMaxSubnormal,
     MinNormal,
+    NegativeMinNormal,
     MaxFinite,
+    NegativeMaxFinite,
+    PositiveHalf,
+    NegativeHalf,
+    PositiveTwo,
+    NegativeTwo,
+    /// Largest representable value below +1.0.
+    PositiveOneBelow,
+    /// Smallest representable value above +1.0.
+    PositiveOneAbove,
+    /// Negative value adjacent to -1.0 in the direction of zero.
+    NegativeOneTowardZero,
+    /// Negative value adjacent to -1.0 away from zero.
+    NegativeOneAwayFromZero,
     QuietNan,
     SignalingNan,
     RandomBits,
@@ -1718,9 +1823,20 @@ pub enum VectorOperandValuePattern {
     LaneIndex,
     ReverseLaneIndex,
     WalkingOne,
+    WalkingZero,
+    /// Cycle lanes through small signed magnitudes such as -2, -1, 0, 1, and 2.
+    SmallSignedCycle,
+    /// Distinct byte sentinels repeated/truncated to the active element width.
+    ByteLaneSentinel,
+    /// Long low-order runs of ones followed by a clear upper region.
+    CarryPropagation,
     /// Sets a high data bit and bit zero. The low one is an exact discarded
     /// half-bit when a paired fixed-point strategy selects a one-bit shift.
     RoundingTie,
+    /// Value immediately below the generic fixed-point tie pattern.
+    RoundingTieMinusOne,
+    /// Value immediately above the generic fixed-point tie pattern.
+    RoundingTiePlusOne,
     RandomBits,
 }
 

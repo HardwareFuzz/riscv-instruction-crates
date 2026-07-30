@@ -398,6 +398,78 @@ fn coverage_cycle_visits_every_semantic_candidate_without_random_starvation() {
 }
 
 #[test]
+fn rich_scalar_integer_domains_cover_narrow_width_and_bit_position_hazards() {
+    let names = ScalarIntegerValuePattern::ALL
+        .into_iter()
+        .map(ScalarIntegerValuePattern::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(names.len(), ScalarIntegerValuePattern::ALL.len());
+
+    assert_eq!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::WalkingOne, 64).len(),
+        64
+    );
+    assert_eq!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::WalkingZero, 32).len(),
+        32
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::ByteBoundaryNeighborhood, 64)
+            .contains(&0x100)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(
+            ScalarIntegerValuePattern::HalfwordBoundaryNeighborhood,
+            64
+        )
+        .contains(&0x1_0000)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::WordBoundaryNeighborhood, 64)
+            .contains(&0x1_0000_0000)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::SignExtendedNarrow, 64)
+            .contains(&0xffff_ffff_ffff_ff80)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::ZeroExtendedNarrow, 64)
+            .contains(&0x80)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::CarryPropagation, 64)
+            .contains(&0x0000_ffff_ffff_ffff)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(ScalarIntegerValuePattern::ByteLaneSentinel, 64)
+            .contains(&0x0123_4567_89ab_cdef)
+    );
+    assert!(
+        scalar_integer_values_for_pattern(
+            ScalarIntegerValuePattern::Rv64LowWordWithHighWordNoise,
+            32
+        )
+        .is_empty()
+    );
+
+    for pattern in ScalarIntegerValuePattern::ALL {
+        if pattern == ScalarIntegerValuePattern::SeededHighEntropy {
+            continue;
+        }
+        for value in scalar_integer_values_for_pattern(pattern, 64) {
+            assert!(
+                classify_scalar_integer_value(value, 64).contains(&pattern),
+                "{pattern:?} failed to classify generated value 0x{value:016x}"
+            );
+        }
+    }
+    assert_eq!(
+        classify_scalar_integer_value(0xd3b5_7a91_c468_2ef0, 64),
+        vec![ScalarIntegerValuePattern::SeededHighEntropy]
+    );
+}
+
+#[test]
 fn comprehensive_integer_profile_is_valid_and_rejects_ambiguous_value_domains() {
     let mut config = RandomConfig {
         scalar_integer_execution_config: ScalarIntegerExecutionConfig::comprehensive_directed(),
