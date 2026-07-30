@@ -1015,6 +1015,20 @@ fn pseudo_instruction_serde_roundtrip_and_profile_validation() {
     decoded
         .validate_for_profile(IsaProfile::rv32())
         .expect_err("rv64 payload should fail under rv32 profile");
+
+    let boundary = PseudoInstruction::LoadImmediate {
+        rd: IntegerRegister::new(0).expect("x0 is valid"),
+        immediate: XLenImmediate::X64(0),
+        purpose: LoadImmediatePurpose::MultihartInitializationBoundary {
+            hart_id: 1,
+            hart_count: 2,
+        },
+    };
+    let json = serde_json::to_string(&boundary).expect("serialize initialization boundary");
+    let decoded: PseudoInstruction =
+        serde_json::from_str(&json).expect("deserialize initialization boundary");
+    assert_eq!(decoded, boundary);
+    assert_eq!(decoded.encode_asm(), "li x0, 0");
 }
 
 #[test]
