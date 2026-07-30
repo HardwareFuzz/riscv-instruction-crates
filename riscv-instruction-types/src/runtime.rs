@@ -2221,6 +2221,16 @@ fn shamt_register_pairs(
     pairs
 }
 
+fn ordered_unique<T: Copy + PartialEq>(values: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut unique = Vec::new();
+    for value in values {
+        if !unique.contains(&value) {
+            unique.push(value);
+        }
+    }
+    unique
+}
+
 fn append_integer_shamt_sequence_setup<T, R>(
     pre_instructions: &mut Vec<T>,
     main_instruction: &mut T,
@@ -2275,11 +2285,36 @@ where
         ));
     }
 
-    let (_, _, amount, source_bits, pairs) = &feasible[crate::choose_generation_candidate_index(
+    let scenario_candidates = ordered_unique(feasible.iter().map(|candidate| candidate.0));
+    let selected_scenario = scenario_candidates[crate::choose_generation_candidate_index(
         rng,
         config,
-        feasible.len(),
-        "integer-shamt-feasible-case",
+        scenario_candidates.len(),
+        "integer-shamt-scenario",
+    )];
+    let relationship_candidates = ordered_unique(
+        feasible
+            .iter()
+            .filter(|candidate| candidate.0 == selected_scenario)
+            .map(|candidate| candidate.1),
+    );
+    let selected_relationship = relationship_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        relationship_candidates.len(),
+        "integer-shamt-register-relationship",
+    )];
+    let matching = feasible
+        .iter()
+        .filter(|candidate| {
+            candidate.0 == selected_scenario && candidate.1 == selected_relationship
+        })
+        .collect::<Vec<_>>();
+    let (_, _, amount, source_bits, pairs) = matching[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        matching.len(),
+        "integer-shamt-matching-case",
     )];
     let (source_number, destination_number) = pairs[crate::choose_generation_candidate_index(
         rng,
@@ -2590,11 +2625,34 @@ where
         ));
     }
 
-    let (scenario, relationship, lhs, rhs) = feasible[crate::choose_generation_candidate_index(
+    let scenario_candidates = ordered_unique(feasible.iter().map(|candidate| candidate.0));
+    let scenario = scenario_candidates[crate::choose_generation_candidate_index(
         rng,
         config,
-        feasible.len(),
-        "integer-bitmanip-feasible-case",
+        scenario_candidates.len(),
+        "integer-bitmanip-scenario",
+    )];
+    let relationship_candidates = ordered_unique(
+        feasible
+            .iter()
+            .filter(|candidate| candidate.0 == scenario)
+            .map(|candidate| candidate.1),
+    );
+    let relationship = relationship_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        relationship_candidates.len(),
+        "integer-bitmanip-register-relationship",
+    )];
+    let matching = feasible
+        .iter()
+        .filter(|candidate| candidate.0 == scenario && candidate.1 == relationship)
+        .collect::<Vec<_>>();
+    let (_, _, lhs, rhs) = *matching[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        matching.len(),
+        "integer-bitmanip-matching-case",
     )];
     let triples = bitmanip_register_triples(relationship, lhs, rhs, config);
     let (xs1, xs2, xd) = triples[crate::choose_generation_candidate_index(
@@ -2794,12 +2852,37 @@ where
         ));
     }
 
-    let (scenario, relationship, source, pairs) = &feasible
+    let scenario_candidates = ordered_unique(feasible.iter().map(|candidate| candidate.0));
+    let selected_scenario = scenario_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        scenario_candidates.len(),
+        "integer-unary-bitmanip-scenario",
+    )];
+    let relationship_candidates = ordered_unique(
+        feasible
+            .iter()
+            .filter(|candidate| candidate.0 == selected_scenario)
+            .map(|candidate| candidate.1),
+    );
+    let selected_relationship = relationship_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        relationship_candidates.len(),
+        "integer-unary-bitmanip-register-relationship",
+    )];
+    let matching = feasible
+        .iter()
+        .filter(|candidate| {
+            candidate.0 == selected_scenario && candidate.1 == selected_relationship
+        })
+        .collect::<Vec<_>>();
+    let (scenario, relationship, source, pairs) = matching
         [crate::choose_generation_candidate_index(
             rng,
             config,
-            feasible.len(),
-            "integer-unary-bitmanip-feasible-case",
+            matching.len(),
+            "integer-unary-bitmanip-matching-case",
         )];
     let (xs1, xd) = pairs[crate::choose_generation_candidate_index(
         rng,
@@ -3143,12 +3226,53 @@ where
         ));
     }
 
-    let (scenario, relationship, lhs, rhs, immediate, assignments) = &feasible
+    let scenario_candidates = ordered_unique(feasible.iter().map(|candidate| candidate.0));
+    let selected_scenario = scenario_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        scenario_candidates.len(),
+        "integer-crypto-scenario",
+    )];
+    let relationship_candidates = ordered_unique(
+        feasible
+            .iter()
+            .filter(|candidate| candidate.0 == selected_scenario)
+            .map(|candidate| candidate.1),
+    );
+    let selected_relationship = relationship_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        relationship_candidates.len(),
+        "integer-crypto-register-relationship",
+    )];
+    let immediate_candidates = ordered_unique(
+        feasible
+            .iter()
+            .filter(|candidate| {
+                candidate.0 == selected_scenario && candidate.1 == selected_relationship
+            })
+            .map(|candidate| candidate.4),
+    );
+    let selected_immediate = immediate_candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        immediate_candidates.len(),
+        "integer-crypto-immediate",
+    )];
+    let matching = feasible
+        .iter()
+        .filter(|candidate| {
+            candidate.0 == selected_scenario
+                && candidate.1 == selected_relationship
+                && candidate.4 == selected_immediate
+        })
+        .collect::<Vec<_>>();
+    let (scenario, relationship, lhs, rhs, immediate, assignments) = matching
         [crate::choose_generation_candidate_index(
             rng,
             config,
-            feasible.len(),
-            "integer-crypto-feasible-case",
+            matching.len(),
+            "integer-crypto-matching-case",
         )];
     let (xs1, xs2, xd) = assignments[crate::choose_generation_candidate_index(
         rng,
