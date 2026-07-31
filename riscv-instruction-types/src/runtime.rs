@@ -1134,6 +1134,95 @@ pub fn evaluate_atomic_operation(
     (final_value & mask, None)
 }
 
+/// One hart's typed atomic operation for a serial-linearization oracle.  It
+/// intentionally contains only architectural inputs: scheduling, cache state,
+/// and trace layout remain properties of the multi-hart execution capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicLinearizationOperation {
+    pub operation: AtomicSequenceOperation,
+    pub access_width_bytes: u16,
+    pub data: AtomicBitValue,
+    /// Present only for AMOCAS.  Other atomic operations ignore this field.
+    pub compare: Option<AtomicBitValue>,
+}
+
+/// The only two total orders accepted for two single-location atomic targets.
+/// A consumer must compare a complete `(old_h0, old_h1, final_memory)` tuple
+/// to one of these outcomes, never mix individual fields from both orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AtomicSerialOrder {
+    Hart0ThenHart1,
+    Hart1ThenHart0,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicLinearizationOutcome {
+    pub order: AtomicSerialOrder,
+    pub old_hart0: AtomicBitValue,
+    pub old_hart1: AtomicBitValue,
+    pub final_memory: AtomicBitValue,
+}
+
+/// Compute the complete allowed tuple for both serial orders of two atomics on
+/// one naturally aligned object.  This is deliberately a small typed wrapper
+/// over [`evaluate_atomic_operation`], so AMO and AMOCAS semantics have one
+/// implementation rather than per-opcode handwritten formulas.
+pub fn evaluate_two_hart_atomic_linearizations(
+    initial_memory: AtomicBitValue,
+    hart0: AtomicLinearizationOperation,
+    hart1: AtomicLinearizationOperation,
+) -> Result<[AtomicLinearizationOutcome; 2], RandomGenerationError> {
+    let width = initial_memory.width_bytes;
+    for (hart, input) in [(0, hart0), (1, hart1)] {
+        if input.access_width_bytes != width
+            || input.data.width_bytes < width
+            || input
+                .compare
+                .is_some_and(|compare| compare.width_bytes < width)
+        {
+            return Err(RandomGenerationError::new(
+                "atomic linearization oracle",
+                format!("hart {hart} input width does not cover shared object width {width} bytes"),
+            ));
+        }
+    }
+
+    fn apply(
+        current: AtomicBitValue,
+        input: AtomicLinearizationOperation,
+    ) -> Result<(AtomicBitValue, AtomicBitValue), RandomGenerationError> {
+        let width = current.width_bytes;
+        let old = current;
+        let (next, _) = evaluate_atomic_operation(
+            input.operation,
+            current.as_u128(),
+            input.data.as_u128(),
+            input.compare.map(AtomicBitValue::as_u128).unwrap_or(0),
+            width,
+        );
+        Ok((old, AtomicBitValue::new(width, next)?))
+    }
+
+    let (old0_first, after0) = apply(initial_memory, hart0)?;
+    let (old1_second, final01) = apply(after0, hart1)?;
+    let (old1_first, after1) = apply(initial_memory, hart1)?;
+    let (old0_second, final10) = apply(after1, hart0)?;
+    Ok([
+        AtomicLinearizationOutcome {
+            order: AtomicSerialOrder::Hart0ThenHart1,
+            old_hart0: old0_first,
+            old_hart1: old1_second,
+            final_memory: final01,
+        },
+        AtomicLinearizationOutcome {
+            order: AtomicSerialOrder::Hart1ThenHart0,
+            old_hart0: old0_second,
+            old_hart1: old1_first,
+            final_memory: final10,
+        },
+    ])
+}
+
 fn atomic_width_mask(width_bytes: u16) -> u128 {
     let bits = u32::from(width_bytes) * 8;
     if bits == 128 {

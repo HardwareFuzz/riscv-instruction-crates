@@ -1565,3 +1565,72 @@ fn atomic_register_planner_respects_pair_alignment_aliases_and_configured_ranges
         .expect("explicit x0-inclusive range permits discard-result coverage");
     assert_eq!(zero.destination, 0);
 }
+
+#[test]
+fn two_hart_atomic_linearization_oracle_requires_one_complete_serial_tuple() {
+    let word = |value| AtomicBitValue::new(4, value).unwrap();
+    let outcomes = evaluate_two_hart_atomic_linearizations(
+        word(7),
+        AtomicLinearizationOperation {
+            operation: AtomicSequenceOperation::Add,
+            access_width_bytes: 4,
+            data: word(3),
+            compare: None,
+        },
+        AtomicLinearizationOperation {
+            operation: AtomicSequenceOperation::Swap,
+            access_width_bytes: 4,
+            data: word(0x55),
+            compare: None,
+        },
+    )
+    .expect("same-width atomics have two serial outcomes");
+
+    assert_eq!(outcomes[0].order, AtomicSerialOrder::Hart0ThenHart1);
+    assert_eq!(outcomes[0].old_hart0.as_u128(), 7);
+    assert_eq!(outcomes[0].old_hart1.as_u128(), 10);
+    assert_eq!(outcomes[0].final_memory.as_u128(), 0x55);
+    assert_eq!(outcomes[1].order, AtomicSerialOrder::Hart1ThenHart0);
+    assert_eq!(outcomes[1].old_hart0.as_u128(), 0x55);
+    assert_eq!(outcomes[1].old_hart1.as_u128(), 7);
+    assert_eq!(outcomes[1].final_memory.as_u128(), 0x58);
+
+    // This tuple combines the old values from different serial orders and is
+    // therefore not a legal linearization outcome even though each scalar
+    // component occurs somewhere in the result set.
+    let mixed = (
+        outcomes[0].old_hart0,
+        outcomes[1].old_hart1,
+        outcomes[0].final_memory,
+    );
+    assert!(
+        outcomes.iter().all(|outcome| {
+            (outcome.old_hart0, outcome.old_hart1, outcome.final_memory) != mixed
+        })
+    );
+}
+
+#[test]
+fn two_hart_atomic_linearization_rejects_width_mismatch() {
+    let error = evaluate_two_hart_atomic_linearizations(
+        AtomicBitValue::new(4, 0).unwrap(),
+        AtomicLinearizationOperation {
+            operation: AtomicSequenceOperation::Add,
+            access_width_bytes: 4,
+            data: AtomicBitValue::new(4, 1).unwrap(),
+            compare: None,
+        },
+        AtomicLinearizationOperation {
+            operation: AtomicSequenceOperation::Add,
+            access_width_bytes: 8,
+            data: AtomicBitValue::new(8, 1).unwrap(),
+            compare: None,
+        },
+    )
+    .expect_err("mixed-size operation requires a different explicit oracle domain");
+    assert!(
+        error
+            .to_string()
+            .contains("does not cover shared object width")
+    );
+}
