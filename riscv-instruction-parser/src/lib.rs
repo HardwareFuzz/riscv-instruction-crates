@@ -48,48 +48,12 @@ mod tests {
         })?;
         let data = std::fs::read_to_string(&path)?;
         let instructions: Vec<Instruction> = serde_json::from_str(&data)?;
-        let total_instructions = instructions.len();
-
-        println!("\n内存访问指令及其地址构成 (新逻辑):");
-        println!(
-            "{:<22} | {:<15} | {:<15}",
-            "指令名称", "基址寄存器", "偏移量操作数"
-        );
-        println!("{:-<22}-+-{:-<15}-+-{:-<15}", "", "", "");
         let (new_instructions, mem_instruction_count) = with_memory_access_info(instructions);
 
-        for inst in new_instructions
-            .iter()
-            .filter(|inst| inst.memory_access.is_some())
-        {
-            let info = inst.memory_access.as_ref().unwrap();
-            let base_disp = info
-                .base_register_operand
-                .as_deref()
-                .or(info.base_register_fixed.as_deref())
-                .unwrap_or("?");
-            let off_disp = info.offset_operand.as_deref().unwrap_or("N/A (zero)");
-            println!("{:<22} | {:<15} | {:<15}", inst.name, base_disp, off_disp);
-        }
-
-        println!("\n--- 总结 ---");
-        println!(
-            "从 {} 读取到 {} 条指令，共找到 {} 条内存访问指令。",
-            path.display(),
-            total_instructions,
-            mem_instruction_count
-        );
-
-        // Assertion checks.
-        assert!(
-            mem_instruction_count >= 428,
-            "过滤出的内存访问指令数量过少: {}",
-            mem_instruction_count
-        );
-        assert!(
-            mem_instruction_count <= total_instructions,
-            "内存访问指令数量异常，超过了总指令数量"
-        );
+        // Frozen catalog snapshot: the exact count is stronger than a loose
+        // lower-bound check and avoids flooding `--nocapture` output with all
+        // catalog rows. Representative shape assertions below explain a
+        // failure more precisely than a printed table.
         assert_eq!(mem_instruction_count, 568);
         let access_count = |expected: MemoryAccessKind| {
             new_instructions

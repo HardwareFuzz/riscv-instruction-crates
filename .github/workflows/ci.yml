@@ -1,54 +1,116 @@
-name: Cargo Build & Test with Full RISC-V Toolchain
+name: RISC-V Instruction Crates CI
 
 on:
   push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  build_and_test:
-    name: Rust project - ${{ matrix.toolchain }}
+  workspace:
+    name: Workspace contracts
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        toolchain:
-          - stable
 
     steps:
-      # 检出项目代码
-      - name: Checkout project code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      # 安装和设置 Rust 工具链
-      - name: Setup Rust toolchain
-        run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      # 将预编译的 RISC-V 工具链添加到 PATH
-      - name: Prepare RISC-V toolchain
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check every target
+        run: cargo check --workspace --all-targets
+
+      - name: Run deterministic unit and catalog-contract tests
+        run: >-
+          cargo test --workspace --all-targets --
+          --skip test_all_separated_instructions
+
+  frozen-catalog:
+    name: Frozen Unified DB regeneration
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Checkout the catalog baseline
         run: |
-          # 检查链接情况
-          ldd ${{ github.workspace }}/assets/riscv64-unknown-elf-as
-          # 添加 assets 目录到 PATH
-          echo "${{ github.workspace }}/assets" >> $GITHUB_PATH
+          git clone https://github.com/riscv-software-src/riscv-unified-db.git assets/riscv-unified-db
+          git -C assets/riscv-unified-db checkout --detach 2182be2a1f1f9eb91d100e9848089084ce91e24f
 
-      # 准备所需的 riscv-unified-db 数据库
-      - name: Clone riscv-unified-db
-        run: git clone --depth 1 https://github.com/riscv-software-src/riscv-unified-db assets/riscv-unified-db
+      - name: Regenerate the frozen catalog into an isolated directory
+        run: >-
+          cargo run -p riscv-instruction-parser --
+          assets/riscv-unified-db target/generated-catalog
 
-      # 构建项目
-      - name: Build project
-        run: cargo build --release --verbose
+      - name: Verify checked-in generated resources
+        run: |
+          diff --unified=3 assets/riscv_instructions.json target/generated-catalog/riscv_instructions.json
+          diff --unified=3 assets/riscv_extensions.json target/generated-catalog/riscv_extensions.json
+          diff --unified=3 assets/riscv_csrs.json target/generated-catalog/riscv_csrs.json
+          sed -E '/^\*\*报告生成时间\*\*/d' assets/riscv_detailed_extension_report.md > target/checked-in-report.normalized.md
+          sed -E '/^\*\*报告生成时间\*\*/d' target/generated-catalog/riscv_detailed_extension_report.md > target/generated-report.normalized.md
+          diff --unified=3 target/checked-in-report.normalized.md target/generated-report.normalized.md
 
-      # 运行项目
-      - name: Run project
-        run: cargo run --release --verbose
+  gnu-assembly-audit:
+    name: GNU assembler catalog audit
+    runs-on: ubuntu-latest
 
-      # 确保重新编译以进行测试
-      - name: Touch source file to ensure recompile for test
-        run: touch riscv-instruction/src/lib.rs
+    steps:
+      - uses: actions/checkout@v4
 
-      # 运行测试
-      - name: Run tests
-        run: cargo test --release -p riscv-instruction --lib
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Prepare bundled GNU assembler
+        run: |
+          ldd assets/riscv64-unknown-elf-as
+          chmod +x assets/riscv64-unknown-elf-as
+          echo "${{ github.workspace }}/assets" >> "$GITHUB_PATH"
+
+      - name: Run isolated GNU assembler smoke test
+        run: >-
+          cargo test -p riscv-instruction --lib
+          gnu_assembler_smoke_assembles_representative_typed_sequences
+          -- --ignored --nocapture
+
+  full-gnu-catalog-audit:
+    name: Full GNU catalog diagnostic
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Prepare bundled GNU assembler
+        run: |
+          ldd assets/riscv64-unknown-elf-as
+          chmod +x assets/riscv64-unknown-elf-as
+          echo "${{ github.workspace }}/assets" >> "$GITHUB_PATH"
+
+      - name: Run reproducible full GNU assembly diagnostic
+        run: >-
+          cargo test -p riscv-instruction --lib
+          test_all_separated_instructions -- --ignored --nocapture
+
+      - name: Upload GNU audit artifacts after a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-gnu-assembly-audit-artifacts
+          path: target/gnu-assembly-audit
+          if-no-files-found: ignore
