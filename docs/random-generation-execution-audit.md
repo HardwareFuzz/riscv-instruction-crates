@@ -12,7 +12,7 @@
 - 指令记录：1356 条
 - 扩展记录：167 条
 - 访存指令记录：568 条
-- 固定宽度标量/原子访存：251 条 catalog 记录、437 个 RV32/RV64 变体
+- 固定宽度标量/原子访存：251 条 catalog 记录、440 个 RV32/RV64 变体
 - 向量访存：310 条 catalog 记录
 - cache-block 访存：4 条 catalog 记录、8 个 RV32/RV64 变体
 - prefetch hint：3 条 catalog 记录、6 个 RV32/RV64 变体
@@ -99,7 +99,9 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 报告保留确定性的 staging pattern，不伪造 observed value。`catalog_stress.json` 和
 `catalog_value_coverage.md` 分别提供机器可读和人类可读统计。
 
-2026-07-30 的 frozen `2182be2` value sweep 执行了 `2575 × 26 = 66950` 个 variant attempts：
+2026-07-30 的 frozen `2182be2` value sweep 执行了 `2575 × 26 = 66950` 个 variant attempts。该结果是
+修正 Zalasr D-form XLEN、AMOCAS.B/H companion dependency，以及恢复三个 RV32 Zclsd variants 之前的
+历史观测值，不能冒充当前 `2574`-variant catalog 的执行结果：
 
 - `reported_variant_attempt_total=66950`，`silently_omitted_variant_attempts=0`；
 - 64558 个 attempt 完整 PASS；
@@ -210,7 +212,7 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 - 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类，并全部带有
   typed concurrency class。251 条固定宽度标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从
   XLEN 或字符串后缀在运行时猜测。
-- 437 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
+- 440 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
   级 sequence 构造证明：base、signed offset、完整最后字节和自然对齐同时落在配置窗口内。
   `AlignedInterior/AlignedLowest/AlignedHighest/CacheLineEdge/PageEdge` 以及显式 intentional
   `MisalignedInterior/CacheLineSplit/PageSplit` 都是独立策略；空策略、空合法域以及 CBO 缺
