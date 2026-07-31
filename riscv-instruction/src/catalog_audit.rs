@@ -16,8 +16,8 @@ pub use riscv_instruction_schema::{
     RegisterBank, UnifiedDbSource,
 };
 use riscv_instruction_types::{
-    AtomicInstructionProfile, AtomicRegisterPlan, AtomicTransitionPlan, CsrAccessKind,
-    CsrBehavior, CsrValuePattern,
+    AtomicInstructionProfile, AtomicRegisterPlan, AtomicTransitionPlan, CsrAccessKind, CsrBehavior,
+    CsrValuePattern,
 };
 use serde::{Deserialize, Serialize};
 

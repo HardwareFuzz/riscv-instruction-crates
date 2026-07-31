@@ -418,3 +418,109 @@ outcome 不等于证明它不可能；观察到 forbidden outcome 才是确定�
 6. 接入 NTL、CBO、instruction-fetch、translation、IPI/WFI property scenarios；
 7. 每完成一个 family 全量重跑，按最大失败类别修复；
 8. 最后更新 frozen baseline、运行 workspace tests 和 Spike 回归，再拆分提交并推送两个主线。
+
+## 第三轮完整性复核：剩余项、边界和实施次序
+
+这轮复核以冻结 catalog 的每条 instruction、所有 167 个 extension 以及 instructionless property 为输入，
+而不是只搜索 `amo`/`load`/`store` mnemonic。结论是：没有发现应当加入 1356 条 opcode 分母、却尚未进入
+568 条显式或 10 条隐式访存 inventory 的第 579 条 memory instruction。此前最容易漏掉的
+`c.ld/c.sd/c.ldsp/c.sdsp` RV32 pair variants、8 条 NTL 和 shadow-stack/jump-table 隐式访存已经在前两轮
+补入。下面的项目不是可以忽略的“没有新 mnemonic”，而是下一阶段必须落实为 scenario、configuration
+或独立 property denominator 的剩余范围。
+
+### A. 不应被普通随机流吞掉的相关 instruction/state family
+
+| 范围 | catalog 目标或状态 | 需要补的验证合同 |
+| --- | --- | --- |
+| CFI landing pad | `lpad`（Zicfilp） | 既测合法/非法 indirect landing，也测 `x7` landing-pad label、`*envcfg.LPE` gate、异常后的精确 continuation；它不是普通无副作用 NOP。 |
+| shadow stack 状态 | `ssrdp`、`sspush.*`、`sspopchk.*`、`ssamoswap.*`（Zicfiss） | 除内存 footprint 外，还要记录 SSP/SSP bounds、`*envcfg.SSE` gate、不同 hart 的私有 shadow stack，及 mismatch/fault 不污染另一个 hart 的完成协议。`ssrdp` 虽无普通地址 operand，仍必须验证读取的是当前 hart 的 SSP state。 |
+| may-be-operation | 40 条 `mop.r.*`/`mop.rr.*` 与 8 条 `c.mop.*` | 以 implementation-defined may-be-operation capsule 保存原 opcode、所有寄存器前后值、trap/marker/exit；不能在测试中假设它一定是 NOP、也不能把它改写成 NOP。若实现声明附加行为，应使用该实现的 capability contract 做单独 oracle。 |
+| debug/NMI/control-transfer state | `dret`、`mnret`、`mret`、`sret`、`ecall`、`ebreak`、`wfi`、`sctrclr` | 这些目标只能出现在准备好 debug/NMI/trap frame 的 state capsule。尤其 debug entry、NMI、single-step 和 trigger 都可能清除 reservation、改变进度或插入异步事件；不能在 LR/SC failure 中将其当作普通另一 hart store。`sctrclr` 的 Smctr/indirect-CSR 依赖是 GNU gap，但仍是 control-transfer-recording property 而非可删除 opcode。 |
+| floating/vector architectural state | FP `fflags/frm/fcsr`、V `vl/vtype/vstart/vxsat/vxrm` 及 vector memory | 每 hart 保存/恢复 state；vector fault/restart 以 element 顺序和 `vstart` 为准。FP/vector register 或 CSR 的同名编号跨 hart 不表示共享状态，只有共享 memory object 才进入 concurrency oracle。 |
+| H/privileged memory access | `hlv*`、`hlvx*`、`hsv*`、`sfence.*`、`hfence.*`、`hinval.*`、`sinval.*` | 每个 scenario 明确有效 privilege、VU/VS/HS context、stage-1/stage-2 mapping、ASID/VMID 和 fault attribution。不能将 HLV/HSV 当作普通 S-mode load/store，也不能将一次本 hart invalidation 当作 remote shootdown。 |
+
+`Zicfiss` 的 memory target、`lpad` 的 CFI target、return/trap target 和 `mop*` target 都保留在 1356
+catalog 自动执行报告中；上表只规定其额外的多 hart/状态语义报告，绝不为此缩小 catalog 分母。
+
+### B. 必须显式序列化的 gate、有效属性和数据解释
+
+通用 CSR 随机化已有 typed access/value/restore 信息，但多 hart state adapter 还必须把下面字段从“可选
+上下文”提升为 replay artifact 的必填配置。没有安全、可恢复的初始化路径时，scenario 的状态是
+`MISSING_PLATFORM_CONTRACT` 或 `MODEL_OR_PLATFORM_UNAVAILABLE`，不是 `PASS`。
+
+- `fence`/`fence.tso`：保存 `fm` 与全部 I/O/R/W predecessor/successor bits，并在非 M mode 保存
+  `menvcfg/senvcfg/henvcfg.FIOM` 的 effective promotion。冻结 DB 正确把 `fence.tso` 列在 `I`；Ztso 是
+  全局内存模型 property，二者不可合并为同一个 extension gate。
+- CBO/CFI/shadow-stack：保存 `CBIE/CBCFE/CBZE`、`LPE`、`SSE` 等 `*envcfg` effective 值以及 delegation/
+  stateen gate。CBO address 按 physical block 判定，不能用 VA 相同代替 block identity。
+- WFI/interrupt：保存 `mstatus.TW`、虚拟化/委派相关 wait gate、enable/pending bit、interrupt source 和
+  delivery owner。异步 timer/IPI/AIA/IMSIC/APLIC 是 platform agent；host timeout 不是 wakeup oracle。
+- address translation 与访问属性：除 `satp/vsatp/hgatp` 外保存 `MPRV`、`SUM`、`MXR`、PMP、PBMT、
+  `Smpmpmt`、page permission 和 effective data byte order。`Ssube`/相关 endian state 会改变 B/H AMO、
+  mixed-size byte-lane sentinel 与 ordinary load/store 的字节解释；oracle 因此比较 address-ordered raw
+  bytes，再按 target privilege 的 effective endianness 解码寄存器结果。
+- counter/trace/debug state：`Zicntr/Zihpm`、Smctr/Ssctr、Sscofpmf、trigger/debug stop 只能作为干扰或
+  observability configuration，不能把 cycle/time 值、Spike instruction count 或 wall clock 当作 cross-hart
+  ordering/constant-time proof。
+
+### C. 双 hart barrier engine 的必要接口，而不是“多放几条 fence”
+
+现有真实 Spike barrier regression 已证明 complete serial tuple 的可执行性，但它只是 `amoadd.w` 与
+`amoswap.w` 的代表 capsule。下一步必须把它提炼为 typed reusable engine，禁止把固定 raw assembly
+字符串复制到每个 opcode。其 API 至少区分：
+
+```text
+HartSetup -> PreTarget -> TypedTarget -> PublishDone -> PostBarrierObserver -> Marker -> Park
+```
+
+每 hart 的 `PostBarrierObserver` 必须发生在所有参与 hart 发布 `done` 之后；默认 Spike wrapper 的 testcase
+尾部 wait 发生得太晚，不能拿 target 后立即的 `lw` 当 full-final-memory 观察。engine 必须另外提供：
+
+1. per-hart target/observer/marker PC 与 trace ID；
+2. release publication + acquire observation 的明确 fence/order，且 barrier object 与 target 不同 cache line
+   和 page；
+3. per-hart private stack/trap frame/result slot，sole-owner `tohost` 写入前等待全部 completion；
+4. trap-on-target 仍发布 completion 的恢复路径，避免一个 expected illegal/fault hart 让另一 hart 永久等待；
+5. typed target serialization、exact extension set、assembly/ELF/Spike log、schedule seed 和最小 replay
+   capsule。
+
+这不仅适用于 AMO/CAS；LR/SC、Zawrs、translation fault、NTL interrupt-between-hint-and-target、WFI/IPI
+和 vector partial-fault scenario 都要复用同一 lifecycle，避免各 family 自己发明不兼容的退出协议。
+
+### D. 原子/内存模型的遗漏维度应按 domain 分开完成
+
+以下不是可由一次自然对齐同地址 AMO PASS 推导出的覆盖，报告需为每个 domain 单独计数：
+
+1. **AMO/CAS linearization**：先完成所有 GNU 可汇编 Zaamo/Zabha/Zacas target 的 same-size natural-aligned
+   two-hart tuple；随后是 CAS one-winner/both-fail、ticket、role swap、B/H byte-lane、RV32 AMOCAS.D/RV64
+   AMOCAS.Q pair span、RV64 `.w` sign extension 和 legal alias。
+2. **overlap/alignment**：same-line different object 是 harness control，不等于 overlapping object；mixed-size/
+   partial-byte overlap 只有显式 allowed-outcome model 才能判定；`Zama16b` contained-in-16-byte-granule 是
+   独立 platform guarantee；cross-granule、PMP/permission/unmapped 则是 exception/resume domain。
+3. **reservation/liveness**：LR/SC 需区分 exact-address、已声明的 64/128-byte reservation domain、trap/debug/
+   translation invalidation、SC result 非零即可失败、interference-stops 后 constrained-loop progress；Zawrs
+   允许 spurious wakeup。缺少 `Za64rs/Za128rs/Ziccrse` 平台合同不得伪造 forward-progress PASS。
+4. **ordering**：用版本化 RVWMO axiomatic allowed/forbidden-outcome oracle 覆盖 MP/SB/LB/IRIW 之外的
+   Rfi/FR、RSW、CoRR/CoRW/CoWR/CoWW、dependency、same-address PPO、publication、failed-CAS-no-release、
+   AMO/LRSC/Zalasr mixed、mixed-size 和 3/4-hart cumulative tests。一个 Spike schedule 只产生 sample，
+   不能证明所有 allowed outcome，更不能替代 model。
+5. **non-CPU writer**：DMA、MMIO、IPI/timer 和 remote I-cache updater 只能以已声明 device/platform agent
+   接入。CPU-hart store 不能冒充 MMIO side effect；未提供 agent 时报告缺 contract，而非把 RAM litmus 标为
+   I/O/fence.i/remote-coherence PASS。
+
+### E. 报告结构和优先级的最终补充
+
+catalog `CatalogAuditStatus` 仍只描述一个 instruction attempt 的 GNU/Spike/marker/exit 终态。多 hart 和
+property 报告另设互斥状态，例如 `PASS`、`CAPABILITY_UNSUPPORTED`、`MISSING_PLATFORM_CONTRACT`、
+`MODEL_OR_PLATFORM_UNAVAILABLE`、`EXPECTED_EXCEPTION_OBSERVED`、`FORBIDDEN_OUTCOME`、
+`HARNESS_PROTOCOL_FAILED`、`NONFUNCTIONAL_NOT_MEASURED`；不得把模型/平台缺失伪装成 catalog
+`SPIKE_UNSUPPORTED`，也不得纳入 functional PASS。
+
+按投入产出和基础依赖，实施顺序固定为：
+
+1. 将已验证的 two-hart barrier capsule 抽成 typed engine，并输出 scenario JSON/Markdown/failure artifact；
+2. 覆盖全部 AMO/CAS natural-aligned same-size tuple，再按 failure report 扩展 CAS/ticket/pair/alias；
+3. 补 LR/SC/Zawrs 的 reservation/progress domains；
+4. 引入版本化 RVWMO model 后做 fence/aq/rl/Zalasr/Ztso litmus；
+5. 在明确 platform contract 下做 CBO/NTL/fence.i/translation/interrupt；
+6. 最后报告 timing/QoS/debug/power 的非功能范围，绝不把 Spike 的快速结束误写成这些属性已经验证。
