@@ -3,3 +3,6 @@ pub mod data;
 pub mod lookup;
 pub mod scan;
 pub mod verdict;
+
+#[cfg(test)]
+mod tests;
