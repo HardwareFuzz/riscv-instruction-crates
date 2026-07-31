@@ -14,7 +14,7 @@ pub mod report_generator;
 mod tests {
     use super::memory_access::with_memory_access_info;
     use super::parser::parse_insts_from_riscv_unified_db;
-    use riscv_instruction_schema::{Instruction, MemoryAccessKind};
+    use riscv_instruction_schema::{Instruction, MemoryAccessKind, MemoryConcurrencyClass};
     use std::{
         path::Path,
         time::{SystemTime, UNIX_EPOCH},
@@ -73,6 +73,20 @@ mod tests {
         assert_eq!(access_count(MemoryAccessKind::Vector), 310);
         assert_eq!(access_count(MemoryAccessKind::CacheBlock), 4);
         assert_eq!(access_count(MemoryAccessKind::Prefetch), 3);
+
+        let concurrency_count = |expected: MemoryConcurrencyClass| {
+            new_instructions
+                .iter()
+                .filter(|instruction| instruction.memory_access.is_some())
+                .filter_map(|instruction| instruction.semantics.concurrency.as_ref())
+                .filter(|semantics| semantics.class == expected)
+                .count()
+        };
+        assert_eq!(concurrency_count(MemoryConcurrencyClass::PlainLoad), 208);
+        assert_eq!(concurrency_count(MemoryConcurrencyClass::PlainStore), 155);
+        assert!(new_instructions.iter().all(|instruction| {
+            instruction.memory_access.is_none() || instruction.semantics.concurrency.is_some()
+        }));
 
         let lw_inst = new_instructions.iter().find(|i| i.name == "lw").unwrap();
         assert_eq!(

@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-07-29 17:36:36
+**报告生成时间**: 2026-08-01 00:18:25
 
 ## 📊 概览统计
 
@@ -624,14 +624,14 @@
 
 | 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
 |----------|---------|-----------|----------|------------|-------------------|----------|
-| `amocas.d` | RV32/64 | 3 | `amocas.d {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.d.aq` | RV32/64 | 3 | `amocas.d.aq {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.d.aqrl` | RV32/64 | 3 | `amocas.d.aqrl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.d.rl` | RV32/64 | 3 | `amocas.d.rl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.q` | RV64 | 3 | `amocas.q {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.q.aq` | RV64 | 3 | `amocas.q.aq {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.q.aqrl` | RV64 | 3 | `amocas.q.aqrl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
-| `amocas.q.rl` | RV64 | 3 | `amocas.q.rl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | `xs2`: 2的倍数, 范围[0,30]; `xd`: 2的倍数, 范围[0,30] |
+| `amocas.d` | RV32/64 | 3 | `amocas.d {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `amocas.d.aq` | RV32/64 | 3 | `amocas.d.aq {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `amocas.d.aqrl` | RV32/64 | 3 | `amocas.d.aqrl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `amocas.d.rl` | RV32/64 | 3 | `amocas.d.rl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `amocas.q` | RV64 | 3 | `amocas.q {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `amocas.q.aq` | RV64 | 3 | `amocas.q.aq {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `amocas.q.aqrl` | RV64 | 3 | `amocas.q.aqrl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `amocas.q.rl` | RV64 | 3 | `amocas.q.rl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `amocas.w` | RV32/64 | 3 | `amocas.w {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `amocas.w.aq` | RV32/64 | 3 | `amocas.w.aq {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `amocas.w.aqrl` | RV32/64 | 3 | `amocas.w.aqrl {xd}, {xs2}, ({xs1})` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
@@ -651,16 +651,16 @@
 |----------|---------|-----------|----------|------------|-------------------|----------|
 | `lb.aq` | RV32/64 | 2 | `lb.aq {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lb.aqrl` | RV32/64 | 2 | `lb.aqrl {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `ld.aq` | RV32/64 | 2 | `ld.aq {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `ld.aqrl` | RV32/64 | 2 | `ld.aqrl {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `ld.aq` | RV64 | 2 | `ld.aq {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `ld.aqrl` | RV64 | 2 | `ld.aqrl {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `lh.aq` | RV32/64 | 2 | `lh.aq {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lh.aqrl` | RV32/64 | 2 | `lh.aqrl {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lw.aq` | RV32/64 | 2 | `lw.aq {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `lw.aqrl` | RV32/64 | 2 | `lw.aqrl {xd}, ({xs1})` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `sb.aqrl` | RV32/64 | 2 | `sb.aqrl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
 | `sb.rl` | RV32/64 | 2 | `sb.rl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
-| `sd.aqrl` | RV32/64 | 2 | `sd.aqrl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
-| `sd.rl` | RV32/64 | 2 | `sd.rl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
+| `sd.aqrl` | RV64 | 2 | `sd.aqrl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV64:5; `xs1`: RV64:5 | 无 |
+| `sd.rl` | RV64 | 2 | `sd.rl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV64:5; `xs1`: RV64:5 | 无 |
 | `sh.aqrl` | RV32/64 | 2 | `sh.aqrl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
 | `sh.rl` | RV32/64 | 2 | `sh.rl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
 | `sw.aqrl` | RV32/64 | 2 | `sw.aqrl {xs2}, ({xs1})` | `xs2`, `xs1` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | 无 |
@@ -2250,8 +2250,8 @@
 | ISA基础 | 指令数量 | 相关扩展 |
 |---------|----------|----------|
 | 仅RV32 | 20 | D, Zbkb, Zca, ... (共8个) |
-| 仅RV64 | 117 | D, F, H, ... (共19个) |
-| RV32和RV64 | 1219 | D, F, H, ... (共60个) |
+| 仅RV64 | 121 | D, F, H, ... (共20个) |
+| RV32和RV64 | 1215 | D, F, H, ... (共60个) |
 
 ## 📋 操作数使用统计
 
@@ -2263,8 +2263,8 @@
 | `vm` | 591 | Vector Unsigned Immediate | Zvabd, Zvbb, Zvbc, ... (共6个) | RV32:1, RV64:1 | 无 |
 | `vd` | 537 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
 | `vs2` | 485 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
-| `xd` | 466 | Compressed integer register, Integer register | D, F, H, ... (共33个) | RV32:3,5, RV64:3,5 | 2的倍数, 范围[0,30]; 禁止:0; 禁止:0,2 |
-| `xs2` | 369 | Compressed integer register, Integer register | D, H, I, ... (共28个) | RV32:3,5, RV64:3,5 | 2的倍数, 范围[0,30]; 禁止:0 |
+| `xd` | 466 | Compressed integer register, Integer register | D, F, H, ... (共33个) | RV32:3,5, RV64:3,5 | 禁止:0; 禁止:0,2 |
+| `xs2` | 369 | Compressed integer register, Integer register | D, H, I, ... (共28个) | RV32:3,5, RV64:3,5 | 禁止:0 |
 | `fs1` | 172 | Floating point register | D, F, Q, ... (共9个) | RV32:5, RV64:5 | 无 |
 | `vs1` | 140 | Vector register | Zvabd, Zvbb, Zvbc, ... (共8个) | RV32:5, RV64:5 | 无 |
 | `vs3` | 133 | Vector register | Zvl32b | RV32:5, RV64:5 | 无 |
@@ -2298,7 +2298,7 @@
 | RV32 | 2 | 8 | 0.1% |
 | RV32 | 3 | 112 | 1.4% |
 | RV32 | 4 | 3 | 0.0% |
-| RV32 | 5 | 3100 | 38.5% |
+| RV32 | 5 | 3092 | 38.5% |
 | RV32 | 6 | 19 | 0.2% |
 | RV32 | 7 | 3 | 0.0% |
 | RV32 | 8 | 4 | 0.0% |
@@ -2323,11 +2323,11 @@
 
 | 限制类型 | 使用次数 | 占受限操作数比例 |
 |----------|----------|------------------|
-| 倍数限制 | 51 | 72.9% |
-| 禁止值限制 | 20 | 28.6% |
-| 范围限制 | 18 | 25.7% |
+| 倍数限制 | 35 | 64.8% |
+| 禁止值限制 | 20 | 37.0% |
+| 范围限制 | 2 | 3.7% |
 
-**总操作数**: 4212 个，**受限操作数**: 70 个 (1.7%)
+**总操作数**: 4212 个，**受限操作数**: 54 个 (1.3%)
 
 ## 📏 按操作数数量分组统计
 

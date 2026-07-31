@@ -12,7 +12,7 @@
 - 指令记录：1356 条
 - 扩展记录：167 条
 - 访存指令记录：568 条
-- 固定宽度标量/原子访存：251 条 catalog 记录、441 个 RV32/RV64 变体
+- 固定宽度标量/原子访存：251 条 catalog 记录、437 个 RV32/RV64 变体
 - 向量访存：310 条 catalog 记录
 - cache-block 访存：4 条 catalog 记录、8 个 RV32/RV64 变体
 - prefetch hint：3 条 catalog 记录、6 个 RV32/RV64 变体
@@ -207,9 +207,10 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   `x0`-only 范围或 operand 重写失败都会返回错误，不会改写控制流/CSR/访存/向量/特权胶囊，也不会
   回退成独立寄存器。RV32/RV64 的四种单-pattern workload 已用 Spike 检查目标 trace multiset、
   无异常、continuation marker 与正常退出；这不是其余 catalog 指令的动态执行证明。
-- 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类。251 条固定宽度
-  标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从 XLEN 或字符串后缀在运行时猜测。
-- 441 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
+- 568 条访存记录都带有 `fixed(bytes)/vector/cache_block/prefetch` footprint 分类，并全部带有
+  typed concurrency class。251 条固定宽度标量/原子记录逐条标明 1/2/4/8/16-byte 宽度；不再从
+  XLEN 或字符串后缀在运行时猜测。
+- 437 个固定宽度标量/原子双 XLEN 变体、8 个 CBO 变体和 6 个 prefetch 变体都经过 catalog
   级 sequence 构造证明：base、signed offset、完整最后字节和自然对齐同时落在配置窗口内。
   `AlignedInterior/AlignedLowest/AlignedHighest/CacheLineEdge/PageEdge` 以及显式 intentional
   `MisalignedInterior/CacheLineSplit/PageSplit` 都是独立策略；空策略、空合法域以及 CBO 缺
@@ -508,8 +509,9 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
   逻辑序列。SC target 必须显式选择 `ConstrainedLoopEventuallySucceeds` 或
   `ForcedFailureByInterveningSc`：前者用不超过 3 条指令的 constrained retry loop，并要求 eventuality
   region 与无 external reservation-set writer 合同；后者在 target 前执行 LR+SC，利用 intervening-SC
-  必败规则。缺策略或缺平台合同直接报错。尚未完成的是跨 hart reservation 干扰、连续竞争拓扑、已知
-  reservation-set shape 下的不同地址关系，以及普通 store/AMO/CMO 对 reservation 的平台相关矩阵。
+  必败规则。缺策略或缺平台合同直接报错。上层已实现同地址和已知 64B/128B reservation-set shape 内
+  不同地址的 store/AMO/SC writer 六种协议；尚未完成的是连续竞争、干扰停止后的 progress、WRS、
+  普通 store/AMO/CMO 和设备写对 implementation/platform-specific reservation 行为的完整矩阵。
 - 除法/余数、加减 carry/borrow/overflow、signed/unsigned 比较边界、multiply high-half、上述 10 条
   register shift/rotate、4 条 Zbs register-index、全部 16 条 typed `ShiftAmount` 立即数指令，以及
   22 条 dependency-safe logical/Zba/Zbb/Zbc/Zicond、14 条 unary Zbb/Zbkb 和 21 条

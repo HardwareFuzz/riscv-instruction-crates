@@ -2,7 +2,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::sync::OnceLock;
 
-use riscv_instruction_schema::{ISABase as CatalogIsaBase, Instruction as CatalogInstruction};
+use riscv_instruction_schema::{
+    AtomicOperationKind as CatalogAtomicOperation, ISABase as CatalogIsaBase,
+    Instruction as CatalogInstruction, InstructionConcurrencySemantics,
+    MemoryOrdering as CatalogMemoryOrdering,
+};
+use riscv_instruction_types::{
+    AtomicInstructionProfile, AtomicMemoryOrdering, AtomicSequenceOperation,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtensionRequirement {
@@ -186,6 +193,7 @@ pub struct InstructionMetadata {
     jumps: bool,
     touches_floating_point: bool,
     touches_vector_registers: bool,
+    concurrency: Option<InstructionConcurrencySemantics>,
 }
 
 impl InstructionMetadata {
@@ -255,6 +263,67 @@ impl InstructionMetadata {
 
     pub fn touches_vector_registers(&self) -> bool {
         self.touches_vector_registers
+    }
+
+    /// Typed atomic/ordering/cache/translation behavior carried by the frozen
+    /// catalog.  `None` means the instruction is outside the currently modeled
+    /// concurrency families; consumers must not recover these semantics by
+    /// parsing rendered assembly.
+    pub fn concurrency_semantics(&self) -> Option<&InstructionConcurrencySemantics> {
+        self.concurrency.as_ref()
+    }
+
+    /// Runtime atomic family profile for the selected XLEN. Non-RMW concurrency
+    /// classes such as fences, Zalasr loads/stores, waits, and CBOs return
+    /// `None` and retain their typed catalog classification separately.
+    pub fn atomic_profile(&self, isa_base: InstructionBase) -> Option<AtomicInstructionProfile> {
+        let semantics = self.concurrency.as_ref()?;
+        let operation = match semantics.atomic_operation? {
+            CatalogAtomicOperation::Swap => AtomicSequenceOperation::Swap,
+            CatalogAtomicOperation::Add => AtomicSequenceOperation::Add,
+            CatalogAtomicOperation::Xor => AtomicSequenceOperation::Xor,
+            CatalogAtomicOperation::And => AtomicSequenceOperation::And,
+            CatalogAtomicOperation::Or => AtomicSequenceOperation::Or,
+            CatalogAtomicOperation::SignedMin => AtomicSequenceOperation::SignedMin,
+            CatalogAtomicOperation::SignedMax => AtomicSequenceOperation::SignedMax,
+            CatalogAtomicOperation::UnsignedMin => AtomicSequenceOperation::UnsignedMin,
+            CatalogAtomicOperation::UnsignedMax => AtomicSequenceOperation::UnsignedMax,
+            CatalogAtomicOperation::CompareAndSwap => AtomicSequenceOperation::CompareAndSwap,
+            CatalogAtomicOperation::LoadReserved | CatalogAtomicOperation::StoreConditional => {
+                return None;
+            }
+        };
+        let ordering = semantics.fixed_ordering.map(|ordering| match ordering {
+            CatalogMemoryOrdering::Relaxed => AtomicMemoryOrdering::Relaxed,
+            CatalogMemoryOrdering::Acquire => AtomicMemoryOrdering::Acquire,
+            CatalogMemoryOrdering::Release => AtomicMemoryOrdering::Release,
+            CatalogMemoryOrdering::AcquireRelease => AtomicMemoryOrdering::AcquireRelease,
+        });
+        let catalog_base = match isa_base {
+            InstructionBase::RV32 => CatalogIsaBase::RV32,
+            InstructionBase::RV64 => CatalogIsaBase::RV64,
+        };
+        let spans = semantics.register_spans.get(&catalog_base);
+        let data_register_span = semantics
+            .data_operand
+            .as_ref()
+            .and_then(|operand| spans.and_then(|spans| spans.get(operand)))
+            .copied()
+            .unwrap_or(1);
+        let destination_register_span = semantics
+            .result_operand
+            .as_ref()
+            .and_then(|operand| spans.and_then(|spans| spans.get(operand)))
+            .copied()
+            .unwrap_or(1);
+        Some(AtomicInstructionProfile {
+            operation,
+            access_width_bytes: semantics.access_width_bytes?,
+            ordering,
+            data_register_span,
+            destination_register_span,
+            release_on_success_only: semantics.release_on_success_only,
+        })
     }
 
     /// Returns true when the primary extension and all required companion
@@ -423,6 +492,7 @@ fn instruction_metadata_index() -> &'static HashMap<String, InstructionMetadata>
                     .unwrap_or(false),
                 touches_floating_point: instruction.uses_floating_point_registers(),
                 touches_vector_registers: instruction.uses_vector_registers(),
+                concurrency: instruction.semantics.concurrency.clone(),
             };
 
             assert!(

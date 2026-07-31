@@ -617,6 +617,12 @@ pub struct InstructionSemantics {
     pub csr: Option<InstructionCsrSemantics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_flow: Option<InstructionControlFlowSemantics>,
+    /// Structured memory/concurrency behavior used by atomic, ordering, cache,
+    /// translation, and wait-family generators.  This is intentionally kept
+    /// separate from `memory_access`: an instruction can order or wait without
+    /// directly carrying a scalar memory footprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<InstructionConcurrencySemantics>,
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub touches_floating_point: bool,
     #[serde(default, skip_serializing_if = "bool_is_false")]
@@ -629,10 +635,110 @@ impl InstructionSemantics {
     pub fn is_empty(&self) -> bool {
         self.csr.is_none()
             && self.control_flow.is_none()
+            && self.concurrency.is_none()
             && !self.touches_floating_point
             && !self.touches_vector_registers
             && self.floating_point_operand_formats.is_empty()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MemoryConcurrencyClass {
+    PlainLoad,
+    PlainStore,
+    AtomicRmw,
+    CompareAndSwap,
+    LoadReserved,
+    StoreConditional,
+    AcquireLoad,
+    ReleaseStore,
+    ReservationWait,
+    MemoryFence,
+    InstructionFetchFence,
+    TranslationFence,
+    CacheBlockOperation,
+    PrefetchHint,
+    ShadowStackAtomic,
+    ShadowStackLoad,
+    ShadowStackStore,
+    StackFrameLoad,
+    StackFrameStore,
+    TableJumpRead,
+    ProcessorWait,
+    SpinLoopHint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicOperationKind {
+    Swap,
+    Add,
+    Xor,
+    And,
+    Or,
+    SignedMin,
+    SignedMax,
+    UnsignedMin,
+    UnsignedMax,
+    CompareAndSwap,
+    LoadReserved,
+    StoreConditional,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MemoryOrdering {
+    Relaxed,
+    Acquire,
+    Release,
+    AcquireRelease,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicResultSemantics {
+    RawAccessWidth,
+    SignExtendAccessWidth,
+    RegisterPair,
+    StoreConditionalStatus,
+    Discarded,
+}
+
+/// Operand roles and architectural behavior shared by a complete instruction
+/// family.  Register spans are expressed per XLEN because AMOCAS.D is a pair
+/// on RV32 but a scalar register on RV64, while AMOCAS.Q is a pair on RV64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionConcurrencySemantics {
+    pub class: MemoryConcurrencyClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atomic_operation: Option<AtomicOperationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_width_bytes: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_ordering: Option<MemoryOrdering>,
+    /// Dynamic aq/rl fields, used by catalog entries such as SSAMOSWAP that
+    /// retain ordering bits as typed operands instead of separate mnemonics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aq_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_operand: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub register_spans: BTreeMap<ISABase, BTreeMap<String, u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub result_semantics: BTreeMap<ISABase, AtomicResultSemantics>,
+    /// Failed AMOCAS operations retain acquire ordering when requested but do
+    /// not have release semantics even if `rl` is encoded.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub release_on_success_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

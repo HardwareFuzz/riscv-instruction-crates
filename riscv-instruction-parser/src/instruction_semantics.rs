@@ -7,9 +7,12 @@
 use crate::operand_inference::infer_operand_kind;
 use regex::Regex;
 use riscv_instruction_schema::{
-    InstructionControlFlowSemantics, InstructionCsrSemantics, InstructionSemantics, Operand,
-    OperandKind, RegisterBank, RegisterSpec, YamlInstruction,
+    AtomicOperationKind, AtomicResultSemantics, ISABase, InstructionConcurrencySemantics,
+    InstructionControlFlowSemantics, InstructionCsrSemantics, InstructionSemantics,
+    MemoryConcurrencyClass, MemoryOrdering, Operand, OperandKind, RegisterBank, RegisterSpec,
+    YamlInstruction,
 };
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub(crate) fn infer_instruction_semantics(
@@ -19,10 +22,297 @@ pub(crate) fn infer_instruction_semantics(
     InstructionSemantics {
         csr: infer_csr_semantics(yaml_inst, operands),
         control_flow: infer_control_flow_semantics(yaml_inst, operands),
+        concurrency: infer_concurrency_semantics(yaml_inst),
         touches_floating_point: operands.iter().any(is_floating_point_register_operand),
         touches_vector_registers: operands.iter().any(is_vector_register_operand),
         ..InstructionSemantics::default()
     }
+}
+
+fn infer_concurrency_semantics(
+    yaml_inst: &YamlInstruction,
+) -> Option<InstructionConcurrencySemantics> {
+    let name = yaml_inst.name.as_str();
+    let (base_name, fixed_ordering) = split_atomic_ordering(name);
+    let width = access_width_from_suffix(base_name);
+    let address = || Some("xs1".to_string());
+    let operand = |name: &str| Some(name.to_string());
+
+    let atomic = match atomic_operation(base_name) {
+        Some(AtomicOperationKind::CompareAndSwap) => {
+            let mut register_spans = scalar_register_spans(&["xs1", "xd", "xs2"]);
+            let mut result_semantics = sign_extended_result_semantics();
+            if base_name == "amocas.d" {
+                register_spans
+                    .entry(ISABase::RV32)
+                    .or_default()
+                    .insert("xd".to_string(), 2);
+                register_spans
+                    .entry(ISABase::RV32)
+                    .or_default()
+                    .insert("xs2".to_string(), 2);
+                result_semantics.insert(ISABase::RV32, AtomicResultSemantics::RegisterPair);
+                result_semantics.insert(ISABase::RV64, AtomicResultSemantics::RawAccessWidth);
+            } else if base_name == "amocas.q" {
+                register_spans = BTreeMap::from([(
+                    ISABase::RV64,
+                    BTreeMap::from([
+                        ("xs1".to_string(), 1),
+                        ("xd".to_string(), 2),
+                        ("xs2".to_string(), 2),
+                    ]),
+                )]);
+                result_semantics =
+                    BTreeMap::from([(ISABase::RV64, AtomicResultSemantics::RegisterPair)]);
+            }
+            Some(InstructionConcurrencySemantics {
+                class: MemoryConcurrencyClass::CompareAndSwap,
+                atomic_operation: Some(AtomicOperationKind::CompareAndSwap),
+                access_width_bytes: width,
+                fixed_ordering: Some(fixed_ordering.unwrap_or(MemoryOrdering::Relaxed)),
+                aq_operand: None,
+                rl_operand: None,
+                address_operand: address(),
+                data_operand: operand("xs2"),
+                compare_operand: operand("xd"),
+                replacement_operand: operand("xs2"),
+                result_operand: operand("xd"),
+                status_operand: None,
+                register_spans,
+                result_semantics,
+                release_on_success_only: true,
+            })
+        }
+        Some(operation @ AtomicOperationKind::LoadReserved) => {
+            Some(InstructionConcurrencySemantics {
+                class: MemoryConcurrencyClass::LoadReserved,
+                atomic_operation: Some(operation),
+                access_width_bytes: width,
+                fixed_ordering: Some(fixed_ordering.unwrap_or(MemoryOrdering::Relaxed)),
+                aq_operand: None,
+                rl_operand: None,
+                address_operand: address(),
+                data_operand: None,
+                compare_operand: None,
+                replacement_operand: None,
+                result_operand: operand("xd"),
+                status_operand: None,
+                register_spans: scalar_register_spans(&["xs1", "xd"]),
+                result_semantics: sign_extended_result_semantics(),
+                release_on_success_only: false,
+            })
+        }
+        Some(operation @ AtomicOperationKind::StoreConditional) => {
+            Some(InstructionConcurrencySemantics {
+                class: MemoryConcurrencyClass::StoreConditional,
+                atomic_operation: Some(operation),
+                access_width_bytes: width,
+                fixed_ordering: Some(fixed_ordering.unwrap_or(MemoryOrdering::Relaxed)),
+                aq_operand: None,
+                rl_operand: None,
+                address_operand: address(),
+                data_operand: operand("xs2"),
+                compare_operand: None,
+                replacement_operand: None,
+                result_operand: None,
+                status_operand: operand("xd"),
+                register_spans: scalar_register_spans(&["xs1", "xs2", "xd"]),
+                result_semantics: BTreeMap::from([
+                    (ISABase::RV32, AtomicResultSemantics::StoreConditionalStatus),
+                    (ISABase::RV64, AtomicResultSemantics::StoreConditionalStatus),
+                ]),
+                release_on_success_only: true,
+            })
+        }
+        Some(operation) => Some(InstructionConcurrencySemantics {
+            class: MemoryConcurrencyClass::AtomicRmw,
+            atomic_operation: Some(operation),
+            access_width_bytes: width,
+            fixed_ordering: Some(fixed_ordering.unwrap_or(MemoryOrdering::Relaxed)),
+            aq_operand: None,
+            rl_operand: None,
+            address_operand: address(),
+            data_operand: operand("xs2"),
+            compare_operand: None,
+            replacement_operand: None,
+            result_operand: operand("xd"),
+            status_operand: None,
+            register_spans: scalar_register_spans(&["xs1", "xs2", "xd"]),
+            result_semantics: sign_extended_result_semantics(),
+            release_on_success_only: false,
+        }),
+        None => None,
+    };
+    if atomic.is_some() {
+        return atomic;
+    }
+
+    if matches!(base_name, "lb" | "lh" | "lw" | "ld") && fixed_ordering.is_some() {
+        return Some(InstructionConcurrencySemantics {
+            class: MemoryConcurrencyClass::AcquireLoad,
+            atomic_operation: None,
+            access_width_bytes: width,
+            fixed_ordering,
+            aq_operand: None,
+            rl_operand: None,
+            address_operand: address(),
+            data_operand: None,
+            compare_operand: None,
+            replacement_operand: None,
+            result_operand: operand("xd"),
+            status_operand: None,
+            register_spans: scalar_register_spans(&["xs1", "xd"]),
+            result_semantics: sign_extended_result_semantics(),
+            release_on_success_only: false,
+        });
+    }
+    if matches!(base_name, "sb" | "sh" | "sw" | "sd") && fixed_ordering.is_some() {
+        return Some(InstructionConcurrencySemantics {
+            class: MemoryConcurrencyClass::ReleaseStore,
+            atomic_operation: None,
+            access_width_bytes: width,
+            fixed_ordering,
+            aq_operand: None,
+            rl_operand: None,
+            address_operand: address(),
+            data_operand: operand("xs2"),
+            compare_operand: None,
+            replacement_operand: None,
+            result_operand: None,
+            status_operand: None,
+            register_spans: scalar_register_spans(&["xs1", "xs2"]),
+            result_semantics: BTreeMap::new(),
+            release_on_success_only: false,
+        });
+    }
+
+    if matches!(name, "ssamoswap.w" | "ssamoswap.d") {
+        return Some(InstructionConcurrencySemantics {
+            class: MemoryConcurrencyClass::ShadowStackAtomic,
+            atomic_operation: Some(AtomicOperationKind::Swap),
+            access_width_bytes: access_width_from_suffix(name),
+            fixed_ordering: None,
+            aq_operand: operand("aq"),
+            rl_operand: operand("rl"),
+            address_operand: address(),
+            data_operand: operand("xs2"),
+            compare_operand: None,
+            replacement_operand: None,
+            result_operand: operand("xd"),
+            status_operand: None,
+            register_spans: scalar_register_spans(&["xs1", "xs2", "xd"]),
+            result_semantics: sign_extended_result_semantics(),
+            release_on_success_only: false,
+        });
+    }
+
+    let class = match name {
+        "wrs.nto" | "wrs.sto" => MemoryConcurrencyClass::ReservationWait,
+        "fence" | "fence.tso" => MemoryConcurrencyClass::MemoryFence,
+        "fence.i" => MemoryConcurrencyClass::InstructionFetchFence,
+        "sfence.vma" | "hfence.vvma" | "hfence.gvma" | "sinval.vma" | "hinval.vvma"
+        | "hinval.gvma" | "sfence.w.inval" | "sfence.inval.ir" => {
+            MemoryConcurrencyClass::TranslationFence
+        }
+        "cbo.clean" | "cbo.flush" | "cbo.inval" | "cbo.zero" => {
+            MemoryConcurrencyClass::CacheBlockOperation
+        }
+        "prefetch.i" | "prefetch.r" | "prefetch.w" => MemoryConcurrencyClass::PrefetchHint,
+        "sspopchk.x1" | "sspopchk.x5" => MemoryConcurrencyClass::ShadowStackLoad,
+        "sspush.x1" | "sspush.x5" => MemoryConcurrencyClass::ShadowStackStore,
+        "cm.pop" | "cm.popret" | "cm.popretz" => MemoryConcurrencyClass::StackFrameLoad,
+        "cm.push" => MemoryConcurrencyClass::StackFrameStore,
+        "cm.jt" | "cm.jalt" => MemoryConcurrencyClass::TableJumpRead,
+        "wfi" => MemoryConcurrencyClass::ProcessorWait,
+        "pause" => MemoryConcurrencyClass::SpinLoopHint,
+        _ => return None,
+    };
+    Some(InstructionConcurrencySemantics {
+        class,
+        atomic_operation: None,
+        access_width_bytes: None,
+        fixed_ordering: None,
+        aq_operand: None,
+        rl_operand: None,
+        address_operand: matches!(
+            class,
+            MemoryConcurrencyClass::CacheBlockOperation | MemoryConcurrencyClass::PrefetchHint
+        )
+        .then(|| "xs1".to_string()),
+        data_operand: None,
+        compare_operand: None,
+        replacement_operand: None,
+        result_operand: None,
+        status_operand: None,
+        register_spans: BTreeMap::new(),
+        result_semantics: BTreeMap::new(),
+        release_on_success_only: false,
+    })
+}
+
+fn split_atomic_ordering(name: &str) -> (&str, Option<MemoryOrdering>) {
+    for (suffix, ordering) in [
+        (".aqrl", MemoryOrdering::AcquireRelease),
+        (".aq", MemoryOrdering::Acquire),
+        (".rl", MemoryOrdering::Release),
+    ] {
+        if let Some(base) = name.strip_suffix(suffix) {
+            return (base, Some(ordering));
+        }
+    }
+    (name, None)
+}
+
+fn access_width_from_suffix(name: &str) -> Option<u16> {
+    match name.rsplit('.').next()? {
+        "b" => Some(1),
+        "h" => Some(2),
+        "w" => Some(4),
+        "d" => Some(8),
+        "q" => Some(16),
+        _ => None,
+    }
+}
+
+fn atomic_operation(name: &str) -> Option<AtomicOperationKind> {
+    let operation = name.split('.').next()?;
+    Some(match operation {
+        "amoswap" => AtomicOperationKind::Swap,
+        "amoadd" => AtomicOperationKind::Add,
+        "amoxor" => AtomicOperationKind::Xor,
+        "amoand" => AtomicOperationKind::And,
+        "amoor" => AtomicOperationKind::Or,
+        "amomin" => AtomicOperationKind::SignedMin,
+        "amomax" => AtomicOperationKind::SignedMax,
+        "amominu" => AtomicOperationKind::UnsignedMin,
+        "amomaxu" => AtomicOperationKind::UnsignedMax,
+        "amocas" => AtomicOperationKind::CompareAndSwap,
+        "lr" => AtomicOperationKind::LoadReserved,
+        "sc" => AtomicOperationKind::StoreConditional,
+        _ => return None,
+    })
+}
+
+fn scalar_register_spans(operands: &[&str]) -> BTreeMap<ISABase, BTreeMap<String, u8>> {
+    [ISABase::RV32, ISABase::RV64]
+        .into_iter()
+        .map(|base| {
+            (
+                base,
+                operands
+                    .iter()
+                    .map(|operand| ((*operand).to_string(), 1))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn sign_extended_result_semantics() -> BTreeMap<ISABase, AtomicResultSemantics> {
+    BTreeMap::from([
+        (ISABase::RV32, AtomicResultSemantics::SignExtendAccessWidth),
+        (ISABase::RV64, AtomicResultSemantics::SignExtendAccessWidth),
+    ])
 }
 
 fn infer_csr_semantics(
@@ -248,7 +538,8 @@ fn contains_if_guard(operation: &str) -> bool {
 mod tests {
     use super::infer_instruction_semantics;
     use riscv_instruction_schema::{
-        InstructionControlFlowSemantics, InstructionCsrSemantics, Operand,
+        AtomicOperationKind, AtomicResultSemantics, ISABase, InstructionControlFlowSemantics,
+        InstructionCsrSemantics, MemoryConcurrencyClass, MemoryOrdering, Operand,
     };
     use std::collections::HashMap;
 
@@ -389,5 +680,91 @@ mod tests {
                 "unexpected semantics for {name}"
             );
         }
+    }
+
+    #[test]
+    fn atomic_families_expose_width_ordering_roles_and_xlen_register_spans() {
+        let amo = infer_instruction_semantics(
+            &yaml("amomaxu.h.aqrl", ""),
+            &[operand("xd"), operand("xs2"), operand("xs1")],
+        )
+        .concurrency
+        .expect("AMO concurrency semantics");
+        assert_eq!(amo.class, MemoryConcurrencyClass::AtomicRmw);
+        assert_eq!(amo.atomic_operation, Some(AtomicOperationKind::UnsignedMax));
+        assert_eq!(amo.access_width_bytes, Some(2));
+        assert_eq!(amo.fixed_ordering, Some(MemoryOrdering::AcquireRelease));
+        assert_eq!(amo.address_operand.as_deref(), Some("xs1"));
+        assert_eq!(amo.data_operand.as_deref(), Some("xs2"));
+        assert_eq!(amo.result_operand.as_deref(), Some("xd"));
+
+        let cas_d = infer_instruction_semantics(
+            &yaml("amocas.d.rl", ""),
+            &[operand("xd"), operand("xs2"), operand("xs1")],
+        )
+        .concurrency
+        .expect("AMOCAS.D concurrency semantics");
+        assert_eq!(cas_d.class, MemoryConcurrencyClass::CompareAndSwap);
+        assert_eq!(cas_d.compare_operand.as_deref(), Some("xd"));
+        assert_eq!(cas_d.replacement_operand.as_deref(), Some("xs2"));
+        assert_eq!(cas_d.result_operand.as_deref(), Some("xd"));
+        assert_eq!(cas_d.register_spans[&ISABase::RV32]["xd"], 2);
+        assert_eq!(cas_d.register_spans[&ISABase::RV32]["xs2"], 2);
+        assert_eq!(cas_d.register_spans[&ISABase::RV64]["xd"], 1);
+        assert_eq!(cas_d.register_spans[&ISABase::RV64]["xs2"], 1);
+        assert_eq!(
+            cas_d.result_semantics[&ISABase::RV32],
+            AtomicResultSemantics::RegisterPair
+        );
+        assert_eq!(
+            cas_d.result_semantics[&ISABase::RV64],
+            AtomicResultSemantics::RawAccessWidth
+        );
+        assert!(cas_d.release_on_success_only);
+
+        let cas_q = infer_instruction_semantics(
+            &yaml("amocas.q", ""),
+            &[operand("xd"), operand("xs2"), operand("xs1")],
+        )
+        .concurrency
+        .expect("AMOCAS.Q concurrency semantics");
+        assert_eq!(cas_q.fixed_ordering, Some(MemoryOrdering::Relaxed));
+        assert_eq!(cas_q.access_width_bytes, Some(16));
+        assert!(!cas_q.register_spans.contains_key(&ISABase::RV32));
+        assert_eq!(cas_q.register_spans[&ISABase::RV64]["xd"], 2);
+    }
+
+    #[test]
+    fn ordering_wait_cache_and_translation_families_are_not_plain_memory_ops() {
+        for (name, class) in [
+            ("lw.aq", MemoryConcurrencyClass::AcquireLoad),
+            ("sw.rl", MemoryConcurrencyClass::ReleaseStore),
+            ("wrs.nto", MemoryConcurrencyClass::ReservationWait),
+            ("fence", MemoryConcurrencyClass::MemoryFence),
+            ("fence.i", MemoryConcurrencyClass::InstructionFetchFence),
+            ("sfence.vma", MemoryConcurrencyClass::TranslationFence),
+            ("cbo.flush", MemoryConcurrencyClass::CacheBlockOperation),
+            ("prefetch.r", MemoryConcurrencyClass::PrefetchHint),
+            ("sspopchk.x1", MemoryConcurrencyClass::ShadowStackLoad),
+            ("sspush.x5", MemoryConcurrencyClass::ShadowStackStore),
+            ("cm.popret", MemoryConcurrencyClass::StackFrameLoad),
+            ("cm.push", MemoryConcurrencyClass::StackFrameStore),
+            ("cm.jalt", MemoryConcurrencyClass::TableJumpRead),
+            ("wfi", MemoryConcurrencyClass::ProcessorWait),
+            ("pause", MemoryConcurrencyClass::SpinLoopHint),
+            ("ssamoswap.d", MemoryConcurrencyClass::ShadowStackAtomic),
+        ] {
+            let concurrency = infer_instruction_semantics(&yaml(name, ""), &[])
+                .concurrency
+                .unwrap_or_else(|| panic!("missing concurrency semantics for {name}"));
+            assert_eq!(concurrency.class, class, "{name}");
+        }
+
+        let shadow = infer_instruction_semantics(&yaml("ssamoswap.d", ""), &[])
+            .concurrency
+            .expect("shadow-stack atomic semantics");
+        assert_eq!(shadow.aq_operand.as_deref(), Some("aq"));
+        assert_eq!(shadow.rl_operand.as_deref(), Some("rl"));
+        assert_eq!(shadow.fixed_ordering, None);
     }
 }

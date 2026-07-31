@@ -1445,3 +1445,109 @@ fn vector_type_random_generation_requires_and_obeys_the_explicit_contract() {
         assert_ne!(value.vlmul_encoding(), 0b100);
     }
 }
+
+#[test]
+fn atomic_transition_plans_cover_widths_boundaries_cas_and_rv64_word_noise() {
+    use rand::SeedableRng as _;
+
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x4154_4f4d_4943_504c);
+    for width in [1, 2, 4, 8, 16] {
+        let add = build_atomic_transition(
+            AtomicSequenceOperation::Add,
+            width,
+            8,
+            AtomicValueScenario::UnsignedWraparound,
+            &mut rng,
+        )
+        .expect("build wrapping atomic add");
+        assert_eq!(add.final_memory.as_u128(), 0, "width={width}");
+        assert_eq!(add.observed_old_value, add.initial_memory);
+
+        let cas_success = build_atomic_transition(
+            AtomicSequenceOperation::CompareAndSwap,
+            width,
+            8,
+            AtomicValueScenario::CasMatch,
+            &mut rng,
+        )
+        .expect("build successful CAS");
+        assert_eq!(cas_success.compare_succeeded, Some(true));
+        assert_eq!(
+            cas_success.final_memory.as_u128(),
+            cas_success
+                .data_register
+                .truncated(width)
+                .expect("truncate replacement")
+                .as_u128()
+        );
+
+        let cas_failure = build_atomic_transition(
+            AtomicSequenceOperation::CompareAndSwap,
+            width,
+            8,
+            AtomicValueScenario::CasMismatchHighBit,
+            &mut rng,
+        )
+        .expect("build failed CAS");
+        assert_eq!(cas_failure.compare_succeeded, Some(false));
+        assert_eq!(cas_failure.final_memory, cas_failure.initial_memory);
+    }
+
+    let noisy = build_atomic_transition(
+        AtomicSequenceOperation::Xor,
+        4,
+        8,
+        AtomicValueScenario::Rv64WordHighBitsNoise,
+        &mut rng,
+    )
+    .expect("build RV64 word high-noise plan");
+    assert_ne!(noisy.data_register.as_u128() >> 32, 0);
+    assert_eq!(noisy.data_register.width_bytes, 8);
+
+    assert!(
+        build_atomic_transition(
+            AtomicSequenceOperation::CompareAndSwap,
+            4,
+            8,
+            AtomicValueScenario::UnsignedWraparound,
+            &mut rng,
+        )
+        .is_err(),
+        "incompatible scenarios must not fall back"
+    );
+}
+
+#[test]
+fn atomic_register_planner_respects_pair_alignment_aliases_and_configured_ranges() {
+    use rand::SeedableRng as _;
+
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x4154_4f4d_5f52_4547);
+    let mut config = RandomConfig::default();
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (8, 12);
+    config.register_operand_config.integer_register_number_range = (13, 20);
+    config.atomic_execution_config.register_relationships =
+        vec![AtomicRegisterRelationship::AllDistinct];
+    let pair = plan_atomic_registers(2, 2, &mut rng, &config)
+        .expect("configured ranges contain legal AMOCAS pair registers");
+    assert!((8..=12).contains(&pair.address));
+    assert!((13..=19).contains(&pair.data));
+    assert!((13..=19).contains(&pair.destination));
+    assert_eq!(pair.data % 2, 0);
+    assert_eq!(pair.destination % 2, 0);
+    assert_ne!(pair.data, pair.destination);
+
+    config.register_operand_config.integer_register_number_range = (13, 13);
+    assert!(
+        plan_atomic_registers(2, 2, &mut rng, &config).is_err(),
+        "the planner must not widen a range that contains no pair"
+    );
+
+    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.atomic_execution_config.register_relationships =
+        vec![AtomicRegisterRelationship::DestinationIsZero];
+    let zero = plan_atomic_registers(1, 1, &mut rng, &config)
+        .expect("explicit x0-inclusive range permits discard-result coverage");
+    assert_eq!(zero.destination, 0);
+}

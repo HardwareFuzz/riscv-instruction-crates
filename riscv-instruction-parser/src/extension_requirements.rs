@@ -159,6 +159,31 @@ pub(crate) fn resolve_instruction_required_extensions(
         if isa_base == ISABase::RV32 && matches!(yaml_inst.name.as_str(), "ld" | "sd") {
             dependencies.insert("Zilsd".to_string());
         }
+        // Zabha owns the byte/halfword AMO encodings, but AMOCAS.B/H only exist when
+        // Zacas is present as well.  Unified DB main@2182be2 currently places these
+        // generated instruction YAMLs under Zabha without carrying the joint Zacas
+        // condition in `definedBy`.  Preserve that instruction-specific companion
+        // requirement here; making all of Zabha depend on Zacas would incorrectly
+        // reject the ordinary byte/halfword AMOs.
+        if matches!(
+            yaml_inst.name.as_str(),
+            "amocas.b"
+                | "amocas.b.aq"
+                | "amocas.b.rl"
+                | "amocas.b.aqrl"
+                | "amocas.h"
+                | "amocas.h.aq"
+                | "amocas.h.rl"
+                | "amocas.h.aqrl"
+        ) {
+            dependencies.insert("Zacas".to_string());
+            if let Some(companion_deps) = extension_requirement_closure
+                .get("Zacas")
+                .and_then(|per_base| per_base.get(&isa_base))
+            {
+                dependencies.extend(companion_deps.iter().cloned());
+            }
+        }
         dependencies.remove(instruction_extension.as_str());
 
         if !dependencies.is_empty() {
@@ -767,5 +792,71 @@ extension:
                 "{name} remains part of the RV64 I base"
             );
         }
+    }
+
+    #[test]
+    fn zabha_amocas_byte_and_halfword_require_zacas_as_a_companion() {
+        let closure = ExtensionRequirementClosure::from([
+            (
+                "Zabha".to_string(),
+                BTreeMap::from([
+                    (ISABase::RV32, BTreeSet::from(["Zaamo".to_string()])),
+                    (ISABase::RV64, BTreeSet::from(["Zaamo".to_string()])),
+                ]),
+            ),
+            (
+                "Zacas".to_string(),
+                BTreeMap::from([
+                    (ISABase::RV32, BTreeSet::from(["Zaamo".to_string()])),
+                    (ISABase::RV64, BTreeSet::from(["Zaamo".to_string()])),
+                ]),
+            ),
+        ]);
+
+        for width in ["b", "h"] {
+            for suffix in ["", ".aq", ".rl", ".aqrl"] {
+                let mut yaml_inst = yaml_instruction(
+                    r#"
+extension:
+  name: Zabha
+"#,
+                );
+                yaml_inst.name = format!("amocas.{width}{suffix}");
+                let required = resolve_instruction_required_extensions(
+                    &yaml_inst,
+                    &ISAExtension::new("Zabha"),
+                    &[ISABase::RV32, ISABase::RV64],
+                    &closure,
+                );
+
+                for base in [ISABase::RV32, ISABase::RV64] {
+                    assert_eq!(
+                        required.get(&base).cloned(),
+                        Some(vec![ISAExtension::new("Zaamo"), ISAExtension::new("Zacas")]),
+                        "{} must require the joint Zabha+Zacas capability on {base}",
+                        yaml_inst.name
+                    );
+                }
+            }
+        }
+
+        let mut ordinary = yaml_instruction(
+            r#"
+extension:
+  name: Zabha
+"#,
+        );
+        ordinary.name = "amoadd.b".to_string();
+        let required = resolve_instruction_required_extensions(
+            &ordinary,
+            &ISAExtension::new("Zabha"),
+            &[ISABase::RV64],
+            &closure,
+        );
+        assert_eq!(
+            required.get(&ISABase::RV64).cloned(),
+            Some(vec![ISAExtension::new("Zaamo")]),
+            "ordinary Zabha AMOs must not acquire a Zacas dependency"
+        );
     }
 }

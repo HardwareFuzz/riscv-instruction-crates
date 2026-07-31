@@ -86,6 +86,22 @@ pub(super) fn fix_isabase_error_instructions(instruction: &mut Instruction) {
             op.bit_lengths.remove(&ISABase::RV64);
         });
     }
+
+    // Zalasr 1.0 specifies LD.{AQ,AQRL} and SD.{RL,AQRL} as RV64-only.  The
+    // generated Unified DB YAML in main@2182be2 lacks the XLEN guard, which would
+    // otherwise expose a single 32-bit X register as the carrier of a 64-bit
+    // value on RV32.  Keep the frozen catalog aligned with the ratified spec.
+    if matches!(
+        instruction.name.as_str(),
+        "ld.aq" | "ld.aqrl" | "sd.rl" | "sd.aqrl"
+    ) {
+        instruction.isa_bases = vec![ISABase::RV64];
+        instruction.operands.iter_mut().for_each(|op| {
+            op.bit_lengths.remove(&ISABase::RV32);
+            op.per_isa_restrictions.remove(&ISABase::RV32);
+        });
+        instruction.required_extensions.remove(&ISABase::RV32);
+    }
 }
 
 /// Prefetch instructions require 32-byte alignment on their immediate offset.
@@ -158,10 +174,11 @@ pub(super) fn fix_zclsd_register_restrictions(instruction: &mut Instruction) {
     }
 }
 
-/// `amocas.d*` and `amocas.q*` xd/xs2 must be even-aligned — GNU as enforces this because:
+/// `amocas.d*` and `amocas.q*` use register pairs only on the XLENs where the
+/// memory operand is twice XLEN:
 /// - `amocas.d*` on RV32 is a 64-bit pair (two 32-bit registers, must be consecutive even+odd)
 /// - `amocas.q*` on RV64 is a 128-bit pair (two 64-bit registers, must be consecutive even+odd)
-/// (`amocas.d*` on RV64 does NOT need alignment, but we use a shared type, so we enforce it.)
+/// `amocas.d*` on RV64 is a single-register operation and must retain odd-register coverage.
 pub(super) fn fix_amocas_q_pair_register_constraints(instruction: &mut Instruction) {
     if !instruction.name.starts_with("amocas.q") && !instruction.name.starts_with("amocas.d") {
         return;
@@ -172,11 +189,29 @@ pub(super) fn fix_amocas_q_pair_register_constraints(instruction: &mut Instructi
             .iter_mut()
             .find(|op| op.name == operand_name)
         {
-            let restriction = operand
-                .restrictions
-                .get_or_insert_with(OperandRestriction::default);
-            restriction.multiple_of = Some(2);
-            restriction.min_max = Some((0, 30));
+            operand.restrictions = None;
+            operand.per_isa_restrictions.clear();
+
+            let pair_base = if instruction.name.starts_with("amocas.q") {
+                ISABase::RV64
+            } else {
+                ISABase::RV32
+            };
+            operand.per_isa_restrictions.insert(
+                pair_base,
+                Some(OperandRestriction {
+                    multiple_of: Some(2),
+                    min_max: Some((0, 30)),
+                    forbidden_values: Vec::new(),
+                    odd_only: false,
+                }),
+            );
+
+            // An explicit `None` prevents a shared/raw YAML restriction from
+            // leaking into RV64 AMOCAS.D if upstream later adds one.
+            if instruction.name.starts_with("amocas.d") {
+                operand.per_isa_restrictions.insert(ISABase::RV64, None);
+            }
         }
     }
 }

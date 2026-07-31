@@ -246,6 +246,101 @@ pub struct LrScExecutionConfig {
     pub trap_handlers_preserve_forced_failure: bool,
 }
 
+/// Directed value relationships for AMO/CAS family generation.  These describe
+/// a relationship between the initial memory value and typed source operands;
+/// they are not anonymous constants and are filtered against the concrete
+/// operation/width before selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicValueScenario {
+    ZeroIdentity,
+    AllOnes,
+    UnsignedWraparound,
+    LongCarryPropagation,
+    SignedMinimumVsZero,
+    SignedMaximumVsNegativeOne,
+    SignedUnsignedOrderDisagreement,
+    EqualOperands,
+    ComplementaryBits,
+    ByteLaneSentinel,
+    CasMatch,
+    CasMismatchLowBit,
+    CasMismatchHighBit,
+    SeededHighEntropy,
+    Rv64WordHighBitsNoise,
+}
+
+impl AtomicValueScenario {
+    pub const ALL: [Self; 15] = [
+        Self::ZeroIdentity,
+        Self::AllOnes,
+        Self::UnsignedWraparound,
+        Self::LongCarryPropagation,
+        Self::SignedMinimumVsZero,
+        Self::SignedMaximumVsNegativeOne,
+        Self::SignedUnsignedOrderDisagreement,
+        Self::EqualOperands,
+        Self::ComplementaryBits,
+        Self::ByteLaneSentinel,
+        Self::CasMatch,
+        Self::CasMismatchLowBit,
+        Self::CasMismatchHighBit,
+        Self::SeededHighEntropy,
+        Self::Rv64WordHighBitsNoise,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicRegisterRelationship {
+    AllDistinct,
+    DestinationAliasesData,
+    DestinationAliasesAddress,
+    DataAliasesAddress,
+    DestinationIsZero,
+    DataIsZero,
+    LowestConfiguredRegisters,
+    HighestConfiguredRegisters,
+}
+
+impl AtomicRegisterRelationship {
+    pub const ALL: [Self; 8] = [
+        Self::AllDistinct,
+        Self::DestinationAliasesData,
+        Self::DestinationAliasesAddress,
+        Self::DataAliasesAddress,
+        Self::DestinationIsZero,
+        Self::DataIsZero,
+        Self::LowestConfiguredRegisters,
+        Self::HighestConfiguredRegisters,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AtomicExecutionConfig {
+    #[serde(default = "AtomicExecutionConfig::default_value_scenarios")]
+    pub value_scenarios: Vec<AtomicValueScenario>,
+    #[serde(default = "AtomicExecutionConfig::default_register_relationships")]
+    pub register_relationships: Vec<AtomicRegisterRelationship>,
+}
+
+impl AtomicExecutionConfig {
+    fn default_value_scenarios() -> Vec<AtomicValueScenario> {
+        AtomicValueScenario::ALL.to_vec()
+    }
+
+    fn default_register_relationships() -> Vec<AtomicRegisterRelationship> {
+        AtomicRegisterRelationship::ALL.to_vec()
+    }
+}
+
+impl Default for AtomicExecutionConfig {
+    fn default() -> Self {
+        Self {
+            value_scenarios: Self::default_value_scenarios(),
+            register_relationships: Self::default_register_relationships(),
+        }
+    }
+}
+
 /// Platform contract required to execute Zcmt table-jump instructions safely.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct TableJumpConfig {
@@ -2225,6 +2320,9 @@ pub struct RandomConfig {
     /// Explicit LR/SC outcomes and platform capabilities for Zalrsc execution capsules.
     #[serde(default)]
     pub lr_sc_execution_config: LrScExecutionConfig,
+    /// Directed AMO/CAS value and register relationships.
+    #[serde(default)]
+    pub atomic_execution_config: AtomicExecutionConfig,
     /// Configuration for register-number selection in regular operand slots of
     /// the main instruction.
     ///
@@ -2299,6 +2397,7 @@ impl Default for RandomConfig {
             isa_profile: Self::default_isa_profile(),
             memory_access_config: MemoryAccessConfig::default(),
             lr_sc_execution_config: LrScExecutionConfig::default(),
+            atomic_execution_config: AtomicExecutionConfig::default(),
             register_operand_config: RegisterOperandConfig::default(),
             csr_selection_config: CsrSelectionConfig::default(),
             csr_execution_config: CsrExecutionConfig::default(),
@@ -2654,6 +2753,25 @@ impl RandomConfig {
                 )));
             }
         }
+        validate_unique_entries(
+            "atomic_execution_config.value_scenarios",
+            &self.atomic_execution_config.value_scenarios,
+        )?;
+        validate_unique_entries(
+            "atomic_execution_config.register_relationships",
+            &self.atomic_execution_config.register_relationships,
+        )?;
+        if self.atomic_execution_config.value_scenarios.is_empty()
+            != self
+                .atomic_execution_config
+                .register_relationships
+                .is_empty()
+        {
+            return Err(invalid_config(
+                "atomic_execution_config.value_scenarios and register_relationships must either both be nonempty or both be empty to opt out",
+            ));
+        }
+
         let lr_sc = &self.lr_sc_execution_config;
         let mut unique_store_conditional_scenarios = std::collections::HashSet::new();
         for scenario in &lr_sc.store_conditional_scenarios {

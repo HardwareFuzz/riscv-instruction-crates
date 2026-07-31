@@ -680,6 +680,486 @@ impl LrScSequenceOperation {
     }
 }
 
+/// Operation-level metadata shared by all scalar atomic widths and ordering
+/// variants.  This mirrors the frozen catalog semantics without depending on
+/// rendered mnemonic spelling in downstream testcase engines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicSequenceOperation {
+    Swap,
+    Add,
+    Xor,
+    And,
+    Or,
+    SignedMin,
+    SignedMax,
+    UnsignedMin,
+    UnsignedMax,
+    CompareAndSwap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AtomicMemoryOrdering {
+    Relaxed,
+    Acquire,
+    Release,
+    AcquireRelease,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicInstructionProfile {
+    pub operation: AtomicSequenceOperation,
+    pub access_width_bytes: u16,
+    /// `None` means ordering is carried by concrete typed aq/rl operands and
+    /// must be resolved from the instruction instance, not guessed from the
+    /// base catalog mnemonic.
+    pub ordering: Option<AtomicMemoryOrdering>,
+    pub data_register_span: u8,
+    pub destination_register_span: u8,
+    pub release_on_success_only: bool,
+}
+
+impl AtomicSequenceOperation {
+    pub const fn is_compare_and_swap(self) -> bool {
+        matches!(self, Self::CompareAndSwap)
+    }
+
+    const fn accepts_scenario(self, scenario: crate::AtomicValueScenario) -> bool {
+        use crate::AtomicValueScenario as Scenario;
+
+        if self.is_compare_and_swap() {
+            return matches!(
+                scenario,
+                Scenario::CasMatch | Scenario::CasMismatchLowBit | Scenario::CasMismatchHighBit
+            );
+        }
+        match scenario {
+            Scenario::CasMatch | Scenario::CasMismatchLowBit | Scenario::CasMismatchHighBit => {
+                false
+            }
+            Scenario::UnsignedWraparound | Scenario::LongCarryPropagation => {
+                matches!(self, Self::Add)
+            }
+            Scenario::SignedMinimumVsZero | Scenario::SignedMaximumVsNegativeOne => {
+                matches!(self, Self::SignedMin | Self::SignedMax)
+            }
+            Scenario::SignedUnsignedOrderDisagreement => matches!(
+                self,
+                Self::SignedMin | Self::SignedMax | Self::UnsignedMin | Self::UnsignedMax
+            ),
+            Scenario::EqualOperands => matches!(
+                self,
+                Self::Swap
+                    | Self::Xor
+                    | Self::And
+                    | Self::Or
+                    | Self::SignedMin
+                    | Self::SignedMax
+                    | Self::UnsignedMin
+                    | Self::UnsignedMax
+            ),
+            Scenario::ComplementaryBits => {
+                matches!(self, Self::Swap | Self::Xor | Self::And | Self::Or)
+            }
+            Scenario::Rv64WordHighBitsNoise
+            | Scenario::ZeroIdentity
+            | Scenario::AllOnes
+            | Scenario::ByteLaneSentinel
+            | Scenario::SeededHighEntropy => true,
+        }
+    }
+}
+
+/// Serializable unsigned bit-vector used by atomic planners.  It supports the
+/// full AMOCAS.Q width without truncating values to u64 in reports or replay
+/// artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AtomicBitValue {
+    pub width_bytes: u16,
+    pub low: u64,
+    pub high: u64,
+}
+
+impl AtomicBitValue {
+    pub fn new(width_bytes: u16, value: u128) -> Result<Self, RandomGenerationError> {
+        if !matches!(width_bytes, 1 | 2 | 4 | 8 | 16) {
+            return Err(RandomGenerationError::new(
+                "atomic bit value",
+                format!("unsupported atomic width {width_bytes} bytes"),
+            ));
+        }
+        let value = value & atomic_width_mask(width_bytes);
+        Ok(Self {
+            width_bytes,
+            low: value as u64,
+            high: (value >> 64) as u64,
+        })
+    }
+
+    pub const fn as_u128(self) -> u128 {
+        (self.low as u128) | ((self.high as u128) << 64)
+    }
+
+    pub fn truncated(self, width_bytes: u16) -> Result<Self, RandomGenerationError> {
+        Self::new(width_bytes, self.as_u128())
+    }
+}
+
+/// One fully reproducible single-RMW transition.  `data_register` and
+/// `compare_register` retain full XLEN/pair bits while the transition fields
+/// are truncated to the actual memory width.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicTransitionPlan {
+    pub operation: AtomicSequenceOperation,
+    pub scenario: crate::AtomicValueScenario,
+    pub access_width_bytes: u16,
+    pub initial_memory: AtomicBitValue,
+    pub data_register: AtomicBitValue,
+    pub compare_register: Option<AtomicBitValue>,
+    pub observed_old_value: AtomicBitValue,
+    pub final_memory: AtomicBitValue,
+    pub compare_succeeded: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicRegisterPlan {
+    pub relationship: crate::AtomicRegisterRelationship,
+    pub address: u8,
+    pub data: u8,
+    pub destination: u8,
+    pub data_span: u8,
+    pub destination_span: u8,
+}
+
+/// Select a legal family-level register relationship without expanding either
+/// configured register range.  Pair starts must be even and every physical
+/// register in the span must fit the corresponding configured range.
+pub fn plan_atomic_registers<R: rand::Rng>(
+    data_span: u8,
+    destination_span: u8,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<AtomicRegisterPlan, RandomGenerationError> {
+    let (base_min, base_max) = config
+        .memory_access_config
+        .memory_base_register_number_range;
+    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
+    let bases = (base_min..=base_max)
+        .filter(|number| *number != 0)
+        .collect::<Vec<_>>();
+    let data = atomic_register_starts(operand_min, operand_max, data_span);
+    let destinations = atomic_register_starts(operand_min, operand_max, destination_span);
+    let mut feasible = Vec::new();
+
+    for relationship in &config.atomic_execution_config.register_relationships {
+        for &address in &bases {
+            for &data_register in &data {
+                for &destination in &destinations {
+                    let selected = match relationship {
+                        crate::AtomicRegisterRelationship::AllDistinct => {
+                            !register_spans_overlap(address, 1, data_register, data_span)
+                                && !register_spans_overlap(
+                                    address,
+                                    1,
+                                    destination,
+                                    destination_span,
+                                )
+                                && !register_spans_overlap(
+                                    data_register,
+                                    data_span,
+                                    destination,
+                                    destination_span,
+                                )
+                        }
+                        crate::AtomicRegisterRelationship::DestinationAliasesData => {
+                            destination == data_register && destination_span == data_span
+                        }
+                        crate::AtomicRegisterRelationship::DestinationAliasesAddress => {
+                            destination == address
+                        }
+                        crate::AtomicRegisterRelationship::DataAliasesAddress => {
+                            data_register == address
+                        }
+                        crate::AtomicRegisterRelationship::DestinationIsZero => destination == 0,
+                        crate::AtomicRegisterRelationship::DataIsZero => data_register == 0,
+                        crate::AtomicRegisterRelationship::LowestConfiguredRegisters => {
+                            address == *bases.first().unwrap_or(&u8::MAX)
+                                && data_register == *data.first().unwrap_or(&u8::MAX)
+                                && destination == *destinations.first().unwrap_or(&u8::MAX)
+                        }
+                        crate::AtomicRegisterRelationship::HighestConfiguredRegisters => {
+                            address == *bases.last().unwrap_or(&u8::MAX)
+                                && data_register == *data.last().unwrap_or(&u8::MAX)
+                                && destination == *destinations.last().unwrap_or(&u8::MAX)
+                        }
+                    };
+                    if selected {
+                        feasible.push(AtomicRegisterPlan {
+                            relationship: *relationship,
+                            address,
+                            data: data_register,
+                            destination,
+                            data_span,
+                            destination_span,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if feasible.is_empty() {
+        return Err(RandomGenerationError::new(
+            "atomic register planner",
+            format!(
+                "configured base range x{base_min}..=x{base_max}, operand range x{operand_min}..=x{operand_max}, data span {data_span}, destination span {destination_span}, and relationship domain {:?} contain no legal assignment",
+                config.atomic_execution_config.register_relationships
+            ),
+        ));
+    }
+    let index = crate::choose_generation_candidate_index(
+        rng,
+        config,
+        feasible.len(),
+        "atomic-register-relationship",
+    );
+    Ok(feasible[index])
+}
+
+fn atomic_register_starts(min: u8, max: u8, span: u8) -> Vec<u8> {
+    if span == 0 || min > max {
+        return Vec::new();
+    }
+    (min..=max)
+        .filter(|start| {
+            (span == 1 || *start % 2 == 0)
+                && start
+                    .checked_add(span - 1)
+                    .is_some_and(|end| end <= max && end <= 31)
+        })
+        .collect()
+}
+
+fn register_spans_overlap(left: u8, left_span: u8, right: u8, right_span: u8) -> bool {
+    let left_end = left.saturating_add(left_span.saturating_sub(1));
+    let right_end = right.saturating_add(right_span.saturating_sub(1));
+    left <= right_end && right <= left_end
+}
+
+/// Select and construct one legal atomic value relationship from the caller's
+/// explicit domain.  Empty compatible domains are errors and never fall back
+/// to anonymous random values or a different operation.
+pub fn plan_atomic_transition<R: rand::Rng>(
+    operation: AtomicSequenceOperation,
+    access_width_bytes: u16,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<AtomicTransitionPlan, RandomGenerationError> {
+    let xlen_bytes = u16::from(config.xlen_bits() / 8);
+    if access_width_bytes > 16 || !matches!(access_width_bytes, 1 | 2 | 4 | 8 | 16) {
+        return Err(RandomGenerationError::new(
+            "atomic transition planner",
+            format!("unsupported access width {access_width_bytes} bytes"),
+        ));
+    }
+    let compatible = config
+        .atomic_execution_config
+        .value_scenarios
+        .iter()
+        .copied()
+        .filter(|scenario| {
+            operation.accepts_scenario(*scenario)
+                && (!matches!(scenario, crate::AtomicValueScenario::Rv64WordHighBitsNoise)
+                    || (config.is_rv64() && access_width_bytes == 4))
+        })
+        .collect::<Vec<_>>();
+    if compatible.is_empty() {
+        return Err(RandomGenerationError::new(
+            "atomic transition planner",
+            format!(
+                "no configured atomic value scenario is compatible with {operation:?}, width={access_width_bytes}, XLEN={}",
+                config.xlen_bits()
+            ),
+        ));
+    }
+    let scenario = compatible[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        compatible.len(),
+        "atomic-value-scenario",
+    )];
+    build_atomic_transition(operation, access_width_bytes, xlen_bytes, scenario, rng)
+}
+
+pub fn build_atomic_transition<R: rand::Rng>(
+    operation: AtomicSequenceOperation,
+    access_width_bytes: u16,
+    xlen_bytes: u16,
+    scenario: crate::AtomicValueScenario,
+    rng: &mut R,
+) -> Result<AtomicTransitionPlan, RandomGenerationError> {
+    if !operation.accepts_scenario(scenario)
+        || (matches!(scenario, crate::AtomicValueScenario::Rv64WordHighBitsNoise)
+            && !(xlen_bytes == 8 && access_width_bytes == 4))
+    {
+        return Err(RandomGenerationError::new(
+            "atomic transition planner",
+            format!(
+                "scenario {scenario:?} is incompatible with {operation:?}, access width {access_width_bytes}, XLEN bytes {xlen_bytes}"
+            ),
+        ));
+    }
+    let access_mask = atomic_width_mask(access_width_bytes);
+    let access_bits = u32::from(access_width_bytes) * 8;
+    let register_width_bytes = access_width_bytes.max(xlen_bytes);
+    let sign_bit = 1u128 << (access_bits - 1);
+    let alternating = alternating_atomic_bits(access_width_bytes);
+    let random_access = random_atomic_u128(rng) & access_mask;
+
+    use crate::AtomicValueScenario as Scenario;
+    let (initial, data_low, compare_low) = match scenario {
+        Scenario::ZeroIdentity => (0, 0, None),
+        Scenario::AllOnes => (access_mask, access_mask, None),
+        Scenario::UnsignedWraparound => (access_mask, 1, None),
+        Scenario::LongCarryPropagation => (sign_bit - 1, 1, None),
+        Scenario::SignedMinimumVsZero => (sign_bit, 0, None),
+        Scenario::SignedMaximumVsNegativeOne => (sign_bit - 1, access_mask, None),
+        Scenario::SignedUnsignedOrderDisagreement => (sign_bit, 1, None),
+        Scenario::EqualOperands => (alternating, alternating, None),
+        Scenario::ComplementaryBits => (alternating, (!alternating) & access_mask, None),
+        Scenario::ByteLaneSentinel => {
+            let sentinel = atomic_byte_lane_sentinel(access_width_bytes);
+            (sentinel, sentinel.rotate_left(8) & access_mask, None)
+        }
+        Scenario::CasMatch => {
+            let initial = alternating;
+            (initial, (!initial) & access_mask, Some(initial))
+        }
+        Scenario::CasMismatchLowBit => {
+            let initial = alternating;
+            (initial, (!initial) & access_mask, Some(initial ^ 1))
+        }
+        Scenario::CasMismatchHighBit => {
+            let initial = alternating;
+            (initial, (!initial) & access_mask, Some(initial ^ sign_bit))
+        }
+        Scenario::SeededHighEntropy => (random_access, random_atomic_u128(rng) & access_mask, None),
+        Scenario::Rv64WordHighBitsNoise => (alternating, (!alternating) & access_mask, None),
+    };
+
+    let high_noise = if matches!(scenario, Scenario::Rv64WordHighBitsNoise) {
+        0xa5a5_5a5au128 << 32
+    } else {
+        0
+    };
+    let data_register = AtomicBitValue::new(register_width_bytes, data_low | high_noise)?;
+    let compare_register = compare_low
+        .map(|value| AtomicBitValue::new(register_width_bytes, value | high_noise))
+        .transpose()?;
+    let initial_memory = AtomicBitValue::new(access_width_bytes, initial)?;
+    let observed_old_value = initial_memory;
+    let data = data_register.truncated(access_width_bytes)?.as_u128();
+    let compare = compare_register
+        .map(|value| value.as_u128() & access_mask)
+        .unwrap_or(0);
+    let (final_value, compare_succeeded) = evaluate_atomic_operation(
+        operation,
+        initial_memory.as_u128(),
+        data,
+        compare,
+        access_width_bytes,
+    );
+
+    Ok(AtomicTransitionPlan {
+        operation,
+        scenario,
+        access_width_bytes,
+        initial_memory,
+        data_register,
+        compare_register,
+        observed_old_value,
+        final_memory: AtomicBitValue::new(access_width_bytes, final_value)?,
+        compare_succeeded,
+    })
+}
+
+pub fn evaluate_atomic_operation(
+    operation: AtomicSequenceOperation,
+    initial: u128,
+    data: u128,
+    compare: u128,
+    access_width_bytes: u16,
+) -> (u128, Option<bool>) {
+    let mask = atomic_width_mask(access_width_bytes);
+    let initial = initial & mask;
+    let data = data & mask;
+    let final_value = match operation {
+        AtomicSequenceOperation::Swap => data,
+        AtomicSequenceOperation::Add => initial.wrapping_add(data) & mask,
+        AtomicSequenceOperation::Xor => initial ^ data,
+        AtomicSequenceOperation::And => initial & data,
+        AtomicSequenceOperation::Or => initial | data,
+        AtomicSequenceOperation::SignedMin => {
+            if signed_atomic_key(initial, access_width_bytes)
+                <= signed_atomic_key(data, access_width_bytes)
+            {
+                initial
+            } else {
+                data
+            }
+        }
+        AtomicSequenceOperation::SignedMax => {
+            if signed_atomic_key(initial, access_width_bytes)
+                >= signed_atomic_key(data, access_width_bytes)
+            {
+                initial
+            } else {
+                data
+            }
+        }
+        AtomicSequenceOperation::UnsignedMin => initial.min(data),
+        AtomicSequenceOperation::UnsignedMax => initial.max(data),
+        AtomicSequenceOperation::CompareAndSwap => {
+            let succeeded = initial == (compare & mask);
+            return (if succeeded { data } else { initial }, Some(succeeded));
+        }
+    };
+    (final_value & mask, None)
+}
+
+fn atomic_width_mask(width_bytes: u16) -> u128 {
+    let bits = u32::from(width_bytes) * 8;
+    if bits == 128 {
+        u128::MAX
+    } else {
+        (1u128 << bits) - 1
+    }
+}
+
+fn signed_atomic_key(value: u128, width_bytes: u16) -> i128 {
+    let bits = u32::from(width_bytes) * 8;
+    if bits == 128 {
+        value as i128
+    } else {
+        ((value & atomic_width_mask(width_bytes)) << (128 - bits)) as i128
+    }
+}
+
+fn random_atomic_u128<R: rand::Rng>(rng: &mut R) -> u128 {
+    u128::from(rng.random::<u64>()) | (u128::from(rng.random::<u64>()) << 64)
+}
+
+fn alternating_atomic_bits(width_bytes: u16) -> u128 {
+    0xa5a5_a5a5_a5a5_a5a5_a5a5_a5a5_a5a5_a5a5u128 & atomic_width_mask(width_bytes)
+}
+
+fn atomic_byte_lane_sentinel(width_bytes: u16) -> u128 {
+    let mut value = 0u128;
+    for byte in 0..width_bytes {
+        value |=
+            u128::from((byte as u8).wrapping_mul(0x31).wrapping_add(0x07)) << (u32::from(byte) * 8);
+    }
+    value
+}
+
 /// Structured sequence-generation metadata for generated instructions and wrappers.
 pub trait InstructionSequenceHints {
     /// Exact canonical mnemonic of the concrete typed catalog variant.

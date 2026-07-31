@@ -1,3 +1,4 @@
+use crate::march_util::InstructionMetadataLookup;
 use crate::*;
 use enum_iterator::all;
 use rand::{SeedableRng, rngs::StdRng};
@@ -857,8 +858,293 @@ fn every_catalog_scalar_memory_variant_has_an_exact_safe_footprint() {
         );
     }
 
-    assert_eq!(counts, [441, 8, 6]);
-    assert_eq!(counts.iter().sum::<usize>(), 455);
+    assert_eq!(counts, [437, 8, 6]);
+    assert_eq!(counts.iter().sum::<usize>(), 451);
+}
+
+#[test]
+fn frozen_atomic_catalog_preserves_joint_dependencies_and_xlen_specific_pairs() {
+    use crate::march_util::InstructionBase;
+    use riscv_instruction_schema::ISABase;
+
+    let catalog: Vec<Instruction> =
+        serde_json::from_str(include_str!("../../../assets/riscv_instructions.json"))
+            .expect("parse embedded frozen instruction catalog");
+
+    for width in ["b", "h"] {
+        for suffix in ["", ".aq", ".rl", ".aqrl"] {
+            let mnemonic = format!("amocas.{width}{suffix}");
+            for (context, base) in [
+                (IsaDecodeContext::RV32, InstructionBase::RV32),
+                (IsaDecodeContext::RV64, InstructionBase::RV64),
+            ] {
+                let asm = format!("{mnemonic} x13, x14, (x8)");
+                let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
+                let metadata = instruction
+                    .instruction_metadata()
+                    .unwrap_or_else(|| panic!("{mnemonic} must expose catalog metadata"));
+                assert_eq!(metadata.extension_name(), "Zabha");
+                assert_eq!(
+                    metadata.required_extensions_for(base),
+                    &["Zaamo".to_string(), "Zacas".to_string()],
+                    "{mnemonic} must retain the joint Zabha+Zacas requirement on {base:?}"
+                );
+            }
+        }
+    }
+
+    for suffix in ["", ".aq", ".rl", ".aqrl"] {
+        let rv32_even = format!("amocas.d{suffix} x12, x14, (x8)");
+        RiscvInstruction::decode_asm_with_context(&rv32_even, IsaDecodeContext::RV32)
+            .unwrap_or_else(|error| panic!("decode legal RV32 pair `{rv32_even}`: {error}"));
+
+        let rv64_odd = format!("amocas.d{suffix} x13, x15, (x8)");
+        RiscvInstruction::decode_asm_with_context(&rv64_odd, IsaDecodeContext::RV64)
+            .unwrap_or_else(|error| {
+                panic!("RV64 AMOCAS.D must retain odd-register coverage `{rv64_odd}`: {error}")
+            });
+
+        let rv64_q_even = format!("amocas.q{suffix} x12, x14, (x8)");
+        RiscvInstruction::decode_asm_with_context(&rv64_q_even, IsaDecodeContext::RV64)
+            .unwrap_or_else(|error| panic!("decode legal RV64 pair `{rv64_q_even}`: {error}"));
+
+        for (mnemonic, base, unrestricted_base) in [
+            (
+                format!("amocas.d{suffix}"),
+                ISABase::RV32,
+                Some(ISABase::RV64),
+            ),
+            (format!("amocas.q{suffix}"), ISABase::RV64, None),
+        ] {
+            let record = catalog
+                .iter()
+                .find(|instruction| instruction.name == mnemonic)
+                .unwrap_or_else(|| panic!("missing frozen catalog record {mnemonic}"));
+            for operand_name in ["xd", "xs2"] {
+                let operand = record
+                    .operands
+                    .iter()
+                    .find(|operand| operand.name == operand_name)
+                    .unwrap_or_else(|| panic!("missing {operand_name} on {mnemonic}"));
+                let restriction = operand.restrictions_for(base).unwrap_or_else(|| {
+                    panic!("{mnemonic} {operand_name} must be a register pair on {base}")
+                });
+                assert_eq!(
+                    restriction.multiple_of,
+                    Some(2),
+                    "{mnemonic} {operand_name}"
+                );
+                assert_eq!(
+                    restriction.min_max,
+                    Some((0, 30)),
+                    "{mnemonic} {operand_name}"
+                );
+                if let Some(unrestricted_base) = unrestricted_base {
+                    assert_eq!(
+                        operand.restrictions_for(unrestricted_base),
+                        None,
+                        "{mnemonic} {operand_name} must remain scalar on {unrestricted_base}"
+                    );
+                }
+            }
+        }
+    }
+
+    for mnemonic in ["ld.aq", "ld.aqrl", "sd.rl", "sd.aqrl"] {
+        let asm = format!("{mnemonic} x13, (x8)");
+        let record = catalog
+            .iter()
+            .find(|instruction| instruction.name == mnemonic)
+            .unwrap_or_else(|| panic!("missing frozen catalog record {mnemonic}"));
+        assert_eq!(
+            record.isa_bases,
+            vec![ISABase::RV64],
+            "Zalasr doubleword forms are RV64-only: {asm}"
+        );
+        assert!(
+            record
+                .operands
+                .iter()
+                .all(|operand| !operand.bit_lengths.contains_key(&ISABase::RV32))
+        );
+        assert!(!record.required_extensions.contains_key(&ISABase::RV32));
+        RiscvInstruction::decode_asm_with_context(&asm, IsaDecodeContext::RV64)
+            .unwrap_or_else(|error| panic!("decode legal RV64 Zalasr `{asm}`: {error}"));
+    }
+}
+
+#[test]
+fn every_atomic_and_ordering_catalog_record_has_typed_concurrency_metadata() {
+    use crate::march_util::{InstructionBase, lookup_instruction_metadata};
+    use riscv_instruction_schema::{AtomicOperationKind, MemoryConcurrencyClass};
+
+    let catalog: Vec<Instruction> =
+        serde_json::from_str(include_str!("../../../assets/riscv_instructions.json"))
+            .expect("parse embedded frozen instruction catalog");
+    let direct_extensions = ["Zaamo", "Zabha", "Zacas", "Zalasr", "Zalrsc", "Zawrs"];
+    let direct = catalog
+        .iter()
+        .filter(|instruction| direct_extensions.contains(&instruction.extension.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(direct.len(), 198);
+    assert!(direct.iter().all(|instruction| {
+        instruction
+            .semantics
+            .concurrency
+            .as_ref()
+            .is_some_and(|semantics| {
+                lookup_instruction_metadata(&instruction.name)
+                    .and_then(|metadata| metadata.concurrency_semantics())
+                    == Some(semantics)
+            })
+    }));
+
+    let classes = direct
+        .iter()
+        .fold(HashMap::new(), |mut counts, instruction| {
+            *counts
+                .entry(
+                    instruction
+                        .semantics
+                        .concurrency
+                        .as_ref()
+                        .expect("typed concurrency metadata")
+                        .class,
+                )
+                .or_insert(0usize) += 1;
+            counts
+        });
+    assert_eq!(classes[&MemoryConcurrencyClass::AtomicRmw], 144);
+    assert_eq!(classes[&MemoryConcurrencyClass::CompareAndSwap], 20);
+    assert_eq!(classes[&MemoryConcurrencyClass::AcquireLoad], 8);
+    assert_eq!(classes[&MemoryConcurrencyClass::ReleaseStore], 8);
+    assert_eq!(classes[&MemoryConcurrencyClass::LoadReserved], 8);
+    assert_eq!(classes[&MemoryConcurrencyClass::StoreConditional], 8);
+    assert_eq!(classes[&MemoryConcurrencyClass::ReservationWait], 2);
+
+    let atomic_profiles = direct
+        .iter()
+        .filter(|instruction| matches!(instruction.extension.as_str(), "Zaamo" | "Zabha" | "Zacas"))
+        .map(|instruction| {
+            let metadata = lookup_instruction_metadata(&instruction.name)
+                .unwrap_or_else(|| panic!("missing metadata for {}", instruction.name));
+            let base = if instruction
+                .isa_bases
+                .contains(&riscv_instruction_schema::ISABase::RV64)
+            {
+                InstructionBase::RV64
+            } else {
+                InstructionBase::RV32
+            };
+            metadata
+                .atomic_profile(base)
+                .unwrap_or_else(|| panic!("missing atomic profile for {}", instruction.name))
+        })
+        .count();
+    assert_eq!(atomic_profiles, 164);
+
+    let cas_d = lookup_instruction_metadata("amocas.d").expect("AMOCAS.D metadata");
+    assert_eq!(
+        cas_d
+            .concurrency_semantics()
+            .and_then(|semantics| semantics.atomic_operation),
+        Some(AtomicOperationKind::CompareAndSwap)
+    );
+    assert_eq!(
+        cas_d
+            .atomic_profile(InstructionBase::RV32)
+            .expect("RV32 AMOCAS.D profile")
+            .destination_register_span,
+        2
+    );
+    assert_eq!(
+        cas_d
+            .atomic_profile(InstructionBase::RV64)
+            .expect("RV64 AMOCAS.D profile")
+            .destination_register_span,
+        1
+    );
+
+    for name in ["ssamoswap.w", "ssamoswap.d"] {
+        let metadata = lookup_instruction_metadata(name)
+            .unwrap_or_else(|| panic!("missing shadow-stack atomic metadata for {name}"));
+        assert_eq!(
+            metadata
+                .concurrency_semantics()
+                .expect("shadow-stack concurrency metadata")
+                .class,
+            MemoryConcurrencyClass::ShadowStackAtomic
+        );
+    }
+}
+
+#[test]
+fn frozen_catalog_concurrency_inventory_has_no_untyped_memory_instruction() {
+    use crate::march_util::lookup_instruction_metadata;
+    use riscv_instruction_schema::MemoryConcurrencyClass;
+
+    let catalog: Vec<Instruction> =
+        serde_json::from_str(include_str!("../../../assets/riscv_instructions.json"))
+            .expect("parse embedded frozen instruction catalog");
+    let typed = catalog
+        .iter()
+        .filter_map(|instruction| {
+            instruction
+                .semantics
+                .concurrency
+                .as_ref()
+                .map(|semantics| (instruction, semantics))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(typed.len(), 593);
+
+    let counts = typed
+        .iter()
+        .fold(HashMap::new(), |mut counts, (_, semantics)| {
+            *counts.entry(semantics.class).or_insert(0usize) += 1;
+            counts
+        });
+    for (class, expected) in [
+        (MemoryConcurrencyClass::PlainLoad, 208),
+        (MemoryConcurrencyClass::PlainStore, 155),
+        (MemoryConcurrencyClass::AtomicRmw, 144),
+        (MemoryConcurrencyClass::CompareAndSwap, 20),
+        (MemoryConcurrencyClass::LoadReserved, 8),
+        (MemoryConcurrencyClass::StoreConditional, 8),
+        (MemoryConcurrencyClass::AcquireLoad, 8),
+        (MemoryConcurrencyClass::ReleaseStore, 8),
+        (MemoryConcurrencyClass::ReservationWait, 2),
+        (MemoryConcurrencyClass::MemoryFence, 2),
+        (MemoryConcurrencyClass::InstructionFetchFence, 1),
+        (MemoryConcurrencyClass::TranslationFence, 8),
+        (MemoryConcurrencyClass::CacheBlockOperation, 4),
+        (MemoryConcurrencyClass::PrefetchHint, 3),
+        (MemoryConcurrencyClass::ShadowStackAtomic, 2),
+        (MemoryConcurrencyClass::ShadowStackLoad, 2),
+        (MemoryConcurrencyClass::ShadowStackStore, 2),
+        (MemoryConcurrencyClass::StackFrameLoad, 3),
+        (MemoryConcurrencyClass::StackFrameStore, 1),
+        (MemoryConcurrencyClass::TableJumpRead, 2),
+        (MemoryConcurrencyClass::ProcessorWait, 1),
+        (MemoryConcurrencyClass::SpinLoopHint, 1),
+    ] {
+        assert_eq!(counts.get(&class), Some(&expected), "{class:?}");
+    }
+
+    for (instruction, semantics) in typed {
+        let runtime = lookup_instruction_metadata(&instruction.name)
+            .unwrap_or_else(|| panic!("missing runtime metadata for {}", instruction.name));
+        assert_eq!(
+            runtime.concurrency_semantics(),
+            Some(semantics),
+            "{}",
+            instruction.name
+        );
+    }
+    assert!(catalog.iter().all(|instruction| {
+        instruction.memory_access.is_none() || instruction.semantics.concurrency.is_some()
+    }));
 }
 
 #[test]

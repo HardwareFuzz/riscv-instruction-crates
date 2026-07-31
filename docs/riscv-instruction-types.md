@@ -464,8 +464,10 @@ let lr_sc_execution_config = LrScExecutionConfig {
 - 空 scenario 域不会补成任意失败路径，eventual-success 缺 eventuality/no-writer capability、或
   forced-failure 缺 trap-handler capability 时都在生成前返回错误。
 
-该模型覆盖单 hart success 与规范必败的 intervening-SC 关系。跨 hart reservation invalidation 和持续
-竞争仍由上层 testcase 拓扑单独建模，不能从这个单 hart配置推断。
+该模型覆盖单 hart success 与规范必败的 intervening-SC 关系。上层 testcase 拓扑已经另外实现六种
+确定性跨 hart writer：同地址及显式 64B/128B reservation region 内不同地址的普通 store、AMO 和
+成功 SC。它们不改变这个单 hart 配置的含义；连续竞争、停止干扰后的 progress、无先前 LR、地址/宽度
+不匹配和 Zawrs 外部唤醒仍按多 hart 计划继续补齐。
 
 ### CsrSelectionConfig
 

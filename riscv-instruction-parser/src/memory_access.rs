@@ -1,5 +1,9 @@
 use regex::Regex;
-use riscv_instruction_schema::{AssemblySyntax, Instruction, MemoryAccessKind, MemoryAddressInfo};
+use riscv_instruction_schema::{
+    AssemblySyntax, Instruction, InstructionConcurrencySemantics, MemoryAccessKind,
+    MemoryAddressInfo, MemoryConcurrencyClass,
+};
+use std::collections::BTreeMap;
 
 fn strip_atomic_ordering_suffix(name: &str) -> &str {
     for suffix in [".aqrl", ".aq", ".rl"] {
@@ -139,6 +143,12 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
             info.offset_operand = Some("uimm".to_string());
         }
 
+        if let Some(info) = mem_info.as_ref()
+            && inst.semantics.concurrency.is_none()
+        {
+            inst.semantics.concurrency = Some(plain_memory_concurrency_semantics(inst, info));
+        }
+
         if mem_info.is_some() {
             mem_instruction_count += 1;
         }
@@ -146,4 +156,81 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
     }
 
     mem_instruction_count
+}
+
+fn plain_memory_concurrency_semantics(
+    instruction: &Instruction,
+    memory: &MemoryAddressInfo,
+) -> InstructionConcurrencySemantics {
+    let (class, data_operand, result_operand) = if is_plain_load_name(&instruction.name) {
+        (
+            MemoryConcurrencyClass::PlainLoad,
+            None,
+            first_present_operand(instruction, &["xd", "fd", "vd"]),
+        )
+    } else if is_plain_store_name(&instruction.name) {
+        (
+            MemoryConcurrencyClass::PlainStore,
+            first_present_operand(instruction, &["xs2", "fs2", "vs3"]),
+            None,
+        )
+    } else {
+        panic!(
+            "memory instruction `{}` has no load/store concurrency classification",
+            instruction.name
+        );
+    };
+
+    InstructionConcurrencySemantics {
+        class,
+        atomic_operation: None,
+        access_width_bytes: match memory.access {
+            MemoryAccessKind::Fixed { bytes } => Some(bytes),
+            MemoryAccessKind::Vector
+            | MemoryAccessKind::CacheBlock
+            | MemoryAccessKind::Prefetch => None,
+        },
+        fixed_ordering: None,
+        aq_operand: None,
+        rl_operand: None,
+        address_operand: memory.base_register_operand.clone(),
+        data_operand,
+        compare_operand: None,
+        replacement_operand: None,
+        result_operand,
+        status_operand: None,
+        register_spans: BTreeMap::new(),
+        result_semantics: BTreeMap::new(),
+        release_on_success_only: false,
+    }
+}
+
+fn is_plain_load_name(name: &str) -> bool {
+    name.starts_with("vl")
+        || name.starts_with("hlv")
+        || name.starts_with("c.l")
+        || name.starts_with("c.fl")
+        || name.starts_with("fl")
+        || matches!(name, "lb" | "lbu" | "lh" | "lhu" | "lw" | "lwu" | "ld")
+}
+
+fn is_plain_store_name(name: &str) -> bool {
+    name.starts_with("vs")
+        || name.starts_with("hsv")
+        || name.starts_with("c.s")
+        || name.starts_with("c.fs")
+        || name.starts_with("fs")
+        || matches!(name, "sb" | "sh" | "sw" | "sd")
+}
+
+fn first_present_operand(instruction: &Instruction, candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|candidate| {
+            instruction
+                .operands
+                .iter()
+                .any(|operand| operand.name == **candidate)
+        })
+        .map(|candidate| (*candidate).to_string())
 }
