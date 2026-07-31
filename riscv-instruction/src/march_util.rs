@@ -9,6 +9,7 @@ use riscv_instruction_schema::{
 };
 use riscv_instruction_types::{
     AtomicInstructionProfile, AtomicMemoryOrdering, AtomicSequenceOperation,
+    LrScInstructionProfile, LrScSequenceOperation,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,6 +324,65 @@ impl InstructionMetadata {
             data_register_span,
             destination_register_span,
             release_on_success_only: semantics.release_on_success_only,
+        })
+    }
+
+    /// Runtime profile for the typed Zalrsc LR/SC family.  This deliberately
+    /// exposes the status destination of SC separately from the result
+    /// destination of LR, so execution adapters do not infer that distinction
+    /// from rendered assembly.
+    pub fn lr_sc_profile(&self, isa_base: InstructionBase) -> Option<LrScInstructionProfile> {
+        let semantics = self.concurrency.as_ref()?;
+        let operation = match semantics.atomic_operation? {
+            CatalogAtomicOperation::LoadReserved => match semantics.access_width_bytes? {
+                4 => LrScSequenceOperation::LoadReservedWord,
+                8 => LrScSequenceOperation::LoadReservedDoubleword,
+                _ => return None,
+            },
+            CatalogAtomicOperation::StoreConditional => match semantics.access_width_bytes? {
+                4 => LrScSequenceOperation::StoreConditionalWord,
+                8 => LrScSequenceOperation::StoreConditionalDoubleword,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let ordering = match semantics.fixed_ordering? {
+            CatalogMemoryOrdering::Relaxed => AtomicMemoryOrdering::Relaxed,
+            CatalogMemoryOrdering::Acquire => AtomicMemoryOrdering::Acquire,
+            CatalogMemoryOrdering::Release => AtomicMemoryOrdering::Release,
+            CatalogMemoryOrdering::AcquireRelease => AtomicMemoryOrdering::AcquireRelease,
+        };
+        let catalog_base = match isa_base {
+            InstructionBase::RV32 => CatalogIsaBase::RV32,
+            InstructionBase::RV64 => CatalogIsaBase::RV64,
+        };
+        let span = |operand: &str| {
+            semantics
+                .register_spans
+                .get(&catalog_base)
+                .and_then(|spans| spans.get(operand))
+                .copied()
+                .unwrap_or(1)
+        };
+        let address_operand = semantics.address_operand.clone()?;
+        let data_operand = semantics.data_operand.clone();
+        let result_operand = match operation {
+            LrScSequenceOperation::LoadReservedWord
+            | LrScSequenceOperation::LoadReservedDoubleword => semantics.result_operand.clone()?,
+            LrScSequenceOperation::StoreConditionalWord
+            | LrScSequenceOperation::StoreConditionalDoubleword => {
+                semantics.status_operand.clone()?
+            }
+        };
+        Some(LrScInstructionProfile {
+            operation,
+            access_width_bytes: semantics.access_width_bytes?,
+            ordering,
+            address_operand,
+            data_register_span: data_operand.as_deref().map_or(0, span),
+            result_register_span: span(&result_operand),
+            data_operand,
+            result_operand,
         })
     }
 

@@ -705,6 +705,25 @@ pub enum AtomicMemoryOrdering {
     AcquireRelease,
 }
 
+/// Typed catalog profile for a scalar LR or SC target.  LR/SC is not modeled
+/// as an ordinary AMO transition: its architectural outcome additionally
+/// depends on a reservation and execution-environment progress contract.
+/// Keeping operands, spans, width, and ordering here lets multi-hart runners
+/// construct those contracts without recovering facts from mnemonic text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LrScInstructionProfile {
+    pub operation: LrScSequenceOperation,
+    pub access_width_bytes: u16,
+    pub ordering: AtomicMemoryOrdering,
+    pub address_operand: String,
+    /// `None` for LR; SC supplies the value to conditionally store.
+    pub data_operand: Option<String>,
+    /// LR destination or SC status destination, respectively.
+    pub result_operand: String,
+    pub data_register_span: u8,
+    pub result_register_span: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtomicInstructionProfile {
     pub operation: AtomicSequenceOperation,

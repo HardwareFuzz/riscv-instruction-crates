@@ -1077,6 +1077,32 @@ fn every_atomic_and_ordering_catalog_record_has_typed_concurrency_metadata() {
             MemoryConcurrencyClass::ShadowStackAtomic
         );
     }
+
+    for (name, base, operation, width, has_data) in [
+        (
+            "lr.w.aq",
+            InstructionBase::RV32,
+            riscv_instruction_types::LrScSequenceOperation::LoadReservedWord,
+            4,
+            false,
+        ),
+        (
+            "sc.d.aqrl",
+            InstructionBase::RV64,
+            riscv_instruction_types::LrScSequenceOperation::StoreConditionalDoubleword,
+            8,
+            true,
+        ),
+    ] {
+        let profile = lookup_instruction_metadata(name)
+            .unwrap_or_else(|| panic!("missing LR/SC metadata for {name}"))
+            .lr_sc_profile(base)
+            .unwrap_or_else(|| panic!("missing typed LR/SC profile for {name}"));
+        assert_eq!(profile.operation, operation);
+        assert_eq!(profile.access_width_bytes, width);
+        assert_eq!(profile.data_operand.is_some(), has_data);
+        assert_eq!(profile.address_operand, "xs1");
+    }
 }
 
 #[test]
