@@ -218,6 +218,8 @@ fn infer_concurrency_semantics(
             MemoryConcurrencyClass::CacheBlockOperation
         }
         "prefetch.i" | "prefetch.r" | "prefetch.w" => MemoryConcurrencyClass::PrefetchHint,
+        "ntl.p1" | "ntl.pall" | "ntl.s1" | "ntl.all" | "c.ntl.p1" | "c.ntl.pall" | "c.ntl.s1"
+        | "c.ntl.all" => MemoryConcurrencyClass::NonTemporalHint,
         "sspopchk.x1" | "sspopchk.x5" => MemoryConcurrencyClass::ShadowStackLoad,
         "sspush.x1" | "sspush.x5" => MemoryConcurrencyClass::ShadowStackStore,
         "cm.pop" | "cm.popret" | "cm.popretz" => MemoryConcurrencyClass::StackFrameLoad,
@@ -745,6 +747,8 @@ mod tests {
             ("sfence.vma", MemoryConcurrencyClass::TranslationFence),
             ("cbo.flush", MemoryConcurrencyClass::CacheBlockOperation),
             ("prefetch.r", MemoryConcurrencyClass::PrefetchHint),
+            ("ntl.pall", MemoryConcurrencyClass::NonTemporalHint),
+            ("c.ntl.all", MemoryConcurrencyClass::NonTemporalHint),
             ("sspopchk.x1", MemoryConcurrencyClass::ShadowStackLoad),
             ("sspush.x5", MemoryConcurrencyClass::ShadowStackStore),
             ("cm.popret", MemoryConcurrencyClass::StackFrameLoad),

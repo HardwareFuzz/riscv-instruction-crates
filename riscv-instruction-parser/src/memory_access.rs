@@ -1,7 +1,7 @@
 use regex::Regex;
 use riscv_instruction_schema::{
-    AssemblySyntax, Instruction, InstructionConcurrencySemantics, MemoryAccessKind,
-    MemoryAddressInfo, MemoryConcurrencyClass,
+    AssemblySyntax, AtomicResultSemantics, ISABase, Instruction, InstructionConcurrencySemantics,
+    MemoryAccessKind, MemoryAddressInfo, MemoryConcurrencyClass,
 };
 use std::collections::BTreeMap;
 
@@ -181,6 +181,23 @@ fn plain_memory_concurrency_semantics(
         );
     };
 
+    let mut register_spans = BTreeMap::new();
+    let mut result_semantics = BTreeMap::new();
+    if instruction.isa_bases.contains(&ISABase::RV32)
+        && matches!(
+            instruction.name.as_str(),
+            "ld" | "sd" | "c.ld" | "c.sd" | "c.ldsp" | "c.sdsp"
+        )
+    {
+        let pair_operand = result_operand.as_ref().or(data_operand.as_ref());
+        if let Some(pair_operand) = pair_operand {
+            register_spans.insert(ISABase::RV32, BTreeMap::from([(pair_operand.clone(), 2)]));
+        }
+        if result_operand.is_some() {
+            result_semantics.insert(ISABase::RV32, AtomicResultSemantics::RegisterPair);
+        }
+    }
+
     InstructionConcurrencySemantics {
         class,
         atomic_operation: None,
@@ -199,8 +216,8 @@ fn plain_memory_concurrency_semantics(
         replacement_operand: None,
         result_operand,
         status_operand: None,
-        register_spans: BTreeMap::new(),
-        result_semantics: BTreeMap::new(),
+        register_spans,
+        result_semantics,
         release_on_success_only: false,
     }
 }

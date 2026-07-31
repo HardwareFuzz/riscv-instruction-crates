@@ -658,6 +658,7 @@ pub enum MemoryConcurrencyClass {
     TranslationFence,
     CacheBlockOperation,
     PrefetchHint,
+    NonTemporalHint,
     ShadowStackAtomic,
     ShadowStackLoad,
     ShadowStackStore,

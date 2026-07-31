@@ -858,8 +858,8 @@ fn every_catalog_scalar_memory_variant_has_an_exact_safe_footprint() {
         );
     }
 
-    assert_eq!(counts, [437, 8, 6]);
-    assert_eq!(counts.iter().sum::<usize>(), 451);
+    assert_eq!(counts, [440, 8, 6]);
+    assert_eq!(counts.iter().sum::<usize>(), 454);
 }
 
 #[test]
@@ -1097,7 +1097,7 @@ fn frozen_catalog_concurrency_inventory_has_no_untyped_memory_instruction() {
                 .map(|semantics| (instruction, semantics))
         })
         .collect::<Vec<_>>();
-    assert_eq!(typed.len(), 593);
+    assert_eq!(typed.len(), 601);
 
     let counts = typed
         .iter()
@@ -1120,6 +1120,7 @@ fn frozen_catalog_concurrency_inventory_has_no_untyped_memory_instruction() {
         (MemoryConcurrencyClass::TranslationFence, 8),
         (MemoryConcurrencyClass::CacheBlockOperation, 4),
         (MemoryConcurrencyClass::PrefetchHint, 3),
+        (MemoryConcurrencyClass::NonTemporalHint, 8),
         (MemoryConcurrencyClass::ShadowStackAtomic, 2),
         (MemoryConcurrencyClass::ShadowStackLoad, 2),
         (MemoryConcurrencyClass::ShadowStackStore, 2),

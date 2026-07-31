@@ -14,7 +14,9 @@ pub mod report_generator;
 mod tests {
     use super::memory_access::with_memory_access_info;
     use super::parser::parse_insts_from_riscv_unified_db;
-    use riscv_instruction_schema::{Instruction, MemoryAccessKind, MemoryConcurrencyClass};
+    use riscv_instruction_schema::{
+        AtomicResultSemantics, ISABase, Instruction, MemoryAccessKind, MemoryConcurrencyClass,
+    };
     use std::{
         path::Path,
         time::{SystemTime, UNIX_EPOCH},
@@ -118,6 +120,36 @@ mod tests {
             c_lwsp_inst.memory_access.as_ref().unwrap().offset_operand,
             Some("uimm".to_string())
         );
+
+        for (name, operand) in [
+            ("ld", "xd"),
+            ("sd", "xs2"),
+            ("c.ld", "xd"),
+            ("c.sd", "xs2"),
+            ("c.ldsp", "xd"),
+            ("c.sdsp", "xs2"),
+        ] {
+            let instruction = new_instructions
+                .iter()
+                .find(|instruction| instruction.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert!(
+                instruction.isa_bases.contains(&ISABase::RV32),
+                "{name} must retain its RV32 Zilsd/Zclsd form"
+            );
+            let concurrency = instruction
+                .semantics
+                .concurrency
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing concurrency semantics for {name}"));
+            assert_eq!(concurrency.register_spans[&ISABase::RV32][operand], 2);
+            if name.contains("ld") {
+                assert_eq!(
+                    concurrency.result_semantics[&ISABase::RV32],
+                    AtomicResultSemantics::RegisterPair
+                );
+            }
+        }
 
         for name in ["c.lh", "c.lhu", "c.sh"] {
             let instruction = new_instructions

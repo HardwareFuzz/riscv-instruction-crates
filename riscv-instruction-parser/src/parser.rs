@@ -166,7 +166,7 @@ fn resolve_instruction_extension(
     fallback_extension: &ISAExtension,
     extension_supported_bases: &ExtensionSupportedBases,
 ) -> ISAExtension {
-    let candidate_bases = declared_isa_bases(yaml_inst);
+    let candidate_bases = declared_isa_bases(yaml_inst, extension_supported_bases);
     let mut extension_names = Vec::new();
     collect_extension_names(&yaml_inst.defined_by, &mut extension_names);
 
@@ -745,7 +745,7 @@ fn determine_isa_bases(
     extension: &ISAExtension,
     extension_supported_bases: &ExtensionSupportedBases,
 ) -> Vec<ISABase> {
-    let mut isa_bases = declared_isa_bases(yaml_inst);
+    let mut isa_bases = declared_isa_bases(yaml_inst, extension_supported_bases);
 
     if let Some(supported_bases) = extension_supported_bases.get(extension.as_str()) {
         let filtered = isa_bases
@@ -761,7 +761,10 @@ fn determine_isa_bases(
     isa_bases
 }
 
-fn declared_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
+fn declared_isa_bases(
+    yaml_inst: &YamlInstruction,
+    extension_supported_bases: &ExtensionSupportedBases,
+) -> Vec<ISABase> {
     // First check whether the instruction declares an explicit `base` field.
     if let Some(base_value) = &yaml_inst.base {
         match base_value {
@@ -771,41 +774,48 @@ fn declared_isa_bases(yaml_inst: &YamlInstruction) -> Vec<ISABase> {
         }
     }
 
-    let mut xlen_constraints = HashSet::new();
-    collect_defined_by_xlens(&yaml_inst.defined_by, &mut xlen_constraints);
-
-    if xlen_constraints.len() == 1 {
-        if xlen_constraints.contains(&32) {
-            return vec![ISABase::RV32];
-        }
-        if xlen_constraints.contains(&64) {
-            return vec![ISABase::RV64];
-        }
-    }
-
-    if !xlen_constraints.is_empty() {
-        let mut isa_bases = Vec::new();
-        if xlen_constraints.contains(&32) {
-            isa_bases.push(ISABase::RV32);
-        }
-        if xlen_constraints.contains(&64) {
-            isa_bases.push(ISABase::RV64);
-        }
-        if isa_bases.is_empty() {
-            vec![ISABase::RV32, ISABase::RV64]
-        } else {
-            isa_bases
-        }
-    } else {
-        vec![ISABase::RV32, ISABase::RV64]
-    }
+    let supported = formula_supported_bases(&yaml_inst.defined_by, extension_supported_bases);
+    [ISABase::RV32, ISABase::RV64]
+        .into_iter()
+        .filter(|base| supported.contains(base))
+        .collect()
 }
 
-fn collect_defined_by_xlens(value: &serde_yaml::Value, xlens: &mut HashSet<u8>) {
+fn all_isa_bases() -> std::collections::BTreeSet<ISABase> {
+    [ISABase::RV32, ISABase::RV64].into_iter().collect()
+}
+
+/// Return the XLENs for which a Unified DB `definedBy` formula has at least one
+/// satisfiable positive branch.
+///
+/// Looking only for explicit `xlen:` leaves loses alternatives whose XLEN is
+/// carried by extension metadata.  For example, `c.ld`, `c.sd`, and `c.sdsp`
+/// are defined by `(XLEN=64 && Zca) || Zclsd`; the second branch has no explicit
+/// `xlen`, while `Zclsd` itself is RV32-only.  Evaluate `allOf` as intersection
+/// and `anyOf`/`oneOf` as union so both ownership branches survive catalog
+/// generation.
+fn formula_supported_bases(
+    value: &serde_yaml::Value,
+    extension_supported_bases: &ExtensionSupportedBases,
+) -> std::collections::BTreeSet<ISABase> {
     match value {
         serde_yaml::Value::Mapping(mapping) => {
+            if let Some(negated) = mapping.get(serde_yaml::Value::String("not".to_string())) {
+                if !formula_contains_xlen(negated) {
+                    // Omitting an extension is possible on either XLEN; a
+                    // negative extension requirement therefore does not
+                    // remove that extension's supported XLENs from the
+                    // instruction formula.
+                    return all_isa_bases();
+                }
+                let excluded = formula_supported_bases(negated, extension_supported_bases);
+                return all_isa_bases().difference(&excluded).copied().collect();
+            }
+
+            let mut constraints = Vec::new();
+
             if let Some(xlen_value) = mapping.get(serde_yaml::Value::String("xlen".to_string())) {
-                let parsed_xlen = xlen_value
+                let xlen = xlen_value
                     .as_u64()
                     .and_then(|value| u8::try_from(value).ok())
                     .or_else(|| {
@@ -813,23 +823,183 @@ fn collect_defined_by_xlens(value: &serde_yaml::Value, xlens: &mut HashSet<u8>) 
                             .as_i64()
                             .and_then(|value| u8::try_from(value).ok())
                     });
+                constraints.push(match xlen {
+                    Some(32) => [ISABase::RV32].into_iter().collect(),
+                    Some(64) => [ISABase::RV64].into_iter().collect(),
+                    _ => all_isa_bases(),
+                });
+            }
 
-                if let Some(xlen) = parsed_xlen {
-                    if matches!(xlen, 32 | 64) {
-                        xlens.insert(xlen);
-                    }
+            if let Some(name) = mapping
+                .get(serde_yaml::Value::String("name".to_string()))
+                .and_then(serde_yaml::Value::as_str)
+            {
+                constraints.push(
+                    extension_supported_bases
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(all_isa_bases),
+                );
+            }
+
+            if let Some(extension) = mapping.get(serde_yaml::Value::String("extension".to_string()))
+            {
+                constraints.push(formula_supported_bases(
+                    extension,
+                    extension_supported_bases,
+                ));
+            }
+
+            if let Some(all_of) = mapping.get(serde_yaml::Value::String("allOf".to_string())) {
+                constraints.push(formula_sequence_intersection(
+                    all_of,
+                    extension_supported_bases,
+                ));
+            }
+
+            for key in ["anyOf", "oneOf"] {
+                if let Some(alternatives) = mapping.get(serde_yaml::Value::String(key.to_string()))
+                {
+                    constraints.push(formula_sequence_union(
+                        alternatives,
+                        extension_supported_bases,
+                    ));
                 }
             }
 
-            for child in mapping.values() {
-                collect_defined_by_xlens(child, xlens);
-            }
+            constraints
+                .into_iter()
+                .fold(all_isa_bases(), |possible, constraint| {
+                    possible.intersection(&constraint).copied().collect()
+                })
         }
-        serde_yaml::Value::Sequence(sequence) => {
-            for child in sequence {
-                collect_defined_by_xlens(child, xlens);
-            }
+        serde_yaml::Value::Sequence(_) => formula_sequence_union(value, extension_supported_bases),
+        _ => all_isa_bases(),
+    }
+}
+
+fn formula_contains_xlen(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => {
+            mapping.contains_key(serde_yaml::Value::String("xlen".to_string()))
+                || mapping.values().any(formula_contains_xlen)
         }
-        _ => {}
+        serde_yaml::Value::Sequence(sequence) => sequence.iter().any(formula_contains_xlen),
+        _ => false,
+    }
+}
+
+fn formula_sequence_intersection(
+    value: &serde_yaml::Value,
+    extension_supported_bases: &ExtensionSupportedBases,
+) -> std::collections::BTreeSet<ISABase> {
+    let Some(sequence) = value.as_sequence() else {
+        return formula_supported_bases(value, extension_supported_bases);
+    };
+    sequence.iter().fold(all_isa_bases(), |possible, child| {
+        possible
+            .intersection(&formula_supported_bases(child, extension_supported_bases))
+            .copied()
+            .collect()
+    })
+}
+
+fn formula_sequence_union(
+    value: &serde_yaml::Value,
+    extension_supported_bases: &ExtensionSupportedBases,
+) -> std::collections::BTreeSet<ISABase> {
+    let Some(sequence) = value.as_sequence() else {
+        return formula_supported_bases(value, extension_supported_bases);
+    };
+    sequence
+        .iter()
+        .fold(std::collections::BTreeSet::new(), |mut possible, child| {
+            possible.extend(formula_supported_bases(child, extension_supported_bases));
+            possible
+        })
+}
+
+#[cfg(test)]
+mod isa_base_tests {
+    use super::*;
+
+    #[test]
+    fn extension_only_alternative_contributes_its_supported_xlen() {
+        let formula: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+anyOf:
+  - allOf:
+      - xlen: 64
+      - extension:
+          name: Zca
+  - extension:
+      name: Zclsd
+"#,
+        )
+        .expect("valid definedBy formula");
+        let supported = ExtensionSupportedBases::from([
+            (
+                "Zca".to_string(),
+                [ISABase::RV32, ISABase::RV64].into_iter().collect(),
+            ),
+            ("Zclsd".to_string(), [ISABase::RV32].into_iter().collect()),
+        ]);
+
+        assert_eq!(
+            formula_supported_bases(&formula, &supported),
+            [ISABase::RV32, ISABase::RV64].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn all_of_intersects_xlen_and_extension_capability() {
+        let formula: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+allOf:
+  - xlen: 64
+  - extension:
+      name: Zca
+"#,
+        )
+        .expect("valid definedBy formula");
+        let supported = ExtensionSupportedBases::from([(
+            "Zca".to_string(),
+            [ISABase::RV32, ISABase::RV64].into_iter().collect(),
+        )]);
+
+        assert_eq!(
+            formula_supported_bases(&formula, &supported),
+            [ISABase::RV64].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn negative_extension_requirement_does_not_remove_its_xlens() {
+        let formula: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+allOf:
+  - extension:
+      name: Zca
+  - not:
+      extension:
+        name: Zcd
+"#,
+        )
+        .expect("valid definedBy formula");
+        let supported = ExtensionSupportedBases::from([
+            (
+                "Zca".to_string(),
+                [ISABase::RV32, ISABase::RV64].into_iter().collect(),
+            ),
+            (
+                "Zcd".to_string(),
+                [ISABase::RV32, ISABase::RV64].into_iter().collect(),
+            ),
+        ]);
+
+        assert_eq!(
+            formula_supported_bases(&formula, &supported),
+            [ISABase::RV32, ISABase::RV64].into_iter().collect()
+        );
     }
 }

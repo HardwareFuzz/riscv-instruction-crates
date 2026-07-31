@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-08-01 00:18:25
+**报告生成时间**: 2026-08-01 01:37:40
 
 ## 📊 概览统计
 
@@ -866,7 +866,7 @@
 | `c.jal` | RV32 | 1 | `c.jal . + {imm}` | `imm` | `imm`: RV32:11 | `imm`: 2的倍数 |
 | `c.jalr` | RV32/64 | 1 | `c.jalr {xs1}` | `xs1` | `xs1`: RV32:5, RV64:5 | `xs1`: 禁止:0 |
 | `c.jr` | RV32/64 | 1 | `c.jr {xs1}` | `xs1` | `xs1`: RV32:5, RV64:5 | `xs1`: 禁止:0 |
-| `c.ld` | RV64 | 3 | `c.ld {xd}, {uimm}({xs1})` | `uimm`, `xd`, `xs1` | `uimm`: RV32:5, RV64:5; `xd`: RV32:3, RV64:3; `xs1`: RV32:3, RV64:3 | `uimm`: 8的倍数 |
+| `c.ld` | RV32/64 | 3 | `c.ld {xd}, {uimm}({xs1})` | `uimm`, `xd`, `xs1` | `uimm`: RV32:5, RV64:5; `xd`: RV32:3, RV64:3; `xs1`: RV32:3, RV64:3 | `uimm`: 8的倍数 |
 | `c.ldsp` | RV32/64 | 2 | `c.ldsp {xd}, {uimm}(sp)` | `uimm`, `xd` | `uimm`: RV32:6, RV64:6; `xd`: RV32:5, RV64:5 | `uimm`: 8的倍数 |
 | `c.li` | RV32/64 | 2 | `c.li {xd}, {imm}` | `imm`, `xd` | `imm`: RV32:6, RV64:6; `xd`: RV32:5, RV64:5 | `xd`: 禁止:0 |
 | `c.lui` | RV32/64 | 2 | `Rust代码: 略` | `imm`, `xd` | `imm`: RV32:6, RV64:6; `xd`: RV32:5, RV64:5 | `imm`: 范围[-32,31], 禁止:0; `xd`: 禁止:0,2 |
@@ -879,8 +879,8 @@
 | `c.ntl.pall` | RV32/64 | 0 | `c.ntl.pall` | 无 | 无 | 无 |
 | `c.ntl.s1` | RV32/64 | 0 | `c.ntl.s1` | 无 | 无 | 无 |
 | `c.or` | RV32/64 | 2 | `c.or {xd}, {xs2}` | `xs2`, `xd` | `xs2`: RV32:3, RV64:3; `xd`: RV32:3, RV64:3 | 无 |
-| `c.sd` | RV64 | 3 | `c.sd {xs2}, {uimm}({xs1})` | `uimm`, `xs1`, `xs2` | `uimm`: RV32:5, RV64:5; `xs1`: RV32:3, RV64:3; `xs2`: RV32:3, RV64:3 | `uimm`: 8的倍数 |
-| `c.sdsp` | RV64 | 2 | `c.sdsp {xs2}, {uimm}(sp)` | `uimm`, `xs2` | `uimm`: RV32:6, RV64:6; `xs2`: RV32:5, RV64:5 | `uimm`: 8的倍数 |
+| `c.sd` | RV32/64 | 3 | `c.sd {xs2}, {uimm}({xs1})` | `uimm`, `xs1`, `xs2` | `uimm`: RV32:5, RV64:5; `xs1`: RV32:3, RV64:3; `xs2`: RV32:3, RV64:3 | `uimm`: 8的倍数 |
+| `c.sdsp` | RV32/64 | 2 | `c.sdsp {xs2}, {uimm}(sp)` | `uimm`, `xs2` | `uimm`: RV32:6, RV64:6; `xs2`: RV32:5, RV64:5 | `uimm`: 8的倍数 |
 | `c.slli` | RV32/64 | 2 | `c.slli {xd}, {shamt}` | `shamt`, `xd` | `shamt`: RV32:5, RV64:6; `xd`: RV32:5, RV64:5 | `shamt`: 禁止:0 |
 | `c.srai` | RV32/64 | 2 | `c.srai {xd}, {shamt}` | `shamt`, `xd` | `shamt`: RV32:5, RV64:6; `xd`: RV32:3, RV64:3 | `shamt`: 禁止:0 |
 | `c.srli` | RV32/64 | 2 | `c.srli {xd}, {shamt}` | `shamt`, `xd` | `shamt`: RV32:5, RV64:6; `xd`: RV32:3, RV64:3 | `shamt`: 禁止:0 |
@@ -2250,8 +2250,8 @@
 | ISA基础 | 指令数量 | 相关扩展 |
 |---------|----------|----------|
 | 仅RV32 | 20 | D, Zbkb, Zca, ... (共8个) |
-| 仅RV64 | 121 | D, F, H, ... (共20个) |
-| RV32和RV64 | 1215 | D, F, H, ... (共60个) |
+| 仅RV64 | 118 | D, F, H, ... (共20个) |
+| RV32和RV64 | 1218 | D, F, H, ... (共60个) |
 
 ## 📋 操作数使用统计
 

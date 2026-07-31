@@ -1145,6 +1145,7 @@
     },
     "extension": "Zca",
     "isa_bases": [
+      "RV32",
       "RV64"
     ],
     "memory_access": {
@@ -1183,7 +1184,14 @@
             "bank": "Integer"
           }
         },
-        "name": "xd"
+        "name": "xd",
+        "per_isa_restrictions": {
+          "RV32": {
+            "multiple_of": 2,
+            "odd_only": false
+          },
+          "RV64": null
+        }
       },
       {
         "bit_lengths": {
@@ -1198,12 +1206,26 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zclsd",
+        "Zilsd"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 8,
         "address_operand": "xs1",
         "class": "PlainLoad",
-        "result_operand": "xd"
+        "register_spans": {
+          "RV32": {
+            "xd": 2
+          }
+        },
+        "result_operand": "xd",
+        "result_semantics": {
+          "RV32": "RegisterPair"
+        }
       }
     }
   },
@@ -1275,7 +1297,15 @@
       "concurrency": {
         "access_width_bytes": 8,
         "class": "PlainLoad",
-        "result_operand": "xd"
+        "register_spans": {
+          "RV32": {
+            "xd": 2
+          }
+        },
+        "result_operand": "xd",
+        "result_semantics": {
+          "RV32": "RegisterPair"
+        }
       }
     }
   },
@@ -1611,6 +1641,7 @@
     },
     "extension": "Zca",
     "isa_bases": [
+      "RV32",
       "RV64"
     ],
     "memory_access": {
@@ -1661,15 +1692,33 @@
             "bank": "Integer"
           }
         },
-        "name": "xs2"
+        "name": "xs2",
+        "per_isa_restrictions": {
+          "RV32": {
+            "multiple_of": 2,
+            "odd_only": false
+          },
+          "RV64": null
+        }
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zclsd",
+        "Zilsd"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 8,
         "address_operand": "xs1",
         "class": "PlainStore",
-        "data_operand": "xs2"
+        "data_operand": "xs2",
+        "register_spans": {
+          "RV32": {
+            "xs2": 2
+          }
+        }
       }
     }
   },
@@ -1679,6 +1728,7 @@
     },
     "extension": "Zca",
     "isa_bases": [
+      "RV32",
       "RV64"
     ],
     "memory_access": {
@@ -1730,11 +1780,22 @@
         }
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zclsd",
+        "Zilsd"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 8,
         "class": "PlainStore",
-        "data_operand": "xs2"
+        "data_operand": "xs2",
+        "register_spans": {
+          "RV32": {
+            "xs2": 2
+          }
+        }
       }
     }
   },
@@ -8957,7 +9018,15 @@
         "access_width_bytes": 8,
         "address_operand": "xs1",
         "class": "PlainLoad",
-        "result_operand": "xd"
+        "register_spans": {
+          "RV32": {
+            "xd": 2
+          }
+        },
+        "result_operand": "xd",
+        "result_semantics": {
+          "RV32": "RegisterPair"
+        }
       }
     }
   },
@@ -9502,7 +9571,12 @@
         "access_width_bytes": 8,
         "address_operand": "xs1",
         "class": "PlainStore",
-        "data_operand": "xs2"
+        "data_operand": "xs2",
+        "register_spans": {
+          "RV32": {
+            "xs2": 2
+          }
+        }
       }
     }
   },
@@ -79709,6 +79783,11 @@
       "RV64": [
         "Zihintntl"
       ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
     }
   },
   {
@@ -79729,6 +79808,11 @@
       "RV64": [
         "Zihintntl"
       ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
     }
   },
   {
@@ -79749,6 +79833,11 @@
       "RV64": [
         "Zihintntl"
       ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
     }
   },
   {
@@ -79769,6 +79858,11 @@
       "RV64": [
         "Zihintntl"
       ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
     }
   },
   {
@@ -79781,7 +79875,12 @@
       "RV64"
     ],
     "name": "ntl.all",
-    "operands": []
+    "operands": [],
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -79793,7 +79892,12 @@
       "RV64"
     ],
     "name": "ntl.p1",
-    "operands": []
+    "operands": [],
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -79805,7 +79909,12 @@
       "RV64"
     ],
     "name": "ntl.pall",
-    "operands": []
+    "operands": [],
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -79817,7 +79926,12 @@
       "RV64"
     ],
     "name": "ntl.s1",
-    "operands": []
+    "operands": [],
+    "semantics": {
+      "concurrency": {
+        "class": "NonTemporalHint"
+      }
+    }
   },
   {
     "assembly_syntax": {

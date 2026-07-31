@@ -1241,6 +1241,81 @@ mod tests {
     }
 
     #[test]
+    fn rv32_compressed_pair_plans_require_zclsd_and_zilsd() {
+        let plan = build_catalog_audit_plan(81).unwrap();
+        for name in ["c.ld", "c.sd", "c.ldsp", "c.sdsp"] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let rv32 = instruction
+                .variants
+                .iter()
+                .find(|variant| variant.isa_base == ISABase::RV32)
+                .unwrap_or_else(|| panic!("missing RV32 {name}"));
+            let rv64 = instruction
+                .variants
+                .iter()
+                .find(|variant| variant.isa_base == ISABase::RV64)
+                .unwrap_or_else(|| panic!("missing RV64 {name}"));
+
+            for extension in ["Zclsd", "Zilsd"] {
+                assert!(
+                    rv32.exact_requested_extension_set
+                        .contains(&extension.to_string()),
+                    "{name} RV32 must request {extension}"
+                );
+                assert!(
+                    !rv64
+                        .exact_requested_extension_set
+                        .contains(&extension.to_string()),
+                    "{name} RV64 must retain scalar Zca semantics"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_temporal_hint_plans_preserve_compressed_companion_extensions() {
+        let plan = build_catalog_audit_plan(82).unwrap();
+        for name in [
+            "ntl.p1",
+            "ntl.pall",
+            "ntl.s1",
+            "ntl.all",
+            "c.ntl.p1",
+            "c.ntl.pall",
+            "c.ntl.s1",
+            "c.ntl.all",
+        ] {
+            let instruction = plan
+                .instructions
+                .iter()
+                .find(|instruction| instruction.instruction_name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            for variant in &instruction.variants {
+                assert!(
+                    variant
+                        .exact_requested_extension_set
+                        .contains(&"Zihintntl".to_string()),
+                    "{name} {:?} omitted Zihintntl",
+                    variant.isa_base
+                );
+                if name.starts_with("c.") {
+                    assert!(
+                        variant
+                            .exact_requested_extension_set
+                            .contains(&"Zca".to_string()),
+                        "{name} {:?} omitted Zca",
+                        variant.isa_base
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wait_capsules_report_every_privilege_capability_they_use() {
         let plan = build_catalog_audit_plan(11).unwrap();
         for name in ["wfi", "wrs.nto"] {
