@@ -15,12 +15,17 @@ pub use riscv_instruction_schema::{
     ExtensionCatalog, ISABase, Instruction, MemoryAccessKind, OperandKind, OperandUsage,
     RegisterBank, UnifiedDbSource,
 };
-use riscv_instruction_types::{CsrAccessKind, CsrBehavior, CsrValuePattern};
+use riscv_instruction_types::{
+    AtomicInstructionProfile, AtomicRegisterPlan, AtomicTransitionPlan, CsrAccessKind,
+    CsrBehavior, CsrValuePattern,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{RV32Extensions, RV64Extensions};
 
-pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 4;
+/// Version 5 adds typed AMO/CAS transition observations and an explicit
+/// `ATOMIC_ORACLE_MISMATCH` terminal catalog status.
+pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditPlan {
@@ -137,11 +142,12 @@ pub enum CatalogAuditStatus {
     MarkerNotReached,
     TimeoutOrHang,
     TraceMappingFailed,
+    AtomicOracleMismatch,
     NormalExitFailed,
 }
 
 impl CatalogAuditStatus {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Pass,
         Self::MissingStrategy,
         Self::GenerationFailed,
@@ -153,6 +159,7 @@ impl CatalogAuditStatus {
         Self::MarkerNotReached,
         Self::TimeoutOrHang,
         Self::TraceMappingFailed,
+        Self::AtomicOracleMismatch,
         Self::NormalExitFailed,
     ];
 }
@@ -220,6 +227,10 @@ pub struct CatalogAuditAttempt {
     /// their deterministic staging pattern is still recorded in `planned_value_coverage`.
     #[serde(default)]
     pub target_operand_values: Vec<CatalogObservedOperandValue>,
+    /// AMO/CAS-specific transition evidence. Non-AMO/CAS catalog attempts
+    /// serialize this as `null` rather than fabricating a semantic result.
+    #[serde(default)]
+    pub atomic_observation: Option<CatalogAtomicExecutionObservation>,
     /// Typed CSR access, value class, post-write readback, and restoration
     /// evidence. Non-CSR attempts serialize this as `null`.
     #[serde(default)]
@@ -241,6 +252,38 @@ pub struct CatalogObservedOperandValue {
     pub raw_value_hex: Option<String>,
     #[serde(default)]
     pub value_classes: Vec<String>,
+}
+
+/// Result of the optional single-hart AMO/CAS semantic adapter.  This is kept
+/// independent of the catalog execution status: a GNU/Spike execution can be
+/// structurally valid while the extra semantic adapter is not selected, has an
+/// unsatisfiable explicitly requested alias relationship, or detects an oracle
+/// mismatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AtomicExecutionResult {
+    NotRun,
+    Pass,
+    UnsatisfiableConfiguration,
+    OracleMismatch,
+    NotExecuted,
+}
+
+/// Typed values, register assignment, and observed evidence for one AMO/CAS
+/// transition.  The bit-vector fields remain strings so the report preserves
+/// AMOCAS.Q's full 128-bit state without JSON number truncation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogAtomicExecutionObservation {
+    pub profile: AtomicInstructionProfile,
+    pub transition: AtomicTransitionPlan,
+    pub registers: AtomicRegisterPlan,
+    pub address_hex: String,
+    pub expected_old_value_hex: String,
+    pub expected_final_memory_hex: String,
+    pub observed_old_value_hex: Option<String>,
+    pub observed_final_memory_hex: Option<String>,
+    pub result: AtomicExecutionResult,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +313,7 @@ pub struct CatalogAuditSummary {
     pub marker_not_reached: usize,
     pub timeout_or_hang: usize,
     pub trace_mapping_failed: usize,
+    pub atomic_oracle_mismatch: usize,
     pub normal_exit_failed: usize,
     pub normal_exit: usize,
     pub mutually_exclusive_status_total: usize,
@@ -1076,6 +1120,7 @@ impl CatalogAuditReport {
             ("MARKER_NOT_REACHED", summary.marker_not_reached),
             ("TIMEOUT_OR_HANG", summary.timeout_or_hang),
             ("TRACE_MAPPING_FAILED", summary.trace_mapping_failed),
+            ("ATOMIC_ORACLE_MISMATCH", summary.atomic_oracle_mismatch),
             ("NORMAL_EXIT_FAILED", summary.normal_exit_failed),
         ] {
             writeln!(output, "| `{label}` | {count} |").unwrap();
@@ -1140,6 +1185,7 @@ fn summarize(catalog_total: usize, records: &[CatalogAuditRecord]) -> CatalogAud
         marker_not_reached: count(CatalogAuditStatus::MarkerNotReached),
         timeout_or_hang: count(CatalogAuditStatus::TimeoutOrHang),
         trace_mapping_failed: count(CatalogAuditStatus::TraceMappingFailed),
+        atomic_oracle_mismatch: count(CatalogAuditStatus::AtomicOracleMismatch),
         normal_exit_failed: count(CatalogAuditStatus::NormalExitFailed),
         normal_exit: count(CatalogAuditStatus::Pass),
         mutually_exclusive_status_total: status_total,
