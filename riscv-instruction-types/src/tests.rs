@@ -1546,6 +1546,20 @@ fn atomic_register_planner_respects_pair_alignment_aliases_and_configured_ranges
 
     config.register_operand_config.integer_register_number_range = (0, 20);
     config.atomic_execution_config.register_relationships =
+        vec![AtomicRegisterRelationship::AllDistinct];
+    let all_distinct = plan_atomic_registers(1, 1, &mut rng, &config)
+        .expect("x0-inclusive range still has nonzero all-distinct assignments");
+    assert_ne!(all_distinct.data, 0);
+    assert_ne!(all_distinct.destination, 0);
+
+    config.atomic_execution_config.register_relationships =
+        vec![AtomicRegisterRelationship::DestinationAliasesData];
+    let aliases = plan_atomic_registers(1, 1, &mut rng, &config)
+        .expect("x0-inclusive range has a nonzero destination/data alias assignment");
+    assert_eq!(aliases.destination, aliases.data);
+    assert_ne!(aliases.data, 0);
+
+    config.atomic_execution_config.register_relationships =
         vec![AtomicRegisterRelationship::DestinationIsZero];
     let zero = plan_atomic_registers(1, 1, &mut rng, &config)
         .expect("explicit x0-inclusive range permits discard-result coverage");

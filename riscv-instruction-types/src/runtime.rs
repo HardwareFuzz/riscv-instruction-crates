@@ -856,7 +856,14 @@ pub fn plan_atomic_registers<R: rand::Rng>(
                 for &destination in &destinations {
                     let selected = match relationship {
                         crate::AtomicRegisterRelationship::AllDistinct => {
-                            !register_spans_overlap(address, 1, data_register, data_span)
+                            // x0 is a separate requested relationship.  Do
+                            // not let an ordinary all-distinct draw consume
+                            // it accidentally: its immutable zero value can
+                            // make an independently selected nonzero atomic
+                            // value scenario unsatisfiable.
+                            data_register != 0
+                                && destination != 0
+                                && !register_spans_overlap(address, 1, data_register, data_span)
                                 && !register_spans_overlap(
                                     address,
                                     1,
@@ -871,7 +878,9 @@ pub fn plan_atomic_registers<R: rand::Rng>(
                                 )
                         }
                         crate::AtomicRegisterRelationship::DestinationAliasesData => {
-                            destination == data_register && destination_span == data_span
+                            data_register != 0
+                                && destination == data_register
+                                && destination_span == data_span
                         }
                         crate::AtomicRegisterRelationship::DestinationAliasesAddress => {
                             destination == address
