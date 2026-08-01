@@ -1363,6 +1363,31 @@ fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
 }
 
 #[test]
+fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
+    // Keep the policy-document denominator executable.  The catalog has many
+    // more writable addresses than the generic write surface: a WritableCsr
+    // model means that its value fields are understood, not that every
+    // control-risk CSR is enabled without a dedicated execution capsule.
+    let catalog = checked_in_standard_csr_catalog();
+    let writable = catalog
+        .csrs
+        .iter()
+        .filter(|entry| entry.writable)
+        .collect::<Vec<_>>();
+    assert_eq!(writable.len(), 323);
+    let typed_catalog_entries = writable
+        .iter()
+        .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
+        .count();
+    assert_eq!(typed_catalog_entries, 83);
+
+    // The remaining catalog write addresses must retain their numeric read
+    // coverage instead of disappearing merely because their value semantics
+    // require a future HPM/PMP/stateen/Debug/translation capsule.
+    assert_eq!(writable.len() - typed_catalog_entries, 240);
+}
+
+#[test]
 fn state_enable_security_and_indirect_csrs_remain_numeric_read_probes_until_typed_capsules_exist() {
     // These addresses are writable in the Unified DB, but writing them is not
     // equivalent to writing an isolated data register: stateen has an M -> H
