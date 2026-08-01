@@ -552,6 +552,27 @@ impl WritableCsr {
         }
     }
 
+    /// Whether a linear save/write/readback/restore capsule may use this CSR
+    /// without an additional execution-environment contract.  The unsafe set
+    /// is intentionally driven by typed `CsrExecutionRisk`, not by a mnemonic
+    /// blacklist: all of these states can redirect decoding, trap entry, or
+    /// later address translation before a generic restore sequence gets a
+    /// chance to run.
+    fn is_allowed_in_generic_execution(self, config: &RandomConfig) -> bool {
+        if config.csr_execution_config.execution_control_writes {
+            return true;
+        }
+        !matches!(
+            self.execution_risk(),
+            CsrExecutionRisk::IsaControl
+                | CsrExecutionRisk::TrapVector
+                | CsrExecutionRisk::ExceptionPc
+                | CsrExecutionRisk::Delegation
+                | CsrExecutionRisk::AddressTranslation
+                | CsrExecutionRisk::TableJump
+        )
+    }
+
     /// Parse a CSR name (lowercase assembly mnemonic) back into a writable CSR variant.
     pub fn from_name(name: &str) -> Option<Self> {
         if name.is_empty() {
@@ -608,6 +629,16 @@ impl WritableCsr {
             return Err(RandomGenerationError::new(
                 "CSR write sequence",
                 "writable CSR instructions require csr_execution_config.linearize_writes=true",
+            ));
+        }
+        if !self.is_allowed_in_generic_execution(config) {
+            return Err(RandomGenerationError::new(
+                "CSR write sequence",
+                format!(
+                    "{} has {:?} execution risk and requires csr_execution_config.execution_control_writes=true plus a dedicated execution capsule",
+                    self.encode_asm(),
+                    self.execution_risk(),
+                ),
             ));
         }
         match self.domain() {
@@ -675,6 +706,7 @@ impl WritableCsr {
             .copied()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
+            .filter(|csr| csr.is_allowed_in_generic_execution(config))
             .collect()
     }
 

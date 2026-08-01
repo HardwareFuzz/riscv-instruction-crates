@@ -721,6 +721,20 @@ pub struct CsrExecutionConfig {
     /// exercise their WARL state and remain restorable within the sequence.
     #[serde(default = "CsrExecutionConfig::default_pmp_entries_unlocked")]
     pub pmp_entries_unlocked: bool,
+    /// Permit generic writes to CSR state that can redirect later execution:
+    /// ISA enablement (`misa`), trap vectors, exception PCs, delegation, page
+    /// translation roots, and jump-table bases.
+    ///
+    /// Saving and restoring such a CSR is not by itself enough to make an
+    /// arbitrary value safe: an intervening synchronous trap could use the
+    /// temporary trap vector, a translation write could affect following
+    /// instruction/data accesses, and `misa` can change decode availability.
+    /// These CSRs therefore require a dedicated capsule with valid handler,
+    /// address-space, and post-write execution contracts.  Generic catalog
+    /// generation defaults to `false` so an exit-only run cannot accidentally
+    /// manufacture a control-flow failure merely by selecting a random CSR.
+    #[serde(default = "CsrExecutionConfig::default_execution_control_writes")]
+    pub execution_control_writes: bool,
     /// Access modes selected for set/clear CSR instructions. Read-only CSR
     /// addresses require `PURE_READ`; a caller that omits it receives a
     /// structured generation error instead of a substituted CSR address.
@@ -775,6 +789,10 @@ impl CsrExecutionConfig {
         false
     }
 
+    const fn default_execution_control_writes() -> bool {
+        false
+    }
+
     fn default_access_scenarios() -> Vec<CsrAccessScenario> {
         CsrAccessScenario::ALL.to_vec()
     }
@@ -805,6 +823,7 @@ impl Default for CsrExecutionConfig {
             vector_state_enabled: Self::default_vector_state_enabled(),
             linearize_writes: Self::default_linearize_writes(),
             pmp_entries_unlocked: Self::default_pmp_entries_unlocked(),
+            execution_control_writes: Self::default_execution_control_writes(),
             access_scenarios: Self::default_access_scenarios(),
             write_value_patterns: Self::default_write_value_patterns(),
             intentional_warl_coercion: Self::default_intentional_warl_coercion(),

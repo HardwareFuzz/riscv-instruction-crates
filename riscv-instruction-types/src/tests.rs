@@ -1223,6 +1223,57 @@ fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
 }
 
 #[test]
+fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabled() {
+    let mut rng = rand::rng();
+    let mut config = RandomConfig::default();
+    config.csr_selection_config.machine_csr_operands_enabled = true;
+    config.csr_execution_config.machine_mode_access = true;
+    config.csr_execution_config.linearize_writes = true;
+    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
+
+    let count_without_contract = WritableCsr::enabled_count(&config);
+    let mut generic = std::collections::BTreeSet::new();
+    for cycle in 0..count_without_contract {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        generic.insert(
+            WritableCsr::random_with_rng(&mut rng, &config)
+                .expect("generic machine CSR domain must retain safe candidates"),
+        );
+    }
+    for forbidden in [
+        WritableCsr::Misa,
+        WritableCsr::Mtvec,
+        WritableCsr::Mepc,
+        WritableCsr::Medeleg,
+        WritableCsr::Mideleg,
+    ] {
+        assert!(
+            !generic.contains(&forbidden),
+            "{forbidden:?} must require an explicit execution-control contract"
+        );
+    }
+    assert!(generic.contains(&WritableCsr::Mscratch));
+    assert!(generic.contains(&WritableCsr::Mstatus));
+
+    config.csr_execution_config.execution_control_writes = true;
+    let count_with_contract = WritableCsr::enabled_count(&config);
+    assert!(count_with_contract > count_without_contract);
+    let mut explicit = std::collections::BTreeSet::new();
+    for cycle in 0..count_with_contract {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        explicit.insert(
+            WritableCsr::random_with_rng(&mut rng, &config)
+                .expect("explicit control-state contract must expose every machine CSR"),
+        );
+    }
+    assert!(explicit.contains(&WritableCsr::Misa));
+    assert!(explicit.contains(&WritableCsr::Mtvec));
+    assert!(explicit.contains(&WritableCsr::Mepc));
+    assert!(explicit.contains(&WritableCsr::Medeleg));
+}
+
+#[test]
 fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
     let catalog = checked_in_standard_csr_catalog();
     assert_eq!(catalog.csrs.len(), 396);
