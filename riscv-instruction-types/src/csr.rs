@@ -228,6 +228,12 @@ pub enum WritableCsr {
     Mcycleh,
     Minstret,
     Minstreth,
+    /// Machine hardware-performance counter 3 through 31.  The counter
+    /// index is kept typed rather than expanding this family into 29 nearly
+    /// identical enum variants.
+    Mhpmcounter(u8),
+    /// RV32 high half of [`Self::Mhpmcounter`].
+    Mhpmcounterh(u8),
     Menvcfg,
     Menvcfgh,
     Mtval2,
@@ -400,7 +406,32 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Jvt,
 ];
 
+const HPM_COUNTER_INDICES: std::ops::RangeInclusive<u8> = 3..=31;
+
 impl WritableCsr {
+    fn all_values() -> Vec<Self> {
+        let mut values = WRITABLE_CSRS.to_vec();
+        values.extend(HPM_COUNTER_INDICES.clone().map(Self::Mhpmcounter));
+        values.extend(HPM_COUNTER_INDICES.clone().map(Self::Mhpmcounterh));
+        values
+    }
+
+    fn parse_hpm_counter_name(name: &str) -> Option<Self> {
+        let parse_index = |suffix: &str| {
+            suffix
+                .parse::<u8>()
+                .ok()
+                .filter(|index| HPM_COUNTER_INDICES.contains(index))
+        };
+        name.strip_prefix("mhpmcounter").and_then(|suffix| {
+            suffix
+                .strip_suffix('h')
+                .and_then(parse_index)
+                .map(Self::Mhpmcounterh)
+                .or_else(|| parse_index(suffix).map(Self::Mhpmcounter))
+        })
+    }
+
     fn domain(self) -> CsrDomain {
         match self {
             Self::Mstatus
@@ -418,6 +449,8 @@ impl WritableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mhpmcounter(_)
+            | Self::Mhpmcounterh(_)
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
@@ -539,6 +572,8 @@ impl WritableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mhpmcounter(_)
+            | Self::Mhpmcounterh(_)
             | Self::Scounteren
             | Self::Hcounteren => CsrExecutionRisk::CounterControl,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrExecutionRisk::FloatingState,
@@ -563,6 +598,8 @@ impl WritableCsr {
                 | Self::Mcycleh
                 | Self::Minstret
                 | Self::Minstreth
+                | Self::Mhpmcounter(_)
+                | Self::Mhpmcounterh(_)
                 | Self::Sscratch
                 | Self::Stval
                 | Self::Dscratch0
@@ -618,10 +655,12 @@ impl WritableCsr {
             return None;
         }
         let needle = name.trim().to_ascii_lowercase();
-        WRITABLE_CSRS
-            .iter()
-            .copied()
-            .find(|csr| csr.encode_asm() == needle)
+        Self::parse_hpm_counter_name(&needle).or_else(|| {
+            WRITABLE_CSRS
+                .iter()
+                .copied()
+                .find(|csr| csr.encode_asm() == needle)
+        })
     }
 
     pub fn address(self) -> Option<u16> {
@@ -644,6 +683,7 @@ impl WritableCsr {
             // expose the split high-half aliases.
             Self::Mcycleh
             | Self::Minstreth
+            | Self::Mhpmcounterh(_)
             | Self::Menvcfgh
             | Self::Pmpcfg1
             | Self::Pmpcfg3
@@ -749,9 +789,8 @@ impl WritableCsr {
 
     /// Randomly pick one writable CSR variant allowed by the provided extensions.
     fn enabled_values(config: &RandomConfig) -> Vec<Self> {
-        WRITABLE_CSRS
-            .iter()
-            .copied()
+        Self::all_values()
+            .into_iter()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
             .filter(|csr| csr.is_allowed_in_generic_execution(config))
@@ -796,9 +835,12 @@ impl WritableCsr {
             // their low/high aliases separately; `value_for_pattern` below
             // naturally truncates the generated source to XLEN for an RV32
             // low-half access.
-            Self::Mcycle | Self::Mcycleh | Self::Minstret | Self::Minstreth => {
-                rng.random::<u64>() & xlen_mask(config)
-            }
+            Self::Mcycle
+            | Self::Mcycleh
+            | Self::Minstret
+            | Self::Minstreth
+            | Self::Mhpmcounter(_)
+            | Self::Mhpmcounterh(_) => rng.random::<u64>() & xlen_mask(config),
             Self::Menvcfg => random_menvcfg(rng, config),
             Self::Menvcfgh => random_envcfg_high_half(rng),
             Self::Mtval2 => rng.random::<u64>(),
@@ -1078,6 +1120,11 @@ impl_filtered_csr_selector!(
 
 impl AsmEncode for WritableCsr {
     fn encode_asm(&self) -> String {
+        match self {
+            Self::Mhpmcounter(index) => return format!("mhpmcounter{index}"),
+            Self::Mhpmcounterh(index) => return format!("mhpmcounter{index}h"),
+            _ => {}
+        }
         let mut name = format!("{:?}", self);
         name.make_ascii_lowercase();
         name
@@ -1111,6 +1158,10 @@ pub enum ReadableCsr {
     Mcycleh,
     Minstret,
     Minstreth,
+    /// Machine hardware-performance counter 3 through 31.
+    Mhpmcounter(u8),
+    /// RV32 high half of [`Self::Mhpmcounter`].
+    Mhpmcounterh(u8),
     Menvcfg,
     Menvcfgh,
     Mtval2,
@@ -1306,6 +1357,29 @@ const READABLE_CSRS: &[ReadableCsr] = &[
 ];
 
 impl ReadableCsr {
+    fn all_values() -> Vec<Self> {
+        let mut values = READABLE_CSRS.to_vec();
+        values.extend(HPM_COUNTER_INDICES.clone().map(Self::Mhpmcounter));
+        values.extend(HPM_COUNTER_INDICES.clone().map(Self::Mhpmcounterh));
+        values
+    }
+
+    fn parse_hpm_counter_name(name: &str) -> Option<Self> {
+        let parse_index = |suffix: &str| {
+            suffix
+                .parse::<u8>()
+                .ok()
+                .filter(|index| HPM_COUNTER_INDICES.contains(index))
+        };
+        name.strip_prefix("mhpmcounter").and_then(|suffix| {
+            suffix
+                .strip_suffix('h')
+                .and_then(parse_index)
+                .map(Self::Mhpmcounterh)
+                .or_else(|| parse_index(suffix).map(Self::Mhpmcounter))
+        })
+    }
+
     /// Parse a CSR name (lowercase assembly mnemonic) back into a readable CSR variant.
     pub fn from_name(name: &str) -> Option<Self> {
         if name.is_empty() {
@@ -1336,10 +1410,12 @@ impl ReadableCsr {
     }
 
     fn from_builtin_name(name: &str) -> Option<Self> {
-        READABLE_CSRS
-            .iter()
-            .copied()
-            .find(|csr| csr.encode_asm() == name)
+        Self::parse_hpm_counter_name(name).or_else(|| {
+            READABLE_CSRS
+                .iter()
+                .copied()
+                .find(|csr| csr.encode_asm() == name)
+        })
     }
 
     pub fn catalog_entry(self) -> Option<&'static StandardCsrCatalogEntry> {
@@ -1386,6 +1462,8 @@ impl ReadableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mhpmcounter(_)
+            | Self::Mhpmcounterh(_)
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
@@ -1478,6 +1556,7 @@ impl ReadableCsr {
             Self::Catalog(_) => true,
             Self::Mcycleh
             | Self::Minstreth
+            | Self::Mhpmcounterh(_)
             | Self::Menvcfgh
             | Self::Pmpcfg1
             | Self::Pmpcfg3
@@ -1595,9 +1674,8 @@ impl ReadableCsr {
                 .map(|csr| Self::Catalog(csr.address))
                 .collect();
         }
-        READABLE_CSRS
-            .iter()
-            .copied()
+        Self::all_values()
+            .into_iter()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
             // Set/clear instructions select a ReadableCsr because a zero
@@ -1703,6 +1781,11 @@ impl AsmEncode for ReadableCsr {
     fn encode_asm(&self) -> String {
         if let Self::Catalog(address) = self {
             return format!("0x{address:03x}");
+        }
+        match self {
+            Self::Mhpmcounter(index) => return format!("mhpmcounter{index}"),
+            Self::Mhpmcounterh(index) => return format!("mhpmcounter{index}h"),
+            _ => {}
         }
         let mut name = format!("{:?}", self);
         name.make_ascii_lowercase();

@@ -1379,12 +1379,74 @@ fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
         .iter()
         .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
         .count();
-    assert_eq!(typed_catalog_entries, 83);
+    // 83 fixed catalog names plus the 29 RV32/RV64 low halves and 29 RV32
+    // high halves of the `mhpmcounter3..31` family.
+    assert_eq!(typed_catalog_entries, 141);
 
     // The remaining catalog write addresses must retain their numeric read
     // coverage instead of disappearing merely because their value semantics
     // require a future HPM/PMP/stateen/Debug/translation capsule.
-    assert_eq!(writable.len() - typed_catalog_entries, 240);
+    assert_eq!(writable.len() - typed_catalog_entries, 182);
+}
+
+#[test]
+fn hpm_counter_family_is_typed_without_expanding_to_handwritten_variants() {
+    let mut rng = rand::rng();
+    for index in [3u8, 17, 31] {
+        let low_name = format!("mhpmcounter{index}");
+        let high_name = format!("mhpmcounter{index}h");
+        assert_eq!(
+            WritableCsr::from_name(&low_name),
+            Some(WritableCsr::Mhpmcounter(index))
+        );
+        assert_eq!(
+            ReadableCsr::from_name(&low_name),
+            Some(ReadableCsr::Mhpmcounter(index))
+        );
+        assert_eq!(
+            WritableCsr::from_name(&high_name),
+            Some(WritableCsr::Mhpmcounterh(index))
+        );
+        assert_eq!(
+            ReadableCsr::from_name(&high_name),
+            Some(ReadableCsr::Mhpmcounterh(index))
+        );
+    }
+    for name in [
+        "mhpmcounter2",
+        "mhpmcounter32",
+        "mhpmcounter2h",
+        "mhpmcounter32h",
+    ] {
+        assert!(WritableCsr::from_name(name).is_none(), "{name}");
+        assert!(ReadableCsr::from_name(name).is_none(), "{name}");
+    }
+
+    for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {
+        let mut config = RandomConfig {
+            isa_profile: profile,
+            ..RandomConfig::default()
+        };
+        config.csr_selection_config.machine_csr_operands_enabled = true;
+        config.csr_execution_config.machine_mode_access = true;
+        config.csr_execution_config.linearize_writes = true;
+        let low = WritableCsr::Mhpmcounter(3);
+        low.validate_write_execution(&config).unwrap();
+        assert_eq!(
+            low.random_legal_value(&mut rng, &config)
+                & if config.is_rv32() {
+                    !u64::from(u32::MAX)
+                } else {
+                    0
+                },
+            0
+        );
+        let high = WritableCsr::Mhpmcounterh(3);
+        assert_eq!(
+            high.validate_write_execution(&config).is_ok(),
+            config.is_rv32()
+        );
+    }
 }
 
 #[test]
