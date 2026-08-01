@@ -224,6 +224,7 @@ pub enum WritableCsr {
     Mtval,
     Mcounteren,
     Mcountinhibit,
+    Mctrctl,
     Mcycle,
     Mcycleh,
     Minstret,
@@ -329,6 +330,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Mtval,
     WritableCsr::Mcounteren,
     WritableCsr::Mcountinhibit,
+    WritableCsr::Mctrctl,
     WritableCsr::Mcycle,
     WritableCsr::Mcycleh,
     WritableCsr::Minstret,
@@ -453,6 +455,7 @@ impl WritableCsr {
             | Self::Mtval
             | Self::Mcounteren
             | Self::Mcountinhibit
+            | Self::Mctrctl
             | Self::Mcycle
             | Self::Mcycleh
             | Self::Minstret
@@ -853,6 +856,10 @@ impl WritableCsr {
             // are writable.  Setting them merely pauses the corresponding
             // counters; it cannot redirect the current instruction stream.
             Self::Mcountinhibit => random_masked(rng, MCOUNTINHIBIT_MASK),
+            // Smctr's standard recording controls.  CUSTOM[63:60] is
+            // deliberately omitted: it is implementation-defined WARL state
+            // and zero is the only portable standard behavior.
+            Self::Mctrctl => random_masked(rng, MCTRCTL_STANDARD_MASK),
             Self::Mcyclecfg | Self::Minstretcfg => random_masked(
                 rng,
                 if config.is_rv64() {
@@ -1032,6 +1039,7 @@ impl WritableCsr {
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
             Self::Mcountinhibit => MCOUNTINHIBIT_MASK,
+            Self::Mctrctl => MCTRCTL_STANDARD_MASK,
             Self::Mcyclecfg | Self::Minstretcfg => {
                 if config.is_rv64() {
                     COUNTER_FILTER_MASK
@@ -1195,6 +1203,7 @@ pub enum ReadableCsr {
     Mtval,
     Mcounteren,
     Mcountinhibit,
+    Mctrctl,
     Mcycle,
     Mcycleh,
     Minstret,
@@ -1309,6 +1318,7 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Mtval,
     ReadableCsr::Mcounteren,
     ReadableCsr::Mcountinhibit,
+    ReadableCsr::Mctrctl,
     ReadableCsr::Mcycle,
     ReadableCsr::Mcycleh,
     ReadableCsr::Minstret,
@@ -1507,6 +1517,7 @@ impl ReadableCsr {
             | Self::Mtval
             | Self::Mcounteren
             | Self::Mcountinhibit
+            | Self::Mctrctl
             | Self::Mcycle
             | Self::Mcycleh
             | Self::Minstret
@@ -1957,6 +1968,30 @@ const HPM_MASK: u64 = 0xFFFF_FFFF;
 // unimplemented HPM counter reads as zero, which is an expected capability
 // result rather than a reason to generate the reserved bit 1.
 const MCOUNTINHIBIT_MASK: u64 = 0xffff_fffd;
+// Smctr defines standard transfer-recording controls at these positions.
+// CUSTOM[63:60] is intentionally excluded because its semantics are
+// implementation-defined; optional standard controls may legally read zero.
+const MCTRCTL_STANDARD_MASK: u64 = (1 << 0)
+    | (1 << 1)
+    | (1 << 2)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 9)
+    | (1 << 11)
+    | (1 << 12)
+    | (1 << 33)
+    | (1 << 34)
+    | (1 << 35)
+    | (1 << 36)
+    | (1 << 37)
+    | (1 << 40)
+    | (1 << 41)
+    | (1 << 42)
+    | (1 << 43)
+    | (1 << 44)
+    | (1 << 45)
+    | (1 << 46)
+    | (1 << 47);
 // Smcntrpmf counter configuration has five independent privilege-mode
 // inhibit bits.  Bit 63 is hardwired zero and bits 57:0 are WPRI; on RV32
 // the same five fields are reached only through the `*cfgh` high-half alias.

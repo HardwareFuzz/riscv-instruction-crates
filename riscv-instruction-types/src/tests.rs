@@ -1380,13 +1380,26 @@ fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
         .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
         .count();
     // 83 original fixed catalog names, 58 low/high entries from the
-    // `mhpmcounter3..31` family, and four Smcntrpmf counter-filter CSRs.
-    assert_eq!(typed_catalog_entries, 145);
+    // `mhpmcounter3..31` family, four Smcntrpmf counter-filter CSRs, and
+    // the standard Smctr `mctrctl` control register.
+    assert_eq!(typed_catalog_entries, 146);
 
     // The remaining catalog write addresses must retain their numeric read
     // coverage instead of disappearing merely because their value semantics
     // require a future HPM/PMP/stateen/Debug/translation capsule.
-    assert_eq!(writable.len() - typed_catalog_entries, 178);
+    assert_eq!(writable.len() - typed_catalog_entries, 177);
+}
+
+#[test]
+fn mctrctl_excludes_implementation_defined_custom_bits() {
+    let mut rng = rand::rng();
+    let config = RandomConfig::default();
+    let standard_mask = 0x0000_ff3e_0000_1b87u64;
+    for pattern in CsrValuePattern::SAFE {
+        let value = WritableCsr::Mctrctl.value_for_pattern(pattern, &mut rng, &config);
+        assert_eq!(value & !standard_mask, 0, "{pattern:?}");
+        assert_eq!(value >> 60, 0, "{pattern:?} used CUSTOM");
+    }
 }
 
 #[test]
@@ -1400,7 +1413,11 @@ fn counter_filter_csrs_only_generate_ratified_inhibit_fields() {
         for pattern in CsrValuePattern::SAFE {
             for csr in [WritableCsr::Mcyclecfg, WritableCsr::Minstretcfg] {
                 let value = csr.value_for_pattern(pattern, &mut rng, &config);
-                let mask = if config.is_rv64() { 0b1_1111u64 << 58 } else { 0 };
+                let mask = if config.is_rv64() {
+                    0b1_1111u64 << 58
+                } else {
+                    0
+                };
                 assert_eq!(value & !mask, 0, "{csr:?} {pattern:?}");
             }
             for csr in [WritableCsr::Mcyclecfgh, WritableCsr::Minstretcfgh] {
