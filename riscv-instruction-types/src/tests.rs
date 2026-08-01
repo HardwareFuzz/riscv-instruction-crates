@@ -1410,6 +1410,23 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
                     "safe {pattern:?} produced reserved hstatus.VSXL"
                 );
             }
+
+            let mnstatus = WritableCsr::Mnstatus.value_for_pattern(pattern, &mut rng, &config);
+            assert_eq!(
+                mnstatus & !(0b11 << 11 | 1 << 9 | 1 << 7),
+                0,
+                "safe {pattern:?} used mstatus-only bits in mnstatus"
+            );
+            assert_ne!(
+                (mnstatus >> 11) & 0b11,
+                0b10,
+                "safe {pattern:?} produced reserved mnstatus.MNPP"
+            );
+            assert_eq!(
+                mnstatus & (1 << 3),
+                0,
+                "safe {pattern:?} set write-one-sticky mnstatus.NMIE"
+            );
         }
 
         for _ in 0..128 {
@@ -1441,6 +1458,10 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
                     "random hstatus must not use reserved VSXL"
                 );
             }
+            let mnstatus = WritableCsr::Mnstatus.random_legal_value(&mut rng, &config);
+            assert_eq!(mnstatus & !(0b11 << 11 | 1 << 9 | 1 << 7), 0);
+            assert_ne!((mnstatus >> 11) & 0b11, 0b10);
+            assert_eq!(mnstatus & (1 << 3), 0);
         }
     }
 }

@@ -873,7 +873,7 @@ impl WritableCsr {
     fn writable_mask(self, config: &RandomConfig) -> u64 {
         let full = xlen_mask(config);
         match self {
-            Self::Mstatus | Self::Mnstatus => {
+            Self::Mstatus => {
                 SIMPLE_MSTATUS_MASK
                     | (1 << 8)
                     | (0b11 << 11)
@@ -881,6 +881,11 @@ impl WritableCsr {
                     | (0b11 << 15)
                     | if config.is_rv64() { 0b1111 << 32 } else { 0 }
             }
+            // Smrnmi mnstatus is not an alias of mstatus.  Its software
+            // writable control fields are MNPP, optional MNPELP/MNPV, and the
+            // write-one-sticky NMIE bit. The generic safe domain intentionally
+            // excludes NMIE: setting it cannot be undone by a restore write.
+            Self::Mnstatus => (0b11 << 11) | (1 << 9) | (1 << 7),
             Self::Misa => {
                 let mxl = if config.is_rv32() {
                     0b11 << 30
@@ -964,7 +969,7 @@ impl WritableCsr {
             Self::Dcsr => normalize_dcsr(raw),
             Self::Hstatus => normalize_hstatus(raw, config),
             Self::Hgatp => normalize_hgatp(raw, config),
-            Self::Mnstatus => normalize_mstatus(raw, config),
+            Self::Mnstatus => normalize_mnstatus(raw),
             Self::Jvt => raw & !0x3f,
             _ => raw & self.writable_mask(config),
         }
@@ -2043,8 +2048,19 @@ fn random_hvictl<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     random_masked(rng, 0xFFFF)
 }
 
-fn random_mnstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
-    random_mstatus(rng, config)
+fn normalize_mnstatus(raw: u64) -> u64 {
+    let mnpp = match (raw >> 11) & 0b11 {
+        0b10 => 0b11,
+        legal => legal,
+    };
+    // MNIE is deliberately clear. It is write-one sticky once software has
+    // enabled it and therefore cannot take part in save/write/restore.
+    (mnpp << 11) | (raw & ((1 << 9) | (1 << 7)))
+}
+
+fn random_mnstatus<R: Rng + ?Sized>(rng: &mut R, _config: &RandomConfig) -> u64 {
+    let mnpp = pick(rng, &[0u64, 1, 3]) << 11;
+    mnpp | ((rng.random::<bool>() as u64) << 9) | ((rng.random::<bool>() as u64) << 7)
 }
 
 fn random_epc<R: Rng + ?Sized>(rng: &mut R) -> u64 {
