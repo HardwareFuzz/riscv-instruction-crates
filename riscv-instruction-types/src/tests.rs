@@ -1427,6 +1427,19 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
                 0,
                 "safe {pattern:?} set write-one-sticky mnstatus.NMIE"
             );
+
+            let dcsr = WritableCsr::Dcsr.value_for_pattern(pattern, &mut rng, &config);
+            let dcsr_status_mask = (0b1111u64 << 28) | (0b111 << 24) | (0b111 << 6) | (1 << 3);
+            assert_eq!(
+                dcsr & dcsr_status_mask,
+                0,
+                "safe {pattern:?} wrote DCSR status fields"
+            );
+            assert_ne!(
+                dcsr & 0b11,
+                0b10,
+                "safe {pattern:?} produced reserved dcsr.PRV"
+            );
         }
 
         for _ in 0..128 {
@@ -1462,6 +1475,11 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
             assert_eq!(mnstatus & !(0b11 << 11 | 1 << 9 | 1 << 7), 0);
             assert_ne!((mnstatus >> 11) & 0b11, 0b10);
             assert_eq!(mnstatus & (1 << 3), 0);
+
+            let dcsr = WritableCsr::Dcsr.random_legal_value(&mut rng, &config);
+            let dcsr_status_mask = (0b1111u64 << 28) | (0b111 << 24) | (0b111 << 6) | (1 << 3);
+            assert_eq!(dcsr & dcsr_status_mask, 0);
+            assert_ne!(dcsr & 0b11, 0b10);
         }
     }
 }

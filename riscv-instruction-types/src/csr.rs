@@ -937,7 +937,7 @@ impl WritableCsr {
             Self::Fflags => 0x1f,
             Self::Frm => 0b111,
             Self::Fcsr => 0xff,
-            Self::Dcsr => 0x0f0f_fddc,
+            Self::Dcsr => DCSR_WRITABLE_MASK,
             Self::Hstatus => HSTATUS_VISIBLE_MASK,
             Self::Hie | Self::Hip | Self::Hvip | Self::Hgeie => HYPERVISOR_INTERRUPT_MASK,
             Self::Hvictl => 0xffff,
@@ -1698,6 +1698,22 @@ const HEDELEG_MASK: u64 = MEDELEG_MASK;
 const HIDELEG_MASK: u64 = MIDELEG_MASK;
 const HYPERVISOR_INTERRUPT_MASK: u64 = INTERRUPT_MASK;
 const HSTATUS_VISIBLE_MASK: u64 = (0b11 << 32) | (1 << 9) | (1 << 8) | (1 << 6) | (1 << 5);
+// dcsr.DEBUGVER, EXTCAUSE, CAUSE, and NMIP are status fields written by
+// hardware. This mask contains only externally-debugger-writable controls.
+const DCSR_WRITABLE_MASK: u64 = (1 << 19)
+    | (1 << 18)
+    | (1 << 17)
+    | (1 << 16)
+    | (1 << 15)
+    | (1 << 13)
+    | (1 << 12)
+    | (1 << 11)
+    | (1 << 10)
+    | (1 << 9)
+    | (1 << 5)
+    | (1 << 4)
+    | (1 << 2)
+    | 0b11;
 
 fn xlen_mask(config: &RandomConfig) -> u64 {
     if config.is_rv32() {
@@ -1841,13 +1857,13 @@ fn normalize_hstatus(raw: u64, config: &RandomConfig) -> u64 {
 }
 
 fn normalize_dcsr(raw: u64) -> u64 {
-    let mut value = raw & 0x0f0f_fddc;
-    value &= !(0b111 << 6);
-    let cause = match (raw >> 6) & 0b111 {
-        0 | 6 => 1,
-        legal => legal,
-    };
-    value | (cause << 6) | (4 << 28)
+    let mut value = raw & DCSR_WRITABLE_MASK;
+    // Privilege encoding 2 is reserved. Keep only U/S/M as a resume
+    // candidate without fabricating a DCSR CAUSE or DEBUGVER status value.
+    if value & 0b11 == 0b10 {
+        value = (value & !0b11) | 0b11;
+    }
+    value
 }
 
 fn random_masked<R: Rng + ?Sized>(rng: &mut R, mask: u64) -> u64 {
@@ -2080,51 +2096,9 @@ fn random_sstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
 }
 
 fn random_dcsr<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    let mut value = 0u64;
-    // xdebugver = 1.0 (4)
-    value |= 4u64 << 28;
-    // cause field bits 8:6
-    let cause = pick(rng, &[1u64, 2, 3, 4, 5, 7]);
-    value |= cause << 6;
-    // step/stop bits
-    if rng.random::<bool>() {
-        value |= 1 << 2; // step
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 3; // nmip latch (writable alias)
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 4; // mprven
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 9; // stoptime
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 10; // stopcount
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 11; // stepie
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 12; // ebreaku
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 13; // ebreaks
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 15; // ebreakm
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 16; // ebreakvu
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 17; // ebreakvs
-    }
-    if rng.random::<bool>() {
-        value |= 1 << 19; // cetrig
-    }
-    // extcause bits (26:24)
-    let extcause = rng.random_range(0..=4) as u64;
-    value |= extcause << 24;
+    let mut value = rng.random::<u64>() & DCSR_WRITABLE_MASK;
+    // PRV=2 is reserved; supported privilege availability is determined by
+    // the external Debug Module contract, not by random reserved encodings.
+    value = (value & !0b11) | pick(rng, &[0u64, 1, 3]);
     value
 }
