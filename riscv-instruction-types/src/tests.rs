@@ -1256,6 +1256,19 @@ fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabl
     assert!(generic.contains(&WritableCsr::Mscratch));
     assert!(generic.contains(&WritableCsr::Mstatus));
 
+    let readable_count_without_contract = ReadableCsr::enabled_count(&config);
+    let mut readable_generic = std::collections::BTreeSet::new();
+    for cycle in 0..readable_count_without_contract {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        readable_generic.insert(
+            ReadableCsr::random_with_rng(&mut rng, &config)
+                .expect("generic readable CSR domain must retain safe candidates"),
+        );
+    }
+    assert!(!readable_generic.contains(&ReadableCsr::Mtvec));
+    assert!(!readable_generic.contains(&ReadableCsr::Mepc));
+    assert!(!readable_generic.contains(&ReadableCsr::Misa));
+
     config.csr_execution_config.execution_control_writes = true;
     let count_with_contract = WritableCsr::enabled_count(&config);
     assert!(count_with_contract > count_without_contract);
@@ -1271,6 +1284,19 @@ fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabl
     assert!(explicit.contains(&WritableCsr::Mtvec));
     assert!(explicit.contains(&WritableCsr::Mepc));
     assert!(explicit.contains(&WritableCsr::Medeleg));
+
+    let readable_count_with_contract = ReadableCsr::enabled_count(&config);
+    let mut readable_explicit = std::collections::BTreeSet::new();
+    for cycle in 0..readable_count_with_contract {
+        config.generation_coverage_config.cycle_index = cycle as u64;
+        readable_explicit.insert(
+            ReadableCsr::random_with_rng(&mut rng, &config)
+                .expect("explicit control-state contract must expose readable control CSRs"),
+        );
+    }
+    assert!(readable_explicit.contains(&ReadableCsr::Mtvec));
+    assert!(readable_explicit.contains(&ReadableCsr::Mepc));
+    assert!(readable_explicit.contains(&ReadableCsr::Misa));
 }
 
 #[test]

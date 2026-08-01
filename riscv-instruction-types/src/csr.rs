@@ -1490,6 +1490,17 @@ impl ReadableCsr {
             .copied()
             .filter(|csr| csr.is_enabled(&config.csr_selection_config))
             .filter(|csr| csr.is_available_for_profile(config))
+            // Set/clear instructions select a ReadableCsr because a zero
+            // source can turn the operation into a pure read.  Do not admit
+            // an execution-control writable CSR into the generic domain and
+            // hope that a later random source happens to be x0: the same
+            // selected address can otherwise become a write and invalidate
+            // the exit path.  Catalog numeric read probes above remain the
+            // explicit all-address pure-read domain.
+            .filter(|csr| {
+                csr.as_writable()
+                    .is_none_or(|writable| writable.is_allowed_in_generic_execution(config))
+            })
             .filter(|csr| csr.as_writable().is_some() || source_zero_is_available)
             .collect()
     }
