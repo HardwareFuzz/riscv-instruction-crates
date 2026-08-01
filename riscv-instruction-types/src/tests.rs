@@ -1470,6 +1470,25 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
 
             let frm = WritableCsr::Frm.value_for_pattern(pattern, &mut rng, &config);
             assert!(frm <= 4, "safe {pattern:?} produced reserved frm={frm}");
+
+            // `vcsr` is an alias, not a full-width vector implementation
+            // register: only VXRM[1:0] and VXSAT[2] are architecturally
+            // writable through it.  This must hold for every directed source
+            // pattern so a generic CSR capsule cannot manufacture reserved
+            // vector state while trying to test the alias.
+            let vcsr = WritableCsr::Vcsr.value_for_pattern(pattern, &mut rng, &config);
+            assert_eq!(vcsr & !0b111, 0, "safe {pattern:?} used reserved vcsr bits");
+
+            // mcountinhibit bit 1 is reserved.  Every other selected bit is
+            // a standard CY/IR or implementation-WARL HPM inhibit bit; an
+            // unimplemented counter is expected to read back zero.
+            let mcountinhibit =
+                WritableCsr::Mcountinhibit.value_for_pattern(pattern, &mut rng, &config);
+            assert_eq!(
+                mcountinhibit & !0xffff_fffdu64,
+                0,
+                "safe {pattern:?} used reserved mcountinhibit bit"
+            );
             let mtvec = WritableCsr::Mtvec.value_for_pattern(pattern, &mut rng, &config);
             assert!(matches!(mtvec & 0b11, 0 | 1));
             let mepc = WritableCsr::Mepc.value_for_pattern(pattern, &mut rng, &config);
@@ -1654,8 +1673,69 @@ fn csr_behavior_metadata_separates_control_flow_risks_and_field_semantics() {
     assert!(WritableCsr::Mstatus.behavior().warl);
     assert!(WritableCsr::Mcause.behavior().wlrl);
     assert!(WritableCsr::Vxsat.behavior().has_sticky_bits);
+    assert!(WritableCsr::Vcsr.behavior().has_sticky_bits);
+    assert_eq!(
+        WritableCsr::Mcountinhibit.execution_risk(),
+        CsrExecutionRisk::CounterControl
+    );
+    assert_eq!(
+        WritableCsr::Mcycle.execution_risk(),
+        CsrExecutionRisk::CounterControl
+    );
     assert!(ReadableCsr::Cycle.is_architecturally_read_only());
+    assert!(!ReadableCsr::Mcycle.is_architecturally_read_only());
     assert!(!ReadableCsr::Mstatus.is_architecturally_read_only());
+}
+
+#[test]
+fn counter_and_vcsr_write_domains_are_typed_and_xlen_aware() {
+    let mut rng = rand::rng();
+    for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {
+        let mut config = RandomConfig {
+            isa_profile: profile,
+            ..RandomConfig::default()
+        };
+        config.csr_selection_config.machine_csr_operands_enabled = true;
+        config.csr_selection_config.vector_csr_operands_enabled = true;
+        config.csr_execution_config.machine_mode_access = true;
+        config.csr_execution_config.vector_state_enabled = true;
+        config.csr_execution_config.linearize_writes = true;
+
+        for csr in [
+            WritableCsr::Mcountinhibit,
+            WritableCsr::Mcycle,
+            WritableCsr::Minstret,
+            WritableCsr::Vcsr,
+        ] {
+            csr.validate_write_execution(&config)
+                .unwrap_or_else(|error| {
+                    panic!("{csr:?} should have a linear typed capsule: {error}")
+                });
+            for _ in 0..64 {
+                let value = csr.random_legal_value(&mut rng, &config);
+                let xlen_mask = if config.is_rv32() {
+                    u64::from(u32::MAX)
+                } else {
+                    u64::MAX
+                };
+                assert_eq!(value & !xlen_mask, 0, "{csr:?} escaped XLEN");
+            }
+        }
+
+        if config.is_rv32() {
+            for csr in [WritableCsr::Mcycleh, WritableCsr::Minstreth] {
+                csr.validate_write_execution(&config)
+                    .unwrap_or_else(|error| panic!("RV32 {csr:?} should be available: {error}"));
+            }
+        } else {
+            for csr in [WritableCsr::Mcycleh, WritableCsr::Minstreth] {
+                assert!(
+                    csr.validate_write_execution(&config).is_err(),
+                    "RV64 must not expose {csr:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

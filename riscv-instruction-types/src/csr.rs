@@ -223,6 +223,11 @@ pub enum WritableCsr {
     Mcause,
     Mtval,
     Mcounteren,
+    Mcountinhibit,
+    Mcycle,
+    Mcycleh,
+    Minstret,
+    Minstreth,
     Menvcfg,
     Menvcfgh,
     Mtval2,
@@ -260,6 +265,7 @@ pub enum WritableCsr {
     Vstart,
     Vxrm,
     Vxsat,
+    Vcsr,
     Fflags,
     Frm,
     Fcsr,
@@ -312,6 +318,11 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Mcause,
     WritableCsr::Mtval,
     WritableCsr::Mcounteren,
+    WritableCsr::Mcountinhibit,
+    WritableCsr::Mcycle,
+    WritableCsr::Mcycleh,
+    WritableCsr::Minstret,
+    WritableCsr::Minstreth,
     WritableCsr::Menvcfg,
     WritableCsr::Menvcfgh,
     WritableCsr::Mtval2,
@@ -349,6 +360,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Vstart,
     WritableCsr::Vxrm,
     WritableCsr::Vxsat,
+    WritableCsr::Vcsr,
     WritableCsr::Fflags,
     WritableCsr::Frm,
     WritableCsr::Fcsr,
@@ -401,6 +413,11 @@ impl WritableCsr {
             | Self::Mcause
             | Self::Mtval
             | Self::Mcounteren
+            | Self::Mcountinhibit
+            | Self::Mcycle
+            | Self::Mcycleh
+            | Self::Minstret
+            | Self::Minstreth
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
@@ -463,7 +480,7 @@ impl WritableCsr {
             | Self::Vstval
             | Self::Vsatp => CsrDomain::VirtualSupervisor,
             Self::Mnstatus | Self::Mnscratch | Self::Mnepc | Self::Mncause => CsrDomain::Rnmi,
-            Self::Vstart | Self::Vxrm | Self::Vxsat => CsrDomain::Vector,
+            Self::Vstart | Self::Vxrm | Self::Vxsat | Self::Vcsr => CsrDomain::Vector,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
             Self::Jvt => CsrDomain::TableJump,
@@ -516,11 +533,16 @@ impl WritableCsr {
             Self::Mnstatus | Self::Mnscratch | Self::Mnepc | Self::Mncause => {
                 CsrExecutionRisk::Rnmi
             }
-            Self::Mcounteren | Self::Scounteren | Self::Hcounteren => {
-                CsrExecutionRisk::CounterControl
-            }
+            Self::Mcounteren
+            | Self::Mcountinhibit
+            | Self::Mcycle
+            | Self::Mcycleh
+            | Self::Minstret
+            | Self::Minstreth
+            | Self::Scounteren
+            | Self::Hcounteren => CsrExecutionRisk::CounterControl,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrExecutionRisk::FloatingState,
-            Self::Vstart | Self::Vxrm | Self::Vxsat => CsrExecutionRisk::VectorState,
+            Self::Vstart | Self::Vxrm | Self::Vxsat | Self::Vcsr => CsrExecutionRisk::VectorState,
             Self::Jvt => CsrExecutionRisk::TableJump,
             _ => CsrExecutionRisk::Passive,
         }
@@ -531,12 +553,16 @@ impl WritableCsr {
             self,
             Self::Mcause | Self::Scause | Self::Vscause | Self::Mncause
         );
-        let has_sticky_bits = matches!(self, Self::Vxsat | Self::Mnstatus);
+        let has_sticky_bits = matches!(self, Self::Vxsat | Self::Vcsr | Self::Mnstatus);
         let warl = !matches!(
             self,
             Self::Mscratch
                 | Self::Mtval
                 | Self::Mtval2
+                | Self::Mcycle
+                | Self::Mcycleh
+                | Self::Minstret
+                | Self::Minstreth
                 | Self::Sscratch
                 | Self::Stval
                 | Self::Dscratch0
@@ -616,9 +642,13 @@ impl WritableCsr {
             // RV32 exposes the high half of split XLEN-wide CSRs and all four
             // 32-bit pmpcfg CSRs. RV64 uses the even pmpcfg CSRs and does not
             // expose the split high-half aliases.
-            Self::Menvcfgh | Self::Pmpcfg1 | Self::Pmpcfg3 | Self::Henvcfgh | Self::Htimedeltah => {
-                config.is_rv32()
-            }
+            Self::Mcycleh
+            | Self::Minstreth
+            | Self::Menvcfgh
+            | Self::Pmpcfg1
+            | Self::Pmpcfg3
+            | Self::Henvcfgh
+            | Self::Htimedeltah => config.is_rv32(),
             _ => true,
         }
     }
@@ -758,6 +788,17 @@ impl WritableCsr {
             Self::Mcause => random_cause(rng, config),
             Self::Mtval => rng.random::<u64>(),
             Self::Mcounteren => random_masked(rng, HPM_MASK),
+            // Only CY (bit 0), IR (bit 2), and implemented HPM bits 3..31
+            // are writable.  Setting them merely pauses the corresponding
+            // counters; it cannot redirect the current instruction stream.
+            Self::Mcountinhibit => random_masked(rng, MCOUNTINHIBIT_MASK),
+            // `mcycle`/`minstret` are RW-RH 64-bit counters.  RV32 accesses
+            // their low/high aliases separately; `value_for_pattern` below
+            // naturally truncates the generated source to XLEN for an RV32
+            // low-half access.
+            Self::Mcycle | Self::Mcycleh | Self::Minstret | Self::Minstreth => {
+                rng.random::<u64>() & xlen_mask(config)
+            }
             Self::Menvcfg => random_menvcfg(rng, config),
             Self::Menvcfgh => random_envcfg_high_half(rng),
             Self::Mtval2 => rng.random::<u64>(),
@@ -797,6 +838,7 @@ impl WritableCsr {
             Self::Vstart => random_vstart(rng),
             Self::Vxrm => random_vxrm(rng),
             Self::Vxsat => random_vxsat(rng),
+            Self::Vcsr => random_vcsr(rng),
             Self::Fflags => random_fflags(rng),
             Self::Frm => random_frm(rng),
             Self::Fcsr => random_fcsr(rng),
@@ -914,6 +956,7 @@ impl WritableCsr {
             Self::Hideleg => HIDELEG_MASK,
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
+            Self::Mcountinhibit => MCOUNTINHIBIT_MASK,
             Self::Siselect => INDIRECT_STANDARD_SELECTOR_MASK,
             Self::Menvcfg => envcfg_mask_for(config),
             Self::Menvcfgh => ENVCFG_HIGH_HALF_MASK,
@@ -951,6 +994,7 @@ impl WritableCsr {
             Self::Vstart => 0x7ff,
             Self::Vxrm => 0b11,
             Self::Vxsat => 1,
+            Self::Vcsr => 0b111,
             Self::Fflags => 0x1f,
             Self::Frm => 0b111,
             Self::Fcsr => 0xff,
@@ -983,6 +1027,7 @@ impl WritableCsr {
             Self::Vstart => raw & 0x7ff,
             Self::Vxrm => raw & 0b11,
             Self::Vxsat => raw & 1,
+            Self::Vcsr => raw & 0b111,
             Self::Fflags => raw & 0x1f,
             Self::Frm => raw % 5,
             Self::Fcsr => ((raw >> 5) % 5) << 5 | (raw & 0x1f),
@@ -1061,6 +1106,11 @@ pub enum ReadableCsr {
     Mcause,
     Mtval,
     Mcounteren,
+    Mcountinhibit,
+    Mcycle,
+    Mcycleh,
+    Minstret,
+    Minstreth,
     Menvcfg,
     Menvcfgh,
     Mtval2,
@@ -1091,6 +1141,7 @@ pub enum ReadableCsr {
     Vstart,
     Vxrm,
     Vxsat,
+    Vcsr,
     Fflags,
     Frm,
     Fcsr,
@@ -1161,6 +1212,11 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Mcause,
     ReadableCsr::Mtval,
     ReadableCsr::Mcounteren,
+    ReadableCsr::Mcountinhibit,
+    ReadableCsr::Mcycle,
+    ReadableCsr::Mcycleh,
+    ReadableCsr::Minstret,
+    ReadableCsr::Minstreth,
     ReadableCsr::Menvcfg,
     ReadableCsr::Menvcfgh,
     ReadableCsr::Mtval2,
@@ -1191,6 +1247,7 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Vstart,
     ReadableCsr::Vxrm,
     ReadableCsr::Vxsat,
+    ReadableCsr::Vcsr,
     ReadableCsr::Fflags,
     ReadableCsr::Frm,
     ReadableCsr::Fcsr,
@@ -1324,6 +1381,11 @@ impl ReadableCsr {
             | Self::Mcause
             | Self::Mtval
             | Self::Mcounteren
+            | Self::Mcountinhibit
+            | Self::Mcycle
+            | Self::Mcycleh
+            | Self::Minstret
+            | Self::Minstreth
             | Self::Menvcfg
             | Self::Menvcfgh
             | Self::Mtval2
@@ -1394,9 +1456,13 @@ impl ReadableCsr {
             | Self::Vstval
             | Self::Vsatp => CsrDomain::VirtualSupervisor,
             Self::Mnstatus | Self::Mnscratch | Self::Mnepc | Self::Mncause => CsrDomain::Rnmi,
-            Self::Vtype | Self::Vstart | Self::Vxrm | Self::Vxsat | Self::Vl | Self::Vlenb => {
-                CsrDomain::Vector
-            }
+            Self::Vtype
+            | Self::Vstart
+            | Self::Vxrm
+            | Self::Vxsat
+            | Self::Vcsr
+            | Self::Vl
+            | Self::Vlenb => CsrDomain::Vector,
             Self::Fflags | Self::Frm | Self::Fcsr => CsrDomain::Floating,
             Self::Dcsr | Self::Dpc | Self::Dscratch0 | Self::Dscratch1 => CsrDomain::Debug,
             Self::Jvt => CsrDomain::TableJump,
@@ -1410,9 +1476,13 @@ impl ReadableCsr {
     fn is_available_for_profile(self, config: &RandomConfig) -> bool {
         match self {
             Self::Catalog(_) => true,
-            Self::Menvcfgh | Self::Pmpcfg1 | Self::Pmpcfg3 | Self::Henvcfgh | Self::Htimedeltah => {
-                config.is_rv32()
-            }
+            Self::Mcycleh
+            | Self::Minstreth
+            | Self::Menvcfgh
+            | Self::Pmpcfg1
+            | Self::Pmpcfg3
+            | Self::Henvcfgh
+            | Self::Htimedeltah => config.is_rv32(),
             _ => true,
         }
     }
@@ -1744,6 +1814,11 @@ const INTERRUPT_MASK: u64 = (1 << 11)
     | (1 << 4)
     | (1 << 0);
 const HPM_MASK: u64 = 0xFFFF_FFFF;
+// `mcountinhibit` has no field at bit 1.  CY (0), IR (2), and each
+// implementation-provided HPM counter field (3..31) are WARL.  A bit for an
+// unimplemented HPM counter reads as zero, which is an expected capability
+// result rather than a reason to generate the reserved bit 1.
+const MCOUNTINHIBIT_MASK: u64 = 0xffff_fffd;
 const SUPERVISOR_INTERRUPT_MASK: u64 = (1 << 9) | (1 << 5) | (1 << 1);
 const SSTATUS_VISIBLE_MASK: u64 =
     (1 << 1) | (1 << 5) | (1 << 6) | (1 << 8) | (0b11 << 13) | (0b11 << 15) | (0b11 << 32);
@@ -2082,6 +2157,14 @@ fn random_vxrm<R: Rng + ?Sized>(rng: &mut R) -> u64 {
 
 fn random_vxsat<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     rng.random::<bool>() as u64
+}
+
+/// `vcsr` is the architectural alias combining `vxrm` in bits 1:0 and
+/// `vxsat` in bit 2.  Generating it as one value is important: emitting a
+/// full-width random source would deliberately write reserved bits, while
+/// emitting only `vxrm` would never test the alias's saturation flag.
+fn random_vcsr<R: Rng + ?Sized>(rng: &mut R) -> u64 {
+    random_vxrm(rng) | (random_vxsat(rng) << 2)
 }
 
 fn random_fflags<R: Rng + ?Sized>(rng: &mut R) -> u64 {
