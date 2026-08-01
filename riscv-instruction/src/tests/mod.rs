@@ -12200,6 +12200,10 @@ fn register_and_immediate_csr_writes_restore_state_before_continuing() {
     let mut config = test_random_config();
     config.isa_profile = IsaProfile::rv64();
     config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
+    // This test deliberately constructs trap-vector/exception-PC capsules.
+    // Ordinary catalog exit tests leave this disabled and use the typed safe
+    // CSR write domain instead.
+    config.csr_execution_config.execution_control_writes = true;
     let mut rng = StdRng::seed_from_u64(0x4353_5257_5249_5445);
 
     for asm in [
@@ -12300,6 +12304,7 @@ fn csr_write_patterns_are_typed_and_post_write_readback_is_atomic_with_restore()
     let mut config = test_random_config();
     config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
     config.csr_execution_config.write_value_patterns = vec![CsrValuePattern::AllWritableBits];
+    config.csr_execution_config.execution_control_writes = true;
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5041_5454);
     let instruction =
         RiscvInstruction::decode_asm_with_context("csrrw x13, mtvec, x14", IsaDecodeContext::RV64)
@@ -12949,7 +12954,11 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         .filter(|extension| extension.instruction_count() != 0)
         .enumerate()
     {
-        let config = rv32_test_random_config(extension);
+        let mut config = rv32_test_random_config(extension);
+        // This is an encode/decode completeness test, not an exit-safe
+        // execution run.  It intentionally samples every Zicsr instruction,
+        // including explicit control-state CSR writes.
+        config.csr_execution_config.execution_control_writes = true;
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),
             SAMPLE_COUNT,
@@ -12964,7 +12973,8 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         .filter(|extension| extension.instruction_count() != 0)
         .enumerate()
     {
-        let config = rv64_test_random_config(extension);
+        let mut config = rv64_test_random_config(extension);
+        config.csr_execution_config.execution_control_writes = true;
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),
             SAMPLE_COUNT,
