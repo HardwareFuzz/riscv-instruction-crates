@@ -752,7 +752,8 @@ impl WritableCsr {
             Self::Mcause => random_cause(rng, config),
             Self::Mtval => rng.random::<u64>(),
             Self::Mcounteren => random_masked(rng, HPM_MASK),
-            Self::Menvcfg | Self::Menvcfgh => random_menvcfg(rng),
+            Self::Menvcfg => random_menvcfg(rng, config),
+            Self::Menvcfgh => random_envcfg_high_half(rng),
             Self::Mtval2 => rng.random::<u64>(),
             Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
                 random_pmpcfg(rng, config)
@@ -800,7 +801,8 @@ impl WritableCsr {
             Self::Hvictl => random_hvictl(rng),
             Self::Htval | Self::Htinst => rng.random::<u64>(),
             Self::Hgatp => random_hgatp(rng, config),
-            Self::Henvcfg | Self::Henvcfgh => random_henvcfg(rng),
+            Self::Henvcfg => random_henvcfg(rng, config),
+            Self::Henvcfgh => random_envcfg_high_half(rng),
             Self::Hcounteren => random_masked(rng, HPM_MASK),
             Self::Htimedelta | Self::Htimedeltah => rng.random::<u64>(),
             Self::Vsstatus => random_sstatus(rng, config),
@@ -899,7 +901,8 @@ impl WritableCsr {
             Self::Mideleg | Self::Hideleg => MIDELEG_MASK,
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
-            Self::Menvcfg | Self::Menvcfgh => MENV_CFG_MASK,
+            Self::Menvcfg => envcfg_mask_for(config),
+            Self::Menvcfgh => ENVCFG_HIGH_HALF_MASK,
             Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
                 if config.is_rv32() {
                     0x7f7f_7f7f
@@ -941,7 +944,8 @@ impl WritableCsr {
             Self::Hstatus => HSTATUS_VISIBLE_MASK,
             Self::Hie | Self::Hip | Self::Hvip | Self::Hgeie => HYPERVISOR_INTERRUPT_MASK,
             Self::Hvictl => 0xffff,
-            Self::Henvcfg | Self::Henvcfgh => HENVCFG_MASK,
+            Self::Henvcfg => envcfg_mask_for(config),
+            Self::Henvcfgh => ENVCFG_HIGH_HALF_MASK,
             Self::Jvt => full & !0x3f,
             _ => full,
         }
@@ -959,6 +963,8 @@ impl WritableCsr {
             Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
                 normalize_pmpcfg(raw, config)
             }
+            Self::Menvcfg | Self::Henvcfg => normalize_envcfg(raw, config),
+            Self::Menvcfgh | Self::Henvcfgh => raw & ENVCFG_HIGH_HALF_MASK,
             Self::Satp | Self::Vsatp => normalize_satp(raw, config),
             Self::Vstart => raw & 0x7ff,
             Self::Vxrm => raw & 0b11,
@@ -1692,8 +1698,13 @@ const HPM_MASK: u64 = 0xFFFF_FFFF;
 const SUPERVISOR_INTERRUPT_MASK: u64 = (1 << 9) | (1 << 5) | (1 << 1);
 const SSTATUS_VISIBLE_MASK: u64 =
     (1 << 1) | (1 << 5) | (1 << 6) | (1 << 8) | (0b11 << 13) | (0b11 << 15) | (0b11 << 32);
-const MENV_CFG_MASK: u64 = 0xFFFF;
-const HENVCFG_MASK: u64 = 0xFFFF;
+// Environment-configuration fields ratified in the frozen UDB: STCE,
+// PBMTE, ADUE, CBZE, CBCFE, CBIE, SSE, and FIOM.  The high three fields
+// occupy bits 31:29 of the RV32 *cfgh aliases, not bits 63:61 of their
+// 32-bit CSR write value.
+const ENVCFG_LOW_MASK: u64 = (1 << 7) | (1 << 6) | (0b11 << 4) | (1 << 3) | (1 << 0);
+const ENVCFG_HIGH_MASK: u64 = (1 << 63) | (1 << 62) | (1 << 61);
+const ENVCFG_HIGH_HALF_MASK: u64 = 0b111 << 29;
 const HEDELEG_MASK: u64 = MEDELEG_MASK;
 const HIDELEG_MASK: u64 = MIDELEG_MASK;
 const HYPERVISOR_INTERRUPT_MASK: u64 = INTERRUPT_MASK;
@@ -1721,6 +1732,15 @@ fn xlen_mask(config: &RandomConfig) -> u64 {
     } else {
         u64::MAX
     }
+}
+
+fn envcfg_mask_for(config: &RandomConfig) -> u64 {
+    ENVCFG_LOW_MASK
+        | if config.is_rv64() {
+            ENVCFG_HIGH_MASK
+        } else {
+            0
+        }
 }
 
 fn normalize_mstatus(raw: u64, config: &RandomConfig) -> u64 {
@@ -1778,6 +1798,17 @@ fn normalize_pmpcfg(raw: u64, config: &RandomConfig) -> u64 {
         let x = (source >> 2) & 1;
         let a = (source >> 3) & 0b11;
         value |= u64::from(r | (w << 1) | (x << 2) | (a << 3)) << (index * 8);
+    }
+    value
+}
+
+fn normalize_envcfg(raw: u64, config: &RandomConfig) -> u64 {
+    let mut value = raw & envcfg_mask_for(config);
+    // CBIE=2 is reserved.  Values 0 (disabled), 1 (flush), and 3
+    // (invalidate) are the only standard encodings; implementations may
+    // still WARL-coerce 3 according to their CBO capability.
+    if (value >> 4) & 0b11 == 0b10 {
+        value = (value & !(0b11 << 4)) | (0b11 << 4);
     }
     value
 }
@@ -1992,12 +2023,16 @@ fn random_fcsr<R: Rng + ?Sized>(rng: &mut R) -> u64 {
     (frm << 5) | fflags
 }
 
-fn random_menvcfg<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    random_masked(rng, MENV_CFG_MASK)
+fn random_menvcfg<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    normalize_envcfg(rng.random::<u64>(), config)
 }
 
-fn random_henvcfg<R: Rng + ?Sized>(rng: &mut R) -> u64 {
-    random_masked(rng, HENVCFG_MASK)
+fn random_henvcfg<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
+    normalize_envcfg(rng.random::<u64>(), config)
+}
+
+fn random_envcfg_high_half<R: Rng + ?Sized>(rng: &mut R) -> u64 {
+    rng.random::<u64>() & ENVCFG_HIGH_HALF_MASK
 }
 
 fn random_pmpcfg_entry<R: Rng + ?Sized>(rng: &mut R) -> u8 {

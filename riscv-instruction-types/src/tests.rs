@@ -1440,6 +1440,25 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
                 0b10,
                 "safe {pattern:?} produced reserved dcsr.PRV"
             );
+
+            let envcfg = WritableCsr::Menvcfg.value_for_pattern(pattern, &mut rng, &config);
+            let envcfg_low_mask = (1 << 7) | (1 << 6) | (0b11 << 4) | (1 << 3) | 1;
+            let envcfg_mask = envcfg_low_mask
+                | if config.is_rv64() {
+                    (1u64 << 63) | (1 << 62) | (1 << 61)
+                } else {
+                    0
+                };
+            assert_eq!(envcfg & !envcfg_mask, 0);
+            assert_ne!(
+                (envcfg >> 4) & 0b11,
+                0b10,
+                "safe {pattern:?} generated reserved envcfg.CBIE"
+            );
+            if config.is_rv32() {
+                let envcfgh = WritableCsr::Menvcfgh.value_for_pattern(pattern, &mut rng, &config);
+                assert_eq!(envcfgh & !(0b111 << 29), 0);
+            }
         }
 
         for _ in 0..128 {
@@ -1480,6 +1499,17 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
             let dcsr_status_mask = (0b1111u64 << 28) | (0b111 << 24) | (0b111 << 6) | (1 << 3);
             assert_eq!(dcsr & dcsr_status_mask, 0);
             assert_ne!(dcsr & 0b11, 0b10);
+
+            let envcfg = WritableCsr::Menvcfg.random_legal_value(&mut rng, &config);
+            let envcfg_low_mask = (1 << 7) | (1 << 6) | (0b11 << 4) | (1 << 3) | 1;
+            let envcfg_mask = envcfg_low_mask
+                | if config.is_rv64() {
+                    (1u64 << 63) | (1 << 62) | (1 << 61)
+                } else {
+                    0
+                };
+            assert_eq!(envcfg & !envcfg_mask, 0);
+            assert_ne!((envcfg >> 4) & 0b11, 0b10);
         }
     }
 }
