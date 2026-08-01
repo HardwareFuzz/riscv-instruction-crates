@@ -1371,6 +1371,39 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
             ..RandomConfig::default()
         };
         for pattern in CsrValuePattern::SAFE {
+            // Delegation masks are sparse typed field sets, not low-bit
+            // ranges.  This catches accidental writes of read-only machine/
+            // virtual causes and ensures newer guest-fault causes are not
+            // silently omitted from directed values.
+            let medeleg = WritableCsr::Medeleg.value_for_pattern(pattern, &mut rng, &config);
+            let medeleg_mask = 0x00f0_b7ffu64;
+            assert_eq!(
+                medeleg & !medeleg_mask,
+                0,
+                "safe {pattern:?} used non-writable medeleg bits"
+            );
+            let hedeleg = WritableCsr::Hedeleg.value_for_pattern(pattern, &mut rng, &config);
+            let hedeleg_mask = 0x0000_b1ffu64;
+            assert_eq!(
+                hedeleg & !hedeleg_mask,
+                0,
+                "safe {pattern:?} used non-writable hedeleg bits"
+            );
+            let mideleg = WritableCsr::Mideleg.value_for_pattern(pattern, &mut rng, &config);
+            let mideleg_mask = 0x2222u64;
+            assert_eq!(
+                mideleg & !mideleg_mask,
+                0,
+                "safe {pattern:?} used non-writable mideleg bits"
+            );
+            let hideleg = WritableCsr::Hideleg.value_for_pattern(pattern, &mut rng, &config);
+            let hideleg_mask = 0x2444u64;
+            assert_eq!(
+                hideleg & !hideleg_mask,
+                0,
+                "safe {pattern:?} used non-writable hideleg bits"
+            );
+
             let pmp = WritableCsr::Pmpcfg0.value_for_pattern(pattern, &mut rng, &config);
             let entry_count = if config.is_rv32() { 4 } else { 8 };
             for index in 0..entry_count {
@@ -1472,6 +1505,15 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
         }
 
         for _ in 0..128 {
+            let medeleg = WritableCsr::Medeleg.random_legal_value(&mut rng, &config);
+            assert_eq!(medeleg & !0x00f0_b7ff, 0);
+            let hedeleg = WritableCsr::Hedeleg.random_legal_value(&mut rng, &config);
+            assert_eq!(hedeleg & !0x0000_b1ff, 0);
+            let mideleg = WritableCsr::Mideleg.random_legal_value(&mut rng, &config);
+            assert_eq!(mideleg & !0x2222, 0);
+            let hideleg = WritableCsr::Hideleg.random_legal_value(&mut rng, &config);
+            assert_eq!(hideleg & !0x2444, 0);
+
             let satp = WritableCsr::Satp.random_legal_value(&mut rng, &config);
             let satp_mode = if config.is_rv32() {
                 satp >> 31

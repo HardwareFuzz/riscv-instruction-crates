@@ -897,8 +897,10 @@ impl WritableCsr {
                 mxl | ((1 << 26) - 1)
             }
             Self::Mtvec | Self::Stvec | Self::Vstvec => full,
-            Self::Medeleg | Self::Hedeleg => MEDELEG_MASK,
-            Self::Mideleg | Self::Hideleg => MIDELEG_MASK,
+            Self::Medeleg => MEDELEG_MASK,
+            Self::Mideleg => MIDELEG_MASK,
+            Self::Hedeleg => HEDELEG_MASK,
+            Self::Hideleg => HIDELEG_MASK,
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
             Self::Menvcfg => envcfg_mask_for(config),
@@ -1683,8 +1685,36 @@ const SIMPLE_MSTATUS_MASK: u64 = (1 << 0)
     | (1 << 20)
     | (1 << 21)
     | (1 << 22);
-const MEDELEG_MASK: u64 = 0xFFFF;
-const MIDELEG_MASK: u64 = (1 << 9) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 1) | (1 << 0);
+// These are the fields that software may request to write, not a contiguous
+// "all low exception codes" range.  In particular, MEDELEG.EM (11) is
+// read-only zero, bit 14 is reserved, and the newer guest/virtual-instruction
+// causes live at bits 20 through 23.  MIDELEG likewise exposes only the
+// supervisor-deliverable interrupt classes; its virtual and machine classes
+// are read-only.  Implementations remain free to make individual RW fields
+// read-only zero, so a capsule must record the readback rather than assert
+// that every bit survives a write.
+//
+// Source: frozen Unified DB 2182be2,
+// spec/std/isa/csr/{medeleg,mideleg}.yaml.
+const MEDELEG_MASK: u64 = (1 << 0)
+    | (1 << 1)
+    | (1 << 2)
+    | (1 << 3)
+    | (1 << 4)
+    | (1 << 5)
+    | (1 << 6)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 9)
+    | (1 << 10)
+    | (1 << 12)
+    | (1 << 13)
+    | (1 << 15)
+    | (1 << 20)
+    | (1 << 21)
+    | (1 << 22)
+    | (1 << 23);
+const MIDELEG_MASK: u64 = (1 << 1) | (1 << 5) | (1 << 9) | (1 << 13);
 const INTERRUPT_MASK: u64 = (1 << 11)
     | (1 << 9)
     | (1 << 7)
@@ -1705,8 +1735,27 @@ const SSTATUS_VISIBLE_MASK: u64 =
 const ENVCFG_LOW_MASK: u64 = (1 << 7) | (1 << 6) | (0b11 << 4) | (1 << 3) | (1 << 0);
 const ENVCFG_HIGH_MASK: u64 = (1 << 63) | (1 << 62) | (1 << 61);
 const ENVCFG_HIGH_HALF_MASK: u64 = 0b111 << 29;
-const HEDELEG_MASK: u64 = MEDELEG_MASK;
-const HIDELEG_MASK: u64 = MIDELEG_MASK;
+// HEDELEG deliberately is not MEDELEG: exceptions that are only meaningful
+// for VS/VU execution are hard-wired zero in the Hypervisor delegation CSR.
+// HIDELEG controls the corresponding virtual interrupt classes, rather than
+// the host supervisor classes accepted by MIDELEG.
+//
+// Sources: frozen Unified DB 2182be2, csr/hedeleg.yaml; ratified H extension
+// interrupt delegation layout for hideleg (the frozen DB catalog does not yet
+// expose a standalone hideleg YAML record).
+const HEDELEG_MASK: u64 = (1 << 0)
+    | (1 << 1)
+    | (1 << 2)
+    | (1 << 3)
+    | (1 << 4)
+    | (1 << 5)
+    | (1 << 6)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 12)
+    | (1 << 13)
+    | (1 << 15);
+const HIDELEG_MASK: u64 = (1 << 2) | (1 << 6) | (1 << 10) | (1 << 13);
 const HYPERVISOR_INTERRUPT_MASK: u64 = INTERRUPT_MASK;
 const HSTATUS_VISIBLE_MASK: u64 = (0b11 << 32) | (1 << 9) | (1 << 8) | (1 << 6) | (1 << 5);
 // dcsr.DEBUGVER, EXTCAUSE, CAUSE, and NMIP are status fields written by
