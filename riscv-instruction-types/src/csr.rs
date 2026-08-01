@@ -1796,7 +1796,14 @@ fn normalize_pmpcfg(raw: u64, config: &RandomConfig) -> u64 {
         let r = source & 1;
         let w = ((source >> 1) & 1) & r;
         let x = (source >> 2) & 1;
-        let a = (source >> 3) & 0b11;
+        // NA4 (A=2) is reserved whenever the implementation's PMP
+        // granularity exceeds four bytes. The generic typed model has no
+        // target-specific granularity contract, so normalize it to NAPOT
+        // rather than emitting an encoding that many legal harts reject.
+        let a = match (source >> 3) & 0b11 {
+            0b10 => 0b11,
+            legal => legal,
+        };
         value |= u64::from(r | (w << 1) | (x << 2) | (a << 3)) << (index * 8);
     }
     value
@@ -2041,7 +2048,10 @@ fn random_pmpcfg_entry<R: Rng + ?Sized>(rng: &mut R) -> u8 {
     // stable architectural interpretation while still covering every A/X bit.
     let w = (rng.random::<bool>() as u8) & r;
     let x = rng.random::<bool>() as u8;
-    let a = pick(rng, &[0b00u8, 0b01, 0b10, 0b11]);
+    // NA4 requires a declared four-byte PMP granularity. It is deliberately
+    // left to a future platform-specific PMP capsule instead of being mixed
+    // into the generic no-platform-contract value domain.
+    let a = pick(rng, &[0b00u8, 0b01, 0b11]);
     // Never set L: it is sticky until reset and cannot participate in a
     // save/execute/restore capsule.
     r | (w << 1) | (x << 2) | ((a & 0b11) << 3)

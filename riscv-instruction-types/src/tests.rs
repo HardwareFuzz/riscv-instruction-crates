@@ -1183,6 +1183,11 @@ fn writable_csr_selection_and_values_are_xlen_aware() {
                 let entry = ((value >> (index * 8)) & 0xff) as u8;
                 assert_eq!(entry & 0x80, 0, "PMP L must remain clear");
                 assert!(entry & 0b10 == 0 || entry & 0b1 != 0, "W requires R");
+                assert_ne!(
+                    (entry >> 3) & 0b11,
+                    0b10,
+                    "generic PMP values must not assume NA4 support"
+                );
             }
         }
     }
@@ -1372,6 +1377,11 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
                 let entry = ((pmp >> (index * 8)) & 0xff) as u8;
                 assert_eq!(entry & 0x80, 0, "{pattern:?} set irreversible PMP L");
                 assert!(entry & 0b10 == 0 || entry & 0b1 != 0, "{pattern:?}");
+                assert_ne!(
+                    (entry >> 3) & 0b11,
+                    0b10,
+                    "{pattern:?} used NA4 without a PMP granularity contract"
+                );
             }
 
             let frm = WritableCsr::Frm.value_for_pattern(pattern, &mut rng, &config);
