@@ -1363,6 +1363,31 @@ fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
 }
 
 #[test]
+fn state_enable_security_and_indirect_csrs_remain_numeric_read_probes_until_typed_capsules_exist() {
+    // These addresses are writable in the Unified DB, but writing them is not
+    // equivalent to writing an isolated data register: stateen has an M -> H
+    // -> S/VS gate chain, mseccfg can alter machine protection policy, and
+    // sireg* depends on the immediately selected implementation-specific
+    // indirect register.  Keep the full catalog read denominator while
+    // preventing a future selector change from treating them as generic
+    // save/write/restore values.
+    for name in [
+        "mstateen0",
+        "hstateen0",
+        "sstateen0",
+        "mseccfg",
+        "siselect",
+        "sireg",
+    ] {
+        let readable = ReadableCsr::from_name(name)
+            .unwrap_or_else(|| panic!("frozen Unified DB catalog must contain {name}"));
+        assert!(matches!(readable, ReadableCsr::Catalog(_)), "{name}");
+        assert!(readable.as_writable().is_none(), "{name}");
+        assert!(WritableCsr::from_name(name).is_none(), "{name}");
+    }
+}
+
+#[test]
 fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
     let mut rng = rand::rng();
     for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {
