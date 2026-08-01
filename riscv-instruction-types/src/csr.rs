@@ -228,6 +228,10 @@ pub enum WritableCsr {
     Mcycleh,
     Minstret,
     Minstreth,
+    Mcyclecfg,
+    Mcyclecfgh,
+    Minstretcfg,
+    Minstretcfgh,
     /// Machine hardware-performance counter 3 through 31.  The counter
     /// index is kept typed rather than expanding this family into 29 nearly
     /// identical enum variants.
@@ -329,6 +333,10 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Mcycleh,
     WritableCsr::Minstret,
     WritableCsr::Minstreth,
+    WritableCsr::Mcyclecfg,
+    WritableCsr::Mcyclecfgh,
+    WritableCsr::Minstretcfg,
+    WritableCsr::Minstretcfgh,
     WritableCsr::Menvcfg,
     WritableCsr::Menvcfgh,
     WritableCsr::Mtval2,
@@ -449,6 +457,10 @@ impl WritableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mcyclecfg
+            | Self::Mcyclecfgh
+            | Self::Minstretcfg
+            | Self::Minstretcfgh
             | Self::Mhpmcounter(_)
             | Self::Mhpmcounterh(_)
             | Self::Menvcfg
@@ -572,6 +584,10 @@ impl WritableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mcyclecfg
+            | Self::Mcyclecfgh
+            | Self::Minstretcfg
+            | Self::Minstretcfgh
             | Self::Mhpmcounter(_)
             | Self::Mhpmcounterh(_)
             | Self::Scounteren
@@ -598,6 +614,10 @@ impl WritableCsr {
                 | Self::Mcycleh
                 | Self::Minstret
                 | Self::Minstreth
+                | Self::Mcyclecfg
+                | Self::Mcyclecfgh
+                | Self::Minstretcfg
+                | Self::Minstretcfgh
                 | Self::Mhpmcounter(_)
                 | Self::Mhpmcounterh(_)
                 | Self::Sscratch
@@ -683,6 +703,8 @@ impl WritableCsr {
             // expose the split high-half aliases.
             Self::Mcycleh
             | Self::Minstreth
+            | Self::Mcyclecfgh
+            | Self::Minstretcfgh
             | Self::Mhpmcounterh(_)
             | Self::Menvcfgh
             | Self::Pmpcfg1
@@ -831,6 +853,17 @@ impl WritableCsr {
             // are writable.  Setting them merely pauses the corresponding
             // counters; it cannot redirect the current instruction stream.
             Self::Mcountinhibit => random_masked(rng, MCOUNTINHIBIT_MASK),
+            Self::Mcyclecfg | Self::Minstretcfg => random_masked(
+                rng,
+                if config.is_rv64() {
+                    COUNTER_FILTER_MASK
+                } else {
+                    0
+                },
+            ),
+            Self::Mcyclecfgh | Self::Minstretcfgh => {
+                random_masked(rng, COUNTER_FILTER_HIGH_HALF_MASK)
+            }
             // `mcycle`/`minstret` are RW-RH 64-bit counters.  RV32 accesses
             // their low/high aliases separately; `value_for_pattern` below
             // naturally truncates the generated source to XLEN for an RV32
@@ -999,6 +1032,14 @@ impl WritableCsr {
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
             Self::Mcountinhibit => MCOUNTINHIBIT_MASK,
+            Self::Mcyclecfg | Self::Minstretcfg => {
+                if config.is_rv64() {
+                    COUNTER_FILTER_MASK
+                } else {
+                    0
+                }
+            }
+            Self::Mcyclecfgh | Self::Minstretcfgh => COUNTER_FILTER_HIGH_HALF_MASK,
             Self::Siselect => INDIRECT_STANDARD_SELECTOR_MASK,
             Self::Menvcfg => envcfg_mask_for(config),
             Self::Menvcfgh => ENVCFG_HIGH_HALF_MASK,
@@ -1158,6 +1199,10 @@ pub enum ReadableCsr {
     Mcycleh,
     Minstret,
     Minstreth,
+    Mcyclecfg,
+    Mcyclecfgh,
+    Minstretcfg,
+    Minstretcfgh,
     /// Machine hardware-performance counter 3 through 31.
     Mhpmcounter(u8),
     /// RV32 high half of [`Self::Mhpmcounter`].
@@ -1268,6 +1313,10 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Mcycleh,
     ReadableCsr::Minstret,
     ReadableCsr::Minstreth,
+    ReadableCsr::Mcyclecfg,
+    ReadableCsr::Mcyclecfgh,
+    ReadableCsr::Minstretcfg,
+    ReadableCsr::Minstretcfgh,
     ReadableCsr::Menvcfg,
     ReadableCsr::Menvcfgh,
     ReadableCsr::Mtval2,
@@ -1462,6 +1511,10 @@ impl ReadableCsr {
             | Self::Mcycleh
             | Self::Minstret
             | Self::Minstreth
+            | Self::Mcyclecfg
+            | Self::Mcyclecfgh
+            | Self::Minstretcfg
+            | Self::Minstretcfgh
             | Self::Mhpmcounter(_)
             | Self::Mhpmcounterh(_)
             | Self::Menvcfg
@@ -1556,6 +1609,8 @@ impl ReadableCsr {
             Self::Catalog(_) => true,
             Self::Mcycleh
             | Self::Minstreth
+            | Self::Mcyclecfgh
+            | Self::Minstretcfgh
             | Self::Mhpmcounterh(_)
             | Self::Menvcfgh
             | Self::Pmpcfg1
@@ -1902,6 +1957,11 @@ const HPM_MASK: u64 = 0xFFFF_FFFF;
 // unimplemented HPM counter reads as zero, which is an expected capability
 // result rather than a reason to generate the reserved bit 1.
 const MCOUNTINHIBIT_MASK: u64 = 0xffff_fffd;
+// Smcntrpmf counter configuration has five independent privilege-mode
+// inhibit bits.  Bit 63 is hardwired zero and bits 57:0 are WPRI; on RV32
+// the same five fields are reached only through the `*cfgh` high-half alias.
+const COUNTER_FILTER_MASK: u64 = 0b1_1111 << 58;
+const COUNTER_FILTER_HIGH_HALF_MASK: u64 = 0b1_1111 << 26;
 const SUPERVISOR_INTERRUPT_MASK: u64 = (1 << 9) | (1 << 5) | (1 << 1);
 const SSTATUS_VISIBLE_MASK: u64 =
     (1 << 1) | (1 << 5) | (1 << 6) | (1 << 8) | (0b11 << 13) | (0b11 << 15) | (0b11 << 32);

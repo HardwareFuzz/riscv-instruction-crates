@@ -1379,14 +1379,36 @@ fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
         .iter()
         .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
         .count();
-    // 83 fixed catalog names plus the 29 RV32/RV64 low halves and 29 RV32
-    // high halves of the `mhpmcounter3..31` family.
-    assert_eq!(typed_catalog_entries, 141);
+    // 83 original fixed catalog names, 58 low/high entries from the
+    // `mhpmcounter3..31` family, and four Smcntrpmf counter-filter CSRs.
+    assert_eq!(typed_catalog_entries, 145);
 
     // The remaining catalog write addresses must retain their numeric read
     // coverage instead of disappearing merely because their value semantics
     // require a future HPM/PMP/stateen/Debug/translation capsule.
-    assert_eq!(writable.len() - typed_catalog_entries, 182);
+    assert_eq!(writable.len() - typed_catalog_entries, 178);
+}
+
+#[test]
+fn counter_filter_csrs_only_generate_ratified_inhibit_fields() {
+    let mut rng = rand::rng();
+    for profile in [IsaProfile::rv32(), IsaProfile::rv64()] {
+        let config = RandomConfig {
+            isa_profile: profile,
+            ..RandomConfig::default()
+        };
+        for pattern in CsrValuePattern::SAFE {
+            for csr in [WritableCsr::Mcyclecfg, WritableCsr::Minstretcfg] {
+                let value = csr.value_for_pattern(pattern, &mut rng, &config);
+                let mask = if config.is_rv64() { 0b1_1111u64 << 58 } else { 0 };
+                assert_eq!(value & !mask, 0, "{csr:?} {pattern:?}");
+            }
+            for csr in [WritableCsr::Mcyclecfgh, WritableCsr::Minstretcfgh] {
+                let value = csr.value_for_pattern(pattern, &mut rng, &config);
+                assert_eq!(value & !(0b1_1111u64 << 26), 0, "{csr:?} {pattern:?}");
+            }
+        }
+    }
 }
 
 #[test]
