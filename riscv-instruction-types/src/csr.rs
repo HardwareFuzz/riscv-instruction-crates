@@ -1764,6 +1764,11 @@ fn normalize_pmpcfg(raw: u64, config: &RandomConfig) -> u64 {
 fn normalize_satp(raw: u64, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         let mode = (raw >> 31) & 1;
+        if mode == 0 {
+            // The privileged ISA defines the complete Bare encoding as zero:
+            // ASID and PPN must both be zero, otherwise the write is ignored.
+            return 0;
+        }
         let asid = (raw >> 22) & 0x1ff;
         let ppn = raw & ((1u64 << 22) - 1);
         (mode << 31) | (asid << 22) | ppn
@@ -1773,6 +1778,11 @@ fn normalize_satp(raw: u64, config: &RandomConfig) -> u64 {
             8..=10 => requested_mode,
             _ => 0,
         };
+        if mode == 0 {
+            // See the RV64 satp field rules above: Bare is MODE=ASID=PPN=0,
+            // rather than a mode bit combined with arbitrary dormant fields.
+            return 0;
+        }
         let asid = (raw >> 44) & 0xffff;
         let ppn = raw & ((1u64 << 44) - 1);
         (mode << 60) | (asid << 44) | ppn
@@ -1782,8 +1792,13 @@ fn normalize_satp(raw: u64, config: &RandomConfig) -> u64 {
 fn normalize_hgatp(raw: u64, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         let mode = (raw >> 31) & 1;
+        if mode == 0 {
+            // hgatp Bare likewise requires VMID=PPN=0.
+            return 0;
+        }
         let vmid = (raw >> 22) & 0x7f;
-        let ppn = raw & ((1u64 << 22) - 1);
+        // Every paged hgatp mode is x4, so the two low PPN bits are zero.
+        let ppn = raw & ((1u64 << 22) - 1) & !0b11;
         (mode << 31) | (vmid << 22) | ppn
     } else {
         let requested_mode = (raw >> 60) & 0xf;
@@ -1791,8 +1806,11 @@ fn normalize_hgatp(raw: u64, config: &RandomConfig) -> u64 {
             8..=10 => requested_mode,
             _ => 0,
         };
+        if mode == 0 {
+            return 0;
+        }
         let vmid = (raw >> 44) & 0x3fff;
-        let ppn = raw & ((1u64 << 44) - 1);
+        let ppn = raw & ((1u64 << 44) - 1) & !0b11;
         (mode << 60) | (vmid << 44) | ppn
     }
 }
@@ -1807,9 +1825,11 @@ fn normalize_hstatus(raw: u64, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         base
     } else {
+        // hstatus.VSXL uses a different encoding from mstatus.{S,U}XL:
+        // 0=RV32 and 1=RV64. Values with bit 1 set are reserved.
         let vsxl = match (raw >> 32) & 0b11 {
-            1 => 1,
-            _ => 2,
+            0 | 1 => (raw >> 32) & 1,
+            _ => 1,
         };
         base | (vsxl << 32)
     }
@@ -1907,11 +1927,17 @@ fn random_mtvec<R: Rng + ?Sized>(rng: &mut R) -> u64 {
 fn random_satp<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         let mode = rng.random::<bool>() as u64;
+        if mode == 0 {
+            return 0;
+        }
         let asid = (rng.random::<u16>() as u64) & 0x1ff;
         let ppn = rng.random::<u64>() & ((1u64 << 22) - 1);
         (mode << 31) | (asid << 22) | ppn
     } else {
         let mode = pick(rng, &[0u64, 8, 9, 10]);
+        if mode == 0 {
+            return 0;
+        }
         let asid = rng.random::<u16>() as u64;
         let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
         (mode << 60) | (asid << 44) | ppn
@@ -1988,7 +2014,7 @@ fn random_hstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         base
     } else {
-        let vsxl = pick(rng, &[0b01u64, 0b10]) << 32;
+        let vsxl = pick(rng, &[0u64, 1]) << 32;
         vsxl | base
     }
 }
@@ -1996,13 +2022,19 @@ fn random_hstatus<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
 fn random_hgatp<R: Rng + ?Sized>(rng: &mut R, config: &RandomConfig) -> u64 {
     if config.is_rv32() {
         let mode = rng.random::<bool>() as u64;
+        if mode == 0 {
+            return 0;
+        }
         let vmid = rng.random::<u64>() & 0x7f;
-        let ppn = rng.random::<u64>() & ((1u64 << 22) - 1);
+        let ppn = rng.random::<u64>() & ((1u64 << 22) - 1) & !0b11;
         (mode << 31) | (vmid << 22) | ppn
     } else {
         let mode = pick(rng, &[0u64, 8, 9, 10]);
+        if mode == 0 {
+            return 0;
+        }
         let vmid = rng.random::<u64>() & 0x3fff;
-        let ppn = rng.random::<u64>() & ((1u64 << 44) - 1);
+        let ppn = rng.random::<u64>() & ((1u64 << 44) - 1) & !0b11;
         (mode << 60) | (vmid << 44) | ppn
     }
 }

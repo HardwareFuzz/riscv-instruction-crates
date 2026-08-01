@@ -1380,6 +1380,67 @@ fn directed_csr_values_preserve_reversible_pmp_and_typed_field_rules() {
             assert!(matches!(mtvec & 0b11, 0 | 1));
             let mepc = WritableCsr::Mepc.value_for_pattern(pattern, &mut rng, &config);
             assert_eq!(mepc & 0b11, 0);
+
+            let satp = WritableCsr::Satp.value_for_pattern(pattern, &mut rng, &config);
+            let satp_mode = if config.is_rv32() {
+                satp >> 31
+            } else {
+                satp >> 60
+            };
+            if satp_mode == 0 {
+                assert_eq!(satp, 0, "Bare satp must not retain ASID/PPN fields");
+            }
+
+            let hgatp = WritableCsr::Hgatp.value_for_pattern(pattern, &mut rng, &config);
+            let hgatp_mode = if config.is_rv32() {
+                hgatp >> 31
+            } else {
+                hgatp >> 60
+            };
+            if hgatp_mode == 0 {
+                assert_eq!(hgatp, 0, "Bare hgatp must not retain VMID/PPN fields");
+            } else {
+                assert_eq!(hgatp & 0b11, 0, "paged hgatp is x4-aligned");
+            }
+
+            let hstatus = WritableCsr::Hstatus.value_for_pattern(pattern, &mut rng, &config);
+            if config.is_rv64() {
+                assert!(
+                    ((hstatus >> 32) & 0b11) <= 1,
+                    "safe {pattern:?} produced reserved hstatus.VSXL"
+                );
+            }
+        }
+
+        for _ in 0..128 {
+            let satp = WritableCsr::Satp.random_legal_value(&mut rng, &config);
+            let satp_mode = if config.is_rv32() {
+                satp >> 31
+            } else {
+                satp >> 60
+            };
+            if satp_mode == 0 {
+                assert_eq!(satp, 0, "Bare satp must be exactly zero");
+            }
+
+            let hgatp = WritableCsr::Hgatp.random_legal_value(&mut rng, &config);
+            let hgatp_mode = if config.is_rv32() {
+                hgatp >> 31
+            } else {
+                hgatp >> 60
+            };
+            if hgatp_mode == 0 {
+                assert_eq!(hgatp, 0, "Bare hgatp must be exactly zero");
+            } else {
+                assert_eq!(hgatp & 0b11, 0, "paged hgatp must be x4-aligned");
+            }
+            if config.is_rv64() {
+                let hstatus = WritableCsr::Hstatus.random_legal_value(&mut rng, &config);
+                assert!(
+                    ((hstatus >> 32) & 0b11) <= 1,
+                    "random hstatus must not use reserved VSXL"
+                );
+            }
         }
     }
 }
