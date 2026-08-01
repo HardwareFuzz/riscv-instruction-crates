@@ -721,16 +721,19 @@ pub struct CsrExecutionConfig {
     /// exercise their WARL state and remain restorable within the sequence.
     #[serde(default = "CsrExecutionConfig::default_pmp_entries_unlocked")]
     pub pmp_entries_unlocked: bool,
-    /// Permit generic writes to CSR state that can redirect later execution:
-    /// ISA enablement (`misa`), trap vectors, exception PCs, delegation, page
-    /// translation roots, and jump-table bases.
+    /// Request testing of CSR state that can redirect later execution: ISA
+    /// enablement (`misa`), trap vectors, exception PCs, delegation, page
+    /// translation roots, PMP, Debug/RNMI state, and jump-table bases.
     ///
     /// Saving and restoring such a CSR is not by itself enough to make an
     /// arbitrary value safe: an intervening synchronous trap could use the
     /// temporary trap vector, a translation write could affect following
     /// instruction/data accesses, and `misa` can change decode availability.
     /// These CSRs therefore require a dedicated capsule with valid handler,
-    /// address-space, and post-write execution contracts.  Generic catalog
+    /// address-space, and post-write execution contracts. This opt-in is not
+    /// a generic bypass: until a typed capsule consumes it, generation returns
+    /// a structured error for an explicit control-CSR target and never adds
+    /// the target to the generic random candidate set. Generic catalog
     /// generation defaults to `false` so an exit-only run cannot accidentally
     /// manufacture a control-flow failure merely by selecting a random CSR.
     #[serde(default = "CsrExecutionConfig::default_execution_control_writes")]

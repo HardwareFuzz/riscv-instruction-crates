@@ -1223,7 +1223,7 @@ fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
 }
 
 #[test]
-fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabled() {
+fn generic_csr_writes_never_treat_control_csr_opt_in_as_a_capsule() {
     let mut rng = rand::rng();
     let mut config = RandomConfig::default();
     config.csr_selection_config.machine_csr_operands_enabled = true;
@@ -1271,19 +1271,28 @@ fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabl
 
     config.csr_execution_config.execution_control_writes = true;
     let count_with_contract = WritableCsr::enabled_count(&config);
-    assert!(count_with_contract > count_without_contract);
+    assert_eq!(count_with_contract, count_without_contract);
     let mut explicit = std::collections::BTreeSet::new();
     for cycle in 0..count_with_contract {
         config.generation_coverage_config.cycle_index = cycle as u64;
         explicit.insert(
             WritableCsr::random_with_rng(&mut rng, &config)
-                .expect("explicit control-state contract must expose every machine CSR"),
+                .expect("generic machine CSR domain must retain safe candidates"),
         );
     }
-    assert!(explicit.contains(&WritableCsr::Misa));
-    assert!(explicit.contains(&WritableCsr::Mtvec));
-    assert!(explicit.contains(&WritableCsr::Mepc));
-    assert!(explicit.contains(&WritableCsr::Medeleg));
+    assert_eq!(explicit, generic);
+    for forbidden in [
+        WritableCsr::Misa,
+        WritableCsr::Mtvec,
+        WritableCsr::Mepc,
+        WritableCsr::Medeleg,
+        WritableCsr::Mideleg,
+    ] {
+        assert!(
+            !explicit.contains(&forbidden),
+            "{forbidden:?} needs a typed capsule, not only an opt-in bit"
+        );
+    }
 
     let readable_count_with_contract = ReadableCsr::enabled_count(&config);
     let mut readable_explicit = std::collections::BTreeSet::new();
@@ -1291,12 +1300,23 @@ fn generic_csr_writes_exclude_execution_redirecting_state_until_explicitly_enabl
         config.generation_coverage_config.cycle_index = cycle as u64;
         readable_explicit.insert(
             ReadableCsr::random_with_rng(&mut rng, &config)
-                .expect("explicit control-state contract must expose readable control CSRs"),
+                .expect("generic readable CSR domain must retain safe candidates"),
         );
     }
-    assert!(readable_explicit.contains(&ReadableCsr::Mtvec));
-    assert!(readable_explicit.contains(&ReadableCsr::Mepc));
-    assert!(readable_explicit.contains(&ReadableCsr::Misa));
+    assert_eq!(readable_explicit, readable_generic);
+    assert!(!readable_explicit.contains(&ReadableCsr::Mtvec));
+    assert!(!readable_explicit.contains(&ReadableCsr::Mepc));
+    assert!(!readable_explicit.contains(&ReadableCsr::Misa));
+
+    let error = WritableCsr::Mtvec
+        .validate_write_execution(&config)
+        .expect_err("a flag alone is not a valid mtvec execution capsule");
+    assert!(
+        error
+            .to_string()
+            .contains("typed dedicated execution capsule"),
+        "{error}"
+    );
 }
 
 #[test]

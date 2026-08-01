@@ -558,10 +558,14 @@ impl WritableCsr {
     /// blacklist: all of these states can redirect decoding, trap entry, or
     /// later address translation before a generic restore sequence gets a
     /// chance to run.
-    fn is_allowed_in_generic_execution(self, config: &RandomConfig) -> bool {
-        if config.csr_execution_config.execution_control_writes {
-            return true;
-        }
+    ///
+    /// `execution_control_writes` intentionally does *not* override this
+    /// decision. It records that a caller wants a control-CSR experiment, but
+    /// generic generation has no way to infer the corresponding handler,
+    /// page-table, Debug Module, PMP allow-list, or RNMI environment. A future
+    /// typed capsule must consume that opt-in explicitly; accepting the CSR
+    /// here would turn the opt-in into an unsafe random-address write.
+    fn is_allowed_in_generic_execution(self, _config: &RandomConfig) -> bool {
         !matches!(
             self.execution_risk(),
             CsrExecutionRisk::IsaControl
@@ -569,6 +573,9 @@ impl WritableCsr {
                 | CsrExecutionRisk::ExceptionPc
                 | CsrExecutionRisk::Delegation
                 | CsrExecutionRisk::AddressTranslation
+                | CsrExecutionRisk::Pmp
+                | CsrExecutionRisk::Debug
+                | CsrExecutionRisk::Rnmi
                 | CsrExecutionRisk::TableJump
         )
     }
@@ -632,10 +639,15 @@ impl WritableCsr {
             ));
         }
         if !self.is_allowed_in_generic_execution(config) {
+            let requirement = if config.csr_execution_config.execution_control_writes {
+                "execution_control_writes=true was requested, but generic generation still requires"
+            } else {
+                "requires"
+            };
             return Err(RandomGenerationError::new(
                 "CSR write sequence",
                 format!(
-                    "{} has {:?} execution risk and requires csr_execution_config.execution_control_writes=true plus a dedicated execution capsule",
+                    "{} has {:?} execution risk; {requirement} a typed dedicated execution capsule and will not emit this write",
                     self.encode_asm(),
                     self.execution_risk(),
                 ),
