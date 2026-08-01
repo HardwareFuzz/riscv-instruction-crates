@@ -44,6 +44,7 @@ enum CsrDomain {
     Machine,
     Pmp,
     Supervisor,
+    Indirect,
     Hypervisor,
     VirtualSupervisor,
     Rnmi,
@@ -95,6 +96,7 @@ impl CsrDomain {
             Self::Machine => cfg.machine_csr_operands_enabled,
             Self::Pmp => cfg.pmp_csr_operands_enabled,
             Self::Supervisor => cfg.supervisor_csr_operands_enabled,
+            Self::Indirect => cfg.indirect_csr_operands_enabled,
             Self::Hypervisor => cfg.hypervisor_csr_operands_enabled,
             Self::VirtualSupervisor => cfg.virtual_supervisor_csr_operands_enabled,
             Self::Rnmi => cfg.rnmi_csr_operands_enabled,
@@ -117,6 +119,7 @@ fn validate_enabled_csr_domains(
         CsrDomain::Machine,
         CsrDomain::Pmp,
         CsrDomain::Supervisor,
+        CsrDomain::Indirect,
         CsrDomain::Hypervisor,
         CsrDomain::VirtualSupervisor,
         CsrDomain::Rnmi,
@@ -253,6 +256,7 @@ pub enum WritableCsr {
     Scause,
     Stval,
     Satp,
+    Siselect,
     Vstart,
     Vxrm,
     Vxsat,
@@ -341,6 +345,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Scause,
     WritableCsr::Stval,
     WritableCsr::Satp,
+    WritableCsr::Siselect,
     WritableCsr::Vstart,
     WritableCsr::Vxrm,
     WritableCsr::Vxsat,
@@ -431,6 +436,7 @@ impl WritableCsr {
             | Self::Scause
             | Self::Stval
             | Self::Satp => CsrDomain::Supervisor,
+            Self::Siselect => CsrDomain::Indirect,
             Self::Hstatus
             | Self::Hedeleg
             | Self::Hideleg
@@ -783,6 +789,11 @@ impl WritableCsr {
             Self::Scause => random_cause(rng, config),
             Self::Stval => rng.random::<u64>(),
             Self::Satp => random_satp(rng, config),
+            // `siselect` is architecturally XLEN-wide, but only 0..=0xfff is
+            // the standard selector window guaranteed by Sscsrind.  Custom
+            // MSB-set selector values and unallocated standard selectors are
+            // intentionally outside the generic safe domain.
+            Self::Siselect => rng.random_range(0..=INDIRECT_STANDARD_SELECTOR_MASK),
             Self::Vstart => random_vstart(rng),
             Self::Vxrm => random_vxrm(rng),
             Self::Vxsat => random_vxsat(rng),
@@ -903,6 +914,7 @@ impl WritableCsr {
             Self::Hideleg => HIDELEG_MASK,
             Self::Mie | Self::Mip => INTERRUPT_MASK,
             Self::Mcounteren | Self::Scounteren | Self::Hcounteren => HPM_MASK,
+            Self::Siselect => INDIRECT_STANDARD_SELECTOR_MASK,
             Self::Menvcfg => envcfg_mask_for(config),
             Self::Menvcfgh => ENVCFG_HIGH_HALF_MASK,
             Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
@@ -1074,6 +1086,7 @@ pub enum ReadableCsr {
     Pmpaddr15,
     Scounteren,
     Satp,
+    Siselect,
     Vtype,
     Vstart,
     Vxrm,
@@ -1173,6 +1186,7 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Pmpaddr15,
     ReadableCsr::Scounteren,
     ReadableCsr::Satp,
+    ReadableCsr::Siselect,
     ReadableCsr::Vtype,
     ReadableCsr::Vstart,
     ReadableCsr::Vxrm,
@@ -1352,6 +1366,7 @@ impl ReadableCsr {
             | Self::Sepc
             | Self::Scause
             | Self::Stval => CsrDomain::Supervisor,
+            Self::Siselect => CsrDomain::Indirect,
             Self::Hstatus
             | Self::Hedeleg
             | Self::Hideleg
@@ -1715,6 +1730,10 @@ const MEDELEG_MASK: u64 = (1 << 0)
     | (1 << 22)
     | (1 << 23);
 const MIDELEG_MASK: u64 = (1 << 1) | (1 << 5) | (1 << 9) | (1 << 13);
+// Sscsrind guarantees that standard selector values 0 through 0xfff can be
+// written to siselect.  That guarantee deliberately does not imply that a
+// following sireg* access has defined semantics for every selector.
+const INDIRECT_STANDARD_SELECTOR_MASK: u64 = 0x0fff;
 const INTERRUPT_MASK: u64 = (1 << 11)
     | (1 << 9)
     | (1 << 7)

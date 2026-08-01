@@ -574,6 +574,7 @@ macro_rules! generate_assemble_march {
         #[derive(Default)]
         struct CsrDomainFlags {
             supervisor: bool,
+            indirect: bool,
             hypervisor: bool,
             virtual_supervisor: bool,
             rnmi: bool,
@@ -596,6 +597,7 @@ macro_rules! generate_assemble_march {
                     // capability, not implied by an ISA extension name.
                     pmp_csr_operands_enabled: false,
                     supervisor_csr_operands_enabled: self.supervisor,
+                    indirect_csr_operands_enabled: self.indirect,
                     hypervisor_csr_operands_enabled: self.hypervisor,
                     virtual_supervisor_csr_operands_enabled: self.virtual_supervisor,
                     rnmi_csr_operands_enabled: self.rnmi,
@@ -627,6 +629,7 @@ macro_rules! generate_assemble_march {
         #[derive(Clone, Copy)]
         struct CsrDomainHint {
             supervisor: bool,
+            indirect: bool,
             hypervisor: bool,
             rnmi: bool,
             debug: bool,
@@ -636,6 +639,7 @@ macro_rules! generate_assemble_march {
         impl CsrDomainHint {
             const NONE: Self = Self {
                 supervisor: false,
+                indirect: false,
                 hypervisor: false,
                 rnmi: false,
                 debug: false,
@@ -644,6 +648,7 @@ macro_rules! generate_assemble_march {
 
             const SUPERVISOR: Self = Self {
                 supervisor: true,
+                indirect: false,
                 hypervisor: false,
                 rnmi: false,
                 debug: false,
@@ -652,6 +657,7 @@ macro_rules! generate_assemble_march {
 
             const HYPERVISOR: Self = Self {
                 supervisor: false,
+                indirect: false,
                 hypervisor: true,
                 rnmi: false,
                 debug: false,
@@ -660,6 +666,7 @@ macro_rules! generate_assemble_march {
 
             const RNMI: Self = Self {
                 supervisor: false,
+                indirect: false,
                 hypervisor: false,
                 rnmi: true,
                 debug: false,
@@ -668,6 +675,7 @@ macro_rules! generate_assemble_march {
 
             const SUPERVISOR_DEBUG: Self = Self {
                 supervisor: true,
+                indirect: false,
                 hypervisor: false,
                 rnmi: false,
                 debug: true,
@@ -676,10 +684,20 @@ macro_rules! generate_assemble_march {
 
             const TABLE_JUMP: Self = Self {
                 supervisor: false,
+                indirect: false,
                 hypervisor: false,
                 rnmi: false,
                 debug: false,
                 table_jump: true,
+            };
+
+            const SUPERVISOR_INDIRECT: Self = Self {
+                supervisor: true,
+                indirect: true,
+                hypervisor: false,
+                rnmi: false,
+                debug: false,
+                table_jump: false,
             };
         }
 
@@ -837,6 +855,11 @@ macro_rules! generate_assemble_march {
                 csr_hint: CsrDomainHint::SUPERVISOR,
             },
             NamedExtensionRule {
+                extension: "Sscsrind",
+                primary_action: PrimaryMarchAction::SelfLowercase,
+                csr_hint: CsrDomainHint::SUPERVISOR_INDIRECT,
+            },
+            NamedExtensionRule {
                 extension: "Smrnmi",
                 primary_action: PrimaryMarchAction::SelfLowercase,
                 csr_hint: CsrDomainHint::RNMI,
@@ -910,6 +933,10 @@ macro_rules! generate_assemble_march {
                 self.csr_flags.supervisor = true;
             }
 
+            fn indirect_csr_operands_enabled(&mut self) {
+                self.csr_flags.indirect = true;
+            }
+
             fn hypervisor_csr_operands_enabled(&mut self) {
                 self.csr_flags.hypervisor = true;
             }
@@ -964,6 +991,9 @@ macro_rules! generate_assemble_march {
 
                 if rule.csr_hint.supervisor {
                     self.supervisor_csr_operands_enabled();
+                }
+                if rule.csr_hint.indirect {
+                    self.indirect_csr_operands_enabled();
                 }
                 if rule.csr_hint.hypervisor {
                     self.hypervisor_csr_operands_enabled();
@@ -1219,6 +1249,7 @@ mod tests {
         H,
         Sm,
         Smdbltrp,
+        Sscsrind,
         Zvfbfmin,
     }
 
@@ -1236,6 +1267,7 @@ mod tests {
                 Self::H => write!(f, "H"),
                 Self::Sm => write!(f, "Sm"),
                 Self::Smdbltrp => write!(f, "Smdbltrp"),
+                Self::Sscsrind => write!(f, "Sscsrind"),
                 Self::Zvfbfmin => write!(f, "Zvfbfmin"),
             }
         }
@@ -1422,6 +1454,18 @@ mod tests {
         assert!(vector_floating.machine_csr_operands_enabled);
         assert!(vector_floating.vector_csr_operands_enabled);
         assert!(vector_floating.floating_csr_operands_enabled);
+    }
+
+    #[test]
+    fn sscsrind_enables_only_the_typed_indirect_selector_domain() {
+        let config = build_fake_rv64_csr_config(&[FakeExtension::Sscsrind]);
+        assert!(config.machine_csr_operands_enabled);
+        assert!(config.supervisor_csr_operands_enabled);
+        assert!(config.indirect_csr_operands_enabled);
+        assert_eq!(
+            build_fake_rv64_march(&[FakeExtension::Sscsrind]),
+            "rv64i_sscsrind"
+        );
     }
 
     #[test]

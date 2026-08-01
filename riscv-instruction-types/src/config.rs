@@ -501,6 +501,16 @@ pub struct CsrSelectionConfig {
     /// `sepc`.
     #[serde(default = "CsrSelectionConfig::default_supervisor_csr_operands_enabled")]
     pub supervisor_csr_operands_enabled: bool,
+    /// Allow the `Sscsrind` supervisor indirect-register selector (`siselect`)
+    /// in generic CSR operand positions.
+    ///
+    /// This is deliberately separate from the broad Supervisor domain.  A
+    /// caller enabling it asserts that the exact assembled ISA contains
+    /// `Sscsrind`; only the selector itself is admitted.  Its `sireg*` data
+    /// aliases remain excluded because their meaning depends on the selected,
+    /// implementation-specific indirect register.
+    #[serde(default = "CsrSelectionConfig::default_indirect_csr_operands_enabled")]
+    pub indirect_csr_operands_enabled: bool,
     /// Allow hypervisor HS-level CSR operands in the CSR slot of instructions
     /// such as `csrrw x10, hstatus, x11`.
     ///
@@ -562,6 +572,10 @@ impl CsrSelectionConfig {
         false
     }
 
+    const fn default_indirect_csr_operands_enabled() -> bool {
+        false
+    }
+
     const fn default_hypervisor_csr_operands_enabled() -> bool {
         false
     }
@@ -598,6 +612,7 @@ impl Default for CsrSelectionConfig {
             machine_csr_operands_enabled: Self::default_machine_csr_operands_enabled(),
             pmp_csr_operands_enabled: Self::default_pmp_csr_operands_enabled(),
             supervisor_csr_operands_enabled: Self::default_supervisor_csr_operands_enabled(),
+            indirect_csr_operands_enabled: Self::default_indirect_csr_operands_enabled(),
             hypervisor_csr_operands_enabled: Self::default_hypervisor_csr_operands_enabled(),
             virtual_supervisor_csr_operands_enabled:
                 Self::default_virtual_supervisor_csr_operands_enabled(),

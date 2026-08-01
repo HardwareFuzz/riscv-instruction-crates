@@ -1371,19 +1371,45 @@ fn state_enable_security_and_indirect_csrs_remain_numeric_read_probes_until_type
     // indirect register.  Keep the full catalog read denominator while
     // preventing a future selector change from treating them as generic
     // save/write/restore values.
-    for name in [
-        "mstateen0",
-        "hstateen0",
-        "sstateen0",
-        "mseccfg",
-        "siselect",
-        "sireg",
-    ] {
+    for name in ["mstateen0", "hstateen0", "sstateen0", "mseccfg", "sireg"] {
         let readable = ReadableCsr::from_name(name)
             .unwrap_or_else(|| panic!("frozen Unified DB catalog must contain {name}"));
         assert!(matches!(readable, ReadableCsr::Catalog(_)), "{name}");
         assert!(readable.as_writable().is_none(), "{name}");
         assert!(WritableCsr::from_name(name).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn sscsrind_selector_has_a_separate_safe_typed_write_domain() {
+    let mut config = RandomConfig::default();
+    config.csr_selection_config.indirect_csr_operands_enabled = true;
+    config.csr_execution_config.machine_mode_access = true;
+    config.csr_execution_config.linearize_writes = true;
+    config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
+    let mut rng = rand::rng();
+
+    // The opt-in selects only SSELECT itself.  It does not smuggle the
+    // implementation-specific SIREG aliases into the generic write domain.
+    assert_eq!(WritableCsr::enabled_count(&config), 1);
+    assert_eq!(
+        WritableCsr::random_with_rng(&mut rng, &config).unwrap(),
+        WritableCsr::Siselect
+    );
+    assert_eq!(
+        ReadableCsr::from_name("siselect")
+            .expect("typed selector")
+            .as_writable(),
+        Some(WritableCsr::Siselect)
+    );
+    assert!(WritableCsr::from_name("sireg").is_none());
+
+    for pattern in CsrValuePattern::SAFE {
+        let selector = WritableCsr::Siselect.value_for_pattern(pattern, &mut rng, &config);
+        assert!(selector <= 0x0fff, "{pattern:?}: {selector:#x}");
+    }
+    for _ in 0..128 {
+        assert!(WritableCsr::Siselect.random_legal_value(&mut rng, &config) <= 0x0fff);
     }
 }
 
