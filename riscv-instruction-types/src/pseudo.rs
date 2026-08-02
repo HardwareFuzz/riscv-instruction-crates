@@ -222,6 +222,9 @@ pub enum LoadImmediatePurpose {
     /// Seed a generic CSR operand with a typed directed value class. This is
     /// distinct from helper CSR values used by privileged-return capsules.
     CsrOperandValue { pattern: CsrValuePattern },
+    /// Seed a CSR immediately before a pure read.  This is separate from a
+    /// target write operand: the target itself remains a pure read.
+    CsrPureReadSeed { pattern: CsrValuePattern },
     /// Typed boundary between shared architectural-state initialization and
     /// the provider-neutral memory/fence rendezvous that precedes final
     /// per-hart GPR initialization. Harnesses use the metadata to provision

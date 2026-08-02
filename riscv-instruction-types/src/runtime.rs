@@ -4,14 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AsmDecodeWithContext, AsmEncode, ConditionalBranchControlFlowScenario,
-    ConditionalBranchOperandScenario, CsrAccessScenario, CsrSequenceOperand,
-    DirectJumpControlFlowScenario, DirectJumpLinkScenario, FLen, IndirectJumpControlFlowScenario,
-    IndirectJumpRegisterScenario, InstructionSequence, IntegerRegister, IsaDecodeContext,
-    LoadImmediatePurpose, PseudoInstruction, Random, RandomConfig, RandomGenerationError,
-    RegisterBank, RegisterRenderStyle, ScalarFloatingPointBoxingPattern,
-    ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul, VectorOperandValuePattern,
-    VectorRegisterGroupRelationship, VectorTypeImmediate, XLen, XLenAddress, XLenImmediate,
-    sample_scalar_floating_point_bits, sample_scalar_floating_point_bits_with_nan_strategy,
+    ConditionalBranchOperandScenario, CsrAccessScenario, CsrReadResultPortability,
+    CsrSequenceOperand, DirectJumpControlFlowScenario, DirectJumpLinkScenario, FLen,
+    IndirectJumpControlFlowScenario, IndirectJumpRegisterScenario, InstructionSequence,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, PseudoInstruction, Random,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterRenderStyle,
+    ScalarFloatingPointBoxingPattern, ScalarFloatingPointValuePattern, ValidatedValue, VectorLmul,
+    VectorOperandValuePattern, VectorRegisterGroupRelationship, VectorTypeImmediate, XLen,
+    XLenAddress, XLenImmediate, sample_scalar_floating_point_bits,
+    sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
 pub trait RandomInstructionSequence {
@@ -4819,6 +4820,11 @@ where
         append_vector_sequence_setup(&mut pre_instructions, &mut main_instruction, rng, config)?;
 
     let mut csr_write_setup = main_instruction.sequence_csr_write_setup();
+    // A CSR instruction always returns the old CSR value in its `rd`.  Keep
+    // implementation/platform-dynamic values in a private record-only
+    // register range, including write forms, so a normal differential result
+    // chain can never consume an equality that the ISA does not promise.
+    let mut csr_pure_read_seed = None;
     if let Some(initial_setup) = csr_write_setup {
         initial_setup.csr.validate_read_execution(config)?;
         // Dynamic Unified DB catalog operands deliberately have no writable
@@ -4979,6 +4985,36 @@ where
                 "typed CSR source rewrite did not preserve the requested read/write semantics",
             ));
         }
+        let setup = csr_write_setup.expect("typed CSR setup must survive source rewriting");
+        if setup.csr.read_result_portability() == CsrReadResultPortability::RecordOnly {
+            assign_record_only_csr_read_destination(&mut main_instruction, rng, config)?;
+        } else if scenario == CsrAccessScenario::PureRead
+            && config.csr_execution_config.seed_comparable_pure_reads
+            && let Some(writable_csr) = setup.csr.pure_read_seedable(config)
+        {
+            let patterns = config
+                .csr_execution_config
+                .write_value_patterns
+                .iter()
+                .copied()
+                .filter(|pattern| *pattern != crate::CsrValuePattern::WarlCoercionProbe)
+                .collect::<Vec<_>>();
+            let pattern = if patterns.is_empty() {
+                crate::CsrValuePattern::SeededLegal
+            } else {
+                patterns[crate::choose_generation_candidate_index(
+                    rng,
+                    config,
+                    patterns.len(),
+                    "csr-pure-read-seed-pattern",
+                )]
+            };
+            csr_pure_read_seed = Some((
+                writable_csr,
+                pattern,
+                writable_csr.value_for_pattern(pattern, rng, config),
+            ));
+        }
     }
 
     let mut csr_write_post = append_csr_write_sequence_setup(
@@ -4987,6 +5023,20 @@ where
         csr_write_setup,
         config,
     )?;
+    if let Some((writable_csr, pattern, value)) = csr_pure_read_seed {
+        let mut restore = append_csr_pure_read_seed_setup(
+            &mut pre_instructions,
+            &main_instruction,
+            writable_csr,
+            pattern,
+            value,
+            config,
+        )?;
+        // The CSR restore must execute immediately after the pure-read target,
+        // before unrelated post-target helpers can observe the temporary seed.
+        restore.append(&mut csr_write_post);
+        csr_write_post = restore;
+    }
 
     let stack_frame_setup = main_instruction.sequence_stack_frame_setup();
     let mut pc_label = append_stack_frame_sequence_setup(
@@ -9447,6 +9497,154 @@ where
     post_instructions.push(T::from(PseudoInstruction::Nop));
     post_instructions.push(T::from(PseudoInstruction::OptionPop));
     Ok(post_instructions)
+}
+
+/// Move a result that is expressly implementation/platform dynamic into the
+/// private record-only range.  The selected target remains the original typed
+/// CSR opcode; only its otherwise unconstrained integer destination changes.
+fn assign_record_only_csr_read_destination<T, R>(
+    main_instruction: &mut T,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<(), RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let (minimum, maximum) = config
+        .csr_execution_config
+        .implementation_dynamic_read_result_register_number_range
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "CSR record-only result",
+                "an implementation/platform-dynamic CSR read requires csr_execution_config.implementation_dynamic_read_result_register_number_range; its result may not enter the ordinary register domain",
+            )
+        })?;
+    let destination = main_instruction
+        .register_operands()
+        .into_iter()
+        .find(|operand| {
+            operand.usage == RuntimeOperandUsage::Destination
+                && operand.register.bank == RegisterBank::Integer
+        })
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "CSR record-only result",
+                "typed CSR instruction does not expose an integer result destination",
+            )
+        })?;
+    let count = usize::from(maximum - minimum) + 1;
+    let number = minimum
+        + crate::choose_generation_candidate_index(
+            rng,
+            config,
+            count,
+            "csr-record-only-result-register",
+        ) as u8;
+    main_instruction
+        .set_register_operand(
+            destination.name,
+            RuntimeRegisterAssignment {
+                bank: RegisterBank::Integer,
+                number,
+                numbering: RegisterNumbering::Physical,
+            },
+        )
+        .map_err(|error| {
+            RandomGenerationError::new(
+                "CSR record-only result",
+                format!(
+                    "failed to assign dedicated result register x{number} to `{}`: {error}",
+                    destination.name
+                ),
+            )
+        })?;
+    Ok(())
+}
+
+/// Install an identical typed seed before a comparable pure CSR read, then
+/// restore the ambient CSR state immediately after the original target.  This
+/// is intentionally a separate capsule from a CSR write target: source zero
+/// and the target opcode remain untouched.
+fn append_csr_pure_read_seed_setup<T>(
+    pre_instructions: &mut Vec<T>,
+    main_instruction: &T,
+    writable_csr: crate::WritableCsr,
+    pattern: crate::CsrValuePattern,
+    value: u64,
+    config: &RandomConfig,
+) -> Result<Vec<T>, RandomGenerationError>
+where
+    T: From<PseudoInstruction> + AsmDecodeWithContext + RuntimeOperandAccess,
+{
+    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
+    let used_registers = main_instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| operand.register.bank == RegisterBank::Integer)
+        .map(|operand| operand.register.physical_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let scratch = (scratch_min..=scratch_max)
+        .filter(|number| *number != 0 && !used_registers.contains(number))
+        .take(4)
+        .map(|number| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    "CSR pure-read seed",
+                    format!("invalid CSR scratch register x{number}: {error}"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if scratch.len() != 4 {
+        return Err(RandomGenerationError::new(
+            "CSR pure-read seed",
+            "requires four unused nonzero registers in csr_execution_config.scratch_register_number_range",
+        ));
+    }
+    let ctx = match config.isa_profile.xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let decode = |asm: &str| {
+        T::decode_asm_with_context(asm, ctx).map_err(|error| {
+            RandomGenerationError::new(
+                "CSR pure-read seed",
+                format!("failed to build `{asm}`: {error}"),
+            )
+        })
+    };
+    let saved_mstatus = scratch[0];
+    let saved_mie = scratch[1];
+    let saved_csr = scratch[2];
+    let seed = scratch[3];
+    let csr = writable_csr.encode_asm();
+    pre_instructions.push(decode(&format!(
+        "csrrci {}, mstatus, 8",
+        saved_mstatus.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "csrrw {}, mie, x0",
+        saved_mie.encode_asm()
+    ))?);
+    pre_instructions.push(decode(&format!(
+        "csrrs {}, {csr}, x0",
+        saved_csr.encode_asm()
+    ))?);
+    pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+        rd: seed,
+        immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, value),
+        purpose: LoadImmediatePurpose::CsrPureReadSeed { pattern },
+    }));
+    pre_instructions.push(decode(&format!("csrrw x0, {csr}, {}", seed.encode_asm()))?);
+    Ok(vec![
+        decode(&format!("csrrw x0, {csr}, {}", saved_csr.encode_asm()))?,
+        decode(&format!("csrrw x0, mie, {}", saved_mie.encode_asm()))?,
+        decode(&format!(
+            "csrrw x0, mstatus, {}",
+            saved_mstatus.encode_asm()
+        ))?,
+    ])
 }
 
 fn append_csr_write_sequence_setup<T>(

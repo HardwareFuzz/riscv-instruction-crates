@@ -19,8 +19,8 @@ mod vector;
 pub use asm::*;
 pub use config::*;
 pub use csr::{
-    CsrBehavior, CsrExecutionRisk, CsrSequenceOperand, ReadableCsr, StandardCsrCatalog,
-    StandardCsrCatalogEntry, StandardCsrCatalogSource, WritableCsr,
+    CsrBehavior, CsrExecutionRisk, CsrReadResultPortability, CsrSequenceOperand, ReadableCsr,
+    StandardCsrCatalog, StandardCsrCatalogEntry, StandardCsrCatalogSource, WritableCsr,
     checked_in_standard_csr_catalog,
 };
 pub use errors::*;

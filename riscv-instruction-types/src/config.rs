@@ -780,6 +780,23 @@ pub struct CsrExecutionConfig {
     /// instructions.
     #[serde(default = "CsrExecutionConfig::default_scratch_register_number_range")]
     pub scratch_register_number_range: (u8, u8),
+    /// Optional inclusive integer-register range reserved solely for the
+    /// destination of a CSR read whose raw value is allowed to differ between
+    /// conforming implementations (for example `cycle`, `misa`, or an
+    /// implementation ID).
+    ///
+    /// This range is deliberately outside the ordinary operand domain.  The
+    /// fuzz harness records writes to it, but must not use them as differential
+    /// result inputs, dependency feedback, memory/control-flow helpers, or a
+    /// final-state equality oracle.  `None` disables this special allocation
+    /// for callers that do not generate CSR reads.
+    #[serde(default)]
+    pub implementation_dynamic_read_result_register_number_range: Option<(u8, u8)>,
+    /// Before a pure read of a writable, non-dynamic CSR, install one typed
+    /// legal value and restore the incoming state after the target.  This lets
+    /// every CPU begin the read from the same architectural CSR state.
+    #[serde(default = "CsrExecutionConfig::default_seed_comparable_pure_reads")]
+    pub seed_comparable_pure_reads: bool,
 }
 
 impl CsrExecutionConfig {
@@ -830,6 +847,10 @@ impl CsrExecutionConfig {
     const fn default_scratch_register_number_range() -> (u8, u8) {
         (28, 31)
     }
+
+    const fn default_seed_comparable_pure_reads() -> bool {
+        false
+    }
 }
 
 impl Default for CsrExecutionConfig {
@@ -847,6 +868,8 @@ impl Default for CsrExecutionConfig {
             intentional_warl_coercion: Self::default_intentional_warl_coercion(),
             capture_write_readback: Self::default_capture_write_readback(),
             scratch_register_number_range: Self::default_scratch_register_number_range(),
+            implementation_dynamic_read_result_register_number_range: None,
+            seed_comparable_pure_reads: Self::default_seed_comparable_pure_reads(),
         }
     }
 }
@@ -3061,6 +3084,42 @@ impl RandomConfig {
             self.instruction_fetch_fault_config
                 .scratch_register_number_range,
         )?;
+        if let Some(dynamic_range) = self
+            .csr_execution_config
+            .implementation_dynamic_read_result_register_number_range
+        {
+            validate_register_range(
+                "csr_execution_config.implementation_dynamic_read_result_register_number_range",
+                dynamic_range,
+            )?;
+            let overlaps = |left: (u8, u8), right: (u8, u8)| left.0 <= right.1 && right.0 <= left.1;
+            for (name, range) in [
+                (
+                    "register_operand_config.integer_register_number_range",
+                    self.register_operand_config.integer_register_number_range,
+                ),
+                (
+                    "memory_access_config.memory_base_register_number_range",
+                    self.memory_access_config.memory_base_register_number_range,
+                ),
+                (
+                    "csr_execution_config.scratch_register_number_range",
+                    self.csr_execution_config.scratch_register_number_range,
+                ),
+                (
+                    "instruction_fetch_fault_config.scratch_register_number_range",
+                    self.instruction_fetch_fault_config
+                        .scratch_register_number_range,
+                ),
+            ] {
+                if overlaps(dynamic_range, range) {
+                    return Err(invalid_config(format!(
+                        "csr_execution_config.implementation_dynamic_read_result_register_number_range x{}-x{} overlaps {name} x{}-x{}; this range is reserved exclusively for record-only CSR read destinations",
+                        dynamic_range.0, dynamic_range.1, range.0, range.1,
+                    )));
+                }
+            }
+        }
 
         let (address_min, address_max) = self.memory_access_config.memory_base_address_range;
         if address_min > address_max {

@@ -17,15 +17,15 @@ pub use riscv_instruction_schema::{
 };
 use riscv_instruction_types::{
     AtomicInstructionProfile, AtomicRegisterPlan, AtomicTransitionPlan, CsrAccessKind, CsrBehavior,
-    CsrValuePattern,
+    CsrReadResultPortability, CsrValuePattern,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{RV32Extensions, RV64Extensions};
 
-/// Version 5 adds typed AMO/CAS transition observations and an explicit
-/// `ATOMIC_ORACLE_MISMATCH` terminal catalog status.
-pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 5;
+/// Version 6 adds portable-vs-record-only CSR read-result evidence and the
+/// exact common seed used before comparable pure reads.
+pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogAuditPlan {
@@ -195,6 +195,18 @@ pub struct CatalogCsrAttemptObservation {
     pub pure_read: bool,
     pub write_attempted: bool,
     pub architecturally_read_only: bool,
+    /// Whether a raw target `rd` value participates in ordinary equality
+    /// comparison, or is recorded only because conforming CPUs may differ.
+    pub read_result_portability: CsrReadResultPortability,
+    /// `true` means the target `rd` was allocated from the dedicated
+    /// implementation-dynamic CSR result register range.
+    pub result_register_record_only: bool,
+    pub result_register: Option<String>,
+    pub result_register_range: Option<(u8, u8)>,
+    /// Pure comparable reads may install this common pre-target seed and
+    /// restore the incoming CSR state after the original opcode.
+    pub pure_read_seed_pattern: Option<CsrValuePattern>,
+    pub pure_read_seed_value_hex: Option<String>,
     pub selected_value_pattern: Option<CsrValuePattern>,
     pub behavior: Option<CsrBehavior>,
     pub readback_register: Option<String>,

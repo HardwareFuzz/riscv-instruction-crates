@@ -1787,7 +1787,69 @@ pub enum CsrSequenceOperand {
     Readable(ReadableCsr),
 }
 
+/// Whether the raw value returned by a CSR read is a portable equality input.
+///
+/// `RecordOnly` is intentionally conservative.  It covers capability IDs,
+/// counters, pending-event views, dynamic vector capacity/state, and numeric
+/// Unified-DB probes: a conforming CPU may legitimately return a different
+/// value.  Such a result is still useful trace evidence, but it must not be
+/// fed into the ordinary differential-result comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CsrReadResultPortability {
+    ComparableWhenSeeded,
+    RecordOnly,
+}
+
 impl CsrSequenceOperand {
+    pub fn read_result_portability(self) -> CsrReadResultPortability {
+        let name = self.name();
+        let dynamic = matches!(self, Self::Readable(ReadableCsr::Catalog(_)))
+            || matches!(
+                name.as_str(),
+                "misa"
+                    | "mip"
+                    | "sip"
+                    | "hip"
+                    | "hvip"
+                    | "hgeip"
+                    | "cycle"
+                    | "cycleh"
+                    | "time"
+                    | "timeh"
+                    | "instret"
+                    | "instreth"
+                    | "mcycle"
+                    | "mcycleh"
+                    | "minstret"
+                    | "minstreth"
+                    | "mvendorid"
+                    | "marchid"
+                    | "mimpid"
+                    | "mhartid"
+                    | "vl"
+                    | "vlenb"
+                    | "vtype"
+            )
+            || name.starts_with("mhpmcounter");
+        if dynamic {
+            CsrReadResultPortability::RecordOnly
+        } else {
+            CsrReadResultPortability::ComparableWhenSeeded
+        }
+    }
+
+    /// A pure-read seed is safe only when the address has the existing typed
+    /// generic save/write/restore contract.  Read-only and control-risk CSR
+    /// values intentionally remain record-only rather than inventing a write.
+    pub fn pure_read_seedable(self, config: &RandomConfig) -> Option<WritableCsr> {
+        if self.read_result_portability() != CsrReadResultPortability::ComparableWhenSeeded {
+            return None;
+        }
+        let writable = self.writable()?;
+        writable.validate_write_execution(config).ok()?;
+        Some(writable)
+    }
     pub fn writable(self) -> Option<WritableCsr> {
         match self {
             Self::Writable(csr) => Some(csr),

@@ -2170,3 +2170,54 @@ fn two_hart_atomic_linearization_rejects_width_mismatch() {
             .contains("does not cover shared object width")
     );
 }
+
+#[test]
+fn csr_read_portability_keeps_dynamic_values_out_of_the_normal_result_domain() {
+    assert_eq!(
+        CsrSequenceOperand::Readable(ReadableCsr::Cycle).read_result_portability(),
+        CsrReadResultPortability::RecordOnly
+    );
+    assert_eq!(
+        CsrSequenceOperand::Readable(ReadableCsr::Mvendorid).read_result_portability(),
+        CsrReadResultPortability::RecordOnly
+    );
+    assert_eq!(
+        CsrSequenceOperand::Readable(ReadableCsr::Catalog(0x7c0)).read_result_portability(),
+        CsrReadResultPortability::RecordOnly
+    );
+    assert_eq!(
+        CsrSequenceOperand::Writable(WritableCsr::Mscratch).read_result_portability(),
+        CsrReadResultPortability::ComparableWhenSeeded
+    );
+}
+
+#[test]
+fn csr_record_only_result_range_must_be_exclusive() {
+    let mut config = RandomConfig::default();
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (8, 15);
+    config.csr_execution_config.scratch_register_number_range = (28, 31);
+    config
+        .instruction_fetch_fault_config
+        .scratch_register_number_range = (21, 27);
+    config
+        .csr_execution_config
+        .implementation_dynamic_read_result_register_number_range = Some((20, 20));
+    config
+        .validate()
+        .expect("x20 is disjoint from every ordinary and helper range");
+
+    config
+        .csr_execution_config
+        .implementation_dynamic_read_result_register_number_range = Some((19, 20));
+    let error = config
+        .validate()
+        .expect_err("record-only CSR results must never enter normal operands");
+    assert!(
+        error
+            .to_string()
+            .contains("record-only CSR read destinations")
+    );
+}
