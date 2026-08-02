@@ -2221,3 +2221,54 @@ fn csr_record_only_result_range_must_be_exclusive() {
             .contains("record-only CSR read destinations")
     );
 }
+
+#[test]
+fn normal_control_flow_defaults_are_local_exception_free_and_loop_free() {
+    let config = RandomConfig::default();
+    assert_eq!(
+        config
+            .control_flow_execution_config
+            .conditional_branch_control_flow_scenarios,
+        vec![
+            ConditionalBranchControlFlowScenario::ForwardOutcome,
+            ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
+        ]
+    );
+    assert_eq!(
+        config
+            .control_flow_execution_config
+            .indirect_jump_control_flow_scenarios,
+        vec![
+            IndirectJumpControlFlowScenario::LocalContinuation,
+            IndirectJumpControlFlowScenario::LocalBackwardTrampoline,
+            IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit,
+        ]
+    );
+    assert!(config.instruction_fetch_fault_config.scenarios.is_empty());
+}
+
+#[test]
+fn normal_and_intentional_fault_indirect_jump_domains_are_mutually_exclusive() {
+    let mut config = RandomConfig::default();
+    config.instruction_fetch_fault_config.scenarios =
+        vec![IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume];
+    let error = config
+        .validate()
+        .expect_err("normal local jumps and intentional faults must not be sampled together");
+    assert!(error.to_string().contains("mutually exclusive"), "{error}");
+
+    config
+        .control_flow_execution_config
+        .indirect_jump_control_flow_scenarios
+        .clear();
+    config
+        .instruction_fetch_fault_config
+        .machine_mode_csr_access = true;
+    config
+        .instruction_fetch_fault_config
+        .inaccessible_target_address = Some(0);
+    config.register_operand_config.integer_register_number_range = (0, 20);
+    config
+        .validate()
+        .expect("an explicitly isolated intentional fault domain is valid");
+}

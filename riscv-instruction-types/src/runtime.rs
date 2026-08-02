@@ -8199,34 +8199,124 @@ where
         assign_indirect_control_flow_register(main_instruction, operand_name, link_number)?;
     }
 
-    let control_flow_scenarios = &config
+    let normal_control_flow_scenarios = &config
         .control_flow_execution_config
         .indirect_jump_control_flow_scenarios;
-    if control_flow_scenarios.is_empty() {
+    let fault_scenarios = &config.instruction_fetch_fault_config.scenarios;
+    if !fault_scenarios.is_empty() && !normal_control_flow_scenarios.is_empty() {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            "normal indirect-jump capsules and intentional instruction-fetch-fault capsules are mutually exclusive",
+        ));
+    }
+    if fault_scenarios.is_empty() && normal_control_flow_scenarios.is_empty() {
         return Err(RandomGenerationError::new(
             "indirect control-flow sequence",
             format!(
-                "{} requires a nonempty control_flow_execution_config.indirect_jump_control_flow_scenarios contract",
+                "{} requires either a nonempty normal indirect-jump topology domain or an explicit instruction-fetch-fault scenario",
                 setup.operation.mnemonic()
             ),
         ));
     }
-    let control_flow_scenario = control_flow_scenarios[crate::choose_generation_candidate_index(
-        rng,
-        config,
-        control_flow_scenarios.len(),
-        "indirect-jump-control-flow-scenario",
-    )];
-    if control_flow_scenario == IndirectJumpControlFlowScenario::LocalContinuation {
-        let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
-        pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
-            rd: target_register,
-            label: label.clone(),
-        }));
-        return Ok((Some(label), Vec::new()));
+    if fault_scenarios.is_empty() {
+        let control_flow_scenario = normal_control_flow_scenarios
+            [crate::choose_generation_candidate_index(
+                rng,
+                config,
+                normal_control_flow_scenarios.len(),
+                "indirect-jump-control-flow-scenario",
+            )];
+        match control_flow_scenario {
+            IndirectJumpControlFlowScenario::LocalContinuation
+            | IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit => {
+                let label = format!(".Lriscv_indirect_{:016x}", rng.random::<u64>());
+                pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                    rd: target_register,
+                    label: label.clone(),
+                }));
+                if control_flow_scenario
+                    == IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit
+                {
+                    let ctx = match config.isa_profile.xlen {
+                        XLen::X32 => IsaDecodeContext::RV32,
+                        XLen::X64 => IsaDecodeContext::RV64,
+                    };
+                    let add_one = format!(
+                        "addi {}, {}, 1",
+                        target_register.encode_asm(),
+                        target_register.encode_asm()
+                    );
+                    pre_instructions.push(
+                        T::decode_asm_with_context(&add_one, ctx).map_err(|error| {
+                            RandomGenerationError::new(
+                                "indirect control-flow sequence",
+                                format!(
+                                    "failed to build local bit-zero-clearing helper `{add_one}`: {error}"
+                                ),
+                            )
+                        })?,
+                    );
+                }
+                return Ok((Some(label), Vec::new()));
+            }
+            IndirectJumpControlFlowScenario::LocalBackwardTrampoline => {
+                let suffix = rng.random::<u64>();
+                let backward_label = format!(".Lriscv_indirect_back_{suffix:016x}");
+                let main_label = format!(".Lriscv_indirect_main_{suffix:016x}");
+                let continuation_label = format!(".Lriscv_indirect_continue_{suffix:016x}");
+                let compressed = matches!(
+                    setup.operation,
+                    IndirectControlFlowSequenceOperation::CompressedJumpRegister
+                        | IndirectControlFlowSequenceOperation::CompressedJumpAndLinkRegister
+                );
+                pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
+                    rd: target_register,
+                    label: backward_label.clone(),
+                }));
+                pre_instructions.push(T::from(PseudoInstruction::OptionPush));
+                pre_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+                pre_instructions.push(T::from(PseudoInstruction::Jump {
+                    label: main_label.clone(),
+                }));
+                pre_instructions.push(T::from(PseudoInstruction::Label {
+                    name: backward_label,
+                }));
+                pre_instructions.push(T::from(PseudoInstruction::Jump {
+                    label: continuation_label.clone(),
+                }));
+                pre_instructions.push(T::from(PseudoInstruction::Label { name: main_label }));
+                if compressed {
+                    pre_instructions.push(T::from(PseudoInstruction::OptionRvc));
+                }
+                let mut post_instructions = Vec::new();
+                if compressed {
+                    post_instructions.push(T::from(PseudoInstruction::OptionNoRvc));
+                }
+                post_instructions.push(T::from(PseudoInstruction::Nop));
+                post_instructions.push(T::from(PseudoInstruction::Label {
+                    name: continuation_label,
+                }));
+                post_instructions.push(T::from(PseudoInstruction::OptionPop));
+                return Ok((None, post_instructions));
+            }
+        }
     }
 
-    let fault = config.instruction_fetch_fault_config;
+    let fault_scenario = fault_scenarios[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        fault_scenarios.len(),
+        "intentional-instruction-fetch-fault-scenario",
+    )];
+    if fault_scenario
+        != crate::IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume
+    {
+        return Err(RandomGenerationError::new(
+            "indirect control-flow sequence",
+            "unsupported intentional instruction-fetch-fault scenario",
+        ));
+    }
+    let fault = &config.instruction_fetch_fault_config;
     if !fault.machine_mode_csr_access {
         return Err(RandomGenerationError::new(
             "indirect control-flow sequence",

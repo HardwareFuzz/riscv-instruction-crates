@@ -18,12 +18,13 @@ use riscv_instruction_types::{
     IntegerDivisionScenario, IntegerMultiplyOperation, IntegerMultiplyScenario,
     IntegerShamtOperation, IntegerShamtRegisterScenario, IntegerShamtScenario,
     IntegerShiftOperation, IntegerShiftScenario, IntegerUnaryBitManipOperation,
-    IntegerUnaryBitManipRegisterScenario, IntegerUnaryBitManipScenario, IsaDecodeContext,
-    IsaProfile, LoadImmediatePurpose, MemoryAccessConfig, MemoryAccessInstruction,
-    PseudoInstruction, Random, RandomGenerationError, RegisterBank, RegisterOperandConfig,
-    RuntimeMemoryOperandPatch, RuntimeOperandAccess, RuntimeOperandUsage,
-    RuntimeRegisterAssignment, RuntimeRegisterRole, ScalarFloatingPointBoxingPattern,
-    ScalarFloatingPointFormat, ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
+    IntegerUnaryBitManipRegisterScenario, IntegerUnaryBitManipScenario,
+    IntentionalInstructionFetchFaultScenario, IsaDecodeContext, IsaProfile, LoadImmediatePurpose,
+    MemoryAccessConfig, MemoryAccessInstruction, PseudoInstruction, Random, RandomGenerationError,
+    RegisterBank, RegisterOperandConfig, RuntimeMemoryOperandPatch, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegisterAssignment, RuntimeRegisterRole,
+    ScalarFloatingPointBoxingPattern, ScalarFloatingPointFormat,
+    ScalarFloatingPointNanPayloadPattern, ScalarFloatingPointNanSign,
     ScalarFloatingPointValuePattern, ScalarIntegerDependencyClass, ValidatedValue, XLen,
     XLenImmediate, build_instruction_sequence,
 };
@@ -11704,6 +11705,10 @@ fn indirect_jump_register_scenarios_cover_every_legal_opcode_relationship_on_bot
                 config
                     .control_flow_execution_config
                     .indirect_jump_register_scenarios = vec![*scenario];
+                config
+                    .control_flow_execution_config
+                    .indirect_jump_control_flow_scenarios =
+                    vec![IndirectJumpControlFlowScenario::LocalContinuation];
                 let mut rng = StdRng::seed_from_u64(
                     0x494a_554d_505f_0000
                         ^ u64::from(profile.xlen.bits())
@@ -11767,6 +11772,127 @@ fn indirect_jump_register_scenarios_cover_every_legal_opcode_relationship_on_bot
 }
 
 #[test]
+fn normal_indirect_jump_topologies_are_closed_local_capsules_without_traps() {
+    let topologies = [
+        IndirectJumpControlFlowScenario::LocalContinuation,
+        IndirectJumpControlFlowScenario::LocalBackwardTrampoline,
+        IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit,
+    ];
+    let cases = [
+        (
+            "jalr x2, 0(x3)",
+            IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+        ),
+        (
+            "c.jr x8",
+            IndirectJumpRegisterScenario::DiscardLinkDistinctTarget,
+        ),
+        (
+            "c.jalr x8",
+            IndirectJumpRegisterScenario::ReturnAddressLinkDistinctTarget,
+        ),
+    ];
+    let mut generated = 0u64;
+    for (context, profile) in [
+        (IsaDecodeContext::RV32, IsaProfile::rv32()),
+        (IsaDecodeContext::RV64, IsaProfile::rv64()),
+    ] {
+        for (topology_index, topology) in topologies.iter().copied().enumerate() {
+            for (case_index, (asm, register_scenario)) in cases.iter().enumerate() {
+                let instruction = RiscvInstruction::decode_asm_with_context(asm, context)
+                    .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
+                let mut config = test_random_config();
+                config.isa_profile = profile;
+                config.register_operand_config.integer_register_number_range = (0, 31);
+                config
+                    .control_flow_execution_config
+                    .indirect_jump_register_scenarios = vec![*register_scenario];
+                config
+                    .control_flow_execution_config
+                    .indirect_jump_control_flow_scenarios = vec![topology];
+                let sequence = build_instruction_sequence(
+                    instruction,
+                    &mut StdRng::seed_from_u64(
+                        0x4c4f_4341_4c49_0000
+                            ^ u64::from(profile.xlen.bits())
+                            ^ ((topology_index as u64) << 8)
+                            ^ case_index as u64,
+                    ),
+                    &config,
+                )
+                .unwrap_or_else(|error| panic!("build {context:?} {topology:?} `{asm}`: {error}"));
+                let rendered = sequence
+                    .pre_instructions
+                    .iter()
+                    .chain(sequence.post_instructions.iter())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                assert!(rendered.iter().all(|line| {
+                    !line.contains("mtvec")
+                        && !line.contains("mepc")
+                        && !line.contains("mcause")
+                        && line != "mret"
+                }));
+                match topology {
+                    IndirectJumpControlFlowScenario::LocalContinuation => {
+                        assert!(sequence.pre_instructions.iter().any(|instruction| matches!(
+                            instruction,
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadLabelAddress { .. })
+                        )));
+                        assert!(!rendered.iter().any(|line| line.ends_with(", 1")));
+                        assert!(matches!(
+                            sequence.post_instructions.as_slice(),
+                            [
+                                RiscvInstruction::Pseudo(PseudoInstruction::Nop),
+                                RiscvInstruction::Pseudo(PseudoInstruction::Label { .. })
+                            ]
+                        ));
+                    }
+                    IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit => {
+                        assert!(sequence.pre_instructions.iter().any(|instruction| matches!(
+                            instruction,
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadLabelAddress { .. })
+                        )));
+                        assert!(
+                            rendered.iter().any(|line| {
+                                line.starts_with("addi x") && line.ends_with(", 1")
+                            })
+                        );
+                        assert!(matches!(
+                            sequence.post_instructions.as_slice(),
+                            [
+                                RiscvInstruction::Pseudo(PseudoInstruction::Nop),
+                                RiscvInstruction::Pseudo(PseudoInstruction::Label { .. })
+                            ]
+                        ));
+                    }
+                    IndirectJumpControlFlowScenario::LocalBackwardTrampoline => {
+                        assert!(rendered.iter().any(|line| {
+                            line.starts_with(".Lriscv_indirect_back_") && line.ends_with(':')
+                        }));
+                        assert!(
+                            rendered
+                                .iter()
+                                .any(|line| { line.starts_with("j .Lriscv_indirect_continue_") })
+                        );
+                        assert!(rendered.iter().any(|line| {
+                            line.starts_with(".Lriscv_indirect_continue_") && line.ends_with(':')
+                        }));
+                        assert_eq!(
+                            sequence.post_instructions.last().map(ToString::to_string),
+                            Some(".option pop".to_string())
+                        );
+                    }
+                }
+                assert_sequence_roundtrip_with_context(&sequence, context);
+                generated += 1;
+            }
+        }
+    }
+    assert_eq!(generated, 18);
+}
+
+#[test]
 fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
     let cases = [
         (
@@ -11804,8 +11930,10 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                     .indirect_jump_register_scenarios = vec![*scenario];
                 config
                     .control_flow_execution_config
-                    .indirect_jump_control_flow_scenarios =
-                    vec![IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume];
+                    .indirect_jump_control_flow_scenarios
+                    .clear();
+                config.instruction_fetch_fault_config.scenarios =
+                    vec![IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume];
                 config
                     .instruction_fetch_fault_config
                     .machine_mode_csr_access = true;
@@ -11993,7 +12121,8 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
         RiscvInstruction::decode_asm_with_context("jalr x8, 0(x9)", IsaDecodeContext::RV64)
             .expect("decode JALR instruction-access-fault contract")
     };
-    let fault_topology = vec![IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume];
+    let fault_topology =
+        vec![IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume];
 
     let mut config = test_random_config();
     config
@@ -12008,9 +12137,7 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
     .expect_err("an empty indirect topology domain must not fall back");
     assert!(error.to_string().contains("requires a nonempty"), "{error}");
 
-    config
-        .control_flow_execution_config
-        .indirect_jump_control_flow_scenarios = fault_topology.clone();
+    config.instruction_fetch_fault_config.scenarios = fault_topology.clone();
     let error = build_instruction_sequence(
         decode(),
         &mut StdRng::seed_from_u64(0x4645_5443_4845_0001),
@@ -12075,11 +12202,9 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
     config
         .instruction_fetch_fault_config
         .scratch_register_number_range = (21, 27);
-    config
-        .control_flow_execution_config
-        .indirect_jump_control_flow_scenarios = vec![
-        IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume,
-        IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume,
+    config.instruction_fetch_fault_config.scenarios = vec![
+        IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume,
+        IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume,
     ];
     let error = build_instruction_sequence(
         decode(),
@@ -12091,9 +12216,7 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
 
     let mut rv32_config = config;
     rv32_config.isa_profile = IsaProfile::rv32();
-    rv32_config
-        .control_flow_execution_config
-        .indirect_jump_control_flow_scenarios = fault_topology;
+    rv32_config.instruction_fetch_fault_config.scenarios = fault_topology;
     rv32_config
         .instruction_fetch_fault_config
         .inaccessible_target_address = Some(u64::from(u32::MAX) + 1);

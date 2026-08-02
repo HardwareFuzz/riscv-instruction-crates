@@ -1786,9 +1786,23 @@ pub enum IndirectJumpControlFlowScenario {
     /// Load a local executable continuation into the target register and
     /// redirect there without raising an exception.
     LocalContinuation,
-    /// Redirect to a caller-certified instruction-inaccessible address, take
-    /// an instruction access fault, and resume through a private M-mode trap
-    /// capsule at the exact following logical continuation.
+    /// Redirect once to a local target placed before the original instruction;
+    /// that target immediately jumps forward to the unique continuation.
+    /// This covers a negative PC displacement without constructing a loop.
+    LocalBackwardTrampoline,
+    /// Add one to a local executable target address before JALR/C.JR/C.JALR.
+    /// Architectural bit-zero clearing still lands on the exact local
+    /// continuation, so the behavior is covered without a misalignment trap.
+    LocalContinuationWithClearedLowBit,
+}
+
+/// Explicit exception-only topology for indirect jumps.
+///
+/// This is intentionally not a member of [`IndirectJumpControlFlowScenario`]:
+/// normal random control flow must terminate through a closed local capsule
+/// and must never select a trap-resume path as a safety fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IntentionalInstructionFetchFaultScenario {
     InstructionAccessFaultAndResume,
 }
 
@@ -1852,8 +1866,9 @@ pub struct ControlFlowExecutionConfig {
     /// Nonempty domain of exact indirect-jump link/target relationships.
     #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_register_scenarios")]
     pub indirect_jump_register_scenarios: Vec<IndirectJumpRegisterScenario>,
-    /// Nonempty domain of indirect-jump continuation and intentional-fault
-    /// topologies.
+    /// Nonempty domain of normal, exception-free indirect-jump continuation
+    /// topologies. Intentional fetch faults live exclusively in
+    /// `InstructionFetchFaultConfig::scenarios`.
     #[serde(default = "ControlFlowExecutionConfig::default_indirect_jump_control_flow_scenarios")]
     pub indirect_jump_control_flow_scenarios: Vec<IndirectJumpControlFlowScenario>,
     /// Nonempty domain of direct-jump link destinations.
@@ -1887,8 +1902,6 @@ impl ControlFlowExecutionConfig {
         vec![
             ConditionalBranchControlFlowScenario::ForwardOutcome,
             ConditionalBranchControlFlowScenario::BackwardRedirectOnce,
-            ConditionalBranchControlFlowScenario::BackwardLoopCounted,
-            ConditionalBranchControlFlowScenario::BackwardLoopOperandExit,
         ]
     }
 
@@ -1906,7 +1919,11 @@ impl ControlFlowExecutionConfig {
     }
 
     fn default_indirect_jump_control_flow_scenarios() -> Vec<IndirectJumpControlFlowScenario> {
-        vec![IndirectJumpControlFlowScenario::LocalContinuation]
+        vec![
+            IndirectJumpControlFlowScenario::LocalContinuation,
+            IndirectJumpControlFlowScenario::LocalBackwardTrampoline,
+            IndirectJumpControlFlowScenario::LocalContinuationWithClearedLowBit,
+        ]
     }
 
     fn default_direct_jump_link_scenarios() -> Vec<DirectJumpLinkScenario> {
@@ -1954,10 +1971,15 @@ impl Default for ControlFlowExecutionConfig {
 /// The target address and M-mode CSR capability are platform facts, not ISA
 /// dependencies that a generator may infer. They therefore default to absent
 /// and must be supplied explicitly whenever
-/// [`IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume`] is in
-/// the requested topology domain.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// [`IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume`]
+/// is explicitly selected below. Normal indirect-jump scenarios and these
+/// exception scenarios are mutually exclusive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstructionFetchFaultConfig {
+    /// Explicit exception-only scenario domain. Empty means that normal local
+    /// indirect-jump capsules are used and this entire configuration is inert.
+    #[serde(default)]
+    pub scenarios: Vec<IntentionalInstructionFetchFaultScenario>,
     /// Generated code begins in M-mode, has Zicsr available, and may save,
     /// replace, and restore `mstatus`, `mtvec`, `mepc`, `mcause`, and `mtval`.
     #[serde(default)]
@@ -1985,6 +2007,7 @@ impl InstructionFetchFaultConfig {
 impl Default for InstructionFetchFaultConfig {
     fn default() -> Self {
         Self {
+            scenarios: Vec::new(),
             machine_mode_csr_access: false,
             inaccessible_target_address: None,
             scratch_register_number_range: Self::default_scratch_register_number_range(),
@@ -2624,12 +2647,30 @@ impl RandomConfig {
                 )));
             }
         }
-        if self
-            .control_flow_execution_config
-            .indirect_jump_control_flow_scenarios
-            .contains(&IndirectJumpControlFlowScenario::InstructionAccessFaultAndResume)
+        let mut unique_instruction_fetch_fault_scenarios = std::collections::HashSet::new();
+        for scenario in &self.instruction_fetch_fault_config.scenarios {
+            if !unique_instruction_fetch_fault_scenarios.insert(*scenario) {
+                return Err(invalid_config(format!(
+                    "instruction_fetch_fault_config.scenarios contains duplicate entry {scenario:?}"
+                )));
+            }
+        }
+        if !self.instruction_fetch_fault_config.scenarios.is_empty()
+            && !self
+                .control_flow_execution_config
+                .indirect_jump_control_flow_scenarios
+                .is_empty()
         {
-            let fault = self.instruction_fetch_fault_config;
+            return Err(invalid_config(
+                "normal control_flow_execution_config.indirect_jump_control_flow_scenarios and exception-only instruction_fetch_fault_config.scenarios are mutually exclusive; clear the normal domain for an intentional fault run",
+            ));
+        }
+        if self
+            .instruction_fetch_fault_config
+            .scenarios
+            .contains(&IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume)
+        {
+            let fault = &self.instruction_fetch_fault_config;
             if !fault.machine_mode_csr_access {
                 return Err(invalid_config(
                     "InstructionAccessFaultAndResume requires instruction_fetch_fault_config.machine_mode_csr_access=true",

@@ -229,6 +229,8 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   label/jump 引用和 round-trip；Spike-only 回归逐条证明下一条执行 PC 确为 branch PC-4、16 个原始
   target/marker 完整、零 sentinel、无异常并正常退出。它是一次 backward redirect，与 counted loop
   分开建模。target-shape 空域或重复项直接报错。
+- 默认随机配置只启用上述两个无环 topology。`BackwardLoopCounted` 与
+  `BackwardLoopOperandExit` 仍可用于显式 directed loop sweep，但不再进入普通长随机程序的默认场景域。
 - 条件 branch 现在另有 `BackwardLoopCounted` topology 和显式 inclusive
   `conditional_branch_loop_iteration_count_range`。range 必须位于 `2..=256`，不截断；counter 必须是
   调用者范围内非零、且与原始 branch source 分离的寄存器。固定 32-bit `ADDI/BNEZ/J` helper block
@@ -268,15 +270,18 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 - `jalr/c.jr/c.jalr` 的 target/link 不再只是独立随机寄存器。catalog→schema→宏→runtime 链路显式
   携带 target operand、可写/fixed link destination 和 typed opcode form；四种场景分别覆盖 discard
   link、`x1` return-address link、alternate nonzero link 和 target/link alias。RV32/RV64 各 7 个合法
-  “opcode × 场景”组合逐一静态检查寄存器关系与 continuation capsule，并只用 Spike 验证 14 条原始
-  target、14 个 marker、零 fallthrough sentinel、无异常与正常退出。Spike commit write 还逐条证明
+  “opcode × 场景”组合逐一静态检查寄存器关系与 continuation capsule。普通 topology 进一步覆盖
+  local forward、一次性 backward trampoline 和 target-address bit-zero clearing；它们都只跳到 capsule
+  内的合法 label，不访问 trap CSR。Spike 验证两个 XLEN 共 42 条原始 target、42 个 marker、零
+  fallthrough sentinel、无异常与正常退出。Spike commit write 还逐条证明
   JALR=`PC+4`、C.JALR=`PC+2`；alias 场景同时证明跳转使用旧 target、随后同寄存器收到 link。
   空域、重复项、opcode 不兼容或配置寄存器范围无解均直接报错，不扩大范围或替换场景/opcode。
-  另一个显式 topology 轴区分 `LocalContinuation` 与 `InstructionAccessFaultAndResume`。fault 场景要求
+  `InstructionAccessFaultAndResume` 不再属于 normal topology 轴，而是
+  `InstructionFetchFaultConfig.scenarios` 中的显式 intentional-fault 域。它要求
   caller-certified 偶数不可取指 target、M-mode/Zicsr trap-state 权限和 7 个与普通 operand 分离的
   scratch；私有 4-byte-aligned handler 保存并恢复 `mstatus/mtvec/mepc/mcause/mtval`，只把 access-fault
   EPC 改为显式 continuation，其他 cause 委托原 handler。缺合同、奇数/XLEN 溢出地址、scratch
-  不足/重叠或重复 topology 都报错，不回退 local。相同 14 项静态矩阵验证 capsule；Spike-only
+  不足/重叠、重复 fault scenario，或同时配置 normal/fault 域都报错，不回退 local。相同 14 项静态矩阵验证 capsule；Spike-only
   回归从原始 log 证明两个 XLEN 共 14 个 access fault 的 EPC 等于显式 target，原始 opcode/link、
   marker、零 sentinel 和最终退出完整。instruction page fault 与 S/HS/VS translation 尚未覆盖。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。

@@ -1287,6 +1287,7 @@ mod tests {
                 Self::H => write!(f, "H_sanitized"),
                 Self::Sm => write!(f, "Sm_sanitized"),
                 Self::Smdbltrp => write!(f, "Smdbltrp_sanitized"),
+                Self::Sscsrind => write!(f, "Sscsrind_sanitized"),
                 Self::Zvfbfmin => write!(f, "Zvfbfmin_sanitized"),
             }
         }

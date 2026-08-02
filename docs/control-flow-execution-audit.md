@@ -221,6 +221,9 @@ fingerprint。空域、重复域和不可用寄存器均有负例。
 - `BackwardLoopOperandExit`：前 N-1 次执行 taken 原始 branch，最后修改原始 source relationship，
   由同一个原始 opcode 的 not-taken 结果直接结束循环。
 
+普通 `RandomConfig` 默认只启用 `ForwardOutcome` 与 `BackwardRedirectOnce`。两者都是无环的局部
+reconvergence capsule；两个 loop topology 继续保留给显式 directed sweep，但不会混入默认长随机程序。
+
 backward capsule 先在 `.option norvc` 下放置两个固定 32-bit trampoline jump，因此标准和压缩 branch
 都能精确使用 `-4`。压缩主指令只在自己的局部作用域重新打开 RVC。正确路径不会执行主指令后的
 fallthrough sentinel；如果 CPU 错误地把 branch 当作 not-taken，仍会汇入 continuation，但 trace 会
@@ -368,19 +371,30 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 并检查真实 target/link 编号、label load、fallthrough sentinel、continuation label 和 asm round-trip。
 负例覆盖空域、重复域、opcode 不兼容和寄存器范围无解。
 
-### 间接跳转 continuation 与 instruction-access-fault topology
+### 普通间接跳转的封闭局部 topology
 
 `indirect_jump_control_flow_scenarios` 把 target/link 寄存器关系与执行结果分开：
 
 | 场景 | 行为 |
 | --- | --- |
 | `LocalContinuation` | 把本地可执行 label 装入 target，正常重定向并跳过 sentinel |
-| `InstructionAccessFaultAndResume` | 把调用者认证的不可取指地址装入 target，由私有 M-mode handler 精确返回 continuation |
+| `LocalBackwardTrampoline` | target 指向原始指令之前的本地 trampoline；trampoline 只执行一次并前跳到唯一 continuation，不形成环 |
+| `LocalContinuationWithClearedLowBit` | 在本地 label 地址上加一，再由 JALR/C.JR/C.JALR 的架构 bit-zero clearing 精确落回该 label，不触发异常 |
+
+这三个 normal topology 都不访问 trap CSR、不安装 handler，也不依赖异常跳过。它们与
+`InstructionFetchFaultConfig.scenarios` 互斥；默认 normal random domain 同时覆盖三个本地 topology。
+
+### 显式 intentional instruction-fetch fault
+
+`InstructionAccessFaultAndResume` 已移到独立的
+`InstructionFetchFaultConfig.scenarios`。要运行它，调用者必须清空 normal
+`indirect_jump_control_flow_scenarios`，再显式选择 fault scenario；normal 与 fault 两个域同时非空会在
+配置校验阶段失败。
 
 fault topology 不从普通 memory range 猜测“可能不可执行”的地址。调用者必须显式提供
 `InstructionFetchFaultConfig`：M-mode/Zicsr trap-state 访问能力、偶数且适合当前 XLEN 的
 `inaccessible_target_address`，以及至少 7 个位于 `x2..x31`、与普通 integer operand range 不重叠的
-private scratch。缺任一合同、奇数 JALR target、RV32 地址溢出、scratch 不足/重叠、空或重复 topology
+private scratch。缺任一合同、奇数 JALR target、RV32 地址溢出、scratch 不足/重叠、空或重复 fault scenario
 域都直接报错；不会清掉 bit 0 后假装使用了原地址，不会扩大寄存器范围，也不会回退 local topology。
 
 胶囊在执行原始 JALR/C.JR/C.JALR 前原子关闭 MIE，保存 `mstatus/mtvec/mepc/mcause/mtval`，安装
