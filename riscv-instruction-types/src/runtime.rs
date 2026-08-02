@@ -9817,16 +9817,42 @@ where
         })
     };
 
-    let saved_status = IntegerRegister::new(20).expect("x20 is an architectural integer register");
-    let saved_mtvec = IntegerRegister::new(21).expect("x21 is an architectural integer register");
-    let saved_medeleg = IntegerRegister::new(22).expect("x22 is an architectural integer register");
-    let saved_mepc = IntegerRegister::new(23).expect("x23 is an architectural integer register");
-    let saved_mcause = IntegerRegister::new(24).expect("x24 is an architectural integer register");
-    let saved_mtval = IntegerRegister::new(25).expect("x25 is an architectural integer register");
-    let controlled_status =
-        IntegerRegister::new(26).expect("x26 is an architectural integer register");
-    let wait_address = IntegerRegister::new(27).expect("x27 is an architectural integer register");
-    let trap_address = IntegerRegister::new(28).expect("x28 is an architectural integer register");
+    // Keep the implementation-dynamic CSR result range truly exclusive.  The
+    // historical wait capsule used x20..x28 unconditionally, which could
+    // overwrite a recorded-only CSR result in a later sequence.  Preserve
+    // that familiar allocation when no range is reserved, but deterministically
+    // move around any reserved registers instead of silently reusing them.
+    let reserved_dynamic_range = config
+        .csr_execution_config
+        .implementation_dynamic_read_result_register_number_range;
+    let is_reserved = |number: u8| {
+        reserved_dynamic_range
+            .is_some_and(|(minimum, maximum)| minimum <= number && number <= maximum)
+    };
+    let mut scratch_numbers = (20..=31)
+        .chain((1..20).rev())
+        .filter(|number| !is_reserved(*number))
+        .take(9)
+        .collect::<Vec<_>>();
+    if scratch_numbers.len() != 9 {
+        return Err(RandomGenerationError::new(
+            "privileged wait sequence",
+            "the implementation-dynamic CSR result range leaves fewer than nine private wait-capsule registers",
+        ));
+    }
+    let take_scratch = |numbers: &mut Vec<u8>| {
+        IntegerRegister::new(numbers.remove(0))
+            .expect("wait scratch selection contains only architectural registers")
+    };
+    let saved_status = take_scratch(&mut scratch_numbers);
+    let saved_mtvec = take_scratch(&mut scratch_numbers);
+    let saved_medeleg = take_scratch(&mut scratch_numbers);
+    let saved_mepc = take_scratch(&mut scratch_numbers);
+    let saved_mcause = take_scratch(&mut scratch_numbers);
+    let saved_mtval = take_scratch(&mut scratch_numbers);
+    let controlled_status = take_scratch(&mut scratch_numbers);
+    let wait_address = take_scratch(&mut scratch_numbers);
+    let trap_address = take_scratch(&mut scratch_numbers);
     let suffix = rng.random::<u64>();
     let wait_label = format!(".Lriscv_wait_supervisor_{suffix:016x}");
     let trap_label = format!(".Lriscv_wait_trap_{suffix:016x}");
