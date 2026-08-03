@@ -4,17 +4,18 @@
 //! for complete generated streams. Execution harnesses must not reproduce or
 //! partially reapply these operand relationships after multi-hart coupling.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use log::info;
 use rand::{prelude::IndexedRandom as _, seq::SliceRandom as _};
 use riscv_instruction_types::{
     GeneratedRegisterDependencyChain, GeneratedRegisterDependencyEdge, HartRegisterDependencyPlan,
-    InstructionSequence, InstructionSequenceHints, MultihartInstructionProgram, RandomConfig,
-    RegisterBank, RegisterDependencyPattern, RegisterNumbering, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    RuntimeRegisterRole, VectorRegisterGroupOperand, VectorTypeImmediate,
-    vector_register_group_layout_is_legal, vector_register_group_operands,
+    InstructionSequence, InstructionSequenceHints, MultihartInstructionProgram,
+    MultihartSequencePlan, RandomConfig, RegisterBank, RegisterDependencyPattern,
+    RegisterNumbering, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, RuntimeRegisterRole,
+    VectorRegisterGroupOperand, VectorTypeImmediate, vector_register_group_layout_is_legal,
+    vector_register_group_operands,
 };
 
 use crate::RiscvInstruction;
@@ -1542,4 +1543,30 @@ pub fn apply_multihart_register_dependencies_with_rng<R: rand::Rng>(
     }
     program.plan.register_dependency_plans = result.clone();
     Ok(result)
+}
+
+/// Single-hart counterpart of the complete multi-hart dependency planner.
+/// Scalar chains are protected before vector chains are compacted, so one
+/// strategy cannot silently move or overwrite the other.
+pub fn apply_instruction_stream_register_dependencies_with_rng<R: rand::Rng>(
+    sequences: &mut Vec<InstructionSequence<RiscvInstruction>>,
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<HartRegisterDependencyPlan, DependencyGenerationError> {
+    let original_slot_count = sequences.len();
+    let mut program = MultihartInstructionProgram {
+        harts: vec![std::mem::take(sequences)],
+        plan: MultihartSequencePlan {
+            hart_count: 1,
+            original_slot_counts: vec![original_slot_count],
+            final_slot_counts: vec![original_slot_count],
+            shared_base_address_sequence_indices: vec![BTreeSet::new()],
+            protected_sequence_indices: vec![BTreeSet::new()],
+            generator_loops_are_bounded: true,
+            ..MultihartSequencePlan::default()
+        },
+    };
+    let mut plans = apply_multihart_register_dependencies_with_rng(&mut program, config, rng)?;
+    *sequences = program.harts.pop().unwrap_or_default();
+    Ok(plans.pop().unwrap_or_default())
 }
