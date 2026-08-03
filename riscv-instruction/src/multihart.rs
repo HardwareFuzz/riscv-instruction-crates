@@ -425,7 +425,7 @@ where
     let has_shared = config
         .address_topologies
         .contains(&MultihartAddressTopology::SameAddress);
-    let mut nonshared = config
+    let nonshared = config
         .address_topologies
         .iter()
         .copied()
@@ -447,40 +447,53 @@ where
             ),
         ));
     }
-    nonshared.shuffle(rng);
-    let mut topologies = Vec::with_capacity(target);
-    topologies.extend(std::iter::repeat_n(
-        MultihartAddressTopology::SameAddress,
-        shared_target,
-    ));
-    topologies.extend((0..nonshared_target).map(|index| nonshared[index % nonshared.len()]));
-    topologies.shuffle(rng);
+    let mut shared_requests = Vec::with_capacity(target);
+    shared_requests.extend(std::iter::repeat_n(true, shared_target));
+    shared_requests.extend(std::iter::repeat_n(false, nonshared_target));
+    shared_requests.shuffle(rng);
     let mut selected = Vec::new();
 
-    for topology in topologies {
+    for request_shared in shared_requests {
+        let mut topology_domain = if request_shared {
+            vec![MultihartAddressTopology::SameAddress]
+        } else {
+            nonshared.clone()
+        };
+        topology_domain.shuffle(rng);
         let mut realized = None;
-        'outer: for &slot1 in &candidates1 {
-            if used_hart1.contains(&slot1) {
-                continue;
-            }
-            for &slot0 in &candidates0 {
-                if used_hart0.contains(&slot0) {
+        'topology: for topology in topology_domain.iter().copied() {
+            for &slot1 in &candidates1 {
+                if used_hart1.contains(&slot1) {
                     continue;
                 }
-                if let Some((rewritten, registers_correlated)) =
-                    attempt_memory_topology(&hart0[slot0], &hart1[slot1], topology, random_config)
-                {
-                    realized = Some((slot0, slot1, rewritten, registers_correlated));
-                    break 'outer;
+                for &slot0 in &candidates0 {
+                    if used_hart0.contains(&slot0) {
+                        continue;
+                    }
+                    if let Some((rewritten, registers_correlated)) = attempt_memory_topology(
+                        &hart0[slot0],
+                        &hart1[slot1],
+                        topology,
+                        random_config,
+                    ) {
+                        realized = Some((slot0, slot1, rewritten, registers_correlated, topology));
+                        break 'topology;
+                    }
                 }
             }
         }
-        let Some((slot0, slot1, rewritten, registers_correlated)) = realized else {
+        let Some((slot0, slot1, rewritten, registers_correlated, topology)) = realized else {
             return Err(RandomGenerationError::new(
                 "multihart address topology",
                 format!(
-                    "cannot realize requested {topology:?} pair after selecting {} of {target}; no target was dropped and no other topology was substituted",
-                    selected.len()
+                    "cannot realize any configured {} topology {:?} after selecting {} of {target}; no target was dropped and no unconfigured topology was substituted",
+                    if request_shared {
+                        "shared"
+                    } else {
+                        "non-shared"
+                    },
+                    topology_domain,
+                    selected.len(),
                 ),
             ));
         };
