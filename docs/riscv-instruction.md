@@ -371,7 +371,7 @@ fn register_constraints_example() {
     // 创建寄存器约束配置
     let register_operand_config = RegisterOperandConfig {
         integer_register_number_range: (8, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
-        record_only_integer_register_number_range: (20, 20), // 只记录、不比较的动态结果
+        record_only_integer_register_number_range: (7, 7), // 只记录、不比较的动态结果
         floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
         vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
     };

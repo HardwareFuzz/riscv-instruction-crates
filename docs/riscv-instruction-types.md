@@ -381,8 +381,8 @@ let custom_config = RandomConfig {
 use riscv_instruction_types::RegisterOperandConfig;
 
 let register_operand_config = RegisterOperandConfig {
-    integer_register_number_range: (0, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
-    record_only_integer_register_number_range: (20, 20), // 动态结果只记录，不比较或反馈
+    integer_register_number_range: (8, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+    record_only_integer_register_number_range: (7, 7), // 动态结果只记录，不比较或反馈
     floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
     vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
 };
@@ -390,7 +390,7 @@ let register_operand_config = RegisterOperandConfig {
 // 获取配置值
 let (start, end) = register_operand_config.integer_register_number_range;
 let record_only = register_operand_config.record_only_integer_register_number_range;
-assert_eq!(start, 0);
+assert_eq!(start, 8);
 assert_eq!(end, 15);
 ```
 
@@ -1158,13 +1158,13 @@ assert_eq!(csr_selection_config, restored);
   "memory_access_config": {
     "memory_base_address_range": [65536, 131072],
     "memory_offset_immediate_range": [-512, 511],
-    "memory_base_register_number_range": [0, 31],
+    "memory_base_register_number_range": [5, 6],
     "address_patterns": ["AlignedInterior", "CacheLineEdge", "PageEdge"],
     "cache_block_size_bytes": 64
   },
   "register_operand_config": {
-    "integer_register_number_range": [0, 31],
-    "record_only_integer_register_number_range": [20, 20],
+    "integer_register_number_range": [8, 31],
+    "record_only_integer_register_number_range": [7, 7],
     "floating_point_register_number_range": [0, 31],
     "vector_register_number_range": [0, 31]
   },
