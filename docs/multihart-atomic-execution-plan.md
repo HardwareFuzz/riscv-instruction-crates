@@ -11,6 +11,10 @@
   再产生实际地址关系、分块调度和机器可读 `MultihartSequencePlan`；
 - `build_bounded_multihart_initialization_boundary()` 产生初始化后的双 hart rendezvous；所有轮询
   都有本地 countdown，预算耗尽后沿有限路径继续，不再生成用于等待超时的自跳死循环。
+- `append_bounded_coupled_target_rendezvous_with_rng()` 会按
+  `coupled_target_rendezvous_ratio` 为已经建立真实地址关系的 target pair 增加双向 launch
+  rendezvous。每个 hart 先发布独立 ready word，再以本地 countdown 轮询对端；对端缺席或延迟时预算
+  耗尽后直接进入原 target，不把正常退出建立在另一个 hart 必须响应的前提上。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
@@ -20,6 +24,17 @@
 - `SameAddress`：同一有效字节地址，用于普通访存竞争、AMO/CAS contention、atomic/plain overlap；
 - `SameCacheLine`：不重叠地址但位于同一 64-byte line，用于 false-sharing 压力；
 - `DifferentCacheLine`：不同 line 的 control case，防止所有多 hart 样本都只覆盖竞争热点。
+
+仅仅把两个相关 target 放在各自 stream 的相似 slot，并不能保证它们在真实执行时间上接近：trap、cache
+miss、不同长度的 capsule 都会让 hart 逐渐漂移。因此计划会从真实 memory-coupled pair 中随机抽取一部分，
+在不改 target opcode、operand、地址 topology 和原有 setup 的前提下，把有界 rendezvous 插到原 setup
+之前。helper register 必须来自普通可比较 GPR 域且与该 target 的完整 typed register footprint 不相交；
+找不到四个 helper 时返回结构化错误，不借用 record-only CSR 结果寄存器，也不覆盖 target 输入。
+
+rendezvous 使用 `fence rw,rw` 保证本 hart 的 ready publication 位于后续 peer observation 之前。按照
+RISC-V FENCE 规则，这只是对本 hart memory R/W 的排序，并不是“两个 target 必然同周期执行”的保证；
+它提高交互概率，但报告不会把它当成同步时序 oracle。生成计划记录 pair index、两个最终 slot、poll
+budget 和两侧四个 helper register，便于 replay 时完整复现。
 
 `interaction_slot_ratio` 现在按两个 stream 中可执行显式访存 slot 的较小值计算，不再把大量纯 ALU
 指令计入一个无法完成的“共享地址目标”。`shared_address_ratio`、

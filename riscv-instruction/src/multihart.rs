@@ -10,15 +10,15 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rand::seq::SliceRandom as _;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, CrossHartLrScProtocolRecord, CrossHartLrScScenario, InstructionSequence,
-    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartCoupledSlot, MultihartInstructionProgram,
-    MultihartInteractionKind, MultihartIsaCapabilities, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    ValidatedValue, XLen, XLenImmediate,
+    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartLrScProtocolRecord,
+    CrossHartLrScScenario, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
+    InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionKind,
+    MultihartIsaCapabilities, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -283,6 +283,20 @@ struct ProtocolScratch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RendezvousScratch {
+    address: u8,
+    loaded: u8,
+    signal: u8,
+    counter: u8,
+}
+
+impl RendezvousScratch {
+    const fn registers(self) -> [u8; 4] {
+        [self.address, self.loaded, self.signal, self.counter]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProtocolWriter {
     Store,
     Amo,
@@ -297,6 +311,276 @@ fn protocol_writer(scenario: CrossHartLrScScenario) -> ProtocolWriter {
     } else {
         ProtocolWriter::Store
     }
+}
+
+fn choose_rendezvous_scratch<T, R>(
+    sequence: &InstructionSequence<T>,
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<RendezvousScratch, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let used = sequence_registers(sequence)
+        .into_iter()
+        .filter(|register| register.bank == RegisterBank::Integer)
+        .map(|register| register.physical_number)
+        .collect::<HashSet<_>>();
+    let mut available = (config
+        .register_operand_config
+        .integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .integer_register_number_range
+            .1)
+        .filter(|register| {
+            *register != 0
+                && config.integer_register_is_comparable(*register)
+                && !used.contains(register)
+        })
+        .collect::<Vec<_>>();
+    available.shuffle(rng);
+    if available.len() < 4 {
+        return Err(RandomGenerationError::new(
+            "coupled-target rendezvous",
+            format!(
+                "target needs four comparable helper registers outside its typed register footprint, found {}",
+                available.len()
+            ),
+        ));
+    }
+    Ok(RendezvousScratch {
+        address: available[0],
+        loaded: available[1],
+        signal: available[2],
+        counter: available[3],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_bounded_target_rendezvous_prefixes(
+    pair_index: usize,
+    label_nonce: u64,
+    poll_budget: u32,
+    hart0: RendezvousScratch,
+    hart1: RendezvousScratch,
+    xlen: XLen,
+) -> Result<(Vec<RiscvInstruction>, Vec<RiscvInstruction>), RandomGenerationError> {
+    let context = match xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let failure = |message| RandomGenerationError::new("coupled-target rendezvous", message);
+    let register = |number| {
+        IntegerRegister::new(number)
+            .map_err(|error| failure(format!("invalid helper x{number}: {error}")))
+    };
+    let decode = |assembly: &str| {
+        RiscvInstruction::decode_asm_with_context(assembly, context)
+            .map_err(|error| failure(format!("cannot decode `{assembly}`: {error}")))
+    };
+    let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+    let label = |name: &str| {
+        pseudo(PseudoInstruction::Label {
+            name: name.to_string(),
+        })
+    };
+    let jump = |target: &str| {
+        pseudo(PseudoInstruction::Jump {
+            label: target.to_string(),
+        })
+    };
+    let bnez = |rs: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::BranchNotZero {
+            rs: register(rs)?,
+            label: target.to_string(),
+        }))
+    };
+    let lla = |rd: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+            rd: register(rd)?,
+            label: target.to_string(),
+        }))
+    };
+    let li = |rd: u8, value: i64| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadImmediate {
+            rd: register(rd)?,
+            immediate: match xlen {
+                XLen::X32 => XLenImmediate::X32(value as i32),
+                XLen::X64 => XLenImmediate::X64(value),
+            },
+            purpose: LoadImmediatePurpose::Generic,
+        }))
+    };
+
+    let prefix = format!(".Lriscv_coupled_launch_{label_nonce:016x}_{pair_index}");
+    let ready0 = format!("{prefix}_ready_h0");
+    let ready1 = format!("{prefix}_ready_h1");
+    let after_data = format!("{prefix}_after_data");
+    let wait0 = format!("{prefix}_wait_h0");
+    let wait1 = format!("{prefix}_wait_h1");
+    let launch0 = format!("{prefix}_launch_h0");
+    let launch1 = format!("{prefix}_launch_h1");
+
+    let side = |scratch: RendezvousScratch,
+                own_ready: &str,
+                peer_ready: &str,
+                wait: &str,
+                launch: &str|
+     -> Result<Vec<RiscvInstruction>, RandomGenerationError> {
+        Ok(vec![
+            lla(scratch.address, own_ready)?,
+            li(scratch.signal, 1)?,
+            decode(&format!("sw x{}, 0(x{})", scratch.signal, scratch.address))?,
+            // Publish this hart's readiness before observing the peer.  FENCE
+            // only orders this hart's accesses; the finite loop is still
+            // required because the other hart may be delayed or absent.
+            decode("fence rw, rw")?,
+            li(scratch.counter, i64::from(poll_budget))?,
+            label(wait),
+            lla(scratch.address, peer_ready)?,
+            decode(&format!("lw x{}, 0(x{})", scratch.loaded, scratch.address))?,
+            bnez(scratch.loaded, launch)?,
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                scratch.counter, scratch.counter
+            ))?,
+            bnez(scratch.counter, wait)?,
+            label(launch),
+            decode("fence rw, rw")?,
+        ])
+    };
+
+    let mut hart0_prefix = vec![
+        jump(&after_data),
+        pseudo(PseudoInstruction::Align { bytes: 4 }),
+        label(&ready0),
+        pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+        label(&ready1),
+        pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+        label(&after_data),
+    ];
+    hart0_prefix.extend(side(hart0, &ready0, &ready1, &wait0, &launch0)?);
+    let hart1_prefix = side(hart1, &ready1, &ready0, &wait1, &launch1)?;
+    Ok((hart0_prefix, hart1_prefix))
+}
+
+/// Add finite two-sided launch synchronization to a configured subset of the
+/// already coupled memory targets.  Each side publishes a private ready word,
+/// polls the peer with a local countdown, and falls through on timeout.  The
+/// target opcode and all of its existing setup/operand metadata remain intact.
+///
+/// The update is transactional: no sequence or plan metadata is committed if
+/// any selected pair lacks legal scratch registers or cannot build its typed
+/// helper capsule.
+pub fn append_bounded_coupled_target_rendezvous_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    config.validate()?;
+    random_config.validate()?;
+    if config.coupled_target_rendezvous_ratio == 0.0 {
+        return Ok(());
+    }
+    if program.harts.len() != 2 {
+        return Err(RandomGenerationError::new(
+            "coupled-target rendezvous",
+            format!(
+                "requires exactly two hart streams, found {}",
+                program.harts.len()
+            ),
+        ));
+    }
+    if random_config.isa_profile.xlen == XLen::X32 && config.poll_budget_range.1 > i32::MAX as u32 {
+        return Err(RandomGenerationError::new(
+            "coupled-target rendezvous",
+            format!(
+                "RV32 poll budget maximum {} exceeds i32::MAX",
+                config.poll_budget_range.1
+            ),
+        ));
+    }
+
+    let mut eligible = program
+        .plan
+        .coupled_slots
+        .iter()
+        .enumerate()
+        .filter_map(|(pair_index, pair)| pair.memory_addresses_related.then_some(pair_index))
+        .collect::<Vec<_>>();
+    let target = ratio_count(eligible.len(), config.coupled_target_rendezvous_ratio);
+    if target == 0 {
+        return Ok(());
+    }
+    eligible.shuffle(rng);
+    eligible.truncate(target);
+    eligible.sort_unstable();
+
+    let mut candidate = program.clone();
+    for pair_index in eligible {
+        let coupled = candidate.plan.coupled_slots[pair_index].clone();
+        let hart0_sequence = candidate
+            .harts
+            .first()
+            .and_then(|hart| hart.get(coupled.hart0_slot))
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "coupled-target rendezvous",
+                    format!(
+                        "coupled pair {pair_index} references missing hart 0 slot {}",
+                        coupled.hart0_slot
+                    ),
+                )
+            })?;
+        let hart1_sequence = candidate
+            .harts
+            .get(1)
+            .and_then(|hart| hart.get(coupled.hart1_slot))
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "coupled-target rendezvous",
+                    format!(
+                        "coupled pair {pair_index} references missing hart 1 slot {}",
+                        coupled.hart1_slot
+                    ),
+                )
+            })?;
+        let hart0_scratch = choose_rendezvous_scratch(hart0_sequence, random_config, rng)?;
+        let hart1_scratch = choose_rendezvous_scratch(hart1_sequence, random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (hart0_prefix, hart1_prefix) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            rng.random(),
+            poll_budget,
+            hart0_scratch,
+            hart1_scratch,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[0][coupled.hart0_slot]
+            .pre_instructions
+            .splice(0..0, hart0_prefix);
+        candidate.harts[1][coupled.hart1_slot]
+            .pre_instructions
+            .splice(0..0, hart1_prefix);
+        candidate
+            .plan
+            .coupled_target_rendezvous
+            .push(CoupledTargetRendezvousRecord {
+                pair_index,
+                hart0_slot: coupled.hart0_slot,
+                hart1_slot: coupled.hart1_slot,
+                poll_budget,
+                hart0_helper_registers: hart0_scratch.registers(),
+                hart1_helper_registers: hart1_scratch.registers(),
+            });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
 }
 
 /// Append bounded cross-hart LR/SC invalidation capsules to a generated
@@ -1018,6 +1302,12 @@ where
         constraints,
         candidate_filter,
     )?;
+    append_bounded_coupled_target_rendezvous_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_cross_hart_lr_sc_protocols_with_rng(
         &mut program,
         random_config,
@@ -1113,6 +1403,7 @@ where
         realized_disjoint_control_count: 0,
         realized_correlated_register_count: 0,
         coupled_slots: scheduled.coupled_slots,
+        coupled_target_rendezvous: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
@@ -1973,6 +2264,103 @@ mod tests {
         )
         .expect_err("empty requested topology domain must fail");
         assert!(error.to_string().contains("address_topologies"));
+    }
+
+    #[test]
+    fn coupled_targets_receive_reproducible_bounded_rendezvous_capsules() {
+        let generate = || {
+            let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+            multihart.coupled_target_rendezvous_ratio = 1.0;
+            multihart.poll_budget_range = (3, 3);
+            let mut rng = StdRng::seed_from_u64(0x5245_4e44_455a_564f);
+            let mut program = build_multihart_instruction_program_with_rng(
+                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+                &random,
+                &multihart,
+                &mut rng,
+            )
+            .expect("same-address pair");
+            append_bounded_coupled_target_rendezvous_with_rng(
+                &mut program,
+                &random,
+                &multihart,
+                &mut rng,
+            )
+            .expect("bounded target rendezvous");
+            program
+        };
+
+        let program = generate();
+        assert_eq!(program, generate(), "same seed must reproduce every helper");
+        assert_eq!(program.plan.coupled_target_rendezvous.len(), 1);
+        let record = &program.plan.coupled_target_rendezvous[0];
+        assert_eq!(record.pair_index, 0);
+        assert_eq!(record.poll_budget, 3);
+        assert_eq!(program.harts[0][0].instruction.to_string(), "sw x8, 0(x5)");
+        assert_eq!(program.harts[1][0].instruction.to_string(), "lw x9, 0(x6)");
+        let lines = program
+            .harts
+            .iter()
+            .flatten()
+            .flat_map(|sequence| sequence.pre_instructions.iter().map(ToString::to_string))
+            .collect::<Vec<_>>();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(".Lriscv_coupled_launch_")
+                    && line.ends_with("_wait_h0:"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(".Lriscv_coupled_launch_")
+                    && line.ends_with("_wait_h1:"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("li x") && line.ends_with(", 3"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("addi x") && line.ends_with(", -1"))
+        );
+        assert!(lines.iter().all(|line| {
+            !(line.starts_with("j .Lriscv_coupled_launch_") && line.contains("_wait_h"))
+        }));
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn failed_target_rendezvous_does_not_commit_partial_capsules() {
+        let (mut random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        random.register_operand_config.integer_register_number_range = (8, 11);
+        multihart.coupled_target_rendezvous_ratio = 1.0;
+        let mut rng = StdRng::seed_from_u64(0x5458_4e5f_5245_4e44);
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+            vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            &random,
+            &multihart,
+            &mut rng,
+        )
+        .expect("same-address pair");
+        let original = program.clone();
+        let error = append_bounded_coupled_target_rendezvous_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut rng,
+        )
+        .expect_err("only three unused ordinary registers remain on hart 0");
+        assert!(
+            error
+                .to_string()
+                .contains("four comparable helper registers")
+        );
+        assert_eq!(program, original, "failed planning must be transactional");
     }
 
     #[test]

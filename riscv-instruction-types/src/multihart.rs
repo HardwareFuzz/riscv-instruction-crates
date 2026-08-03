@@ -83,6 +83,19 @@ pub struct CrossHartLrScProtocolRecord {
     pub poll_budget: u32,
 }
 
+/// One finite two-sided launch rendezvous attached to an existing coupled
+/// target pair.  Helper registers are recorded because they are part of the
+/// generated execution capsule even though they are not target operands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoupledTargetRendezvousRecord {
+    pub pair_index: usize,
+    pub hart0_slot: usize,
+    pub hart1_slot: usize,
+    pub poll_budget: u32,
+    pub hart0_helper_registers: [u8; 4],
+    pub hart1_helper_registers: [u8; 4],
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -99,6 +112,10 @@ pub struct MultihartSequencePlan {
     pub realized_disjoint_control_count: usize,
     pub realized_correlated_register_count: usize,
     pub coupled_slots: Vec<MultihartCoupledSlot>,
+    /// Bounded launch synchronization added to a configured subset of
+    /// `coupled_slots`.  Old persisted plans deserialize this as an empty list.
+    #[serde(default)]
+    pub coupled_target_rendezvous: Vec<CoupledTargetRendezvousRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

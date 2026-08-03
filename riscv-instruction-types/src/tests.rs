@@ -1045,6 +1045,18 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     assert!(error.to_string().contains("poll_budget_range"));
 
     let error = MultihartSequenceConfig {
+        coupled_target_rendezvous_ratio: 1.1,
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("rendezvous ratio above one must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("coupled_target_rendezvous_ratio")
+    );
+
+    let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
             CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,

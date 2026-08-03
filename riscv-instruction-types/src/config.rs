@@ -446,6 +446,12 @@ pub struct MultihartSequenceConfig {
     /// shared-state interaction.
     #[serde(default = "MultihartSequenceConfig::default_correlated_register_slot_ratio")]
     pub correlated_register_slot_ratio: f64,
+    /// Fraction of realized cross-hart memory pairs wrapped in a bounded
+    /// two-sided rendezvous immediately before both targets.  The rendezvous
+    /// raises the probability that the targets overlap in time without making
+    /// either hart's forward progress depend on the other hart being present.
+    #[serde(default = "MultihartSequenceConfig::default_coupled_target_rendezvous_ratio")]
+    pub coupled_target_rendezvous_ratio: f64,
     #[serde(default)]
     pub cross_hart_lr_sc_scenarios: Vec<CrossHartLrScScenario>,
     #[serde(default)]
@@ -488,6 +494,10 @@ impl MultihartSequenceConfig {
         0.10
     }
 
+    const fn default_coupled_target_rendezvous_ratio() -> f64 {
+        0.50
+    }
+
     const fn default_poll_budget_range() -> (u32, u32) {
         (256, 4096)
     }
@@ -499,6 +509,10 @@ impl MultihartSequenceConfig {
             (
                 "correlated_register_slot_ratio",
                 self.correlated_register_slot_ratio,
+            ),
+            (
+                "coupled_target_rendezvous_ratio",
+                self.coupled_target_rendezvous_ratio,
             ),
         ] {
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
@@ -577,6 +591,7 @@ impl Default for MultihartSequenceConfig {
             prefer_focused_sequences: Self::default_prefer_focused_sequences(),
             address_topologies: Self::default_address_topologies(),
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
+            coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),
             cross_hart_lr_sc_pair_count: 0,
             lr_sc_reservation_set_strategy: None,
