@@ -367,6 +367,7 @@ fn register_constraints_example() {
     // 创建寄存器约束配置
     let register_operand_config = RegisterOperandConfig {
         integer_register_number_range: (8, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+        record_only_integer_register_number_range: (20, 20), // 只记录、不比较的动态结果
         floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
         vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
     };
@@ -681,9 +682,10 @@ fn analyze_pseudo_instructions() {
 }
 ```
 
-向量序列会按 operand 的 EEW/EMUL，把所选 raw-value pattern 写入调用者提供的私有 scratch，
+向量序列会按 operand 的 EEW/EMUL，把所选 raw-value pattern 写入调用者提供的私有 scratch memory，
 再以 `vl1re8.v` 初始化每个物理 vector register。空 pattern 域、缺失/过小或与普通访存窗口
-重叠的 scratch，以及无法隔离两个整数 scratch register 的配置都会返回错误，不会自动补全。
+重叠的 scratch memory，以及无法从普通可比较整数域临时租到两个未被目标占用的 helper register 的配置
+都会返回错误，不会自动补全、扩大范围或使用 record-only 寄存器。
 
 **序列生成的特点**：
 - **前置指令**: 自动生成设置基址寄存器、CSR 值等必要的伪指令

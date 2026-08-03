@@ -378,12 +378,14 @@ use riscv_instruction_types::RegisterOperandConfig;
 
 let register_operand_config = RegisterOperandConfig {
     integer_register_number_range: (0, 15),        // 例如限制 `add x10, x11, x12` 里的 `x10/x11/x12`
+    record_only_integer_register_number_range: (20, 20), // 动态结果只记录，不比较或反馈
     floating_point_register_number_range: (0, 7),  // 例如限制 `fadd.s f0, f1, f2` 里的 `f0/f1/f2`
     vector_register_number_range: (16, 31),        // 例如限制 `vadd.vv v8, v9, v10` 里的 `v8/v9/v10`
 };
 
 // 获取配置值
 let (start, end) = register_operand_config.integer_register_number_range;
+let record_only = register_operand_config.record_only_integer_register_number_range;
 assert_eq!(start, 0);
 assert_eq!(end, 15);
 ```
@@ -674,8 +676,9 @@ let vector_config = RandomConfig {
 };
 ```
 
-空 `operand_value_patterns`、重复策略、缺失或过小的 scratch、非法 VLEN、scratch 与普通 memory
-envelope 重叠、或找不到两个隔离的整数 scratch register 都会返回错误，不会自动补策略或改写调用者配置。
+空 `operand_value_patterns`、重复策略、缺失或过小的 scratch memory、非法 VLEN、scratch memory 与普通
+memory envelope 重叠、或无法从普通可比较整数域临时租到两个未被目标占用的 helper register，都会返回
+错误，不会自动补策略、扩大寄存器范围或改写调用者配置。record-only 整数域永远不能用于这些 helper。
 indexed offset operand 仍由 `index_patterns` 初始化，mask operand 仍由 `mask_patterns` 初始化。
 
 `register_group_relationships` 也是显式域。`SourcesAlias` 只允许相同 EEW/shape 的完整 source alias；
@@ -1157,6 +1160,7 @@ assert_eq!(csr_selection_config, restored);
   },
   "register_operand_config": {
     "integer_register_number_range": [0, 31],
+    "record_only_integer_register_number_range": [20, 20],
     "floating_point_register_number_range": [0, 31],
     "vector_register_number_range": [0, 31]
   },

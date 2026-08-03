@@ -618,7 +618,7 @@ RiscvInstruction
 1. 在全部 source/vector helper 之后保存 ambient `fflags`；
 2. 写入本条 target 的 concrete sticky 初值；
 3. 执行主指令；
-4. 用一条 `CSRRW` 把结果写到 scratch register，同时恢复 ambient flags。
+4. 用一条 `CSRRW` 把结果写到从普通可比较整数域临时租用的 helper register，同时恢复 ambient flags。
 
 static scalar 的典型序列是：
 
@@ -630,8 +630,9 @@ csrrw  x29, fflags, x28
 ```
 
 最后一条写入 x29 的值是 `initial | target-raised-flags`。`rm=dyn` 或 vector-FP 还需要独立保存
-`frm`，因此总共要求至少三个同时可用且与普通 integer/memory-base range 不相交的 scratch register。
-空初值域、保留高位、重复值或 scratch 空域都会直接返回错误。
+`frm`，因此总共要求至少三个普通可比较整数域内、未被目标占用的临时 helper register。x28/x29/x30/x31
+只是优先租用顺序，不是永久保留区；record-only 域永远不会被租用。空初值域、保留高位、重复值或 helper
+不足都会直接返回结构化错误。
 
 这样最终得到的不是“只包含主指令”的序列，而是：
 

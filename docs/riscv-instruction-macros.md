@@ -729,8 +729,9 @@ let config = RandomConfig {
 // csrrw  x29, fflags, x28      // capture target result and restore ambient
 ```
 
-空域、`>31`、重复初值或不足两个 scratch register 会返回错误。`rm=dyn` scalar 和 vector-FP
-还要同时保存 `frm`，因此要求三个互不冲突的 scratch register。
+空域、`>31`、重复初值或无法从普通可比较整数域临时租到两个未被目标占用的 helper register 会返回错误。
+`rm=dyn` scalar 和 vector-FP 还要同时保存 `frm`，因此要求三个互不冲突的临时 helper register。
+生成器不会使用 record-only 域，也不会扩大调用者配置的普通寄存器范围。
 
 ### 约束优先级
 

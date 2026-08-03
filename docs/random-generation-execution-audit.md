@@ -40,6 +40,20 @@
 
 这些数字来自 checked-in 的 `assets/riscv_instructions.json`，是后续覆盖率和完成度审计的分母。
 
+## 整数结果可比性与临时寄存器
+
+`RegisterOperandConfig::record_only_integer_register_number_range` 是唯一的跨实现非比较结果区。默认
+RV32I/RV64 使用 `x20`；RV32E 调用者必须显式改为其可用寄存器，例如 catalog audit 使用 `x7`。
+普通整数随机采样、寄存器依赖反馈、内存基址、控制流、原子/多核协议和所有 helper allocator 都排除该区；
+动态 CSR target 可以把 `rd` 改写到该区，harness 只按 trace ID 记录写入，不做数值相等、地址/控制流使用、
+上下文恢复或后续反馈。
+
+原先 `CsrExecutionConfig::scratch_register_number_range` 与
+`InstructionFetchFaultConfig::scratch_register_number_range` 已删除。确定性的 CSR、浮点、向量、wait 和显式
+取指异常 helper 从 `integer_register_number_range` 的可比较部分按当前 capsule 临时租用，排除原 target 的
+live integer operands；结束后释放。默认优先租用 `x28..x31` 以保持稳定汇编形状，但它们没有永久所有权，
+普通目标仍可使用。数量不足返回结构化错误，不扩大范围、不占用 record-only、不换 opcode，也不删除目标。
+
 ## 全 catalog 自动执行基线
 
 全量证明不再等待逐 opcode 手写数学公式。`riscv_fuzz_test` 的 `riscv-catalog-audit` 直接遍历
@@ -278,14 +292,16 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   空域、重复项、opcode 不兼容或配置寄存器范围无解均直接报错，不扩大范围或替换场景/opcode。
   `InstructionAccessFaultAndResume` 不再属于 normal topology 轴，而是
   `InstructionFetchFaultConfig.scenarios` 中的显式 intentional-fault 域。它要求
-  caller-certified 偶数不可取指 target、M-mode/Zicsr trap-state 权限和 7 个与普通 operand 分离的
-  scratch；私有 4-byte-aligned handler 保存并恢复 `mstatus/mtvec/mepc/mcause/mtval`，只把 access-fault
-  EPC 改为显式 continuation，其他 cause 委托原 handler。缺合同、奇数/XLEN 溢出地址、scratch
-  不足/重叠、重复 fault scenario，或同时配置 normal/fault 域都报错，不回退 local。相同 14 项静态矩阵验证 capsule；Spike-only
+  caller-certified 偶数不可取指 target、M-mode/Zicsr trap-state 权限，以及从普通可比较整数域临时
+  租用的 7 个未被目标占用的 helper；私有 4-byte-aligned handler 保存并恢复
+  `mstatus/mtvec/mepc/mcause/mtval`，只把 access-fault
+  EPC 改为显式 continuation，其他 cause 委托原 handler。缺合同、奇数/XLEN 溢出地址、普通可比较
+  helper 不足、重复 fault scenario，或同时配置 normal/fault 域都报错，不回退 local，也不会使用
+  record-only 域。相同 14 项静态矩阵验证 capsule；Spike-only
   回归从原始 log 证明两个 XLEN 共 14 个 access fault 的 EPC 等于显式 target，原始 opcode/link、
   marker、零 sentinel 和最终退出完整。instruction page fault 与 S/HS/VS translation 尚未覆盖。
 - Zicsr 已区分只读和可写 CSR；可写访问在显式合同下保存、中断隔离、执行并立即恢复。
-  缺访问合同、PMP reset 合同或 scratch register 合同时返回错误，不自动补全。
+  缺访问合同、PMP reset 合同或普通可比较 helper register 不足时返回错误，不自动补全或扩大范围。
 - 214 条含浮点寄存器的 catalog 指令、396 个浮点 operand 已有 checked-in per-operand format
   metadata：Binary16 85、BFloat16 3、Binary32 91、Binary64 92、Binary128 85、VectorSew 40。
   40 个 VectorSew operand 中 39 个是 scalar f-register source，另一个是 `vfmv.f.s` 的 destination；
@@ -299,9 +315,10 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   H/BF16/S/D/Q 共 80 个“格式 × NaN class × payload × sign”组合逐一验证 exponent、quiet bit、
   payload 边界和 sign；`Minimum` 的 qNaN 是 canonical encoding，sNaN 强制 payload bit 0，随机 sNaN
   也强制非零，不能退化成 infinity。directed NaN 缺 payload/sign 域或任一域有重复项都会返回错误。
-  value/boxing/scratch 必须同时启用；完整 opt-out 还必须同时清空 NaN payload/sign 域。缺失、重复
-  pattern、FS 关闭、scratch 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory envelope 相交、
-  或 scratch register 与普通 integer/memory-base range 冲突都会返回错误，不会静默回退。
+  value/boxing/scratch memory 必须同时启用；完整 opt-out 还必须同时清空 NaN payload/sign 域。缺失、重复
+  pattern、FS 关闭、scratch memory 小于 16 bytes/未对齐/超出 RV32/与普通 16-byte memory envelope 相交、
+  或普通可比较整数域无法提供 target 之外的 helper register 都会返回错误，不会静默回退、扩大范围或使用
+  record-only 域。
 - `Valid` 的 H 使用 `SH + FLH`，BF16 先构造 32-bit NaN-box 后使用 `SW + FLW`，S/D/Q 分别使用
   `FLW/FLD/FLQ`。BF16 不再错误依赖 `FLH/Zfhmin`，而只使用其正式依赖 F 提供的 FLW。RV32 D 使用
   2 × `SW`，RV32 Q 使用 4 × `SW`，RV64 Q 使用 2 × `SD`，因此不假定 Zfa pair-move，也不把
@@ -339,8 +356,8 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
 - catalog 中带 `rounding mode` 操作数的 scalar 指令现在通过宏生成结构化 `rm` metadata。静态
   `rne/rtz/rdn/rup/rmm` 不读取 `frm`；`rm=dyn` 则必须由调用者显式提供非空的
   `FloatingPointExecutionConfig.dynamic_rounding_modes`，其中只允许不重复的 `0..=4`。
-  动态序列会用独占 CSR scratch register 保存 `frm`、写入选定的 concrete 模式、执行原始指令并
-  立即恢复。缺少模式集合、FS 关闭、保留/重复编码、scratch 空域或与普通整数操作数范围重叠都会
+  动态序列会从普通可比较整数域临时租用寄存器保存 `frm`、写入选定的 concrete 模式、执行原始指令并
+  立即恢复。缺少模式集合、FS 关闭、保留/重复编码或扣除 record-only 与目标 live operands 后数量不足都会
   返回错误，不把 `dyn` 改成静态 `rm`。RV32/RV64 各 5 个 `FADD.S dyn` 场景已在 Spike 中逐一验证：
   保存值和恢复后读回值等于执行前 `frm`，目标与唯一 marker 的 trace multiset 完整、无异常且正常退出。
   这 10 个场景是 scalar 动态舍入状态合同的证据，不是 79 个 rounding-mode 操作数实例的全量动态覆盖。
@@ -358,10 +375,10 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   flags、不恢复调用者状态，并且没有 scalar f-register operand 的 vector-FP 可能完全不触发。该布尔
   路径已经删除，替换为 `FloatingPointExecutionConfig.fflags_initial_values` 的显式 5-bit 域。
   每条 scalar/vector FP sequence 都在所有 helper 之后保存 ambient `fflags`、写入选定初值；目标后的
-  第一条 `CSRRW` 同时把结果写入独占 scratch register 并恢复 ambient flags。static scalar 使用两个
-  scratch register；`rm=dyn` scalar 和 vector FP 与 `frm` 同时存活，因此严格要求三个互不冲突的
-  scratch register。空域、`>31`、重复值、FS 关闭、scratch 数量不足或与普通 integer/memory-base
-  range 重叠都会返回错误。210 个 vector-FP 双 XLEN 变体已逐一证明 fflags 胶囊的顺序与唯一性。
+  第一条 `CSRRW` 同时把结果写入作用域租用寄存器并恢复 ambient flags。static scalar 使用两个
+  临时租用；`rm=dyn` scalar 和 vector FP 与 `frm` 同时存活，因此严格要求三个互不冲突的
+  普通可比较寄存器。空域、`>31`、重复值、FS 关闭或扣除 record-only 与目标 live operands 后数量不足
+  都会返回错误。210 个 vector-FP 双 XLEN 变体已逐一证明 fflags 胶囊的顺序与唯一性。
 - fuzz 侧在 RV32/RV64 分别执行 no-flag、NV、DZ、OF+NX、UF+NX 和 NX 六种场景，并为每个场景设置
   非零或全一 sticky 初值。原子 capture 精确得到 `initial | raised`；新产生的 flag 分别为 `0`、`16`、
   `8`、`5`、`3`、`1`，save 和最终 readback 都等于目标前 ambient 值。全部 helper、目标、capture、
@@ -392,9 +409,9 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   `operand_scratch_memory_address_range` 和 `vl1re8.v` 在目标前初始化；destination 也初始化，以便
   accumulator、mask/tail-undisturbed 和部分写结果可观察。indexed `vs2` 继续由专用 offset pattern
   初始化，mask operand 继续使用 `mask_patterns`，不会被普通 raw-value 策略覆盖。
-- 空 value 域、重复策略、缺 scratch、scratch 小于一个 VLEN register、VLEN 超出架构上限 65536、
-  scratch 与普通 memory envelope 重叠、或没有两个与 integer/memory-base range 隔离的 scratch
-  register 都直接返回错误。`VectorOperandSourceAddress { hart_stride_bytes }` 把 VLEN slice 大小带给
+- 空 value 域、重复策略、缺 scratch memory、scratch memory 小于一个 VLEN register、VLEN 超出架构上限
+  65536、scratch memory 与普通 memory envelope 重叠、或普通可比较整数域无法提供两个 target 之外的
+  helper register 都直接返回错误。`VectorOperandSourceAddress { hart_stride_bytes }` 把 VLEN slice 大小带给
   harness，不从扩展名字猜测，也不让双 hart 共用 staging 数据。
 - 591 条带 `vm` 的 catalog 记录会明确选择 masked/unmasked。masked 以及 14 条固定读取 `v0`
   的 carry/merge 指令必须从显式 `mask_patterns` 初始化 `v0`；空 pattern 集返回错误。
@@ -404,7 +421,7 @@ integer/floating register raw value。向量 provider trace 尚不能暴露完�
   operands 各有唯一 whole-register staging load，且所有更宽 group 的后续物理寄存器也逐一装载。
 - 1348 个非 VSET 向量变体都会在全部 helper 之后显式写 `vstart`。22 条读取 VXRM 的 catalog
   指令（44 个双 XLEN 变体）显式选择 `vxrm=0..3`；18 条可能设置 VXSAT 的指令（36 个变体）
-  显式初始化 sticky bit，并可立即读回到调用者预留的 CSR scratch register。
+  显式初始化 sticky bit，并可立即读回到普通可比较整数域临时租用的 helper register。
 - 向量访存基址按当前 VL、EEW、segment field 和 whole-register footprint 收窄。128 条 indexed
   catalog 记录（256 个双 XLEN 变体）显式选择单元素零 offset、正向 element-span offset 或反向
   element-span offset；64 条 strided 记录（128 个双 XLEN 变体）显式选择单元素零 stride、正

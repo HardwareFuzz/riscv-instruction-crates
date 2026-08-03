@@ -393,8 +393,8 @@ architectural link。静态矩阵覆盖 RV32/RV64 各 7 个合法“opcode × �
 
 fault topology 不从普通 memory range 猜测“可能不可执行”的地址。调用者必须显式提供
 `InstructionFetchFaultConfig`：M-mode/Zicsr trap-state 访问能力、偶数且适合当前 XLEN 的
-`inaccessible_target_address`，以及至少 7 个位于 `x2..x31`、与普通 integer operand range 不重叠的
-private scratch。缺任一合同、奇数 JALR target、RV32 地址溢出、scratch 不足/重叠、空或重复 fault scenario
+`inaccessible_target_address`。私有胶囊从普通可比较整数域临时租用 7 个非零寄存器，自动排除
+record-only 结果区和目标的 live operands。缺任一合同、奇数 JALR target、RV32 地址溢出、临时寄存器不足、空或重复 fault scenario
 域都直接报错；不会清掉 bit 0 后假装使用了原地址，不会扩大寄存器范围，也不会回退 local topology。
 
 胶囊在执行原始 JALR/C.JR/C.JALR 前原子关闭 MIE，保存 `mstatus/mtvec/mepc/mcause/mtval`，安装
@@ -405,7 +405,7 @@ private scratch。缺任一合同、奇数 JALR target、RV32 地址溢出、scr
 
 主指令后的真实 sentinel 与 forward `J continuation` 只为检测“CPU 没有产生应有 fault”的错误路径；
 正确 fault path 由 handler 直接到 continuation，不执行它们。静态矩阵对 RV32/RV64 各 7 个合法
-register relationship，共 14 个 sequence，检查原始 opcode、target=显式地址、7 个 scratch、私有
+register relationship，共 14 个 sequence，检查原始 opcode、target=显式地址、7 个作用域租用寄存器、私有
 handler cause 分流、`mtvec` 对齐、CSR 保存/恢复、sentinel、compressed option scope 和 round-trip。
 
 ## 当前真实执行证据
