@@ -275,6 +275,286 @@ pub struct LrScExecutionConfig {
     pub trap_handlers_preserve_forced_failure: bool,
 }
 
+/// Platform-visible shape used by an LR reservation set.
+///
+/// This is an execution-environment property rather than an instruction
+/// operand.  Keeping it beside the generated sequence configuration lets a
+/// multi-hart planner distinguish a guaranteed same-address invalidation from
+/// a profile-specific different-address invalidation.  `Unknown` is never a
+/// wildcard: a strategy that needs a known reservation region must reject it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum LrScReservationSetStrategy {
+    #[default]
+    Unknown,
+    ExactAccess,
+    NaturallyAligned64Bytes,
+    NaturallyAligned128Bytes,
+}
+
+impl LrScReservationSetStrategy {
+    pub const fn region_bytes(self) -> Option<u16> {
+        match self {
+            Self::Unknown => None,
+            Self::ExactAccess => Some(0),
+            Self::NaturallyAligned64Bytes => Some(64),
+            Self::NaturallyAligned128Bytes => Some(128),
+        }
+    }
+}
+
+/// Deliberate relationship between a victim LR/SC pair and a write performed
+/// by another hart between the LR and SC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CrossHartLrScScenario {
+    ExternalStoreForcesFailure,
+    ExternalAmoForcesFailure,
+    ExternalStoreConditionalForcesFailure,
+    ExternalStoreWithinReservationSetForcesFailure,
+    ExternalAmoWithinReservationSetForcesFailure,
+    ExternalStoreConditionalWithinReservationSetForcesFailure,
+}
+
+impl CrossHartLrScScenario {
+    pub const ALL_SAME_ADDRESS: [Self; 3] = [
+        Self::ExternalStoreForcesFailure,
+        Self::ExternalAmoForcesFailure,
+        Self::ExternalStoreConditionalForcesFailure,
+    ];
+
+    pub const ALL_PROFILE_SHAPED: [Self; 3] = [
+        Self::ExternalStoreWithinReservationSetForcesFailure,
+        Self::ExternalAmoWithinReservationSetForcesFailure,
+        Self::ExternalStoreConditionalWithinReservationSetForcesFailure,
+    ];
+
+    pub const fn uses_amo_writer(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalAmoForcesFailure | Self::ExternalAmoWithinReservationSetForcesFailure
+        )
+    }
+
+    pub const fn uses_store_conditional_writer(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalStoreConditionalForcesFailure
+                | Self::ExternalStoreConditionalWithinReservationSetForcesFailure
+        )
+    }
+
+    pub const fn writes_different_address_within_reservation_set(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalStoreWithinReservationSetForcesFailure
+                | Self::ExternalAmoWithinReservationSetForcesFailure
+                | Self::ExternalStoreConditionalWithinReservationSetForcesFailure
+        )
+    }
+}
+
+/// Physical-address relationship selected for a pair of generated memory
+/// sequences.  These names describe actual shared-memory topology; matching
+/// `xN` register numbers in two harts is intentionally not called an
+/// interaction because architectural register files are hart-local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MultihartAddressTopology {
+    /// Both targets use the same effective byte address.
+    SameAddress,
+    /// Targets use non-overlapping addresses in one 64-byte cache line.
+    SameCacheLine,
+    /// Targets use addresses in different 64-byte cache lines.
+    DifferentCacheLine,
+}
+
+impl MultihartAddressTopology {
+    pub const ALL: [Self; 3] = [
+        Self::SameAddress,
+        Self::SameCacheLine,
+        Self::DifferentCacheLine,
+    ];
+}
+
+/// Semantic family recorded for a coupled pair.  It controls planning and
+/// reporting only; it is not an oracle that claims a particular interleaving
+/// or memory-model result must occur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MultihartInteractionKind {
+    PlainMemory,
+    AtomicContention,
+    AtomicWithPlainMemory,
+    ReservationInvalidation,
+    ReservationWait,
+    CorrelatedHartLocalRegisters,
+}
+
+/// Provider-neutral random strategy for two-hart instruction streams.
+///
+/// The instruction crate owns these choices because they determine which
+/// typed instructions are generated, how their operands are coupled, and
+/// which slots must remain intact.  A simulator/DUT harness should only map
+/// the resulting shared/private objects into its template and enforce a
+/// wall-clock/instruction timeout.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MultihartSequenceConfig {
+    #[serde(default = "MultihartSequenceConfig::default_interaction_slot_ratio")]
+    pub interaction_slot_ratio: f64,
+    #[serde(default = "MultihartSequenceConfig::default_shared_address_ratio")]
+    pub shared_address_ratio: f64,
+    #[serde(default = "MultihartSequenceConfig::default_independent_block_len_range")]
+    pub independent_block_len_range: (usize, usize),
+    #[serde(default = "MultihartSequenceConfig::default_interaction_block_len_range")]
+    pub interaction_block_len_range: (usize, usize),
+    #[serde(default = "MultihartSequenceConfig::default_prefer_focused_sequences")]
+    pub prefer_focused_sequences: bool,
+    /// Topologies form a real generation domain.  Empty is rejected whenever
+    /// `interaction_slot_ratio` is nonzero.
+    #[serde(default = "MultihartSequenceConfig::default_address_topologies")]
+    pub address_topologies: Vec<MultihartAddressTopology>,
+    /// Optional correlation of hart-local operand register numbers.  This can
+    /// expose symmetric per-hart datapath bugs but is reported separately from
+    /// shared-state interaction.
+    #[serde(default = "MultihartSequenceConfig::default_correlated_register_slot_ratio")]
+    pub correlated_register_slot_ratio: f64,
+    #[serde(default)]
+    pub cross_hart_lr_sc_scenarios: Vec<CrossHartLrScScenario>,
+    #[serde(default)]
+    pub cross_hart_lr_sc_pair_count: usize,
+    #[serde(default)]
+    pub lr_sc_reservation_set_strategy: Option<LrScReservationSetStrategy>,
+    /// Every generated polling/retry loop carries a local countdown from this
+    /// inclusive domain.  Reaching zero exits the protocol capsule; it never
+    /// creates an intentional infinite loop.
+    #[serde(default = "MultihartSequenceConfig::default_poll_budget_range")]
+    pub poll_budget_range: (u32, u32),
+}
+
+impl MultihartSequenceConfig {
+    const fn default_interaction_slot_ratio() -> f64 {
+        0.35
+    }
+
+    const fn default_shared_address_ratio() -> f64 {
+        0.70
+    }
+
+    const fn default_independent_block_len_range() -> (usize, usize) {
+        (4, 16)
+    }
+
+    const fn default_interaction_block_len_range() -> (usize, usize) {
+        (2, 8)
+    }
+
+    const fn default_prefer_focused_sequences() -> bool {
+        true
+    }
+
+    fn default_address_topologies() -> Vec<MultihartAddressTopology> {
+        MultihartAddressTopology::ALL.to_vec()
+    }
+
+    const fn default_correlated_register_slot_ratio() -> f64 {
+        0.10
+    }
+
+    const fn default_poll_budget_range() -> (u32, u32) {
+        (256, 4096)
+    }
+
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        for (field, value) in [
+            ("interaction_slot_ratio", self.interaction_slot_ratio),
+            ("shared_address_ratio", self.shared_address_ratio),
+            (
+                "correlated_register_slot_ratio",
+                self.correlated_register_slot_ratio,
+            ),
+        ] {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(RandomGenerationError::new(
+                    "MultihartSequenceConfig",
+                    format!("{field} must be finite and in [0, 1], got {value}"),
+                ));
+            }
+        }
+        for (field, (minimum, maximum)) in [
+            (
+                "independent_block_len_range",
+                self.independent_block_len_range,
+            ),
+            (
+                "interaction_block_len_range",
+                self.interaction_block_len_range,
+            ),
+        ] {
+            if minimum == 0 || minimum > maximum {
+                return Err(RandomGenerationError::new(
+                    "MultihartSequenceConfig",
+                    format!(
+                        "{field} must be a nonempty positive inclusive range, got {minimum}..={maximum}"
+                    ),
+                ));
+            }
+        }
+        if self.interaction_slot_ratio > 0.0 && self.address_topologies.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                "address_topologies is empty while interaction_slot_ratio is nonzero",
+            ));
+        }
+        if self.poll_budget_range.0 == 0 || self.poll_budget_range.0 > self.poll_budget_range.1 {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                format!(
+                    "poll_budget_range must be a nonempty positive inclusive range, got {}..={} ",
+                    self.poll_budget_range.0, self.poll_budget_range.1
+                ),
+            ));
+        }
+        if (self.cross_hart_lr_sc_pair_count == 0) != self.cross_hart_lr_sc_scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                "cross_hart_lr_sc_pair_count and cross_hart_lr_sc_scenarios must either both be enabled or both be empty",
+            ));
+        }
+        if self
+            .cross_hart_lr_sc_scenarios
+            .iter()
+            .any(|scenario| scenario.writes_different_address_within_reservation_set())
+            && !matches!(
+                self.lr_sc_reservation_set_strategy,
+                Some(LrScReservationSetStrategy::NaturallyAligned64Bytes)
+                    | Some(LrScReservationSetStrategy::NaturallyAligned128Bytes)
+            )
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                "different-address reservation scenarios require an explicit naturally aligned 64-byte or 128-byte reservation-set strategy",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for MultihartSequenceConfig {
+    fn default() -> Self {
+        Self {
+            interaction_slot_ratio: Self::default_interaction_slot_ratio(),
+            shared_address_ratio: Self::default_shared_address_ratio(),
+            independent_block_len_range: Self::default_independent_block_len_range(),
+            interaction_block_len_range: Self::default_interaction_block_len_range(),
+            prefer_focused_sequences: Self::default_prefer_focused_sequences(),
+            address_topologies: Self::default_address_topologies(),
+            correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
+            cross_hart_lr_sc_scenarios: Vec::new(),
+            cross_hart_lr_sc_pair_count: 0,
+            lr_sc_reservation_set_strategy: None,
+            poll_budget_range: Self::default_poll_budget_range(),
+        }
+    }
+}
+
 /// Directed value relationships for AMO/CAS family generation.  These describe
 /// a relationship between the initial memory value and typed source operands;
 /// they are not anonymous constants and are filtered against the concrete

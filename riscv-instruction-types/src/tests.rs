@@ -1032,6 +1032,32 @@ fn pseudo_instruction_serde_roundtrip_and_profile_validation() {
 }
 
 #[test]
+fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
+    let valid = MultihartSequenceConfig::default();
+    valid.validate().expect("default multihart config");
+
+    let error = MultihartSequenceConfig {
+        poll_budget_range: (0, 0),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("zero poll budget must not produce an unbounded wait");
+    assert!(error.to_string().contains("poll_budget_range"));
+
+    let error = MultihartSequenceConfig {
+        cross_hart_lr_sc_pair_count: 1,
+        cross_hart_lr_sc_scenarios: vec![
+            CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,
+        ],
+        lr_sc_reservation_set_strategy: Some(LrScReservationSetStrategy::ExactAccess),
+        ..valid
+    }
+    .validate()
+    .expect_err("different-address invalidation needs a known reservation shape");
+    assert!(error.to_string().contains("64-byte or 128-byte"));
+}
+
+#[test]
 fn parse_asm_i64_literal_accepts_i64_min() {
     let parsed =
         parse_asm_i64_literal("-9223372036854775808").expect("expected i64::MIN literal to parse");

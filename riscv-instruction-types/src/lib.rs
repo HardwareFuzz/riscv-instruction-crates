@@ -7,6 +7,7 @@ mod config;
 mod csr;
 mod errors;
 mod immediates;
+mod multihart;
 mod pseudo;
 mod random;
 mod registers;
@@ -25,6 +26,7 @@ pub use csr::{
 };
 pub use errors::*;
 pub use immediates::*;
+pub use multihart::*;
 pub use pseudo::*;
 pub use random::*;
 pub use registers::*;

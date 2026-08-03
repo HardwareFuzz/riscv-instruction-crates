@@ -1,5 +1,6 @@
 pub mod catalog_audit;
 pub mod march_util;
+pub mod multihart;
 pub mod sequence_generator;
 
 riscv_instruction_macros::generate_separated_riscv_instructions!(

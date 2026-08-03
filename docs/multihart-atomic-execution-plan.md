@@ -1,5 +1,70 @@
 # 多 hart、原子与内存顺序自动验证计划
 
+## 2026-08-04：生成职责与当前实现
+
+多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
+插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
+
+- `generate_multihart_sequences_with_rng_filtered()` 从同一个精确扩展集合为两个 hart 生成完整
+  typed stream；
+- `build_multihart_instruction_program_with_rng()` 可接收已经通过实现能力筛选的两个 stream，
+  再产生实际地址关系、分块调度和机器可读 `MultihartSequencePlan`；
+- `build_bounded_multihart_initialization_boundary()` 产生初始化后的双 hart rendezvous；所有轮询
+  都有本地 countdown，预算耗尽后沿有限路径继续，不再生成用于等待超时的自跳死循环。
+
+`MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
+和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
+`x8` 并不构成多核交互，因为每个 hart 有自己的 GPR 文件；这种情况现在只叫
+`CorrelatedHartLocalRegisters`。真正的共享状态关系分成：
+
+- `SameAddress`：同一有效字节地址，用于普通访存竞争、AMO/CAS contention、atomic/plain overlap；
+- `SameCacheLine`：不重叠地址但位于同一 64-byte line，用于 false-sharing 压力；
+- `DifferentCacheLine`：不同 line 的 control case，防止所有多 hart 样本都只覆盖竞争热点。
+
+`interaction_slot_ratio` 现在按两个 stream 中可执行显式访存 slot 的较小值计算，不再把大量纯 ALU
+指令计入一个无法完成的“共享地址目标”。`shared_address_ratio`、
+`independent_block_len_range` 和 `interaction_block_len_range` 都会真正影响生成：前者决定同地址与
+非同地址 pair 数，后两者让 interaction/independent sequence 以随机长度 block 交替排列。旧代码只把
+两个 block-range 字段抄进 metrics，但完全没有用于生成。
+
+配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求同地址 pair 却没有
+`SameAddress` topology、请求非共享 pair 却没有非共享 topology、或窄地址窗口无法实现选定 topology
+时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
+
+### 规范依据和终止性边界
+
+本设计按 RISC-V v20260120/当前 Unified DB 的以下规则划界：
+
+- A/Zaamo 的 `aq` 只约束后续同 address-domain 访问，`rl` 只约束先前访问；跨 memory/I/O domain
+  仍需 `FENCE`。因此生成报告记录 ordering 与 address domain，不能把一次 `aqrl` target 当成全系统
+  barrier。
+- Zalrsc 允许 SC 偶发失败；只有满足不超过 16 条、LR/SC 之间无额外 load/store/FENCE/SYSTEM 等条件，
+  且目标区域具有 LR/SC eventuality property 的 constrained loop 才有规定的 forward-progress
+  保证。即使如此，多个 hart 不断向同一 reservation set 写入时也不保证任何一个 hart 退出。因此
+  exit-only fuzz capsule 使用**有限重试**，不能把“直到 SC 成功”为唯一退出条件。
+- 任意 SC（成功或失败）都会清除本 hart reservation；另一个 hart 对 reservation set 的 store 会使
+  SC 必须失败。但不同地址是否属于 reservation set 是平台属性。只有显式选择 ExactAccess、
+  naturally-aligned 64B 或 128B strategy 后，生成器才可构造相应 profile-shaped scenario。
+- `wrs.sto` 有实现定义的短 timeout；`wrs.nto` 可以因 store、interrupt 或实现选择而返回，但本身没有
+  普遍有限等待保证。两者都允许 spurious return，也都不能放入 constrained LR/SC loop。因此
+  `wrs.nto` 必须由已建立 reservation、确定 writer 和外层有限预算共同保护；没有 interrupt/writer
+  合同时不能随机塞进通用 sequence。
+- FENCE、acquire/release 和 RVWMO 规定的是允许的全局观察关系，不承诺 Spike 必须在有限次随机运行
+  中表现出每一种弱序结果。本项目的开发期 Spike 判据仍只是 target/marker/最终退出；不能据此宣称
+  Spike 的内存模型结果等同于规范 oracle。
+
+对应官方章节：
+
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/zalasr.html
+
+`riscv_fuzz_test` 的合理剩余职责是：把计划中的 shared/private object 映射到模板，安装 trap、marker、
+唯一退出 owner 和 instruction-limit，调用 GNU assembler，再用 Spike 检查每 hart 的 target/marker 与
+最终退出。它不应再次决定随机 pair、改 target operand、重新解释 reservation set 或复制一套多 hart
+生成策略。
+
 ## 范围和冻结基线
 
 本轮验证冻结在 Unified DB `main@2182be2a1f1f9eb91d100e9848089084ce91e24f`：
