@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use log::info;
-use rand::{prelude::IndexedRandom as _, seq::SliceRandom as _};
+use rand::{SeedableRng as _, prelude::IndexedRandom as _, seq::SliceRandom as _};
 use riscv_instruction_types::{
     GeneratedRegisterDependencyChain, GeneratedRegisterDependencyEdge, HartRegisterDependencyPlan,
     InstructionSequence, InstructionSequenceHints, MultihartInstructionProgram,
@@ -1569,4 +1569,469 @@ pub fn apply_instruction_stream_register_dependencies_with_rng<R: rand::Rng>(
     let mut plans = apply_multihart_register_dependencies_with_rng(&mut program, config, rng)?;
     *sequences = program.harts.pop().unwrap_or_default();
     Ok(plans.pop().unwrap_or_default())
+}
+#[cfg(test)]
+fn normalized_instruction_mnemonic(instruction: &RiscvInstruction) -> String {
+    instruction
+        .to_string()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace('.', "")
+}
+
+#[cfg(test)]
+mod register_dependency_tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use riscv_instruction_types::{
+        AsmDecodeWithContext, IsaDecodeContext, RegisterDependencyConfig,
+    };
+
+    fn sequence(asm: &str) -> InstructionSequence<RiscvInstruction> {
+        InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                .unwrap_or_else(|error| panic!("decode `{asm}`: {error}")),
+        )
+    }
+
+    fn dependency_config(pattern: RegisterDependencyPattern) -> RandomConfig {
+        RandomConfig {
+            register_dependency_config: RegisterDependencyConfig {
+                patterns: vec![pattern],
+                chain_ratio: 1.0,
+                chain_length_range: (4, 4),
+            },
+            ..RandomConfig::default()
+        }
+    }
+
+    fn mixed_plain_stream() -> Vec<InstructionSequence<RiscvInstruction>> {
+        vec![
+            sequence("add x1, x2, x3"),
+            sequence("addi x4, x5, 7"),
+            sequence("sub x6, x7, x8"),
+            sequence("mul x9, x10, x11"),
+            sequence("xor x12, x13, x14"),
+        ]
+    }
+
+    #[test]
+    fn every_configured_dependency_pattern_is_materialized_and_verified() {
+        for (seed, pattern) in [
+            (1, RegisterDependencyPattern::Raw),
+            (2, RegisterDependencyPattern::War),
+            (3, RegisterDependencyPattern::Waw),
+            (4, RegisterDependencyPattern::ResultFeedback),
+        ] {
+            let mut sequences = mixed_plain_stream();
+            let before_mnemonics = sequences
+                .iter()
+                .map(|sequence| normalized_instruction_mnemonic(&sequence.instruction))
+                .collect::<Vec<_>>();
+            let mut rng = StdRng::seed_from_u64(seed);
+            let plan = apply_register_dependency_chains(
+                &mut sequences,
+                &dependency_config(pattern),
+                0,
+                &HashSet::new(),
+                &mut rng,
+            )
+            .unwrap_or_else(|error| panic!("apply {pattern:?}: {error}"));
+
+            assert_eq!(plan.eligible_slot_count, 4);
+            assert_eq!(plan.target_slot_count, 4);
+            assert_eq!(plan.covered_slot_count, 4);
+            assert_eq!(plan.chains.len(), 1);
+            assert_eq!(plan.chains[0].pattern, pattern);
+            assert_eq!(plan.edges.len(), 3);
+            assert!(plan.edges.iter().all(|edge| edge.pattern == pattern
+                && edge.later_slot == edge.earlier_slot + 1
+                && edge.register.physical_number != 0));
+            if pattern == RegisterDependencyPattern::ResultFeedback {
+                assert!(plan.edges.iter().all(|edge| edge.later_operands.len() == 2));
+            }
+            verify_register_dependency_plan(&sequences, 0, &plan)
+                .expect("recorded dependency plan must describe actual rewritten operands");
+
+            let mut after_mnemonics = sequences
+                .iter()
+                .map(|sequence| normalized_instruction_mnemonic(&sequence.instruction))
+                .collect::<Vec<_>>();
+            let mut expected_mnemonics = before_mnemonics;
+            after_mnemonics.sort();
+            expected_mnemonics.sort();
+            assert_eq!(after_mnemonics, expected_mnemonics);
+            assert!(sequences.iter().all(|sequence| {
+                sequence.pre_instructions.is_empty() && sequence.post_instructions.is_empty()
+            }));
+        }
+    }
+
+    #[test]
+    fn dependency_rewrite_is_seed_reproducible() {
+        let generate = || {
+            let mut sequences = mixed_plain_stream();
+            let mut rng = StdRng::seed_from_u64(0x5241_575f_4348_4149);
+            let plan = apply_register_dependency_chains(
+                &mut sequences,
+                &RandomConfig {
+                    register_dependency_config: RegisterDependencyConfig {
+                        patterns: vec![
+                            RegisterDependencyPattern::Raw,
+                            RegisterDependencyPattern::War,
+                            RegisterDependencyPattern::Waw,
+                            RegisterDependencyPattern::ResultFeedback,
+                        ],
+                        chain_ratio: 1.0,
+                        chain_length_range: (2, 4),
+                    },
+                    ..RandomConfig::default()
+                },
+                0,
+                &HashSet::new(),
+                &mut rng,
+            )
+            .expect("dependency rewrite");
+            (sequences, plan)
+        };
+
+        assert_eq!(generate(), generate());
+    }
+
+    #[test]
+    fn dependency_request_errors_when_multicore_protection_leaves_no_chain() {
+        let mut sequences = vec![
+            sequence("add x1, x2, x3"),
+            sequence("sub x4, x5, x6"),
+            sequence("or x7, x8, x9"),
+        ];
+        let excluded = HashSet::from([1usize]);
+        let mut rng = StdRng::seed_from_u64(9);
+        let error = apply_register_dependency_chains(
+            &mut sequences,
+            &RandomConfig {
+                register_dependency_config: RegisterDependencyConfig {
+                    patterns: vec![RegisterDependencyPattern::Raw],
+                    chain_ratio: 1.0,
+                    chain_length_range: (2, 2),
+                },
+                ..RandomConfig::default()
+            },
+            1,
+            &excluded,
+            &mut rng,
+        )
+        .expect_err("protected middle slot must split the two remaining candidates");
+
+        assert!(matches!(
+            error,
+            DependencyGenerationError::RegisterDependencyCoverageUnavailable {
+                hart_id: 1,
+                eligible_slots: 2,
+                maximum_chainable_slots: 0,
+                excluded_multicore_slots: 1,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn dependency_request_never_falls_back_to_unreviewed_instructions_or_x0() {
+        let config = RandomConfig {
+            register_operand_config: riscv_instruction_types::RegisterOperandConfig {
+                integer_register_number_range: (0, 0),
+                ..riscv_instruction_types::RegisterOperandConfig::default()
+            },
+            register_dependency_config: RegisterDependencyConfig {
+                patterns: vec![RegisterDependencyPattern::ResultFeedback],
+                chain_ratio: 1.0,
+                chain_length_range: (2, 2),
+            },
+            ..RandomConfig::default()
+        };
+        let mut rng = StdRng::seed_from_u64(10);
+        let mut eligible = vec![sequence("add x1, x2, x3"), sequence("sub x4, x5, x6")];
+        let error =
+            apply_register_dependency_chains(&mut eligible, &config, 0, &HashSet::new(), &mut rng)
+                .expect_err("x0 is not a writable dependency register");
+        assert!(matches!(
+            error,
+            DependencyGenerationError::RegisterDependencyRegisterUnavailable {
+                register_min: 0,
+                register_max: 0,
+                ..
+            }
+        ));
+
+        let mut unreviewed = vec![sequence("addi x1, x2, 1"), sequence("div x3, x4, x5")];
+        let error = apply_register_dependency_chains(
+            &mut unreviewed,
+            &dependency_config(RegisterDependencyPattern::Raw),
+            0,
+            &HashSet::new(),
+            &mut rng,
+        )
+        .expect_err("unreviewed operations must not be rewritten");
+        assert!(matches!(
+            error,
+            DependencyGenerationError::RegisterDependencyCoverageUnavailable {
+                eligible_slots: 0,
+                maximum_chainable_slots: 0,
+                ..
+            }
+        ));
+    }
+}
+
+#[cfg(test)]
+mod vector_register_dependency_tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use riscv_instruction_types::{
+        AsmDecodeWithContext, IsaDecodeContext, RegisterDependencyConfig, VectorExecutionConfig,
+        VectorIndexPattern, VectorLmul, VectorMaskPattern, VectorOperandValuePattern,
+        VectorRegisterGroupRelationship, VectorStartStrategy, VectorStridePattern,
+        build_instruction_sequence,
+    };
+
+    fn vector_generation_config() -> RandomConfig {
+        let mut config = RandomConfig {
+            register_operand_config: riscv_instruction_types::RegisterOperandConfig {
+                integer_register_number_range: (8, 31),
+                record_only_integer_register_number_range: (7, 7),
+                floating_point_register_number_range: (1, 31),
+                vector_register_number_range: (1, 31),
+            },
+            vector_execution_config: VectorExecutionConfig {
+                state_enabled: true,
+                vlen_bits: 128,
+                elen_bits: 64,
+                sew_bits: vec![32],
+                floating_sew_bits: Vec::new(),
+                lmul_values: vec![VectorLmul::M2],
+                active_element_count_range: (4, 4),
+                vstart_strategies: vec![VectorStartStrategy::Zero],
+                vxrm_values: vec![0],
+                vxsat_values: vec![false],
+                append_vxsat_readback: false,
+                index_patterns: vec![VectorIndexPattern::SingleElementZero],
+                stride_patterns: vec![VectorStridePattern::SingleElementZero],
+                tail_agnostic_probability: 0.0,
+                mask_agnostic_probability: 0.0,
+                masked_operation_probability: 0.0,
+                mask_patterns: vec![VectorMaskPattern::AllActive],
+                register_group_relationships: vec![VectorRegisterGroupRelationship::Disjoint],
+                operand_value_patterns: vec![VectorOperandValuePattern::LaneIndex],
+                operand_scratch_memory_address_range: Some((0x3000, 0x300f)),
+            },
+            ..RandomConfig::default()
+        };
+        config.csr_execution_config.vector_state_enabled = true;
+        config
+    }
+
+    fn vector_sequence(seed: u64) -> InstructionSequence<RiscvInstruction> {
+        let instruction =
+            RiscvInstruction::decode_asm_with_context("vadd.vv v1, v2, v3", IsaDecodeContext::RV64)
+                .expect("decode vadd.vv");
+        build_instruction_sequence(
+            instruction,
+            &mut StdRng::seed_from_u64(seed),
+            &vector_generation_config(),
+        )
+        .expect("build vector dependency candidate")
+    }
+
+    fn vector_dependency_config(pattern: RegisterDependencyPattern) -> RandomConfig {
+        let mut config = vector_generation_config();
+        config.vector_execution_config.register_group_relationships = vec![
+            VectorRegisterGroupRelationship::Disjoint,
+            VectorRegisterGroupRelationship::SourcesAlias,
+            VectorRegisterGroupRelationship::SourcesOverlap,
+            VectorRegisterGroupRelationship::AllOperandsAlias,
+            VectorRegisterGroupRelationship::DestinationAliasesSource,
+            VectorRegisterGroupRelationship::DestinationOverlapsLowSource,
+            VectorRegisterGroupRelationship::DestinationOverlapsHighSource,
+            VectorRegisterGroupRelationship::DestinationIsV0,
+        ];
+        config.vector_register_dependency_config = RegisterDependencyConfig {
+            patterns: vec![pattern],
+            chain_ratio: 1.0,
+            chain_length_range: (4, 4),
+        };
+        config
+    }
+
+    fn vector_stream() -> Vec<InstructionSequence<RiscvInstruction>> {
+        (0..4)
+            .map(|index| vector_sequence(0x5644_4550_0000_0000 + index))
+            .collect()
+    }
+
+    #[test]
+    fn every_vector_dependency_pattern_is_materialized_without_staging_overwrite() {
+        for (seed, pattern) in [
+            (11, RegisterDependencyPattern::Raw),
+            (12, RegisterDependencyPattern::War),
+            (13, RegisterDependencyPattern::Waw),
+            (14, RegisterDependencyPattern::ResultFeedback),
+        ] {
+            let mut sequences = vector_stream();
+            let config = vector_dependency_config(pattern);
+            let plan = apply_vector_register_dependency_chains(
+                &mut sequences,
+                &config,
+                0,
+                &HashSet::new(),
+                &mut StdRng::seed_from_u64(seed),
+            )
+            .unwrap_or_else(|error| panic!("apply vector {pattern:?}: {error}"));
+
+            assert_eq!(plan.eligible_slot_count, 4);
+            assert_eq!(plan.target_slot_count, 4);
+            assert_eq!(plan.covered_slot_count, 4);
+            assert_eq!(plan.chains.len(), 1);
+            assert_eq!(plan.chains[0].pattern, pattern);
+            assert_eq!(plan.edges.len(), 3);
+            assert!(plan.edges.iter().all(|edge| {
+                edge.pattern == pattern
+                    && edge.later_slot == edge.earlier_slot + 1
+                    && edge.start_register != 0
+                    && edge.register_count == 2
+                    && !inter_sequence_helpers_write_vector_group(
+                        &sequences[edge.earlier_slot],
+                        &sequences[edge.later_slot],
+                        edge.start_register,
+                        edge.register_count,
+                    )
+            }));
+            if pattern == RegisterDependencyPattern::ResultFeedback {
+                assert!(plan.edges.iter().all(|edge| edge.later_operands.len() == 2));
+            }
+            verify_vector_register_dependency_plan(&sequences, 0, &plan, &config)
+                .expect("recorded vector dependency plan must match typed operands");
+            assert!(sequences.iter().all(|sequence| {
+                normalized_instruction_mnemonic(&sequence.instruction) == "vaddvv"
+            }));
+        }
+    }
+
+    #[test]
+    fn vector_dependency_generation_is_seed_reproducible() {
+        let generate = || {
+            let mut sequences = vector_stream();
+            let config = vector_dependency_config(RegisterDependencyPattern::Raw);
+            let plan = apply_vector_register_dependency_chains(
+                &mut sequences,
+                &config,
+                0,
+                &HashSet::new(),
+                &mut StdRng::seed_from_u64(0x5645_4352_4157_0001),
+            )
+            .expect("vector RAW chain");
+            (sequences, plan)
+        };
+        assert_eq!(generate(), generate());
+    }
+
+    #[test]
+    fn vector_feedback_never_substitutes_for_a_disjoint_only_relationship_domain() {
+        let mut sequences = vector_stream();
+        let original = sequences.clone();
+        let mut config = vector_dependency_config(RegisterDependencyPattern::ResultFeedback);
+        config.vector_execution_config.register_group_relationships =
+            vec![VectorRegisterGroupRelationship::Disjoint];
+        let error = apply_vector_register_dependency_chains(
+            &mut sequences,
+            &config,
+            1,
+            &HashSet::new(),
+            &mut StdRng::seed_from_u64(15),
+        )
+        .expect_err("feedback requires a legal destination/source alias");
+        assert!(matches!(
+            error,
+            DependencyGenerationError::VectorRegisterDependencyCoverageUnavailable {
+                hart_id: 1,
+                eligible_slots: 4,
+                covered_slots: 0,
+                ..
+            }
+        ));
+        assert_eq!(
+            sequences, original,
+            "failed planning must commit no rewrite"
+        );
+    }
+
+    #[test]
+    fn vector_dependency_request_rejects_targets_without_structured_vtype_metadata() {
+        let raw_target = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("vadd.vv v2, v4, v6", IsaDecodeContext::RV64)
+                .expect("decode raw vector target"),
+        );
+        let mut sequences = vec![raw_target.clone(), raw_target];
+        let error = apply_vector_register_dependency_chains(
+            &mut sequences,
+            &vector_dependency_config(RegisterDependencyPattern::Raw),
+            0,
+            &HashSet::new(),
+            &mut StdRng::seed_from_u64(16),
+        )
+        .expect_err("dependency generation cannot infer an absent vtype contract");
+        assert!(matches!(
+            error,
+            DependencyGenerationError::VectorRegisterDependencyMetadataMissing {
+                hart_id: 0,
+                slot: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn scalar_and_vector_dependency_planners_preserve_each_others_chains() {
+        let scalar = |asm: &str| {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{asm}`: {error}")),
+            )
+        };
+        let mut hart0 = vec![
+            vector_sequence(21),
+            scalar("add x1, x2, x3"),
+            vector_sequence(22),
+            scalar("sub x4, x5, x6"),
+            vector_sequence(23),
+            scalar("xor x7, x8, x9"),
+            vector_sequence(24),
+            scalar("or x10, x11, x12"),
+        ];
+        let mut config = vector_dependency_config(RegisterDependencyPattern::Raw);
+        config.register_dependency_config = RegisterDependencyConfig {
+            patterns: vec![RegisterDependencyPattern::Raw],
+            chain_ratio: 1.0,
+            chain_length_range: (4, 4),
+        };
+        let mut rng = StdRng::seed_from_u64(25);
+        let plan =
+            apply_instruction_stream_register_dependencies_with_rng(&mut hart0, &config, &mut rng)
+                .expect("complete scalar/vector dependency plan");
+
+        assert_eq!(plan.scalar_covered_slot_count, 4);
+        assert_eq!(plan.vector_covered_slot_count, 4);
+        let scalar_slots = plan
+            .scalar_chains
+            .iter()
+            .flat_map(|chain| chain.slots.iter().copied())
+            .collect::<HashSet<_>>();
+        let vector_slots = plan
+            .vector_chains
+            .iter()
+            .flat_map(|chain| chain.slots.iter().copied())
+            .collect::<HashSet<_>>();
+        assert!(scalar_slots.is_disjoint(&vector_slots));
+    }
 }
