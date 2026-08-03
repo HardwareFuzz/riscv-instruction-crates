@@ -49,10 +49,12 @@ RV32I/RV64 使用 `x20`；RV32E 调用者必须显式改为其可用寄存器，
 上下文恢复或后续反馈。
 
 原先 `CsrExecutionConfig::scratch_register_number_range` 与
-`InstructionFetchFaultConfig::scratch_register_number_range` 已删除。确定性的 CSR、浮点、向量、wait 和显式
-取指异常 helper 从 `integer_register_number_range` 的可比较部分按当前 capsule 临时租用，排除原 target 的
-live integer operands；结束后释放。默认优先租用 `x28..x31` 以保持稳定汇编形状，但它们没有永久所有权，
-普通目标仍可使用。数量不足返回结构化错误，不扩大范围、不占用 record-only、不换 opcode，也不删除目标。
+`InstructionFetchFaultConfig::scratch_register_number_range` 已删除。确定性的 CSR、浮点、向量、wait、特权
+return、table jump 和显式取指异常 helper 都从 `integer_register_number_range` 的可比较部分按当前 capsule
+临时租用，排除原 target 的 live integer operands；结束后释放。默认优先租用 `x28..x31` 以保持稳定汇编
+形状，但它们没有永久所有权，普通目标仍可使用。DRET 的 Spike external-debug Program Buffer 是唯一固定协议，
+临时使用普通可比较的 x30/x31，并在二者不可用或属于 record-only 时直接报错。数量不足返回结构化错误，
+不扩大范围、不占用 record-only、不换 opcode，也不删除目标。
 
 ## 全 catalog 自动执行基线
 

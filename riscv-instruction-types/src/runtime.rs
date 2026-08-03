@@ -9916,8 +9916,15 @@ where
             )
         })
     };
-    let table_base = IntegerRegister::new(30).expect("x30 is an architectural integer register");
-    let saved_jvt = IntegerRegister::new(31).expect("x31 is an architectural integer register");
+    let scratch = lease_comparable_integer_registers(
+        config,
+        &std::collections::BTreeSet::new(),
+        2,
+        "table jump sequence",
+        "table-jump capsule",
+    )?;
+    let table_base = scratch[0];
+    let saved_jvt = scratch[1];
     let suffix = rng.random::<u64>();
     let table_label = format!(".Lriscv_jvt_table_{suffix:016x}");
     let setup_label = format!(".Lriscv_jvt_setup_{suffix:016x}");
@@ -10026,16 +10033,17 @@ where
 
     match setup {
         PrivilegedReturnSequenceOperation::Machine => {
-            // Keep the capsule independent of the random operand register window. These four
-            // temporaries are framework state: the operand-free MRET cannot alias any of them.
-            let controlled_status =
-                IntegerRegister::new(27).expect("x27 is an architectural integer register");
-            let saved_status =
-                IntegerRegister::new(28).expect("x28 is an architectural integer register");
-            let saved_epc =
-                IntegerRegister::new(29).expect("x29 is an architectural integer register");
-            let target =
-                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let scratch = lease_comparable_integer_registers(
+                config,
+                &std::collections::BTreeSet::new(),
+                4,
+                "privileged return sequence",
+                "MRET capsule",
+            )?;
+            let controlled_status = scratch[0];
+            let saved_status = scratch[1];
+            let saved_epc = scratch[2];
+            let target = scratch[3];
             let label = format!(".Lriscv_mret_{:016x}", rng.random::<u64>());
 
             pre_instructions.push(decode(&format!(
@@ -10077,14 +10085,17 @@ where
             // mnstatus fields. NMIE is intentionally different: MNRET sets this sticky bit,
             // and a saved zero cannot be written back by software. Preserving that transition
             // is part of exercising the architectural instruction rather than a wrapper leak.
-            let controlled_status =
-                IntegerRegister::new(27).expect("x27 is an architectural integer register");
-            let saved_status =
-                IntegerRegister::new(28).expect("x28 is an architectural integer register");
-            let saved_epc =
-                IntegerRegister::new(29).expect("x29 is an architectural integer register");
-            let target =
-                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+            let scratch = lease_comparable_integer_registers(
+                config,
+                &std::collections::BTreeSet::new(),
+                4,
+                "privileged return sequence",
+                "MNRET capsule",
+            )?;
+            let controlled_status = scratch[0];
+            let saved_status = scratch[1];
+            let saved_epc = scratch[2];
+            let target = scratch[3];
             let label = format!(".Lriscv_mnret_{:016x}", rng.random::<u64>());
 
             pre_instructions.push(decode(&format!(
@@ -10131,8 +10142,23 @@ where
             // dcsr.ebreakm, execute `csrrw x31, dpc, x30; jalr x0, x31, 0` from its Program
             // Buffer, and thereby fetch this generated DRET from executable memory while the
             // hart is still in Debug Mode. DRET then returns through dpc to this label.
+            // The Spike external-debug controller's Program Buffer protocol
+            // transfers x30 into dpc and uses x31 to jump to the generated
+            // DRET. They are temporary ordinary registers, not a permanent
+            // scratch range, but both must be explicitly available and must
+            // not be record-only for this fixed external protocol.
+            for register in [30, 31] {
+                if !config.integer_register_is_comparable(register) {
+                    return Err(RandomGenerationError::new(
+                        "privileged return sequence",
+                        format!(
+                            "DRET external-debug protocol requires comparable x30 and x31 inside register_operand_config.integer_register_number_range; x{register} is unavailable or record-only"
+                        ),
+                    ));
+                }
+            }
             let continuation =
-                IntegerRegister::new(30).expect("x30 is an architectural integer register");
+                IntegerRegister::new(30).expect("validated architectural debug register");
             let label = format!(".Lriscv_dret_{:016x}", rng.random::<u64>());
 
             pre_instructions.push(T::from(PseudoInstruction::LoadLabelAddress {
@@ -10150,26 +10176,23 @@ where
             // controlled M-mode continuation. Interrupts and exception delegation stay disabled
             // throughout the capsule, and all replaced architectural state is restored before
             // generated code resumes.
-            let saved_status =
-                IntegerRegister::new(20).expect("x20 is an architectural integer register");
-            let saved_sepc =
-                IntegerRegister::new(21).expect("x21 is an architectural integer register");
-            let saved_mtvec =
-                IntegerRegister::new(22).expect("x22 is an architectural integer register");
-            let saved_medeleg =
-                IntegerRegister::new(23).expect("x23 is an architectural integer register");
-            let saved_mepc =
-                IntegerRegister::new(24).expect("x24 is an architectural integer register");
-            let saved_mcause =
-                IntegerRegister::new(25).expect("x25 is an architectural integer register");
-            let saved_mtval =
-                IntegerRegister::new(26).expect("x26 is an architectural integer register");
-            let controlled_status =
-                IntegerRegister::new(27).expect("x27 is an architectural integer register");
-            let address =
-                IntegerRegister::new(28).expect("x28 is an architectural integer register");
-            let trap_address =
-                IntegerRegister::new(29).expect("x29 is an architectural integer register");
+            let scratch = lease_comparable_integer_registers(
+                config,
+                &std::collections::BTreeSet::new(),
+                10,
+                "privileged return sequence",
+                "SRET capsule",
+            )?;
+            let saved_status = scratch[0];
+            let saved_sepc = scratch[1];
+            let saved_mtvec = scratch[2];
+            let saved_medeleg = scratch[3];
+            let saved_mepc = scratch[4];
+            let saved_mcause = scratch[5];
+            let saved_mtval = scratch[6];
+            let controlled_status = scratch[7];
+            let address = scratch[8];
+            let trap_address = scratch[9];
             let suffix = rng.random::<u64>();
             let supervisor_label = format!(".Lriscv_sret_supervisor_{suffix:016x}");
             let trap_label = format!(".Lriscv_sret_trap_{suffix:016x}");

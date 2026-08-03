@@ -12616,18 +12616,18 @@ fn mret_sequence_returns_to_a_local_machine_mode_continuation_and_restores_csrs(
         .map(ToString::to_string)
         .collect::<Vec<_>>();
 
-    assert_eq!(pre[0], "csrrci x28, mstatus, 8");
-    assert_eq!(pre[1], "csrrs x29, mepc, x0");
-    assert!(pre[2].starts_with("lla x30, .Lriscv_mret_"));
-    assert_eq!(pre[3], "csrrw x0, mepc, x30");
-    assert_eq!(pre[4], "li x27, 6144");
-    assert_eq!(pre[5], "csrrw x0, mstatus, x27");
+    assert_eq!(pre[0], "csrrci x29, mstatus, 8");
+    assert_eq!(pre[1], "csrrs x30, mepc, x0");
+    assert!(pre[2].starts_with("lla x31, .Lriscv_mret_"));
+    assert_eq!(pre[3], "csrrw x0, mepc, x31");
+    assert_eq!(pre[4], "li x28, 6144");
+    assert_eq!(pre[5], "csrrw x0, mstatus, x28");
     assert_eq!(sequence.instruction.to_string(), "mret");
     assert_eq!(post.len(), 4);
     assert_eq!(post[0], "nop");
-    assert_eq!(pre[2].strip_prefix("lla x30, "), post[1].strip_suffix(':'));
-    assert_eq!(post[2], "csrrw x0, mepc, x29");
-    assert_eq!(post[3], "csrrw x0, mstatus, x28");
+    assert_eq!(pre[2].strip_prefix("lla x31, "), post[1].strip_suffix(':'));
+    assert_eq!(post[2], "csrrw x0, mepc, x30");
+    assert_eq!(post[3], "csrrw x0, mstatus, x29");
     assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
 }
 
@@ -12668,18 +12668,18 @@ fn mnret_sequence_constructs_an_m_mode_rnmi_return_and_preserves_sticky_nmie() {
         .map(ToString::to_string)
         .collect::<Vec<_>>();
 
-    assert_eq!(pre[0], "csrrs x28, mnstatus, x0");
-    assert_eq!(pre[1], "csrrs x29, mnepc, x0");
-    assert!(pre[2].starts_with("lla x30, .Lriscv_mnret_"));
-    assert_eq!(pre[3], "csrrw x0, mnepc, x30");
-    assert_eq!(pre[4], "li x27, 6144");
-    assert_eq!(pre[5], "csrrw x0, mnstatus, x27");
+    assert_eq!(pre[0], "csrrs x29, mnstatus, x0");
+    assert_eq!(pre[1], "csrrs x30, mnepc, x0");
+    assert!(pre[2].starts_with("lla x31, .Lriscv_mnret_"));
+    assert_eq!(pre[3], "csrrw x0, mnepc, x31");
+    assert_eq!(pre[4], "li x28, 6144");
+    assert_eq!(pre[5], "csrrw x0, mnstatus, x28");
     assert_eq!(sequence.instruction.to_string(), "mnret");
     assert_eq!(post.len(), 4);
     assert_eq!(post[0], "nop");
-    assert_eq!(pre[2].strip_prefix("lla x30, "), post[1].strip_suffix(':'));
-    assert_eq!(post[2], "csrrw x0, mnepc, x29");
-    assert_eq!(post[3], "csrrw x0, mnstatus, x28");
+    assert_eq!(pre[2].strip_prefix("lla x31, "), post[1].strip_suffix(':'));
+    assert_eq!(post[2], "csrrw x0, mnepc, x30");
+    assert_eq!(post[3], "csrrw x0, mnstatus, x29");
     assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
 }
 
@@ -12770,6 +12770,20 @@ fn dret_generation_requires_an_explicit_external_debug_controller() {
             .contains("privileged_return_config.external_debug_mode=true"),
         "{error}"
     );
+
+    let mut config = test_random_config();
+    config.privileged_return_config.external_debug_mode = true;
+    config
+        .register_operand_config
+        .record_only_integer_register_number_range = (30, 30);
+    let error = build_instruction_sequence(
+        RiscvInstruction::decode_asm_with_context("dret", IsaDecodeContext::RV64)
+            .expect("decode DRET with an invalid register role"),
+        &mut rng,
+        &config,
+    )
+    .expect_err("the external debug protocol must not consume a record-only register");
+    assert!(error.to_string().contains("x30 and x31"), "{error}");
 }
 
 #[test]
@@ -12900,45 +12914,56 @@ fn sret_sequence_returns_through_a_private_machine_trap_and_restores_state() {
         .map(ToString::to_string)
         .collect::<Vec<_>>();
 
-    assert_eq!(pre[0], "csrrci x20, mstatus, 8");
-    assert_eq!(pre[1], "csrrs x21, sepc, x0");
-    assert_eq!(pre[2], "csrrs x22, mtvec, x0");
-    assert_eq!(pre[3], "csrrs x23, medeleg, x0");
-    assert_eq!(pre[4], "csrrs x24, mepc, x0");
-    assert_eq!(pre[5], "csrrs x25, mcause, x0");
-    assert_eq!(pre[6], "csrrs x26, mtval, x0");
-    assert!(pre[7].starts_with("lla x28, .Lriscv_sret_supervisor_"));
-    assert_eq!(pre[8], "csrrw x0, sepc, x28");
-    assert!(pre[9].starts_with("lla x29, .Lriscv_sret_trap_"));
-    assert_eq!(pre[10], "csrrw x0, mtvec, x29");
+    assert_eq!(pre[0], "csrrci x28, mstatus, 8");
+    assert_eq!(pre[1], "csrrs x29, sepc, x0");
+    assert_eq!(pre[2], "csrrs x30, mtvec, x0");
+    assert_eq!(pre[3], "csrrs x31, medeleg, x0");
+    assert_eq!(pre[4], "csrrs x27, mepc, x0");
+    assert_eq!(pre[5], "csrrs x26, mcause, x0");
+    assert_eq!(pre[6], "csrrs x25, mtval, x0");
+    assert!(pre[7].starts_with("lla x23, .Lriscv_sret_supervisor_"));
+    assert_eq!(pre[8], "csrrw x0, sepc, x23");
+    assert!(pre[9].starts_with("lla x22, .Lriscv_sret_trap_"));
+    assert_eq!(pre[10], "csrrw x0, mtvec, x22");
     assert_eq!(pre[11], "csrrw x0, medeleg, x0");
-    assert_eq!(pre[12], "li x27, 256");
-    assert_eq!(pre[13], "csrrw x0, mstatus, x27");
+    assert_eq!(pre[12], "li x24, 256");
+    assert_eq!(pre[13], "csrrw x0, mstatus, x24");
     assert_eq!(sequence.instruction.to_string(), "sret");
 
     assert_eq!(post.len(), 18);
     assert_eq!(post[0], "nop");
-    assert_eq!(pre[7].strip_prefix("lla x28, "), post[1].strip_suffix(':'));
+    assert_eq!(pre[7].strip_prefix("lla x23, "), post[1].strip_suffix(':'));
     assert_eq!(post[2], "ecall");
     assert_eq!(post[3], ".balign 4");
-    assert_eq!(pre[9].strip_prefix("lla x29, "), post[4].strip_suffix(':'));
-    assert!(post[5].starts_with("lla x28, .Lriscv_sret_resume_"));
-    assert_eq!(post[6], "csrrw x0, mepc, x28");
-    assert_eq!(post[7], "li x27, 6144");
-    assert_eq!(post[8], "csrrw x0, mstatus, x27");
+    assert_eq!(pre[9].strip_prefix("lla x22, "), post[4].strip_suffix(':'));
+    assert!(post[5].starts_with("lla x23, .Lriscv_sret_resume_"));
+    assert_eq!(post[6], "csrrw x0, mepc, x23");
+    assert_eq!(post[7], "li x24, 6144");
+    assert_eq!(post[8], "csrrw x0, mstatus, x24");
     assert_eq!(post[9], "mret");
     assert_eq!(
-        post[5].strip_prefix("lla x28, "),
+        post[5].strip_prefix("lla x23, "),
         post[10].strip_suffix(':')
     );
-    assert_eq!(post[11], "csrrw x0, mtval, x26");
-    assert_eq!(post[12], "csrrw x0, mcause, x25");
-    assert_eq!(post[13], "csrrw x0, mepc, x24");
-    assert_eq!(post[14], "csrrw x0, sepc, x21");
-    assert_eq!(post[15], "csrrw x0, medeleg, x23");
-    assert_eq!(post[16], "csrrw x0, mtvec, x22");
-    assert_eq!(post[17], "csrrw x0, mstatus, x20");
+    assert_eq!(post[11], "csrrw x0, mtval, x25");
+    assert_eq!(post[12], "csrrw x0, mcause, x26");
+    assert_eq!(post[13], "csrrw x0, mepc, x27");
+    assert_eq!(post[14], "csrrw x0, sepc, x29");
+    assert_eq!(post[15], "csrrw x0, medeleg, x31");
+    assert_eq!(post[16], "csrrw x0, mtvec, x30");
+    assert_eq!(post[17], "csrrw x0, mstatus, x28");
     assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
+
+    let mut narrow = test_random_config();
+    narrow.register_operand_config.integer_register_number_range = (13, 21);
+    let error = build_instruction_sequence(
+        RiscvInstruction::decode_asm_with_context("sret", IsaDecodeContext::RV64)
+            .expect("decode narrow-domain SRET"),
+        &mut rng,
+        &narrow,
+    )
+    .expect_err("SRET must not widen an undersized comparable helper domain");
+    assert!(error.to_string().contains("requires 10"), "{error}");
 }
 
 #[test]
@@ -12957,6 +12982,17 @@ fn table_jump_generation_requires_an_explicit_writable_jvt_contract() {
             .contains("table_jump_config.jvt_writable=true"),
         "{error}"
     );
+
+    config.table_jump_config.jvt_writable = true;
+    config.register_operand_config.integer_register_number_range = (13, 13);
+    let error = build_instruction_sequence(
+        RiscvInstruction::decode_asm_with_context("cm.jt 31", IsaDecodeContext::RV64)
+            .expect("decode narrow-domain table jump"),
+        &mut rng,
+        &config,
+    )
+    .expect_err("table-jump helpers must not widen the configured ordinary range");
+    assert!(error.to_string().contains("requires 2"), "{error}");
 }
 
 #[test]
@@ -12987,12 +13023,12 @@ fn table_jump_sequences_install_the_selected_entry_and_restore_jvt() {
         assert_eq!(pre[3], format!(".zero {expected_zero_fill}"));
         assert!(pre[4].starts_with(".dword .Lriscv_jvt_target_"));
         assert!(pre[5].starts_with(".Lriscv_jvt_setup_"));
-        assert!(pre[6].starts_with("lla x30, .Lriscv_jvt_table_"));
-        assert_eq!(pre[7], "csrrw x31, jvt, x30");
+        assert!(pre[6].starts_with("lla x28, .Lriscv_jvt_table_"));
+        assert_eq!(pre[7], "csrrw x29, jvt, x28");
         assert_eq!(sequence.instruction.to_string(), asm);
         assert_eq!(post[0], "nop");
         assert!(post[1].starts_with(".Lriscv_jvt_target_"));
-        assert_eq!(post[2], "csrrw x0, jvt, x31");
+        assert_eq!(post[2], "csrrw x0, jvt, x29");
 
         assert_eq!(
             pre[0].strip_prefix("j ").map(|label| format!("{label}:")),
