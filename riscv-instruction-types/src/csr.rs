@@ -1727,9 +1727,10 @@ impl ReadableCsr {
 
     /// Randomly pick one readable CSR variant allowed by the provided configuration.
     fn enabled_values(config: &RandomConfig) -> Vec<Self> {
-        let (integer_min, integer_max) =
-            config.register_operand_config.integer_register_number_range;
-        let source_zero_is_available = integer_min == 0 && integer_min <= integer_max;
+        // CSRRS/CSRRC pure reads use fixed architectural x0. This constant
+        // source is available independently of the ordinary writable-register
+        // range.
+        let source_zero_is_available = true;
         if config.csr_selection_config.catalog_read_probes_enabled {
             if !source_zero_is_available {
                 return Vec::new();

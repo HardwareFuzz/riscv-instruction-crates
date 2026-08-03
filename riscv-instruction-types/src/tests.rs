@@ -1199,10 +1199,10 @@ fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
     let mut config = RandomConfig::default();
     config.csr_selection_config.machine_csr_operands_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .memory_access_config
-        .memory_base_register_number_range = (21, 23);
+        .memory_base_register_number_range = (5, 6);
     config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
 
     let writable_count = WritableCsr::enabled_count(&config);
@@ -1237,7 +1237,7 @@ fn generic_csr_writes_never_treat_control_csr_opt_in_as_a_capsule() {
     config.csr_selection_config.machine_csr_operands_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
     config.csr_execution_config.linearize_writes = true;
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (21, 23);
@@ -1342,7 +1342,7 @@ fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
     let mut config = RandomConfig::default();
     config.csr_selection_config.catalog_read_probes_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (21, 23);
@@ -2089,29 +2089,35 @@ fn atomic_register_planner_respects_pair_alignment_aliases_and_configured_ranges
         "the planner must not widen a range that contains no pair"
     );
 
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (21, 23);
     config.atomic_execution_config.register_relationships =
         vec![AtomicRegisterRelationship::AllDistinct];
     let all_distinct = plan_atomic_registers(1, 1, &mut rng, &config)
-        .expect("x0-inclusive range still has nonzero all-distinct assignments");
+        .expect("ordinary range still has nonzero all-distinct assignments");
     assert_ne!(all_distinct.data, 0);
     assert_ne!(all_distinct.destination, 0);
 
     config.atomic_execution_config.register_relationships =
         vec![AtomicRegisterRelationship::DestinationAliasesData];
     let aliases = plan_atomic_registers(1, 1, &mut rng, &config)
-        .expect("x0-inclusive range has a nonzero destination/data alias assignment");
+        .expect("ordinary range has a nonzero destination/data alias assignment");
     assert_eq!(aliases.destination, aliases.data);
     assert_ne!(aliases.data, 0);
 
     config.atomic_execution_config.register_relationships =
         vec![AtomicRegisterRelationship::DestinationIsZero];
     let zero = plan_atomic_registers(1, 1, &mut rng, &config)
-        .expect("explicit x0-inclusive range permits discard-result coverage");
+        .expect("explicit x0 relationship permits discard-result coverage");
     assert_eq!(zero.destination, 0);
+
+    config.atomic_execution_config.register_relationships =
+        vec![AtomicRegisterRelationship::DataIsZero];
+    let zero = plan_atomic_registers(1, 1, &mut rng, &config)
+        .expect("explicit x0 relationship permits constant-zero data coverage");
+    assert_eq!(zero.data, 0);
 }
 
 #[test]
@@ -2327,7 +2333,7 @@ fn normal_and_intentional_fault_indirect_jump_domains_are_mutually_exclusive() {
     config
         .instruction_fetch_fault_config
         .inaccessible_target_address = Some(0);
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (21, 23);

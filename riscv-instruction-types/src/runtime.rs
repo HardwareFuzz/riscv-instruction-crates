@@ -866,20 +866,30 @@ pub fn plan_atomic_registers<R: rand::Rng>(
     let bases = (base_min..=base_max)
         .filter(|number| *number != 0)
         .collect::<Vec<_>>();
-    let data = atomic_register_starts(operand_min, operand_max, data_span)
+    let mut data = atomic_register_starts(operand_min, operand_max, data_span)
         .into_iter()
         .filter(|start| {
             (*start..start.saturating_add(data_span))
                 .all(|number| config.integer_register_is_comparable(number))
         })
         .collect::<Vec<_>>();
-    let destinations = atomic_register_starts(operand_min, operand_max, destination_span)
+    if data_span == 1 {
+        // x0 is a named architectural constant source for the explicit
+        // DataIsZero relationship, not an ordinary value-carrying register.
+        data.insert(0, 0);
+    }
+    let mut destinations = atomic_register_starts(operand_min, operand_max, destination_span)
         .into_iter()
         .filter(|start| {
             (*start..start.saturating_add(destination_span))
                 .all(|number| config.integer_register_is_comparable(number))
         })
         .collect::<Vec<_>>();
+    if destination_span == 1 {
+        // Likewise, discarding an atomic result into x0 is an explicit
+        // DestinationIsZero relationship outside the ordinary writable range.
+        destinations.insert(0, 0);
+    }
     let mut feasible = Vec::new();
 
     for relationship in &config.atomic_execution_config.register_relationships {
