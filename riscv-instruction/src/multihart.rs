@@ -10,11 +10,12 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rand::seq::SliceRandom as _;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, MultihartAddressTopology,
+    AsmDecodeWithContext, CrossHartLrScProtocolRecord, CrossHartLrScScenario, InstructionSequence,
+    InstructionSequenceHints, InstructionSequenceItem, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionKind,
-    MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction, RandomConfig,
-    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    MultihartIsaCapabilities, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
     RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
     RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen, XLenImmediate,
 };
@@ -245,6 +246,516 @@ impl BoundaryLabels {
             released_h1: format!("{prefix}_released_h1"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProtocolWidth {
+    Word,
+    Doubleword,
+}
+
+impl ProtocolWidth {
+    const fn bytes(self) -> u16 {
+        match self {
+            Self::Word => 4,
+            Self::Doubleword => 8,
+        }
+    }
+
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::Word => "w",
+            Self::Doubleword => "d",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProtocolScratch {
+    target_base: u8,
+    handshake_base: u8,
+    data: u8,
+    status: u8,
+    wait_value: u8,
+    signal_value: u8,
+    counter: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProtocolWriter {
+    Store,
+    Amo,
+    StoreConditional,
+}
+
+fn protocol_writer(scenario: CrossHartLrScScenario) -> ProtocolWriter {
+    if scenario.uses_amo_writer() {
+        ProtocolWriter::Amo
+    } else if scenario.uses_store_conditional_writer() {
+        ProtocolWriter::StoreConditional
+    } else {
+        ProtocolWriter::Store
+    }
+}
+
+/// Append bounded cross-hart LR/SC invalidation capsules to a generated
+/// program.  Every configured scenario is cycled before repetition; every
+/// poll and SC retry has a local countdown and a finite continuation path.
+pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    config.validate()?;
+    random_config.validate()?;
+    if config.cross_hart_lr_sc_pair_count == 0 {
+        return Ok(());
+    }
+    validate_protocol_capabilities(config, capabilities)?;
+    if program.harts.len() != 2 {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            format!(
+                "requires exactly two hart streams, found {}",
+                program.harts.len()
+            ),
+        ));
+    }
+    if capabilities.xlen == XLen::X32 && config.poll_budget_range.1 > i32::MAX as u32 {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            format!(
+                "RV32 poll budget maximum {} exceeds i32::MAX",
+                config.poll_budget_range.1
+            ),
+        ));
+    }
+    let scratch = choose_protocol_scratch(random_config, rng)?;
+    let mut scheduled = Vec::with_capacity(config.cross_hart_lr_sc_pair_count);
+    while scheduled.len() < config.cross_hart_lr_sc_pair_count {
+        let mut cycle = config.cross_hart_lr_sc_scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = config.cross_hart_lr_sc_pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    const ORDERINGS: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let width = match capabilities.xlen {
+            XLen::X32 => ProtocolWidth::Word,
+            XLen::X64 if rng.random::<bool>() => ProtocolWidth::Word,
+            XLen::X64 => ProtocolWidth::Doubleword,
+        };
+        let ordering = |rng: &mut R| ORDERINGS[rng.random_range(0..ORDERINGS.len())];
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let data_value = match capabilities.xlen {
+            XLen::X32 => i64::from(rng.random::<i32>()),
+            XLen::X64 => rng.random::<i64>(),
+        };
+        let (victim, aggressor) = build_bounded_lr_sc_protocol(
+            pair_index,
+            scenario,
+            width,
+            config.lr_sc_reservation_set_strategy,
+            [ordering(rng), ordering(rng), ordering(rng), ordering(rng)],
+            data_value,
+            scratch,
+            poll_budget,
+            capabilities.xlen,
+        )?;
+        let hart0_slot = program.harts[0].len();
+        let hart1_slot = program.harts[1].len();
+        let victim_mnemonic = victim.instruction.to_string();
+        let aggressor_mnemonic = aggressor.instruction.to_string();
+        program.harts[0].push(victim);
+        program.harts[1].push(aggressor);
+        program.plan.coupled_slots.push(MultihartCoupledSlot {
+            hart0_slot,
+            hart1_slot,
+            interaction_kind: MultihartInteractionKind::ReservationInvalidation,
+            address_topology: Some(
+                if scenario.writes_different_address_within_reservation_set() {
+                    MultihartAddressTopology::SameCacheLine
+                } else {
+                    MultihartAddressTopology::SameAddress
+                },
+            ),
+            register_numbers_correlated: true,
+            memory_addresses_related: true,
+        });
+        program.plan.protected_sequence_indices[0].insert(hart0_slot);
+        program.plan.protected_sequence_indices[1].insert(hart1_slot);
+        program
+            .plan
+            .cross_hart_lr_sc_protocols
+            .push(CrossHartLrScProtocolRecord {
+                pair_index,
+                scenario,
+                reservation_set_strategy: config.lr_sc_reservation_set_strategy,
+                writer_address_offset: if scenario.writes_different_address_within_reservation_set()
+                {
+                    width.bytes()
+                } else {
+                    0
+                },
+                hart0_slot,
+                hart1_slot,
+                access_width_bytes: width.bytes(),
+                victim_mnemonic,
+                aggressor_mnemonic,
+                poll_budget,
+            });
+    }
+    program.plan.final_slot_counts = program.harts.iter().map(Vec::len).collect();
+    program.plan.generator_loops_are_bounded = true;
+    Ok(())
+}
+
+fn validate_protocol_capabilities(
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+) -> Result<(), RandomGenerationError> {
+    if !capabilities.zalrsc {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            "Zalrsc was not present in the exact enabled extension set",
+        ));
+    }
+    if config
+        .cross_hart_lr_sc_scenarios
+        .iter()
+        .any(|scenario| scenario.uses_amo_writer())
+        && !capabilities.zaamo
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            "an AMO writer was requested but Zaamo was not present in the exact enabled extension set",
+        ));
+    }
+    match config.lr_sc_reservation_set_strategy {
+        Some(LrScReservationSetStrategy::NaturallyAligned64Bytes)
+            if !(capabilities.za64rs && capabilities.za128rs) =>
+        {
+            Err(RandomGenerationError::new(
+                "cross-hart LR/SC protocol",
+                "64-byte reservation shape requires exact Za64rs + Za128rs capabilities",
+            ))
+        }
+        Some(LrScReservationSetStrategy::NaturallyAligned128Bytes)
+            if !capabilities.za128rs || capabilities.za64rs =>
+        {
+            Err(RandomGenerationError::new(
+                "cross-hart LR/SC protocol",
+                "128-byte reservation shape requires Za128rs and conflicts with Za64rs",
+            ))
+        }
+        Some(LrScReservationSetStrategy::Unknown) => Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            "Unknown reservation-set strategy cannot authorize a protocol",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn choose_protocol_scratch<R: rand::Rng>(
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<ProtocolScratch, RandomGenerationError> {
+    let mut bases = (config
+        .memory_access_config
+        .memory_base_register_number_range
+        .0
+        ..=config
+            .memory_access_config
+            .memory_base_register_number_range
+            .1)
+        .filter(|register| *register != 0)
+        .collect::<Vec<_>>();
+    bases.shuffle(rng);
+    if bases.len() < 2 {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            format!(
+                "requires two configured nonzero memory-base registers, found {}",
+                bases.len()
+            ),
+        ));
+    }
+    let mut ordinary = (config
+        .register_operand_config
+        .integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .integer_register_number_range
+            .1)
+        .filter(|register| *register != 0 && config.integer_register_is_comparable(*register))
+        .filter(|register| !bases[..2].contains(register))
+        .collect::<Vec<_>>();
+    ordinary.shuffle(rng);
+    if ordinary.len() < 5 {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            format!(
+                "requires five comparable helper registers distinct from bases, found {}",
+                ordinary.len()
+            ),
+        ));
+    }
+    Ok(ProtocolScratch {
+        target_base: bases[0],
+        handshake_base: bases[1],
+        data: ordinary[0],
+        status: ordinary[1],
+        wait_value: ordinary[2],
+        signal_value: ordinary[3],
+        counter: ordinary[4],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_bounded_lr_sc_protocol(
+    pair_index: usize,
+    scenario: CrossHartLrScScenario,
+    width: ProtocolWidth,
+    reservation_strategy: Option<LrScReservationSetStrategy>,
+    orderings: [&str; 4],
+    data_value: i64,
+    scratch: ProtocolScratch,
+    poll_budget: u32,
+    xlen: XLen,
+) -> Result<
+    (
+        InstructionSequence<RiscvInstruction>,
+        InstructionSequence<RiscvInstruction>,
+    ),
+    RandomGenerationError,
+> {
+    let context = match xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let failure = |message| RandomGenerationError::new("cross-hart LR/SC protocol", message);
+    let register = |number| {
+        IntegerRegister::new(number)
+            .map_err(|error| failure(format!("invalid helper x{number}: {error}")))
+    };
+    let decode = |assembly: &str| {
+        RiscvInstruction::decode_asm_with_context(assembly, context)
+            .map_err(|error| failure(format!("cannot decode `{assembly}`: {error}")))
+    };
+    let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+    let label = |name: &str| {
+        pseudo(PseudoInstruction::Label {
+            name: name.to_string(),
+        })
+    };
+    let jump = |target: &str| {
+        pseudo(PseudoInstruction::Jump {
+            label: target.to_string(),
+        })
+    };
+    let bnez = |rs: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::BranchNotZero {
+            rs: register(rs)?,
+            label: target.to_string(),
+        }))
+    };
+    let lla = |rd: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+            rd: register(rd)?,
+            label: target.to_string(),
+        }))
+    };
+    let li = |rd: u8, value: i64| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadImmediate {
+            rd: register(rd)?,
+            immediate: match xlen {
+                XLen::X32 => XLenImmediate::X32(value as i32),
+                XLen::X64 => XLenImmediate::X64(value),
+            },
+            purpose: LoadImmediatePurpose::Generic,
+        }))
+    };
+    let prefix = format!(".Lriscv_cross_hart_lr_sc_{pair_index}");
+    let target = format!("{prefix}_target");
+    let writer = if scenario.writes_different_address_within_reservation_set() {
+        format!("{prefix}_writer")
+    } else {
+        target.clone()
+    };
+    let request = format!("{prefix}_request");
+    let acknowledge = format!("{prefix}_acknowledge");
+    let after_data = format!("{prefix}_after_data");
+    let victim_wait = format!("{prefix}_victim_wait_ack");
+    let victim_continue = format!("{prefix}_victim_continue");
+    let aggressor_wait = format!("{prefix}_aggressor_wait_request");
+    let aggressor_write = format!("{prefix}_aggressor_write");
+    let aggressor_retry = format!("{prefix}_aggressor_sc_retry");
+    let aggressor_failed = format!("{prefix}_aggressor_sc_failed");
+    let aggressor_done = format!("{prefix}_aggressor_sc_done");
+    let region_bytes = match reservation_strategy {
+        Some(LrScReservationSetStrategy::NaturallyAligned64Bytes) => 64,
+        Some(LrScReservationSetStrategy::NaturallyAligned128Bytes) => 128,
+        _ => width.bytes(),
+    };
+
+    let mut victim_pre = vec![
+        jump(&after_data),
+        pseudo(PseudoInstruction::Align {
+            bytes: u32::from(region_bytes.max(8)),
+        }),
+        label(&target),
+    ];
+    if scenario.writes_different_address_within_reservation_set() {
+        victim_pre.extend([
+            pseudo(PseudoInstruction::ZeroFill {
+                bytes: u32::from(width.bytes()),
+            }),
+            label(&writer),
+            pseudo(PseudoInstruction::ZeroFill {
+                bytes: u32::from(region_bytes - width.bytes()),
+            }),
+        ]);
+    } else {
+        victim_pre.push(pseudo(PseudoInstruction::ZeroFill {
+            bytes: u32::from(region_bytes),
+        }));
+    }
+    victim_pre.extend([
+        label(&request),
+        pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+        label(&acknowledge),
+        pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+        label(&after_data),
+        lla(scratch.target_base, &target)?,
+        li(scratch.data, data_value)?,
+        decode(&format!(
+            "lr.{}{} x0, (x{})",
+            width.suffix(),
+            orderings[0],
+            scratch.target_base
+        ))?,
+        decode("fence rw, rw")?,
+        lla(scratch.handshake_base, &request)?,
+        li(scratch.signal_value, 1)?,
+        decode(&format!(
+            "sw x{}, 0(x{})",
+            scratch.signal_value, scratch.handshake_base
+        ))?,
+        li(scratch.counter, i64::from(poll_budget))?,
+        label(&victim_wait),
+        lla(scratch.handshake_base, &acknowledge)?,
+        decode(&format!(
+            "lw x{}, 0(x{})",
+            scratch.wait_value, scratch.handshake_base
+        ))?,
+        bnez(scratch.wait_value, &victim_continue)?,
+        decode(&format!(
+            "addi x{}, x{}, -1",
+            scratch.counter, scratch.counter
+        ))?,
+        bnez(scratch.counter, &victim_wait)?,
+        label(&victim_continue),
+        decode("fence rw, rw")?,
+    ]);
+    let victim = InstructionSequence {
+        pre_instructions: victim_pre,
+        instruction: decode(&format!(
+            "sc.{}{} x{}, x{}, (x{})",
+            width.suffix(),
+            orderings[1],
+            scratch.status,
+            scratch.data,
+            scratch.target_base
+        ))?,
+        post_instructions: Vec::new(),
+    };
+
+    let mut aggressor_pre = vec![
+        lla(scratch.target_base, &writer)?,
+        lla(scratch.handshake_base, &request)?,
+        li(scratch.data, !data_value)?,
+        li(scratch.counter, i64::from(poll_budget))?,
+        label(&aggressor_wait),
+        decode(&format!(
+            "lw x{}, 0(x{})",
+            scratch.wait_value, scratch.handshake_base
+        ))?,
+        bnez(scratch.wait_value, &aggressor_write)?,
+        decode(&format!(
+            "addi x{}, x{}, -1",
+            scratch.counter, scratch.counter
+        ))?,
+        bnez(scratch.counter, &aggressor_wait)?,
+        label(&aggressor_write),
+    ];
+    let main_assembly = match protocol_writer(scenario) {
+        ProtocolWriter::Store => format!(
+            "s{} x{}, 0(x{})",
+            width.suffix(),
+            scratch.data,
+            scratch.target_base
+        ),
+        ProtocolWriter::Amo => format!(
+            "amoswap.{} x0, x{}, (x{})",
+            width.suffix(),
+            scratch.data,
+            scratch.target_base
+        ),
+        ProtocolWriter::StoreConditional => {
+            aggressor_pre.extend([
+                li(scratch.counter, i64::from(poll_budget))?,
+                label(&aggressor_retry),
+                decode(&format!(
+                    "lr.{}{} x0, (x{})",
+                    width.suffix(),
+                    orderings[2],
+                    scratch.target_base
+                ))?,
+            ]);
+            format!(
+                "sc.{}{} x{}, x{}, (x{})",
+                width.suffix(),
+                orderings[3],
+                scratch.status,
+                scratch.data,
+                scratch.target_base
+            )
+        }
+    };
+    let mut aggressor_post = Vec::new();
+    if protocol_writer(scenario) == ProtocolWriter::StoreConditional {
+        aggressor_post.extend([
+            bnez(scratch.status, &aggressor_failed)?,
+            jump(&aggressor_done),
+            label(&aggressor_failed),
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                scratch.counter, scratch.counter
+            ))?,
+            bnez(scratch.counter, &aggressor_retry)?,
+            label(&aggressor_done),
+        ]);
+    }
+    aggressor_post.extend([
+        decode("fence rw, rw")?,
+        lla(scratch.handshake_base, &acknowledge)?,
+        li(scratch.signal_value, 1)?,
+        decode(&format!(
+            "sw x{}, 0(x{})",
+            scratch.signal_value, scratch.handshake_base
+        ))?,
+        decode("fence rw, rw")?,
+    ]);
+    let aggressor = InstructionSequence {
+        pre_instructions: aggressor_pre,
+        instruction: decode(&main_assembly)?,
+        post_instructions: aggressor_post,
+    };
+    Ok((victim, aggressor))
 }
 
 /// Generate two complete streams from the same exact extension plan and then
@@ -1159,5 +1670,86 @@ mod tests {
             hart.iter()
                 .any(|line| line.starts_with("bnez x10, .Lriscv_multihart_"))
         }));
+    }
+
+    #[test]
+    fn every_cross_hart_lr_sc_wait_and_retry_has_a_finite_budget() {
+        let random = RandomConfig::default();
+        let config = MultihartSequenceConfig {
+            interaction_slot_ratio: 0.0,
+            correlated_register_slot_ratio: 0.0,
+            cross_hart_lr_sc_scenarios: vec![
+                CrossHartLrScScenario::ExternalStoreForcesFailure,
+                CrossHartLrScScenario::ExternalAmoForcesFailure,
+                CrossHartLrScScenario::ExternalStoreConditionalForcesFailure,
+            ],
+            cross_hart_lr_sc_pair_count: 3,
+            lr_sc_reservation_set_strategy: Some(LrScReservationSetStrategy::ExactAccess),
+            poll_budget_range: (3, 3),
+            ..MultihartSequenceConfig::default()
+        };
+        let mut program = MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                original_slot_counts: vec![0, 0],
+                final_slot_counts: vec![0, 0],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+                protected_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        append_bounded_cross_hart_lr_sc_protocols_with_rng(
+            &mut program,
+            &random,
+            &config,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zalrsc: true,
+                zaamo: true,
+                za64rs: false,
+                za128rs: false,
+            },
+            &mut StdRng::seed_from_u64(0x4c52_5343),
+        )
+        .expect("bounded LR/SC protocols");
+
+        assert_eq!(program.plan.cross_hart_lr_sc_protocols.len(), 3);
+        assert!(program.plan.generator_loops_are_bounded);
+        assert!(
+            program
+                .plan
+                .cross_hart_lr_sc_protocols
+                .iter()
+                .all(|record| record.poll_budget == 3)
+        );
+        let lines = program
+            .harts
+            .iter()
+            .flatten()
+            .flat_map(|sequence| {
+                sequence
+                    .pre_instructions
+                    .iter()
+                    .chain(std::iter::once(&sequence.instruction))
+                    .chain(sequence.post_instructions.iter())
+                    .map(ToString::to_string)
+            })
+            .collect::<Vec<_>>();
+        assert!(lines.iter().all(|line| {
+            !(line.starts_with("j .Lriscv_cross_hart_lr_sc_")
+                && (line.contains("_wait") || line.contains("_retry")))
+        }));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("li x") && line.ends_with(", 3"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("addi x") && line.ends_with(", -1"))
+        );
     }
 }

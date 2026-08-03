@@ -4,8 +4,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartInteractionKind,
+    MultihartAddressTopology, MultihartInteractionKind, XLen,
 };
+
+/// Exact ISA/property capabilities supplied by the caller for architecture
+/// helpers that are not ordinary random targets.  These flags are validated;
+/// the instruction crate never turns one on to make a scenario buildable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartIsaCapabilities {
+    pub xlen: XLen,
+    pub zalrsc: bool,
+    pub zaamo: bool,
+    pub za64rs: bool,
+    pub za128rs: bool,
+}
 
 /// One pair of slots that the instruction generator deliberately related.
 /// Slot numbers refer to the final, block-scheduled streams returned in
