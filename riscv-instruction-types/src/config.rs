@@ -387,6 +387,36 @@ pub enum MultihartInteractionKind {
     CorrelatedHartLocalRegisters,
 }
 
+/// Execution constraints supplied by the harness before a complete random
+/// instruction stream is generated.  These are capabilities/requirements of
+/// the selected execution targets, not permission to repair an already
+/// generated opcode or silently change an operand domain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstructionStreamGenerationConstraints {
+    /// If present, every relocatable memory target in the generated stream is
+    /// placed at an effective address aligned to this many bytes before any
+    /// multi-hart address relation is selected.  Atomic targets are naturally
+    /// aligned even when this field is `None`.
+    pub required_memory_alignment_bytes: Option<u16>,
+}
+
+impl InstructionStreamGenerationConstraints {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if let Some(bytes) = self.required_memory_alignment_bytes
+            && (bytes == 0 || !bytes.is_power_of_two())
+        {
+            return Err(RandomGenerationError::new(
+                "InstructionStreamGenerationConstraints",
+                format!(
+                    "required_memory_alignment_bytes must be a nonzero power of two, got {bytes}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Provider-neutral random strategy for two-hart instruction streams.
 ///
 /// The instruction crate owns these choices because they determine which

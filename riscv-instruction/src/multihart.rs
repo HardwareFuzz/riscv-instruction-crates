@@ -11,13 +11,14 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_types::{
     AsmDecodeWithContext, CrossHartLrScProtocolRecord, CrossHartLrScScenario, InstructionSequence,
-    InstructionSequenceHints, InstructionSequenceItem, IntegerRegister, IsaDecodeContext,
-    LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
-    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
-    RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen, XLenImmediate,
+    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartCoupledSlot, MultihartInstructionProgram,
+    MultihartInteractionKind, MultihartIsaCapabilities, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    ValidatedValue, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -758,6 +759,171 @@ fn build_bounded_lr_sc_protocol(
     Ok((victim, aggressor))
 }
 
+fn sequence_is_atomic_memory_target<T>(sequence: &InstructionSequence<T>) -> bool
+where
+    T: InstructionSequenceHints,
+{
+    if sequence.instruction.sequence_lr_sc_operation().is_some() {
+        return true;
+    }
+    sequence
+        .instruction
+        .sequence_catalog_instruction_name()
+        .is_some_and(|name| {
+            name.starts_with("amo")
+                || name.starts_with("ssamo")
+                || matches!(
+                    name,
+                    "lb.aq"
+                        | "lbu.aq"
+                        | "lh.aq"
+                        | "lhu.aq"
+                        | "lw.aq"
+                        | "lwu.aq"
+                        | "ld.aq"
+                        | "sb.rl"
+                        | "sh.rl"
+                        | "sw.rl"
+                        | "sd.rl"
+                )
+        })
+}
+
+fn required_sequence_alignment<T>(
+    sequence: &InstructionSequence<T>,
+    constraints: InstructionStreamGenerationConstraints,
+) -> Option<u16>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess,
+{
+    let configured = constraints.required_memory_alignment_bytes;
+    let natural_atomic = sequence_is_atomic_memory_target(sequence).then(|| {
+        sequence
+            .instruction
+            .memory_operands()
+            .into_iter()
+            .filter_map(|operand| match operand.access {
+                RuntimeMemoryAccess::Fixed { bytes } => Some(bytes),
+                RuntimeMemoryAccess::Prefetch
+                | RuntimeMemoryAccess::Vector
+                | RuntimeMemoryAccess::CacheBlock => None,
+            })
+            .max()
+            .unwrap_or(1)
+    });
+    configured.into_iter().chain(natural_atomic).max()
+}
+
+fn align_relocatable_sequence_target<T>(
+    sequence: &mut InstructionSequence<T>,
+    random_config: &RandomConfig,
+    alignment: u16,
+) -> Result<(), RandomGenerationError>
+where
+    T: InstructionSequenceItem + RuntimeOperandAccess,
+{
+    if alignment <= 1 {
+        return Ok(());
+    }
+    let Some(operand) = sequence.instruction.memory_operands().into_iter().next() else {
+        return Ok(());
+    };
+    if operand.fixed_base.is_some() {
+        return Ok(());
+    }
+    let Some(base_register) = operand.base_register.as_ref() else {
+        return Ok(());
+    };
+    let offset = i128::from(operand.offset_value.unwrap_or(0));
+    let alignment = i128::from(alignment);
+    let footprint = match operand.access {
+        RuntimeMemoryAccess::Fixed { bytes } => i128::from(bytes),
+        RuntimeMemoryAccess::Prefetch
+        | RuntimeMemoryAccess::Vector
+        | RuntimeMemoryAccess::CacheBlock => 1,
+    };
+    let mut found = false;
+    for component in &mut sequence.pre_instructions {
+        let Some(PseudoInstruction::LoadImmediate {
+            rd,
+            immediate,
+            purpose: LoadImmediatePurpose::BaseAddress,
+        }) = component.as_pseudo_instruction_mut()
+        else {
+            continue;
+        };
+        if base_register.register.bank != RegisterBank::Integer
+            || rd.get() != base_register.register.physical_number
+        {
+            continue;
+        }
+        found = true;
+        let effective = i128::from(immediate.as_i64()) + offset;
+        let aligned_effective = effective.div_euclid(alignment) * alignment;
+        let range = random_config.memory_access_config.memory_base_address_range;
+        let last = aligned_effective + footprint - 1;
+        if aligned_effective < i128::from(range.0) || last > i128::from(range.1) {
+            return Err(RandomGenerationError::new(
+                "instruction stream alignment",
+                format!(
+                    "aligning effective address {effective} to {alignment} bytes produces footprint {aligned_effective}..={last} outside configured memory range {}..={}",
+                    range.0, range.1
+                ),
+            ));
+        }
+        let aligned_base = aligned_effective - offset;
+        *immediate = match immediate {
+            XLenImmediate::X32(_) => {
+                XLenImmediate::X32(i32::try_from(aligned_base).map_err(|_| {
+                    RandomGenerationError::new(
+                        "instruction stream alignment",
+                        format!("aligned RV32 base {aligned_base} is not representable as i32"),
+                    )
+                })?)
+            }
+            XLenImmediate::X64(_) => {
+                XLenImmediate::X64(i64::try_from(aligned_base).map_err(|_| {
+                    RandomGenerationError::new(
+                        "instruction stream alignment",
+                        format!("aligned RV64 base {aligned_base} is not representable as i64"),
+                    )
+                })?)
+            }
+        };
+    }
+    if !found {
+        return Err(RandomGenerationError::new(
+            "instruction stream alignment",
+            format!(
+                "memory target uses x{} but has no matching typed BaseAddress setup",
+                base_register.register.physical_number
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Apply execution-target alignment requirements to complete typed streams
+/// before multi-hart address relationships are selected.  Invalid constraints
+/// or an unrepresentable aligned address return a structured error; the
+/// function never clamps an operand or swaps the target instruction.
+pub fn apply_instruction_stream_generation_constraints<T>(
+    sequences: &mut [InstructionSequence<T>],
+    random_config: &RandomConfig,
+    constraints: InstructionStreamGenerationConstraints,
+) -> Result<(), RandomGenerationError>
+where
+    T: InstructionSequenceHints + InstructionSequenceItem + RuntimeOperandAccess,
+{
+    constraints.validate()?;
+    for sequence in sequences {
+        if let Some(alignment) = required_sequence_alignment(sequence, constraints) {
+            align_relocatable_sequence_target(sequence, random_config, alignment)?;
+        }
+    }
+    Ok(())
+}
+
 /// Generate two complete streams from the same exact extension plan and then
 /// apply the configured multi-hart relationships.  No extension is inserted,
 /// no target is dropped, and a requested relationship that cannot be realized
@@ -777,20 +943,89 @@ where
     R: rand::Rng,
     F: Fn(&str) -> bool,
 {
+    generate_multihart_sequences_with_rng_filtered_and_constraints(
+        rng,
+        generation_plan,
+        random_config,
+        multihart_config,
+        InstructionStreamGenerationConstraints::default(),
+        candidate_filter,
+    )
+}
+
+/// Generate both typed hart streams, enforce caller-supplied execution
+/// constraints on each complete stream, and only then select cross-hart
+/// address/register relationships.  This ordering prevents a downstream
+/// harness alignment rewrite from silently destroying an already planned
+/// same-address or cache-line topology.
+pub fn generate_multihart_sequences_with_rng_filtered_and_constraints<E, R, F>(
+    rng: &mut R,
+    generation_plan: &GenerationPlan<E>,
+    random_config: &RandomConfig,
+    multihart_config: &MultihartSequenceConfig,
+    constraints: InstructionStreamGenerationConstraints,
+    candidate_filter: &F,
+) -> Result<MultihartInstructionProgram<E::Instruction>, RandomGenerationError>
+where
+    E: ExtensionSequenceSource,
+    E::Instruction:
+        Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+    R: rand::Rng,
+    F: Fn(&str) -> bool,
+{
     multihart_config.validate()?;
-    let hart0 = generate_sequences_with_rng_filtered(
+    constraints.validate()?;
+    let mut hart0 = generate_sequences_with_rng_filtered(
         rng,
         generation_plan,
         random_config,
         candidate_filter,
     )?;
-    let hart1 = generate_sequences_with_rng_filtered(
+    let mut hart1 = generate_sequences_with_rng_filtered(
         rng,
         generation_plan,
         random_config,
         candidate_filter,
     )?;
+    apply_instruction_stream_generation_constraints(&mut hart0, random_config, constraints)?;
+    apply_instruction_stream_generation_constraints(&mut hart1, random_config, constraints)?;
     build_multihart_instruction_program_with_rng(hart0, hart1, random_config, multihart_config, rng)
+}
+
+/// High-level two-hart generation entrypoint used by execution harnesses.  It
+/// owns both base stream generation and all configured cross-hart LR/SC
+/// capsules, so a harness only has to validate capabilities, place the typed
+/// result into its template, assemble it, and execute it.
+pub fn generate_multihart_instruction_program_with_rng_filtered<E, R, F>(
+    rng: &mut R,
+    generation_plan: &GenerationPlan<E>,
+    random_config: &RandomConfig,
+    multihart_config: &MultihartSequenceConfig,
+    constraints: InstructionStreamGenerationConstraints,
+    capabilities: MultihartIsaCapabilities,
+    candidate_filter: &F,
+) -> Result<MultihartInstructionProgram<RiscvInstruction>, RandomGenerationError>
+where
+    E: ExtensionSequenceSource<Instruction = RiscvInstruction>,
+    R: rand::Rng,
+    F: Fn(&str) -> bool,
+{
+    let mut program = generate_multihart_sequences_with_rng_filtered_and_constraints(
+        rng,
+        generation_plan,
+        random_config,
+        multihart_config,
+        constraints,
+        candidate_filter,
+    )?;
+    append_bounded_cross_hart_lr_sc_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
+    Ok(program)
 }
 
 /// Relate and schedule two already generated typed streams.  This entrypoint
@@ -1675,6 +1910,45 @@ mod tests {
             operand.register.bank == RegisterBank::Integer
                 && matches!(operand.register.physical_number, 8..=10)
         }));
+    }
+
+    #[test]
+    fn stream_constraints_align_effective_addresses_before_coupling() {
+        let (random, _) = config(MultihartAddressTopology::ALL.to_vec());
+        let mut ordinary = vec![memory_sequence("sw x8, 3(x5)", 0x8080)];
+        apply_instruction_stream_generation_constraints(
+            &mut ordinary,
+            &random,
+            InstructionStreamGenerationConstraints {
+                required_memory_alignment_bytes: Some(16),
+            },
+        )
+        .expect("explicit target alignment");
+        assert_eq!(first_effective_address(&ordinary[0]).unwrap().0, 0x8080);
+
+        let mut atomic = vec![memory_sequence("amoadd.w x8, x9, (x5)", 0x8082)];
+        apply_instruction_stream_generation_constraints(
+            &mut atomic,
+            &random,
+            InstructionStreamGenerationConstraints::default(),
+        )
+        .expect("atomic natural alignment");
+        assert_eq!(first_effective_address(&atomic[0]).unwrap().0, 0x8080);
+    }
+
+    #[test]
+    fn invalid_stream_alignment_is_rejected_without_clamping() {
+        let (random, _) = config(MultihartAddressTopology::ALL.to_vec());
+        let mut sequences = vec![memory_sequence("sw x8, 0(x5)", 0x8080)];
+        let error = apply_instruction_stream_generation_constraints(
+            &mut sequences,
+            &random,
+            InstructionStreamGenerationConstraints {
+                required_memory_alignment_bytes: Some(3),
+            },
+        )
+        .expect_err("non-power-of-two alignment must fail");
+        assert!(error.to_string().contains("power of two"));
     }
 
     #[test]
