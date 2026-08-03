@@ -844,6 +844,7 @@ where
         &hart0,
         &hart1,
         target_correlated_count,
+        random_config,
         config,
         &mut used_hart0,
         &mut used_hart1,
@@ -1030,6 +1031,7 @@ fn select_correlated_register_pairs<T, R>(
     hart0: &[InstructionSequence<T>],
     hart1: &[InstructionSequence<T>],
     target: usize,
+    random_config: &RandomConfig,
     config: &MultihartSequenceConfig,
     used_hart0: &mut HashSet<usize>,
     used_hart1: &mut HashSet<usize>,
@@ -1054,7 +1056,9 @@ where
             {
                 continue;
             }
-            if let Some(rewritten) = attempt_register_correlation(&hart0[slot0], &hart1[slot1]) {
+            if let Some(rewritten) =
+                attempt_register_correlation(&hart0[slot0], &hart1[slot1], random_config)
+            {
                 used_hart0.insert(slot0);
                 used_hart1.insert(slot1);
                 selected.push(SelectedPair {
@@ -1286,38 +1290,62 @@ fn register_priority(operand: &RuntimeRegisterOperand) -> (u8, u8) {
 fn register_mapping<T>(
     hart0: &InstructionSequence<T>,
     hart1: &InstructionSequence<T>,
-    required: &[(PhysicalRegisterKey, PhysicalRegisterKey)],
-) -> HashMap<PhysicalRegisterKey, PhysicalRegisterKey>
+    random_config: &RandomConfig,
+) -> Option<HashMap<PhysicalRegisterKey, PhysicalRegisterKey>>
 where
     T: RuntimeOperandAccess,
 {
+    let comparable = |register: PhysicalRegisterKey| {
+        register.bank == RegisterBank::Integer
+            && random_config.integer_register_is_comparable(register.physical_number)
+    };
+    let sources = sequence_registers(hart1);
+    let targets = sequence_registers(hart0)
+        .into_iter()
+        .filter(|register| comparable(*register))
+        .collect::<Vec<_>>();
     let mut mapping = HashMap::new();
-    let mut used_targets = HashSet::new();
-    for &(source, target) in required {
-        if source.bank == target.bank && source != target {
+    let mut used_outputs = sources
+        .iter()
+        .copied()
+        .filter(|register| !comparable(*register))
+        .collect::<HashSet<_>>();
+    let mut correlated = false;
+
+    // Preserve existing same-number relationships first.  This prevents a
+    // later rewrite from stealing that destination and merging two distinct
+    // source registers.
+    for source in sources
+        .iter()
+        .copied()
+        .filter(|source| comparable(*source) && targets.contains(source))
+    {
+        used_outputs.insert(source);
+        correlated = true;
+    }
+    for source in sources
+        .into_iter()
+        .filter(|source| comparable(*source) && !targets.contains(source))
+    {
+        if let Some(target) = targets
+            .iter()
+            .copied()
+            .find(|target| !used_outputs.contains(target))
+        {
             mapping.insert(source, target);
-            used_targets.insert(target);
+            used_outputs.insert(target);
+            correlated = true;
+        } else if !used_outputs.insert(source) {
+            return None;
         }
     }
-    let targets = sequence_registers(hart0);
-    for source in sequence_registers(hart1) {
-        if mapping.contains_key(&source) {
-            continue;
-        }
-        if let Some(target) = targets.iter().copied().find(|target| {
-            target.bank == source.bank && !used_targets.contains(target) && *target != source
-        }) {
-            mapping.insert(source, target);
-            used_targets.insert(target);
-        }
-    }
-    mapping
+    correlated.then_some(mapping)
 }
 
 fn apply_register_mapping<T>(
     sequence: &mut InstructionSequence<T>,
     mapping: &HashMap<PhysicalRegisterKey, PhysicalRegisterKey>,
-) -> bool
+) -> Option<bool>
 where
     T: RuntimeOperandAccess,
 {
@@ -1332,50 +1360,28 @@ where
             let source = PhysicalRegisterKey::from(operand.register);
             if let Some(target) = mapping.get(&source).copied()
                 && source != target
-                && let Ok(updated) =
-                    component.set_register_operand(operand.name, target.assignment())
             {
-                changed |= updated;
+                changed |= component
+                    .set_register_operand(operand.name, target.assignment())
+                    .ok()?;
             }
         }
     }
-    changed
+    Some(changed)
 }
 
 fn attempt_register_correlation<T>(
     hart0: &InstructionSequence<T>,
     hart1: &InstructionSequence<T>,
+    random_config: &RandomConfig,
 ) -> Option<InstructionSequence<T>>
 where
     T: Clone + RuntimeOperandAccess,
 {
-    let mapping = register_mapping(hart0, hart1, &[]);
-    if mapping.is_empty() {
-        return None;
-    }
+    let mapping = register_mapping(hart0, hart1, random_config)?;
     let mut candidate = hart1.clone();
-    apply_register_mapping(&mut candidate, &mapping).then_some(candidate)
-}
-
-fn required_memory_register_pairs<T>(
-    hart0: &InstructionSequence<T>,
-    hart1: &InstructionSequence<T>,
-) -> Vec<(PhysicalRegisterKey, PhysicalRegisterKey)>
-where
-    T: RuntimeOperandAccess,
-{
-    hart0
-        .instruction
-        .memory_operands()
-        .into_iter()
-        .zip(hart1.instruction.memory_operands())
-        .filter_map(|(left, right)| {
-            Some((
-                PhysicalRegisterKey::from(right.base_register?.register),
-                PhysicalRegisterKey::from(left.base_register?.register),
-            ))
-        })
-        .collect()
+    apply_register_mapping(&mut candidate, &mapping)?;
+    Some(candidate)
 }
 
 fn first_effective_address<T>(sequence: &InstructionSequence<T>) -> Option<(u64, u16, i64)>
@@ -1532,17 +1538,23 @@ where
     } else {
         target_effective.checked_add(target_offset.unsigned_abs())?
     };
-    let required = required_memory_register_pairs(hart0, hart1);
-    if required.is_empty() {
-        return None;
-    }
-    let mapping = register_mapping(hart0, hart1, &required);
     let mut candidate = hart1.clone();
-    let registers_correlated = apply_register_mapping(&mut candidate, &mapping);
-    let target_register = required[0].1;
+    // Address coupling only relocates hart 1's existing BaseAddress setup.
+    // Its opcode and architectural operands remain untouched.  Hart-local
+    // register-number correlation is a separate configured strategy and must
+    // not be smuggled in as a side effect of sharing memory.
+    let target_register = PhysicalRegisterKey::from(
+        hart1
+            .instruction
+            .memory_operands()
+            .into_iter()
+            .next()?
+            .base_register?
+            .register,
+    );
     set_base_immediate(&mut candidate, target_register, target_base);
     let (observed, _, _) = first_effective_address(&candidate)?;
-    (observed == target_effective).then_some((candidate, registers_correlated))
+    (observed == target_effective).then_some((candidate, false))
 }
 
 #[cfg(test)]
@@ -1620,6 +1632,9 @@ mod tests {
             )
             .expect("topology must be generated");
             assert_eq!(program.plan.coupled_slots.len(), 1);
+            assert_eq!(program.harts[0][0].instruction.to_string(), "sw x8, 0(x5)");
+            assert_eq!(program.harts[1][0].instruction.to_string(), "lw x9, 0(x6)");
+            assert!(!program.plan.coupled_slots[0].register_numbers_correlated);
             let left = first_effective_address(&program.harts[0][0]).unwrap().0;
             let right = first_effective_address(&program.harts[1][0]).unwrap().0;
             match topology {
@@ -1633,6 +1648,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hart_local_correlation_preserves_zero_and_record_only_register_roles() {
+        let random = RandomConfig::default();
+        let left = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("add x8, x9, x10", IsaDecodeContext::RV64)
+                .expect("left integer instruction"),
+        );
+        let right = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("add x11, x7, x0", IsaDecodeContext::RV64)
+                .expect("right integer instruction"),
+        );
+        let correlated = attempt_register_correlation(&left, &right, &random)
+            .expect("ordinary destination can be correlated");
+        let operands = correlated.instruction.register_operands();
+
+        assert!(operands.iter().any(|operand| {
+            operand.register.bank == RegisterBank::Integer && operand.register.physical_number == 7
+        }));
+        assert!(operands.iter().any(|operand| {
+            operand.register.bank == RegisterBank::Integer && operand.register.physical_number == 0
+        }));
+        assert!(operands.iter().any(|operand| {
+            operand.register.bank == RegisterBank::Integer
+                && matches!(operand.register.physical_number, 8..=10)
+        }));
     }
 
     #[test]
