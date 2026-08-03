@@ -373,6 +373,10 @@ let custom_config = RandomConfig {
 
 它不控制专门的访存基址寄存器包装类型，因此不负责 `lw x10, 16(x8)` 里的 `x8`。
 
+默认整数角色互不混淆：`x5..x6` 是 memory-base 区，`x7` 是只记录、不比较的结果区，`x8..x31` 是普通
+可比较 operand/helper 区。record-only 与另外两类区间的任何重叠都会被 `RandomConfig::validate()` 拒绝。
+普通 operand 与 memory base 仅在压缩指令等编码约束确有需要时允许显式重叠。
+
 ```rust
 use riscv_instruction_types::RegisterOperandConfig;
 

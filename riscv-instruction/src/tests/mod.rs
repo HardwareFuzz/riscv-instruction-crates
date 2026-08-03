@@ -81,7 +81,7 @@ fn test_random_config() -> RandomConfig {
         ..MemoryAccessConfig::default()
     };
     let register_operand_config = RegisterOperandConfig {
-        integer_register_number_range: (13, 31),
+        integer_register_number_range: (8, 31),
         ..RegisterOperandConfig::default()
     };
 
@@ -8026,7 +8026,7 @@ fn plain_bitmanip_scenarios_cover_exact_values_results_and_register_relationship
                     config
                         .scalar_integer_execution_config
                         .bitmanip_register_scenarios = vec![relationship];
-                    config.register_operand_config.integer_register_number_range = (0, 12);
+                    config.register_operand_config.integer_register_number_range = (8, 31);
                     let asm = format!("{mnemonic} x10, x11, x12");
                     let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
                         .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -8117,25 +8117,25 @@ fn plain_bitmanip_scenarios_reject_incompatible_partial_duplicate_and_unsatisfia
             "and x10, x11, x12",
             IntegerBitManipScenario::SignedExtremes,
             IntegerBitManipRegisterScenario::AllDistinct,
-            (0, 12),
+            (8, 31),
         ),
         (
             "sh1add x10, x11, x12",
             IntegerBitManipScenario::WordHighBitsNoise,
             IntegerBitManipRegisterScenario::AllDistinct,
-            (0, 12),
+            (8, 31),
         ),
         (
             "xor x10, x11, x12",
             IntegerBitManipScenario::AlternatingBits,
             IntegerBitManipRegisterScenario::AllAlias,
-            (0, 12),
+            (8, 31),
         ),
         (
             "czero.eqz x10, x11, x12",
             IntegerBitManipScenario::ConditionalNonzero,
             IntegerBitManipRegisterScenario::Source2IsZeroRegister,
-            (0, 12),
+            (8, 31),
         ),
         (
             "clmul x10, x11, x12",
@@ -8476,7 +8476,7 @@ fn unary_bitmanip_scenarios_cover_exact_values_results_and_register_relationship
                     config
                         .scalar_integer_execution_config
                         .unary_bitmanip_register_scenarios = vec![relationship];
-                    config.register_operand_config.integer_register_number_range = (0, 12);
+                    config.register_operand_config.integer_register_number_range = (8, 31);
                     let asm = format!("{mnemonic} x10, x11");
                     let instruction = RiscvInstruction::decode_asm_with_context(&asm, context)
                         .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -8553,19 +8553,19 @@ fn unary_bitmanip_scenarios_reject_incompatible_partial_duplicate_and_unsatisfia
             "clz x10, x11",
             IntegerUnaryBitManipScenario::PositiveExtensionBoundary,
             IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination,
-            (0, 12),
+            (8, 31),
         ),
         (
             "sext.b x10, x11",
             IntegerUnaryBitManipScenario::WordHighBitsNoise,
             IntegerUnaryBitManipRegisterScenario::SourceAliasesDestination,
-            (0, 12),
+            (8, 31),
         ),
         (
             "cpop x10, x11",
             IntegerUnaryBitManipScenario::AllOnes,
             IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister,
-            (0, 12),
+            (8, 31),
         ),
         (
             "rev8 x10, x11",
@@ -9465,7 +9465,7 @@ fn scalar_crypto_scenarios_cover_exact_values_results_and_register_relationships
                     config
                         .scalar_integer_execution_config
                         .crypto_register_scenarios = vec![relationship];
-                    config.register_operand_config.integer_register_number_range = (0, 12);
+                    config.register_operand_config.integer_register_number_range = (8, 31);
                     let asm = if crypto_operation_is_unary(operation) {
                         format!("{mnemonic} x10, x11")
                     } else {
@@ -9602,7 +9602,7 @@ fn scalar_aes_sm4_scenarios_cover_every_immediate_value_and_register_relationshi
                                     .aes_key_schedule_round_numbers = vec![immediate];
                             }
                         }
-                        config.register_operand_config.integer_register_number_range = (0, 12);
+                        config.register_operand_config.integer_register_number_range = (8, 31);
                         let asm = match (crypto_operation_is_unary(operation), immediate) {
                             (true, Some(immediate)) => {
                                 format!("{mnemonic} x10, x11, {immediate}")
@@ -9663,35 +9663,35 @@ fn scalar_crypto_scenarios_reject_incompatible_partial_duplicate_and_unsatisfiab
             "sha256sig0 x10, x11",
             IntegerCryptoScenario::PackHalfwordBoundaries,
             IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
-            (0, 12),
+            (8, 31),
         ),
         (
             IsaDecodeContext::RV64,
             "pack x10, x11, x12",
             IntegerCryptoScenario::HashKnownPattern,
             IntegerCryptoRegisterScenario::BinaryAllDistinct,
-            (0, 12),
+            (8, 31),
         ),
         (
             IsaDecodeContext::RV64,
             "xperm4 x10, x11, x12",
             IntegerCryptoScenario::XpermOutOfRange,
             IntegerCryptoRegisterScenario::BinaryAllDistinct,
-            (0, 12),
+            (8, 31),
         ),
         (
             IsaDecodeContext::RV64,
             "sm3p0 x10, x11",
             IntegerCryptoScenario::AllOnes,
             IntegerCryptoRegisterScenario::UnarySourceIsZeroRegister,
-            (0, 12),
+            (8, 31),
         ),
         (
             IsaDecodeContext::RV32,
             "sha512sum0r x10, x11, x12",
             IntegerCryptoScenario::Sha512CrossWord,
             IntegerCryptoRegisterScenario::UnaryDistinctSourceDestination,
-            (0, 12),
+            (8, 31),
         ),
         (
             IsaDecodeContext::RV32,
@@ -11062,9 +11062,9 @@ fn direct_jump_link_scenarios_cover_fixed_discard_return_and_jal_boundaries() {
                 scenario,
                 DirectJumpLinkScenario::DiscardLink | DirectJumpLinkScenario::ReturnAddressLink
             ) {
-                (0, 31)
+                (8, 31)
             } else {
-                (5, 10)
+                (8, 13)
             };
             config
                 .control_flow_execution_config
@@ -11083,10 +11083,10 @@ fn direct_jump_link_scenarios_cover_fixed_discard_return_and_jal_boundaries() {
             match scenario {
                 DirectJumpLinkScenario::DiscardLink => assert_eq!(link, 0),
                 DirectJumpLinkScenario::ReturnAddressLink => assert_eq!(link, 1),
-                DirectJumpLinkScenario::LowestAlternateLink => assert_eq!(link, 5),
-                DirectJumpLinkScenario::HighestAlternateLink => assert_eq!(link, 10),
+                DirectJumpLinkScenario::LowestAlternateLink => assert_eq!(link, 8),
+                DirectJumpLinkScenario::HighestAlternateLink => assert_eq!(link, 13),
                 DirectJumpLinkScenario::RandomAlternateLink => {
-                    assert!((5..=10).contains(&link))
+                    assert!((8..=13).contains(&link))
                 }
             }
             assert!(
@@ -11160,13 +11160,13 @@ fn direct_jump_link_scenarios_reject_missing_incompatible_and_out_of_domain_cont
         .expect_err("C.J cannot substitute a return-address link");
     assert!(error.to_string().contains("cannot realize"), "{error}");
 
-    config.register_operand_config.integer_register_number_range = (8, 20);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .control_flow_execution_config
         .direct_jump_link_scenarios = vec![DirectJumpLinkScenario::DiscardLink];
-    let error = build_instruction_sequence(decode("jal x8, . + 8"), &mut rng, &config)
-        .expect_err("JAL x0 is outside the configured mutable register domain");
-    assert!(error.to_string().contains("x8-x20"), "{error}");
+    let sequence = build_instruction_sequence(decode("jal x8, . + 8"), &mut rng, &config)
+        .expect("explicit DiscardLink uses architectural x0 outside the ordinary value domain");
+    assert_eq!(sequence.instruction.to_string(), "jal x0, . + 8");
 
     config
         .control_flow_execution_config
@@ -11200,9 +11200,9 @@ fn direct_jump_call_and_return_consumes_each_nonzero_link_and_reconverges() {
             config.isa_profile = profile;
             config.register_operand_config.integer_register_number_range =
                 if link_scenario == DirectJumpLinkScenario::ReturnAddressLink {
-                    (0, 31)
+                    (8, 31)
                 } else {
-                    (5, 10)
+                    (8, 13)
                 };
             config
                 .control_flow_execution_config
@@ -11394,9 +11394,9 @@ fn nested_direct_jump_calls_save_overwrite_restore_and_return_through_same_link(
             config.isa_profile = profile;
             config.register_operand_config.integer_register_number_range =
                 if link_scenario == DirectJumpLinkScenario::ReturnAddressLink {
-                    (0, 31)
+                    (8, 31)
                 } else {
-                    (5, 10)
+                    (8, 13)
                 };
             let register_domain = config.register_operand_config.integer_register_number_range;
             config
@@ -11618,7 +11618,7 @@ fn nested_direct_jump_calls_reject_discarded_links_missing_scratch_and_invalid_t
     .expect_err("a link-only register domain must not invent a scratch register");
     assert!(error.to_string().contains("x1-x1"), "{error}");
 
-    config.register_operand_config.integer_register_number_range = (0, 31);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config
         .control_flow_execution_config
         .direct_jump_control_flow_scenarios = vec![
@@ -11715,7 +11715,7 @@ fn indirect_jump_register_scenarios_cover_every_legal_opcode_relationship_on_bot
                     .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
                 let mut config = test_random_config();
                 config.isa_profile = profile;
-                config.register_operand_config.integer_register_number_range = (0, 31);
+                config.register_operand_config.integer_register_number_range = (8, 31);
                 config
                     .control_flow_execution_config
                     .indirect_jump_register_scenarios = vec![*scenario];
@@ -11817,7 +11817,7 @@ fn normal_indirect_jump_topologies_are_closed_local_capsules_without_traps() {
                     .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
                 let mut config = test_random_config();
                 config.isa_profile = profile;
-                config.register_operand_config.integer_register_number_range = (0, 31);
+                config.register_operand_config.integer_register_number_range = (8, 31);
                 config
                     .control_flow_execution_config
                     .indirect_jump_register_scenarios = vec![*register_scenario];
@@ -11938,7 +11938,7 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                     .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
                 let mut config = test_random_config();
                 config.isa_profile = profile;
-                config.register_operand_config.integer_register_number_range = (0, 31);
+                config.register_operand_config.integer_register_number_range = (8, 31);
                 config
                     .control_flow_execution_config
                     .indirect_jump_register_scenarios = vec![*scenario];
@@ -12056,8 +12056,8 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                     .filter(|number| *number != target && *number != link)
                     .collect::<HashSet<_>>();
                 assert_eq!(scratch_registers.len(), 7, "{sequence:#?}");
-                assert_ne!(target, 20);
-                assert_ne!(link, 20);
+                assert_ne!(target, 7);
+                assert_ne!(link, 7);
 
                 let post = sequence
                     .post_instructions
@@ -12111,10 +12111,10 @@ fn indirect_jump_scenarios_reject_missing_incompatible_or_out_of_domain_contract
         .expect_err("C.JR cannot write a link or alias x0 with its target");
     assert!(error.to_string().contains("cannot realize"), "{error}");
 
-    config.register_operand_config.integer_register_number_range = (8, 20);
-    let error = build_instruction_sequence(decode("c.jalr x8"), &mut rng, &config)
-        .expect_err("C.JALR aliasing requires target x1 inside the configured domain");
-    assert!(error.to_string().contains("x8-x20"), "{error}");
+    config.register_operand_config.integer_register_number_range = (8, 31);
+    let sequence = build_instruction_sequence(decode("c.jalr x8"), &mut rng, &config)
+        .expect("C.JALR aliasing explicitly uses architectural return-address x1");
+    assert_eq!(sequence.instruction.to_string(), "c.jalr x1");
 
     config
         .control_flow_execution_config
@@ -12189,7 +12189,7 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
     config
         .instruction_fetch_fault_config
         .inaccessible_target_address = Some(0);
-    config.register_operand_config.integer_register_number_range = (13, 20);
+    config.register_operand_config.integer_register_number_range = (13, 18);
     let error = build_instruction_sequence(
         decode(),
         &mut StdRng::seed_from_u64(0x4645_5443_4845_0004),
@@ -12369,14 +12369,14 @@ fn register_and_immediate_csr_writes_restore_state_before_continuing() {
 fn read_only_csrs_use_the_architectural_zero_source_without_a_fake_write() {
     let mut config = test_random_config();
     config.isa_profile = IsaProfile::rv64();
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5245_4144);
 
     for (asm, expected) in [
-        ("csrrs x13, cycle, x14", "csrrs x20, cycle, x0"),
-        ("csrrc x14, vtype, x15", "csrrc x20, vtype, x0"),
-        ("csrrsi x15, time, 7", "csrrsi x20, time, 0"),
-        ("csrrci x16, hgeip, 31", "csrrci x20, hgeip, 0"),
+        ("csrrs x13, cycle, x14", "csrrs x7, cycle, x0"),
+        ("csrrc x14, vtype, x15", "csrrc x7, vtype, x0"),
+        ("csrrsi x15, time, 7", "csrrsi x7, time, 0"),
+        ("csrrci x16, hgeip, 31", "csrrci x7, hgeip, 0"),
     ] {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -12396,7 +12396,7 @@ fn read_only_csrs_use_the_architectural_zero_source_without_a_fake_write() {
 #[test]
 fn writable_set_clear_csrs_can_execute_as_pure_reads_without_a_restore_capsule() {
     let mut config = test_random_config();
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (8, 31);
     config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::PureRead];
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5055_5245);
 
@@ -12404,7 +12404,7 @@ fn writable_set_clear_csrs_can_execute_as_pure_reads_without_a_restore_capsule()
         ("csrrs x13, mstatus, x14", "csrrs x13, mstatus, x0"),
         ("csrrc x14, mtvec, x15", "csrrc x14, mtvec, x0"),
         ("csrrsi x15, mie, 31", "csrrsi x15, mie, 0"),
-        ("csrrci x16, mip, 31", "csrrci x20, mip, 0"),
+        ("csrrci x16, mip, 31", "csrrci x7, mip, 0"),
     ] {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -12516,19 +12516,16 @@ fn csr_readback_contract_requires_a_fourth_comparable_helper_register() {
 }
 
 #[test]
-fn read_only_csr_register_form_rejects_an_operand_domain_without_x0() {
+fn read_only_csr_register_form_uses_fixed_x0_outside_the_ordinary_domain() {
     let instruction =
         RiscvInstruction::decode_asm_with_context("csrrs x13, cycle, x14", IsaDecodeContext::RV64)
             .expect("decode cycle read");
     let config = test_random_config();
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5830_4552);
 
-    let error = build_instruction_sequence(instruction, &mut rng, &config)
-        .expect_err("x0 is required to suppress a read-only CSR write");
-    assert!(
-        error.to_string().contains("requires x0"),
-        "unexpected error: {error}"
-    );
+    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
+        .expect("architectural x0 is a fixed source, not an ordinary random register");
+    assert_eq!(sequence.instruction.to_string(), "csrrs x7, cycle, x0");
 }
 
 #[test]
@@ -12776,6 +12773,7 @@ fn dret_generation_requires_an_explicit_external_debug_controller() {
     config
         .register_operand_config
         .record_only_integer_register_number_range = (30, 30);
+    config.register_operand_config.integer_register_number_range = (8, 29);
     let error = build_instruction_sequence(
         RiscvInstruction::decode_asm_with_context("dret", IsaDecodeContext::RV64)
             .expect("decode DRET with an invalid register role"),
@@ -13153,7 +13151,7 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         if extension == RV32Extensions::Zicsr {
             // Register-form CSRRS/CSRRC require the architectural x0 source
             // for the explicitly configured PURE_READ scenario.
-            config.register_operand_config.integer_register_number_range = (0, 31);
+            config.register_operand_config.integer_register_number_range = (8, 31);
         }
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),
@@ -13172,7 +13170,7 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         let mut config = rv64_test_random_config(extension);
         config.csr_execution_config.execution_control_writes = true;
         if extension == RV64Extensions::Zicsr {
-            config.register_operand_config.integer_register_number_range = (0, 31);
+            config.register_operand_config.integer_register_number_range = (8, 31);
         }
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),

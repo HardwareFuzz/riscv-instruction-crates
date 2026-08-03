@@ -42,11 +42,17 @@
 
 ## 整数结果可比性与临时寄存器
 
-`RegisterOperandConfig::record_only_integer_register_number_range` 是唯一的跨实现非比较结果区。默认
-RV32I/RV64 使用 `x20`；RV32E 调用者必须显式改为其可用寄存器，例如 catalog audit 使用 `x7`。
+`RegisterOperandConfig::record_only_integer_register_number_range` 是唯一的跨实现非比较结果区。默认整数角色
+现在是三个边界清楚的连续区间：memory base 使用 `x5..x6`，record-only 使用 `x7`，普通可比较 operand/helper
+使用 `x8..x31`。默认配置不存在“普通范围包含 x7、再靠采样器排除”的隐藏洞。
 普通整数随机采样、寄存器依赖反馈、内存基址、控制流、原子/多核协议和所有 helper allocator 都排除该区；
 动态 CSR target 可以把 `rd` 改写到该区，harness 只按 trace ID 记录写入，不做数值相等、地址/控制流使用、
 上下文恢复或后续反馈。
+
+配置校验强制 record-only 与普通整数范围、memory-base 范围分别不相交。普通 operand 与 memory base 之间只有
+架构编码确实要求时才允许重叠，例如压缩 load/store 的两类寄存器都受限于 `x8..x15`。显式的 x0 constant-source、
+discard-link 和 x1 return-address 场景属于命名架构角色，不从普通随机值域采样，因此无需为了覆盖这些场景把
+普通范围扩大成 `x0..x31`。
 
 原先 `CsrExecutionConfig::scratch_register_number_range` 与
 `InstructionFetchFaultConfig::scratch_register_number_range` 已删除。确定性的 CSR、浮点、向量、wait、特权

@@ -360,6 +360,10 @@ fn reproducible_random_generation() {
 
 它不控制访存专用的基址寄存器包装类型，因此不负责 `lw x10, 16(x8)` 里的 `x8`。
 
+默认整数角色为：memory base `x5..x6`、record-only `x7`、普通可比较 operand/helper `x8..x31`。
+record-only 与普通整数范围或 memory-base 范围重叠会直接配置失败；普通 operand 与 memory base 只有在
+压缩 load/store 等编码约束确实要求时才允许显式重叠。
+
 ```rust
 use riscv_instruction_types::*;
 

@@ -3148,7 +3148,10 @@ fn bitmanip_relationship_is_feasible(
     let nonzero_count = (minimum.max(1)..=maximum.min(31))
         .filter(|number| config.integer_register_is_comparable(*number))
         .count();
-    let includes_x0 = minimum == 0 && config.integer_register_is_comparable(0);
+    // x0 is an architectural constant source, not an ordinary value-carrying
+    // register. An explicitly requested x0 relationship may therefore use it
+    // outside the configurable ordinary writable-register range.
+    let includes_x0 = true;
     match relationship {
         IntegerBitManipRegisterScenario::AllDistinct => nonzero_count >= 3,
         IntegerBitManipRegisterScenario::DestinationAliasesSource1
@@ -3468,9 +3471,7 @@ fn unary_bitmanip_register_pairs(
             .into_iter()
             .map(|register| (register, register))
             .collect(),
-        IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister
-            if minimum == 0 && source == 0 && config.integer_register_is_comparable(0) =>
-        {
+        IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister if source == 0 => {
             nonzero.into_iter().map(|xd| (0, xd)).collect()
         }
         IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister => Vec::new(),
@@ -4882,10 +4883,11 @@ where
             })
             .unwrap_or_default();
         let write_eligible = writable_csr.is_some() && !write_candidates.is_empty();
-        let (integer_min, integer_max) =
-            config.register_operand_config.integer_register_number_range;
-        let register_zero_available = integer_min == 0 && integer_min <= integer_max;
-        let pure_read_encodable = initial_setup.rs1.is_none() || register_zero_available;
+        // Register-form CSRRS/CSRRC encode a pure read with architectural x0.
+        // x0 is a fixed constant source rather than a value-carrying ordinary
+        // register, so this does not require x0 inside the configurable
+        // ordinary integer range.
+        let pure_read_encodable = true;
         let compatible_scenarios = config
             .csr_execution_config
             .access_scenarios
@@ -4906,14 +4908,6 @@ where
                     .contains(&CsrAccessScenario::PureRead)
             {
                 "the selected CSR operand is read-only or a catalog probe and requires PURE_READ in csr_execution_config.access_scenarios"
-            } else if !pure_read_encodable
-                && !initial_setup.access_kind.always_writes()
-                && config
-                    .csr_execution_config
-                    .access_scenarios
-                    .contains(&CsrAccessScenario::PureRead)
-            {
-                "a register-form PURE_READ CSR scenario requires x0 in register_operand_config.integer_register_number_range"
             } else if writable_csr.is_some() && write_candidates.is_empty() {
                 "the selected CSR opcode has no effective nonzero source compatible with csr_execution_config.write_value_patterns; configure PURE_READ or a legal write-capable opcode/pattern"
             } else {
@@ -8027,14 +8021,15 @@ fn indirect_jump_register_pairs(
     config: &RandomConfig,
 ) -> Vec<(u8, u8)> {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-    let register_is_available = |number: u8, operand_name: Option<&'static str>, fixed: u8| {
-        operand_name
-            .map(|_| {
-                (minimum..=maximum).contains(&number)
-                    && config.integer_register_is_comparable(number)
-            })
-            .unwrap_or(number == fixed)
-    };
+    let ordinary_register_is_available =
+        |number: u8, operand_name: Option<&'static str>, fixed: u8| {
+            operand_name
+                .map(|_| {
+                    (minimum..=maximum).contains(&number)
+                        && config.integer_register_is_comparable(number)
+                })
+                .unwrap_or(number == fixed)
+        };
     let target_fixed = ValidatedValue::get(&setup.target_register);
     let link_fixed = ValidatedValue::get(&setup.link_register);
     let mut pairs = Vec::new();
@@ -8051,9 +8046,26 @@ fn indirect_jump_register_pairs(
                 }
                 IndirectJumpRegisterScenario::LinkAliasesTarget => target == link,
             };
+            let named_link_is_available = setup
+                .link_operand_name
+                .map(|_| {
+                    link <= 1
+                        || ((minimum..=maximum).contains(&link)
+                            && config.integer_register_is_comparable(link))
+                })
+                .unwrap_or(link == link_fixed);
+            let named_alias_target_is_available = scenario
+                == IndirectJumpRegisterScenario::LinkAliasesTarget
+                && target == 1
+                && setup.target_operand_name.is_some();
             if relationship_matches
-                && register_is_available(target, setup.target_operand_name, target_fixed)
-                && register_is_available(link, setup.link_operand_name, link_fixed)
+                && (named_alias_target_is_available
+                    || ordinary_register_is_available(
+                        target,
+                        setup.target_operand_name,
+                        target_fixed,
+                    ))
+                && named_link_is_available
             {
                 pairs.push((target, link));
             }
@@ -8660,13 +8672,12 @@ fn direct_jump_link_candidates(
     candidates
         .into_iter()
         .filter(|number| {
-            setup
-                .link_operand_name
-                .map(|_| {
-                    (minimum..=maximum).contains(number)
-                        && config.integer_register_is_comparable(*number)
-                })
-                .unwrap_or(fixed == Some(*number))
+            setup.link_operand_name.map_or(fixed == Some(*number), |_| {
+                matches!(scenario, DirectJumpLinkScenario::DiscardLink) && *number == 0
+                    || matches!(scenario, DirectJumpLinkScenario::ReturnAddressLink) && *number == 1
+                    || ((minimum..=maximum).contains(number)
+                        && config.integer_register_is_comparable(*number))
+            })
         })
         .collect()
 }

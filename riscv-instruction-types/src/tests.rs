@@ -553,7 +553,7 @@ fn saved_integer_register_detects_disjoint_ranges() {
     let mut rng = rand::rng();
     let config = RandomConfig {
         register_operand_config: RegisterOperandConfig {
-            integer_register_number_range: (0, 7),
+            integer_register_number_range: (0, 4),
             ..RegisterOperandConfig::default()
         },
         ..RandomConfig::default()
@@ -593,7 +593,7 @@ fn base_address_register_uses_mem_config_range() {
     let mut rng = rand::rng();
     let config = RandomConfig {
         register_operand_config: RegisterOperandConfig {
-            integer_register_number_range: (20, 22),
+            integer_register_number_range: (21, 22),
             ..RegisterOperandConfig::default()
         },
         memory_access_config: MemoryAccessConfig {
@@ -1199,7 +1199,10 @@ fn csr_coverage_cycle_visits_every_enabled_address_without_random_omission() {
     let mut config = RandomConfig::default();
     config.csr_selection_config.machine_csr_operands_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (21, 23);
     config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
 
     let writable_count = WritableCsr::enabled_count(&config);
@@ -1234,7 +1237,10 @@ fn generic_csr_writes_never_treat_control_csr_opt_in_as_a_capsule() {
     config.csr_selection_config.machine_csr_operands_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
     config.csr_execution_config.linearize_writes = true;
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (21, 23);
     config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
 
     let count_without_contract = WritableCsr::enabled_count(&config);
@@ -1336,7 +1342,10 @@ fn unified_db_catalog_read_probes_cover_all_396_csr_addresses_without_writes() {
     let mut config = RandomConfig::default();
     config.csr_selection_config.catalog_read_probes_enabled = true;
     config.csr_execution_config.machine_mode_access = true;
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (21, 23);
     config.generation_coverage_config.selection_mode = GenerationSelectionMode::CoverageCycle;
     assert_eq!(ReadableCsr::enabled_count(&config), catalog.csrs.len());
 
@@ -2080,7 +2089,10 @@ fn atomic_register_planner_respects_pair_alignment_aliases_and_configured_ranges
         "the planner must not widen a range that contains no pair"
     );
 
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (21, 23);
     config.atomic_execution_config.register_relationships =
         vec![AtomicRegisterRelationship::AllDistinct];
     let all_distinct = plan_atomic_registers(1, 1, &mut rng, &config)
@@ -2194,19 +2206,25 @@ fn csr_read_portability_keeps_dynamic_values_out_of_the_normal_result_domain() {
 #[test]
 fn csr_record_only_result_range_must_be_exclusive() {
     let mut config = RandomConfig::default();
-    config.register_operand_config.integer_register_number_range = (0, 31);
+    config.register_operand_config.integer_register_number_range = (21, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (8, 15);
     config
         .register_operand_config
         .record_only_integer_register_number_range = (20, 20);
-    config.validate().expect(
-        "x20 may lie inside the broad operand envelope because ordinary sampling excludes it",
-    );
+    config
+        .validate()
+        .expect("the three integer roles are disjoint");
     assert!(!config.integer_register_is_comparable(20));
-    assert!(config.integer_register_is_comparable(19));
     assert!(config.integer_register_is_comparable(21));
+
+    config.register_operand_config.integer_register_number_range = (19, 31);
+    let error = config
+        .validate()
+        .expect_err("record-only results must not lie inside the ordinary range");
+    assert!(error.to_string().contains("must use disjoint registers"));
+    config.register_operand_config.integer_register_number_range = (21, 31);
 
     config
         .memory_access_config
@@ -2222,20 +2240,45 @@ fn csr_record_only_result_range_must_be_exclusive() {
 }
 
 #[test]
-fn ordinary_integer_sampling_never_enters_the_record_only_range() {
+fn default_integer_register_roles_are_pairwise_disjoint() {
+    let config = RandomConfig::default();
+    config
+        .validate()
+        .expect("default register roles must validate");
+    assert_eq!(
+        config.register_operand_config.integer_register_number_range,
+        (8, 31)
+    );
+    assert_eq!(
+        config
+            .register_operand_config
+            .record_only_integer_register_number_range,
+        (7, 7)
+    );
+    assert_eq!(
+        config
+            .memory_access_config
+            .memory_base_register_number_range,
+        (5, 6)
+    );
+}
+
+#[test]
+fn ordinary_integer_sampling_stays_inside_its_disjoint_range() {
     let config = RandomConfig {
         register_operand_config: RegisterOperandConfig {
-            integer_register_number_range: (19, 21),
-            record_only_integer_register_number_range: (20, 20),
+            integer_register_number_range: (8, 10),
+            record_only_integer_register_number_range: (7, 7),
             ..RegisterOperandConfig::default()
         },
         ..RandomConfig::default()
     };
+    config.validate().expect("test ranges must be disjoint");
     let mut rng = rand::rng();
     for _ in 0..256 {
         let register = IntegerRegister::random_with_rng(&mut rng, &config)
-            .expect("x19 and x21 remain comparable candidates");
-        assert_ne!(register.get(), 20);
+            .expect("x8-x10 remain ordinary comparable candidates");
+        assert!((8..=10).contains(&register.get()));
     }
 }
 
@@ -2284,7 +2327,10 @@ fn normal_and_intentional_fault_indirect_jump_domains_are_mutually_exclusive() {
     config
         .instruction_fetch_fault_config
         .inaccessible_target_address = Some(0);
-    config.register_operand_config.integer_register_number_range = (0, 20);
+    config.register_operand_config.integer_register_number_range = (0, 19);
+    config
+        .memory_access_config
+        .memory_base_register_number_range = (21, 23);
     config
         .validate()
         .expect("an explicitly isolated intentional fault domain is valid");

@@ -97,11 +97,13 @@ pub struct GenerationCoverageConfig {
 /// - in `fadd.s f0, f1, f2`, they constrain `f0`, `f1`, and `f2`
 /// - in `vadd.vv v8, v9, v10`, they constrain `v8`, `v9`, and `v10`
 ///
-/// Helper bookkeeping registers are leased from the comparable part of the
-/// integer operand range for one instruction capsule. The record-only range is
-/// always excluded from ordinary operands and helper leases. Memory-base
-/// registers remain comparable, but each executable memory capsule overwrites
-/// its base immediately before the target access.
+/// Helper bookkeeping registers are leased from the integer operand range for
+/// one instruction capsule. The record-only result range is a disjoint
+/// integer-register role. Configuration validation rejects overlap with that
+/// exclusive range instead of treating the ordinary range as an envelope with
+/// a hidden hole. Ordinary operands and memory bases may overlap when an
+/// encoding requires it, notably compressed loads/stores whose operands are
+/// both restricted to x8-x15.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterOperandConfig {
     /// Inclusive range of integer register numbers allowed in integer register
@@ -139,7 +141,7 @@ pub struct RegisterOperandConfig {
 
 impl RegisterOperandConfig {
     const fn default_record_only_integer_register_number_range() -> (u8, u8) {
-        (20, 20)
+        (7, 7)
     }
 
     pub const fn integer_register_is_record_only(&self, number: u8) -> bool {
@@ -151,7 +153,7 @@ impl RegisterOperandConfig {
 impl Default for RegisterOperandConfig {
     fn default() -> Self {
         Self {
-            integer_register_number_range: (0, 31),
+            integer_register_number_range: (8, 31),
             record_only_integer_register_number_range:
                 Self::default_record_only_integer_register_number_range(),
             floating_point_register_number_range: (0, 31),
@@ -486,7 +488,7 @@ impl Default for MemoryAccessConfig {
         Self {
             memory_base_address_range: (0x10000000, 0x20000000), // 默认内存地址范围
             memory_offset_immediate_range: (-1000, 1000),        // 默认访存偏移范围
-            memory_base_register_number_range: (5, 7), // 默认聚焦 t0-t2 作为访存基址寄存器
+            memory_base_register_number_range: (5, 6),           // x7 专用于默认 record-only 结果
             address_patterns: Vec::new(),
             cache_block_size_bytes: None,
         }
@@ -2508,10 +2510,10 @@ impl RandomConfig {
     /// Whether an integer register may carry an ordinary comparable operand or
     /// a deterministic capsule helper value.
     ///
-    /// The configured record-only destination is an exclusive role even when
-    /// it lies inside the broad integer operand envelope. Memory bases remain
-    /// legal ordinary operands in other, non-overlapping instruction capsules;
-    /// every memory capsule establishes its own address immediately before use.
+    /// Validated configurations keep the record-only range disjoint from both
+    /// ordinary operands and memory bases. The record-only check remains here
+    /// as defense in depth for callers that construct a config but have not yet
+    /// called `validate()`.
     pub const fn integer_register_is_comparable(&self, number: u8) -> bool {
         let operands = self.register_operand_config.integer_register_number_range;
         operands.0 <= number
@@ -3118,13 +3120,19 @@ impl RandomConfig {
             )));
         }
         let memory_range = self.memory_access_config.memory_base_register_number_range;
-        if record_only_range.0 <= memory_range.1 && memory_range.0 <= record_only_range.1 {
+        let ordinary_range = self.register_operand_config.integer_register_number_range;
+        if register_ranges_overlap(ordinary_range, record_only_range) {
+            return Err(invalid_config(format!(
+                "register_operand_config.integer_register_number_range x{}-x{} overlaps register_operand_config.record_only_integer_register_number_range x{}-x{}; ordinary comparable operands/helpers and record-only results must use disjoint registers",
+                ordinary_range.0, ordinary_range.1, record_only_range.0, record_only_range.1,
+            )));
+        }
+        if register_ranges_overlap(memory_range, record_only_range) {
             return Err(invalid_config(format!(
                 "register_operand_config.record_only_integer_register_number_range x{}-x{} overlaps memory_access_config.memory_base_register_number_range x{}-x{}; record-only values may only be recorded and must never become addresses",
                 record_only_range.0, record_only_range.1, memory_range.0, memory_range.1,
             )));
         }
-
         let (address_min, address_max) = self.memory_access_config.memory_base_address_range;
         if address_min > address_max {
             return Err(invalid_config(format!(
@@ -3403,4 +3411,8 @@ fn validate_register_range(
         )));
     }
     Ok(())
+}
+
+const fn register_ranges_overlap(left: (u8, u8), right: (u8, u8)) -> bool {
+    left.0 <= right.1 && right.0 <= left.1
 }
