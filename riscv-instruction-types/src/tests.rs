@@ -2194,32 +2194,49 @@ fn csr_read_portability_keeps_dynamic_values_out_of_the_normal_result_domain() {
 #[test]
 fn csr_record_only_result_range_must_be_exclusive() {
     let mut config = RandomConfig::default();
-    config.register_operand_config.integer_register_number_range = (0, 19);
+    config.register_operand_config.integer_register_number_range = (0, 31);
     config
         .memory_access_config
         .memory_base_register_number_range = (8, 15);
-    config.csr_execution_config.scratch_register_number_range = (28, 31);
     config
-        .instruction_fetch_fault_config
-        .scratch_register_number_range = (21, 27);
-    config
-        .csr_execution_config
-        .implementation_dynamic_read_result_register_number_range = Some((20, 20));
-    config
-        .validate()
-        .expect("x20 is disjoint from every ordinary and helper range");
+        .register_operand_config
+        .record_only_integer_register_number_range = (20, 20);
+    config.validate().expect(
+        "x20 may lie inside the broad operand envelope because ordinary sampling excludes it",
+    );
+    assert!(!config.integer_register_is_comparable(20));
+    assert!(config.integer_register_is_comparable(19));
+    assert!(config.integer_register_is_comparable(21));
 
     config
-        .csr_execution_config
-        .implementation_dynamic_read_result_register_number_range = Some((19, 20));
+        .memory_access_config
+        .memory_base_register_number_range = (20, 20);
     let error = config
         .validate()
-        .expect_err("record-only CSR results must never enter normal operands");
+        .expect_err("record-only values must never become addresses");
     assert!(
         error
             .to_string()
-            .contains("record-only CSR read destinations")
+            .contains("record-only values may only be recorded")
     );
+}
+
+#[test]
+fn ordinary_integer_sampling_never_enters_the_record_only_range() {
+    let config = RandomConfig {
+        register_operand_config: RegisterOperandConfig {
+            integer_register_number_range: (19, 21),
+            record_only_integer_register_number_range: (20, 20),
+            ..RegisterOperandConfig::default()
+        },
+        ..RandomConfig::default()
+    };
+    let mut rng = rand::rng();
+    for _ in 0..256 {
+        let register = IntegerRegister::random_with_rng(&mut rng, &config)
+            .expect("x19 and x21 remain comparable candidates");
+        assert_ne!(register.get(), 20);
+    }
 }
 
 #[test]

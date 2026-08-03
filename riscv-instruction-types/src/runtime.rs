@@ -866,8 +866,20 @@ pub fn plan_atomic_registers<R: rand::Rng>(
     let bases = (base_min..=base_max)
         .filter(|number| *number != 0)
         .collect::<Vec<_>>();
-    let data = atomic_register_starts(operand_min, operand_max, data_span);
-    let destinations = atomic_register_starts(operand_min, operand_max, destination_span);
+    let data = atomic_register_starts(operand_min, operand_max, data_span)
+        .into_iter()
+        .filter(|start| {
+            (*start..start.saturating_add(data_span))
+                .all(|number| config.integer_register_is_comparable(number))
+        })
+        .collect::<Vec<_>>();
+    let destinations = atomic_register_starts(operand_min, operand_max, destination_span)
+        .into_iter()
+        .filter(|start| {
+            (*start..start.saturating_add(destination_span))
+                .all(|number| config.integer_register_is_comparable(number))
+        })
+        .collect::<Vec<_>>();
     let mut feasible = Vec::new();
 
     for relationship in &config.atomic_execution_config.register_relationships {
@@ -2015,6 +2027,7 @@ where
 
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| !excluded.contains(number))
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -2407,6 +2420,7 @@ fn directed_integer_register_candidates(
 ) -> Vec<u8> {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     (minimum..=maximum)
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| (desired_bits == 0 || *number != 0) && !excluded.contains(number))
         .collect()
 }
@@ -2845,12 +2859,16 @@ fn shamt_register_pairs(
     config: &RandomConfig,
 ) -> Vec<(u8, u8)> {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-    let source_candidates = (minimum.max(1)..=maximum.min(31)).filter(|number| match operation {
-        IntegerShamtOperation::CompressedLogicalRight
-        | IntegerShamtOperation::CompressedArithmeticRight => (8..=15).contains(number),
-        _ => true,
-    });
-    let destination_candidates = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let source_candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .filter(|number| match operation {
+            IntegerShamtOperation::CompressedLogicalRight
+            | IntegerShamtOperation::CompressedArithmeticRight => (8..=15).contains(number),
+            _ => true,
+        });
+    let destination_candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .collect::<Vec<_>>();
     let mut pairs = Vec::new();
     for source in source_candidates {
         if operation.is_compressed() {
@@ -3127,8 +3145,10 @@ fn bitmanip_relationship_is_feasible(
     use crate::IntegerBitManipRegisterScenario;
 
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-    let nonzero_count = (minimum.max(1)..=maximum.min(31)).count();
-    let includes_x0 = minimum == 0;
+    let nonzero_count = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .count();
+    let includes_x0 = minimum == 0 && config.integer_register_is_comparable(0);
     match relationship {
         IntegerBitManipRegisterScenario::AllDistinct => nonzero_count >= 3,
         IntegerBitManipRegisterScenario::DestinationAliasesSource1
@@ -3158,7 +3178,9 @@ fn bitmanip_register_triples(
         return Vec::new();
     }
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-    let nonzero = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let nonzero = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .collect::<Vec<_>>();
     let mut triples = Vec::new();
     match relationship {
         IntegerBitManipRegisterScenario::AllDistinct => {
@@ -3428,7 +3450,9 @@ fn unary_bitmanip_register_pairs(
     use crate::IntegerUnaryBitManipRegisterScenario;
 
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
-    let nonzero = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let nonzero = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .collect::<Vec<_>>();
     match relationship {
         IntegerUnaryBitManipRegisterScenario::DistinctSourceDestination => nonzero
             .iter()
@@ -3445,7 +3469,7 @@ fn unary_bitmanip_register_pairs(
             .map(|register| (register, register))
             .collect(),
         IntegerUnaryBitManipRegisterScenario::SourceIsZeroRegister
-            if minimum == 0 && source == 0 =>
+            if minimum == 0 && source == 0 && config.integer_register_is_comparable(0) =>
         {
             nonzero.into_iter().map(|xd| (0, xd)).collect()
         }
@@ -4058,50 +4082,65 @@ where
     )
 }
 
-fn floating_capsule_scratch_registers<T>(
+fn lease_comparable_integer_registers(
+    config: &RandomConfig,
+    excluded: &std::collections::BTreeSet<u8>,
+    required: usize,
+    sequence_kind: &'static str,
+    purpose: &str,
+) -> Result<Vec<IntegerRegister>, RandomGenerationError> {
+    let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
+    let preferred = [28u8, 29, 30, 31];
+    let available = preferred
+        .into_iter()
+        .chain(
+            (minimum..=maximum.min(31))
+                .rev()
+                .filter(|number| !preferred.contains(number)),
+        )
+        .filter(|number| minimum <= *number && *number <= maximum.min(31))
+        .filter(|number| *number != 0)
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .filter(|number| !excluded.contains(number))
+        .take(required)
+        .map(|number| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    sequence_kind,
+                    format!("invalid leased helper register x{number}: {error}"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if available.len() != required {
+        return Err(RandomGenerationError::new(
+            sequence_kind,
+            format!(
+                "{purpose} requires {required} unused nonzero comparable integer registers from register_operand_config.integer_register_number_range after excluding the record-only range and live operands, but only {} are available",
+                available.len(),
+            ),
+        ));
+    }
+    Ok(available)
+}
+
+fn lease_comparable_integer_registers_for_instruction<T>(
     main_instruction: &T,
     config: &RandomConfig,
     required: usize,
     sequence_kind: &'static str,
-) -> Result<Vec<u8>, RandomGenerationError>
+    purpose: &str,
+) -> Result<Vec<IntegerRegister>, RandomGenerationError>
 where
     T: RuntimeOperandAccess,
 {
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    let (memory_min, memory_max) = config
-        .memory_access_config
-        .memory_base_register_number_range;
-    if (scratch_min <= operand_max && operand_min <= scratch_max)
-        || (scratch_min <= memory_max && memory_min <= scratch_max)
-    {
-        return Err(RandomGenerationError::new(
-            sequence_kind,
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from generated integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max} for floating-state capsules"
-            ),
-        ));
-    }
     let used = main_instruction
         .register_operands()
         .into_iter()
         .filter(|operand| operand.register.bank == RegisterBank::Integer)
         .map(|operand| operand.register.physical_number)
         .collect::<std::collections::BTreeSet<_>>();
-    let available = (scratch_min..=scratch_max.min(31))
-        .filter(|number| *number != 0 && !used.contains(number))
-        .take(required)
-        .collect::<Vec<_>>();
-    if available.len() != required {
-        return Err(RandomGenerationError::new(
-            sequence_kind,
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} provides only {} of {required} required nonzero registers outside the target operands for floating-state capsules",
-                available.len()
-            ),
-        ));
-    }
-    Ok(available)
+    lease_comparable_integer_registers(config, &used, required, sequence_kind, purpose)
 }
 
 fn append_dynamic_floating_rounding_setup<T, R>(
@@ -4134,8 +4173,14 @@ where
         ));
     }
 
-    let scratch_number =
-        floating_capsule_scratch_registers(main_instruction, config, 1, sequence_kind)?[0];
+    let scratch_number = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        1,
+        sequence_kind,
+        "floating-state capsule",
+    )?[0]
+        .physical_index();
     let selected_frm = dynamic_modes[crate::choose_generation_candidate_index(
         rng,
         config,
@@ -4229,14 +4274,15 @@ where
     }
 
     let frm_scratch_count = usize::from(floating_instruction_uses_dynamic_frm(main_instruction));
-    let scratch = floating_capsule_scratch_registers(
+    let scratch = lease_comparable_integer_registers_for_instruction(
         main_instruction,
         config,
         frm_scratch_count + 2,
         "floating-point fflags sequence",
+        "fflags save and readback capsule",
     )?;
-    let saved_register = scratch[frm_scratch_count];
-    let captured_register = scratch[frm_scratch_count + 1];
+    let saved_register = scratch[frm_scratch_count].physical_index();
+    let captured_register = scratch[frm_scratch_count + 1].physical_index();
     let initial_fflags = initial_values[crate::choose_generation_candidate_index(
         rng,
         config,
@@ -4465,41 +4511,15 @@ where
             )
         })?;
 
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    let (memory_min, memory_max) = config
-        .memory_access_config
-        .memory_base_register_number_range;
-    if (scratch_min <= operand_max && operand_min <= scratch_max)
-        || (scratch_min <= memory_max && memory_min <= scratch_max)
-    {
-        return Err(RandomGenerationError::new(
-            sequence_kind,
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from ordinary integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max}"
-            ),
-        ));
-    }
-    let used_integer_registers = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let scratch_registers = (scratch_min..=scratch_max.min(31))
-        .filter(|number| *number != 0 && !used_integer_registers.contains(number))
-        .take(2)
-        .collect::<Vec<_>>();
-    if scratch_registers.len() != 2 {
-        return Err(RandomGenerationError::new(
-            sequence_kind,
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} does not provide two nonzero registers outside the target's integer operands"
-            ),
-        ));
-    }
-    let base_register = scratch_registers[0];
-    let value_register = scratch_registers[1];
+    let scratch_registers = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        2,
+        sequence_kind,
+        "floating-point source initialization",
+    )?;
+    let base_register = scratch_registers[0].physical_index();
+    let value_register = scratch_registers[1].physical_index();
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
         XLen::X64 => IsaDecodeContext::RV64,
@@ -4832,7 +4852,36 @@ where
         // write semantics are never inferred from an address-level catalog;
         // only typed WritableCsr operands may enter the save/readback/restore
         // capsule.
-        let write_eligible = initial_setup.csr.writable().is_some();
+        let writable_csr = initial_setup.csr.writable();
+        let immediate_form = initial_setup.rs1.is_none();
+        // A set/clear immediate can only affect CSR bits 4:0. Some writable
+        // CSRs, such as the RV32 Smcntrpmf high-half aliases, expose writable
+        // fields only above that window. Treat WRITE as infeasible for that
+        // exact opcode/CSR/pattern combination instead of selecting it and
+        // failing after the scenario choice. PURE_READ remains an explicit
+        // legal scenario when configured; a WRITE-only request still returns
+        // a structured error below.
+        let write_candidates = writable_csr
+            .map(|writable_csr| {
+                config
+                    .csr_execution_config
+                    .write_value_patterns
+                    .iter()
+                    .copied()
+                    .filter_map(|pattern| {
+                        let full_value = writable_csr.value_for_pattern(pattern, rng, config);
+                        let source_value = if immediate_form {
+                            full_value & 0x1f
+                        } else {
+                            full_value
+                        };
+                        (initial_setup.access_kind.always_writes() || source_value != 0)
+                            .then_some((pattern, source_value))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let write_eligible = writable_csr.is_some() && !write_candidates.is_empty();
         let (integer_min, integer_max) =
             config.register_operand_config.integer_register_number_range;
         let register_zero_available = integer_min == 0 && integer_min <= integer_max;
@@ -4850,7 +4899,7 @@ where
             })
             .collect::<Vec<_>>();
         if compatible_scenarios.is_empty() {
-            let detail = if !write_eligible
+            let detail = if writable_csr.is_none()
                 && !config
                     .csr_execution_config
                     .access_scenarios
@@ -4865,6 +4914,8 @@ where
                     .contains(&CsrAccessScenario::PureRead)
             {
                 "a register-form PURE_READ CSR scenario requires x0 in register_operand_config.integer_register_number_range"
+            } else if writable_csr.is_some() && write_candidates.is_empty() {
+                "the selected CSR opcode has no effective nonzero source compatible with csr_execution_config.write_value_patterns; configure PURE_READ or a legal write-capable opcode/pattern"
             } else {
                 "no configured CSR access scenario is compatible with the selected opcode and CSR address"
             };
@@ -4889,41 +4940,19 @@ where
                     })?;
             }
             CsrAccessScenario::Write => {
-                let writable_csr = initial_setup.csr.writable().ok_or_else(|| {
+                initial_setup.csr.writable().ok_or_else(|| {
                     RandomGenerationError::new(
                         "CSR write sequence",
                         "a WRITE scenario cannot target an architecturally read-only CSR",
                     )
                 })?;
-                let immediate_form = initial_setup.rs1.is_none();
-                let mut candidates = Vec::new();
-                for &pattern in &config.csr_execution_config.write_value_patterns {
-                    let full_value = writable_csr.value_for_pattern(pattern, rng, config);
-                    let source_value = if immediate_form {
-                        full_value & 0x1f
-                    } else {
-                        full_value
-                    };
-                    if initial_setup.access_kind.always_writes() || source_value != 0 {
-                        candidates.push((pattern, source_value));
-                    }
-                }
-                if candidates.is_empty() {
-                    return Err(RandomGenerationError::new(
-                        "CSR write sequence",
-                        format!(
-                            "{} has no nonzero value compatible with {:?} in csr_execution_config.write_value_patterns",
-                            initial_setup.csr.name(),
-                            initial_setup.access_kind,
-                        ),
-                    ));
-                }
-                let (pattern, source_value) = candidates[crate::choose_generation_candidate_index(
-                    rng,
-                    config,
-                    candidates.len(),
-                    "csr-write-value-pattern",
-                )];
+                let (pattern, source_value) = write_candidates
+                    [crate::choose_generation_candidate_index(
+                        rng,
+                        config,
+                        write_candidates.len(),
+                        "csr-write-value-pattern",
+                    )];
                 if immediate_form {
                     main_instruction
                         .sequence_set_csr_source_encoded_value(source_value as u8)
@@ -6789,46 +6818,13 @@ fn vector_operand_setup_scratch_registers<T>(
 where
     T: RuntimeOperandAccess,
 {
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    let (memory_min, memory_max) = config
-        .memory_access_config
-        .memory_base_register_number_range;
-    if (scratch_min <= operand_max && operand_min <= scratch_max)
-        || (scratch_min <= memory_max && memory_min <= scratch_max)
-    {
-        return Err(RandomGenerationError::new(
-            "vector operand initialization",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} must be disjoint from ordinary integer operands x{operand_min}-x{operand_max} and memory bases x{memory_min}-x{memory_max}"
-            ),
-        ));
-    }
-    let used = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let registers = (scratch_min..=scratch_max.min(31))
-        .filter(|number| *number != 0 && !used.contains(number))
-        .take(2)
-        .map(IntegerRegister::new)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            RandomGenerationError::new(
-                "vector operand initialization",
-                format!("invalid CSR scratch register: {error}"),
-            )
-        })?;
-    if registers.len() != 2 {
-        return Err(RandomGenerationError::new(
-            "vector operand initialization",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} does not provide two nonzero registers outside the target's integer operands"
-            ),
-        ));
-    }
+    let registers = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        2,
+        "vector operand initialization",
+        "vector operand initialization",
+    )?;
     Ok((registers[0], registers[1]))
 }
 
@@ -7343,6 +7339,7 @@ where
 {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| !excluded.contains(number))
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -7503,35 +7500,14 @@ fn vector_vxsat_readback<T>(
 where
     T: InstructionSequenceHints + RuntimeOperandAccess + AsmDecodeWithContext,
 {
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    if scratch_min <= operand_max && operand_min <= scratch_max {
-        return Err(RandomGenerationError::new(
-            "vector saturation readback",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve a disjoint nonzero register for vxsat readback"
-            ),
-        ));
-    }
-    let used = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let number = (scratch_min..=scratch_max.min(31))
-        .find(|number| *number != 0 && !used.contains(number))
-        .ok_or_else(|| {
-            RandomGenerationError::new(
-                "vector saturation readback",
-                format!(
-                    "CSR scratch register range x{scratch_min}-x{scratch_max} contains no nonzero register unused by {name}",
-                    name = main_instruction
-                        .sequence_vector_instruction_name()
-                        .unwrap_or("vector instruction")
-                ),
-            )
-        })?;
+    let number = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        1,
+        "vector saturation readback",
+        "vxsat readback",
+    )?[0]
+        .physical_index();
     decode_sequence_instruction(&format!("csrrs x{number}, vxsat, x0"), config)
 }
 
@@ -7543,29 +7519,13 @@ fn vector_setup_scratch_register<T>(
 where
     T: RuntimeOperandAccess,
 {
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let used = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let number = (scratch_min..=scratch_max.min(31))
-        .find(|number| *number != 0 && !used.contains(number))
-        .ok_or_else(|| {
-            RandomGenerationError::new(
-                "vector memory sequence",
-                format!(
-                    "CSR scratch register range x{scratch_min}-x{scratch_max} contains no nonzero register available for {purpose}"
-                ),
-            )
-        })?;
-    IntegerRegister::new(number).map_err(|error| {
-        RandomGenerationError::new(
-            "vector memory sequence",
-            format!("invalid {purpose} scratch register x{number}: {error}"),
-        )
-    })
+    Ok(lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        1,
+        "vector memory sequence",
+        purpose,
+    )?[0])
 }
 
 fn append_vector_index_setup<T>(
@@ -7707,13 +7667,7 @@ where
         .into_iter()
         .map(|register| ValidatedValue::get(&register))
         .collect::<Vec<_>>();
-    let rd = if stride == 0
-        && config
-            .register_operand_config
-            .integer_register_number_range
-            .0
-            == 0
-    {
+    let rd = if stride == 0 && config.integer_register_is_comparable(0) {
         main_instruction
             .set_register_operand(
                 "xs2",
@@ -8075,7 +8029,10 @@ fn indirect_jump_register_pairs(
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     let register_is_available = |number: u8, operand_name: Option<&'static str>, fixed: u8| {
         operand_name
-            .map(|_| (minimum..=maximum).contains(&number))
+            .map(|_| {
+                (minimum..=maximum).contains(&number)
+                    && config.integer_register_is_comparable(number)
+            })
             .unwrap_or(number == fixed)
     };
     let target_fixed = ValidatedValue::get(&setup.target_register);
@@ -8335,34 +8292,13 @@ where
             ),
         )
     })?;
-    let (scratch_min, scratch_max) = fault.scratch_register_number_range;
-    let mut scratch_candidates = (scratch_min.max(2)..=scratch_max.min(31)).collect::<Vec<_>>();
-    if scratch_candidates.len() < 7 {
-        return Err(RandomGenerationError::new(
-            "indirect control-flow sequence",
-            format!(
-                "{} InstructionAccessFaultAndResume needs seven private scratch registers, but x{scratch_min}-x{scratch_max} provides {}",
-                setup.operation.mnemonic(),
-                scratch_candidates.len(),
-            ),
-        ));
-    }
-    let mut scratch = Vec::with_capacity(7);
-    for _ in 0..7 {
-        let index = crate::choose_generation_candidate_index(
-            rng,
-            config,
-            scratch_candidates.len(),
-            "indirect-jump-scratch-register",
-        );
-        let number = scratch_candidates.swap_remove(index);
-        scratch.push(IntegerRegister::new(number).map_err(|error| {
-            RandomGenerationError::new(
-                "indirect control-flow sequence",
-                format!("invalid instruction-fetch-fault scratch register x{number}: {error}"),
-            )
-        })?);
-    }
+    let scratch = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        7,
+        "indirect control-flow sequence",
+        "intentional instruction-fetch-fault capsule",
+    )?;
     let saved_mstatus = scratch[0];
     let saved_mtvec = scratch[1];
     let saved_mepc = scratch[2];
@@ -8540,6 +8476,7 @@ fn select_conditional_branch_loop_counter<R: rand::Rng>(
 ) -> Result<IntegerRegister, RandomGenerationError> {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| {
             branch_sources
                 .iter()
@@ -8706,14 +8643,18 @@ fn direct_jump_link_candidates(
         DirectJumpLinkScenario::DiscardLink => vec![0],
         DirectJumpLinkScenario::ReturnAddressLink => vec![1],
         DirectJumpLinkScenario::LowestAlternateLink => (minimum.max(2)..=maximum.min(31))
+            .filter(|number| config.integer_register_is_comparable(*number))
             .next()
             .into_iter()
             .collect(),
         DirectJumpLinkScenario::HighestAlternateLink => (minimum.max(2)..=maximum.min(31))
+            .filter(|number| config.integer_register_is_comparable(*number))
             .next_back()
             .into_iter()
             .collect(),
-        DirectJumpLinkScenario::RandomAlternateLink => (minimum.max(2)..=maximum.min(31)).collect(),
+        DirectJumpLinkScenario::RandomAlternateLink => (minimum.max(2)..=maximum.min(31))
+            .filter(|number| config.integer_register_is_comparable(*number))
+            .collect(),
     };
     let fixed = setup.link_register.map(|register| register.get());
     candidates
@@ -8721,7 +8662,10 @@ fn direct_jump_link_candidates(
         .filter(|number| {
             setup
                 .link_operand_name
-                .map(|_| (minimum..=maximum).contains(number))
+                .map(|_| {
+                    (minimum..=maximum).contains(number)
+                        && config.integer_register_is_comparable(*number)
+                })
                 .unwrap_or(fixed == Some(*number))
         })
         .collect()
@@ -8730,6 +8674,7 @@ fn direct_jump_link_candidates(
 fn direct_jump_scratch_candidates(config: &RandomConfig, link_number: u8) -> Vec<u8> {
     let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
     (minimum.max(1)..=maximum.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| *number != link_number)
         .collect()
 }
@@ -9122,6 +9067,7 @@ where
         )];
         let (minimum, maximum) = config.register_operand_config.integer_register_number_range;
         let mut candidates = (minimum.max(1)..=maximum.min(31))
+            .filter(|number| config.integer_register_is_comparable(*number))
             .filter(|number| !compressed || (8..=15).contains(number))
             .collect::<Vec<_>>();
         let required = if compressed { 1 } else { 2 };
@@ -9602,14 +9548,8 @@ where
     R: rand::Rng,
 {
     let (minimum, maximum) = config
-        .csr_execution_config
-        .implementation_dynamic_read_result_register_number_range
-        .ok_or_else(|| {
-            RandomGenerationError::new(
-                "CSR record-only result",
-                "an implementation/platform-dynamic CSR read requires csr_execution_config.implementation_dynamic_read_result_register_number_range; its result may not enter the ordinary register domain",
-            )
-        })?;
+        .register_operand_config
+        .record_only_integer_register_number_range;
     let destination = main_instruction
         .register_operands()
         .into_iter()
@@ -9667,31 +9607,13 @@ fn append_csr_pure_read_seed_setup<T>(
 where
     T: From<PseudoInstruction> + AsmDecodeWithContext + RuntimeOperandAccess,
 {
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    let used_registers = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let scratch = (scratch_min..=scratch_max)
-        .filter(|number| *number != 0 && !used_registers.contains(number))
-        .take(4)
-        .map(|number| {
-            IntegerRegister::new(number).map_err(|error| {
-                RandomGenerationError::new(
-                    "CSR pure-read seed",
-                    format!("invalid CSR scratch register x{number}: {error}"),
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if scratch.len() != 4 {
-        return Err(RandomGenerationError::new(
-            "CSR pure-read seed",
-            "requires four unused nonzero registers in csr_execution_config.scratch_register_number_range",
-        ));
-    }
+    let scratch = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        4,
+        "CSR pure-read seed",
+        "CSR pure-read seed capsule",
+    )?;
     let ctx = match config.isa_profile.xlen {
         XLen::X32 => IsaDecodeContext::RV32,
         XLen::X64 => IsaDecodeContext::RV64,
@@ -9758,65 +9680,18 @@ where
     };
     writable_csr.validate_write_execution(config)?;
 
-    let (scratch_min, scratch_max) = config.csr_execution_config.scratch_register_number_range;
-    if scratch_min > scratch_max || scratch_max > 31 {
-        return Err(RandomGenerationError::new(
-            "CSR write sequence",
-            format!(
-                "invalid csr_execution_config.scratch_register_number_range {scratch_min}..={scratch_max}; expected architectural x0..x31"
-            ),
-        ));
-    }
-    let (operand_min, operand_max) = config.register_operand_config.integer_register_number_range;
-    if operand_min > operand_max || operand_max > 31 {
-        return Err(RandomGenerationError::new(
-            "CSR write sequence",
-            format!(
-                "invalid integer operand register range {operand_min}..={operand_max}; expected architectural x0..x31"
-            ),
-        ));
-    }
-    if scratch_min <= operand_max && operand_min <= scratch_max {
-        return Err(RandomGenerationError::new(
-            "CSR write sequence",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} overlaps generated integer operand range x{operand_min}-x{operand_max}; reserve disjoint nonzero registers"
-            ),
-        ));
-    }
-
     let required_scratch = if config.csr_execution_config.capture_write_readback {
         4
     } else {
         3
     };
-
-    let used_registers = main_instruction
-        .register_operands()
-        .into_iter()
-        .filter(|operand| operand.register.bank == RegisterBank::Integer)
-        .map(|operand| operand.register.physical_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    let scratch = (scratch_min..=scratch_max)
-        .filter(|number| *number != 0 && !used_registers.contains(number))
-        .take(required_scratch)
-        .map(|number| {
-            IntegerRegister::new(number).map_err(|error| {
-                RandomGenerationError::new(
-                    "CSR write sequence",
-                    format!("invalid CSR scratch register x{number}: {error}"),
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if scratch.len() != required_scratch {
-        return Err(RandomGenerationError::new(
-            "CSR write sequence",
-            format!(
-                "CSR scratch register range x{scratch_min}-x{scratch_max} does not contain {required_scratch} nonzero registers unused by the generated instruction"
-            ),
-        ));
-    }
+    let scratch = lease_comparable_integer_registers_for_instruction(
+        main_instruction,
+        config,
+        required_scratch,
+        "CSR write sequence",
+        "CSR write capsule",
+    )?;
     let saved_mstatus = scratch[0];
     let saved_mie = scratch[1];
     let saved_csr = scratch[2];
@@ -9907,42 +9782,22 @@ where
         })
     };
 
-    // Keep the implementation-dynamic CSR result range truly exclusive.  The
-    // historical wait capsule used x20..x28 unconditionally, which could
-    // overwrite a recorded-only CSR result in a later sequence.  Preserve
-    // that familiar allocation when no range is reserved, but deterministically
-    // move around any reserved registers instead of silently reusing them.
-    let reserved_dynamic_range = config
-        .csr_execution_config
-        .implementation_dynamic_read_result_register_number_range;
-    let is_reserved = |number: u8| {
-        reserved_dynamic_range
-            .is_some_and(|(minimum, maximum)| minimum <= number && number <= maximum)
-    };
-    let mut scratch_numbers = (20..=31)
-        .chain((1..20).rev())
-        .filter(|number| !is_reserved(*number))
-        .take(9)
-        .collect::<Vec<_>>();
-    if scratch_numbers.len() != 9 {
-        return Err(RandomGenerationError::new(
-            "privileged wait sequence",
-            "the implementation-dynamic CSR result range leaves fewer than nine private wait-capsule registers",
-        ));
-    }
-    let take_scratch = |numbers: &mut Vec<u8>| {
-        IntegerRegister::new(numbers.remove(0))
-            .expect("wait scratch selection contains only architectural registers")
-    };
-    let saved_status = take_scratch(&mut scratch_numbers);
-    let saved_mtvec = take_scratch(&mut scratch_numbers);
-    let saved_medeleg = take_scratch(&mut scratch_numbers);
-    let saved_mepc = take_scratch(&mut scratch_numbers);
-    let saved_mcause = take_scratch(&mut scratch_numbers);
-    let saved_mtval = take_scratch(&mut scratch_numbers);
-    let controlled_status = take_scratch(&mut scratch_numbers);
-    let wait_address = take_scratch(&mut scratch_numbers);
-    let trap_address = take_scratch(&mut scratch_numbers);
+    let scratch = lease_comparable_integer_registers(
+        config,
+        &std::collections::BTreeSet::new(),
+        9,
+        "privileged wait sequence",
+        "bounded privileged-wait capsule",
+    )?;
+    let saved_status = scratch[0];
+    let saved_mtvec = scratch[1];
+    let saved_medeleg = scratch[2];
+    let saved_mepc = scratch[3];
+    let saved_mcause = scratch[4];
+    let saved_mtval = scratch[5];
+    let controlled_status = scratch[6];
+    let wait_address = scratch[7];
+    let trap_address = scratch[8];
     let suffix = rng.random::<u64>();
     let wait_label = format!(".Lriscv_wait_supervisor_{suffix:016x}");
     let trap_label = format!(".Lriscv_wait_trap_{suffix:016x}");
@@ -10573,9 +10428,10 @@ fn random_nonzero_integer_register<R: rand::Rng>(
 ) -> Result<IntegerRegister, RandomGenerationError> {
     let (configured_min, configured_max) =
         config.register_operand_config.integer_register_number_range;
-    let min = configured_min.max(1);
-    let max = configured_max.min(31);
-    if min > max {
+    let candidates = (configured_min.max(1)..=configured_max.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
         return Err(RandomGenerationError::new(
             "indirect control-flow target",
             format!(
@@ -10584,7 +10440,13 @@ fn random_nonzero_integer_register<R: rand::Rng>(
         ));
     }
 
-    IntegerRegister::new(rng.random_range(min..=max)).map_err(|error| {
+    let number = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "nonzero-integer-register",
+    )];
+    IntegerRegister::new(number).map_err(|error| {
         RandomGenerationError::new(
             "indirect control-flow target",
             format!("failed to construct a nonzero target register: {error}"),
@@ -10600,6 +10462,7 @@ fn random_nonzero_integer_register_excluding<R: rand::Rng>(
     let (configured_min, configured_max) =
         config.register_operand_config.integer_register_number_range;
     let candidates = (configured_min.max(1)..=configured_max.min(31))
+        .filter(|number| config.integer_register_is_comparable(*number))
         .filter(|number| !excluded.contains(number))
         .collect::<Vec<_>>();
     if candidates.is_empty() {

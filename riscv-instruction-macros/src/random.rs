@@ -938,6 +938,12 @@ fn generate_random_impl(
                                             Some(multiple) => value % multiple == 0,
                                             None => true,
                                         })
+                                        .filter(|&value| {
+                                            <Self as #random_range_trait_ident<#inner_type>>::configured_random_value_allowed(
+                                                value,
+                                                config,
+                                            )
+                                        })
                                         .filter(|&value| Self::new(value).is_ok())
                                         .collect::<Vec<_>>();
                                     if valid_values.is_empty() {

@@ -1689,4 +1689,8 @@ pub trait ValidatedValue<T: 'static> {
 /// from `RandomConfig`.
 pub trait ValidatedValueRandomRange<T: 'static>: ValidatedValue<T> {
     fn configured_random_range(config: &RandomConfig) -> Result<(T, T), RandomGenerationError>;
+
+    fn configured_random_value_allowed(_value: T, _config: &RandomConfig) -> bool {
+        true
+    }
 }

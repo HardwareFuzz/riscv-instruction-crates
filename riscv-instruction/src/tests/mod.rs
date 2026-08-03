@@ -81,7 +81,7 @@ fn test_random_config() -> RandomConfig {
         ..MemoryAccessConfig::default()
     };
     let register_operand_config = RegisterOperandConfig {
-        integer_register_number_range: (13, 20),
+        integer_register_number_range: (13, 31),
         ..RegisterOperandConfig::default()
     };
 
@@ -1629,10 +1629,10 @@ fn scalar_dynamic_rounding_rejects_missing_or_invalid_contracts() {
     assert!(error.to_string().contains("floating_state_enabled=true"));
 
     config.csr_execution_config.floating_state_enabled = true;
-    config.register_operand_config.integer_register_number_range = (13, 31);
+    config.register_operand_config.integer_register_number_range = (13, 15);
     let error = build_instruction_sequence(dynamic(), &mut rng, &config)
-        .expect_err("dynamic frm scratch range must be reserved");
-    assert!(error.to_string().contains("must be disjoint"));
+        .expect_err("dynamic frm and fflags helpers must not widen a narrow ordinary domain");
+    assert!(error.to_string().contains("requires 3"));
 
     let mut config = test_random_config();
     config
@@ -1716,13 +1716,13 @@ fn floating_fflags_capsule_initializes_captures_and_restores_with_strict_contrac
         .floating_point_execution_config
         .dynamic_rounding_modes = vec![0];
     config.floating_point_execution_config.fflags_initial_values = vec![0];
-    config.csr_execution_config.scratch_register_number_range = (28, 29);
+    config.register_operand_config.integer_register_number_range = (13, 15);
     let dynamic =
         RiscvInstruction::decode_asm_with_context("fcvt.s.w f1, x13, dyn", IsaDecodeContext::RV64)
             .expect("decode dynamic FCVT.S.W");
     let error = build_instruction_sequence(dynamic, &mut rng, &config)
         .expect_err("frm plus fflags requires three simultaneous scratch registers");
-    assert!(error.to_string().contains("2 of 3 required"));
+    assert!(error.to_string().contains("only 2 are available"));
 
     let mut config = test_random_config();
     config.csr_execution_config.floating_state_enabled = false;
@@ -3228,10 +3228,10 @@ fn vector_operand_contract_rejects_missing_duplicate_or_unsafe_domains() {
     assert!(error.to_string().contains("overlaps ordinary"));
 
     let mut config = test_random_config();
-    config.csr_execution_config.scratch_register_number_range = (28, 28);
+    config.register_operand_config.integer_register_number_range = (13, 13);
     let error = build_instruction_sequence(instruction(), &mut rng, &config)
         .expect_err("two vector setup scratch registers are mandatory");
-    assert!(error.to_string().contains("does not provide two"));
+    assert!(error.to_string().contains("only 1 are available"));
 
     let mut config = test_random_config();
     config.vector_execution_config.vlen_bits = 131_072;
@@ -3569,6 +3569,18 @@ fn every_catalog_vector_variant_builds_a_legal_sequence_and_every_vm_is_initiali
         let indexed = ["vlux", "vlox", "vsux", "vsox"]
             .iter()
             .any(|prefix| name.starts_with(prefix));
+        let vector_staging_base =
+            sequence
+                .pre_instructions
+                .iter()
+                .find_map(|instruction| match instruction {
+                    RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                        rd,
+                        purpose: LoadImmediatePurpose::VectorOperandSourceAddress { .. },
+                        ..
+                    }) => Some(rd.get()),
+                    _ => None,
+                });
         for operand in sequence
             .instruction
             .register_operands()
@@ -3580,7 +3592,9 @@ fn every_catalog_vector_variant_builds_a_legal_sequence_and_every_vm_is_initiali
             }
             counts.vector_operands_requiring_initialization += 1;
             let register = operand.register.physical_number;
-            let expected = format!("vl1re8.v v{register}, (x28)");
+            let base = vector_staging_base
+                .unwrap_or_else(|| panic!("{name} is missing its vector staging base"));
+            let expected = format!("vl1re8.v v{register}, (x{base})");
             let matching_loads = sequence
                 .pre_instructions
                 .iter()
@@ -4071,8 +4085,8 @@ fn vector_memory_address_contracts_reject_empty_or_unrepresentable_domains() {
         vec![riscv_instruction_types::VectorStridePattern::PositiveElementStride];
     config.register_operand_config.integer_register_number_range = (8, 8);
     let error = build_instruction_sequence(strided, &mut rng, &config)
-        .expect_err("base and stride registers must not alias");
-    assert!(error.to_string().contains("no nonzero register"), "{error}");
+        .expect_err("vector helpers must not widen a one-register ordinary domain");
+    assert!(error.to_string().contains("requires 2"), "{error}");
 }
 
 #[test]
@@ -4484,10 +4498,10 @@ fn vector_scalar_floating_sources_reject_missing_state_patterns_and_flen() {
     );
 
     let mut config = test_random_config();
-    config.register_operand_config.integer_register_number_range = (13, 31);
+    config.register_operand_config.integer_register_number_range = (13, 14);
     let error = build_instruction_sequence(rounding_insensitive(), &mut rng, &config)
-        .expect_err("vector frm scratch range must be explicitly reserved");
-    assert!(error.to_string().contains("must be disjoint"), "{error}");
+        .expect_err("vector floating helpers must not widen a narrow ordinary domain");
+    assert!(error.to_string().contains("requires 3"), "{error}");
 
     let mut config = test_random_config();
     config
@@ -11924,7 +11938,7 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                     .unwrap_or_else(|error| panic!("decode {context:?} `{asm}`: {error}"));
                 let mut config = test_random_config();
                 config.isa_profile = profile;
-                config.register_operand_config.integer_register_number_range = (0, 20);
+                config.register_operand_config.integer_register_number_range = (0, 31);
                 config
                     .control_flow_execution_config
                     .indirect_jump_register_scenarios = vec![*scenario];
@@ -11940,9 +11954,6 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                 config
                     .instruction_fetch_fault_config
                     .inaccessible_target_address = Some(0);
-                config
-                    .instruction_fetch_fault_config
-                    .scratch_register_number_range = (21, 27);
                 let sequence = build_instruction_sequence(
                     instruction,
                     &mut StdRng::seed_from_u64(
@@ -12041,11 +12052,12 @@ fn indirect_jumps_build_private_instruction_access_fault_resume_capsules() {
                     .flat_map(RuntimeOperandAccess::register_operands)
                     .filter(|operand| operand.usage == RuntimeOperandUsage::Destination)
                     .map(|operand| operand.register.physical_number)
-                    .filter(|number| (21..=27).contains(number))
+                    .filter(|number| (21..=31).contains(number))
+                    .filter(|number| *number != target && *number != link)
                     .collect::<HashSet<_>>();
                 assert_eq!(scratch_registers.len(), 7, "{sequence:#?}");
-                assert!(!scratch_registers.contains(&target));
-                assert!(!scratch_registers.contains(&link));
+                assert_ne!(target, 20);
+                assert_ne!(link, 20);
 
                 let post = sequence
                     .post_instructions
@@ -12135,7 +12147,7 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
         &config,
     )
     .expect_err("an empty indirect topology domain must not fall back");
-    assert!(error.to_string().contains("requires a nonempty"), "{error}");
+    assert!(error.to_string().contains("requires either"), "{error}");
 
     config.instruction_fetch_fault_config.scenarios = fault_topology.clone();
     let error = build_instruction_sequence(
@@ -12177,31 +12189,16 @@ fn indirect_instruction_access_fault_contracts_reject_missing_or_ambiguous_resou
     config
         .instruction_fetch_fault_config
         .inaccessible_target_address = Some(0);
-    config
-        .instruction_fetch_fault_config
-        .scratch_register_number_range = (21, 26);
+    config.register_operand_config.integer_register_number_range = (13, 20);
     let error = build_instruction_sequence(
         decode(),
         &mut StdRng::seed_from_u64(0x4645_5443_4845_0004),
         &config,
     )
-    .expect_err("six scratch registers must not be accepted as seven");
-    assert!(error.to_string().contains("at least seven"), "{error}");
+    .expect_err("an undersized comparable domain must not be widened");
+    assert!(error.to_string().contains("requires 7"), "{error}");
 
-    config
-        .instruction_fetch_fault_config
-        .scratch_register_number_range = (14, 20);
-    let error = build_instruction_sequence(
-        decode(),
-        &mut StdRng::seed_from_u64(0x4645_5443_4845_0005),
-        &config,
-    )
-    .expect_err("fault scratch must not alias ordinary integer operands");
-    assert!(error.to_string().contains("overlaps"), "{error}");
-
-    config
-        .instruction_fetch_fault_config
-        .scratch_register_number_range = (21, 27);
+    config.register_operand_config.integer_register_number_range = (13, 31);
     config.instruction_fetch_fault_config.scenarios = vec![
         IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume,
         IntentionalInstructionFetchFaultScenario::InstructionAccessFaultAndResume,
@@ -12330,12 +12327,12 @@ fn register_and_immediate_csr_writes_restore_state_before_continuing() {
     let mut rng = StdRng::seed_from_u64(0x4353_5257_5249_5445);
 
     for asm in [
-        "csrrw x13, mtvec, x14",
-        "csrrwi x15, mstatus, 31",
-        "csrrs x16, mie, x17",
+        "csrrw x13, mscratch, x14",
+        "csrrwi x15, mscratch, 31",
+        "csrrs x16, mscratch, x17",
         "csrrsi x18, mscratch, 31",
-        "csrrc x19, mepc, x20",
-        "csrrci x13, mcause, 31",
+        "csrrc x19, mscratch, x21",
+        "csrrci x13, mscratch, 31",
     ] {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -12376,10 +12373,10 @@ fn read_only_csrs_use_the_architectural_zero_source_without_a_fake_write() {
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5245_4144);
 
     for (asm, expected) in [
-        ("csrrs x13, cycle, x14", "csrrs x13, cycle, x0"),
-        ("csrrc x14, vtype, x15", "csrrc x14, vtype, x0"),
-        ("csrrsi x15, time, 7", "csrrsi x15, time, 0"),
-        ("csrrci x16, hgeip, 31", "csrrci x16, hgeip, 0"),
+        ("csrrs x13, cycle, x14", "csrrs x20, cycle, x0"),
+        ("csrrc x14, vtype, x15", "csrrc x20, vtype, x0"),
+        ("csrrsi x15, time, 7", "csrrsi x20, time, 0"),
+        ("csrrci x16, hgeip, 31", "csrrci x20, hgeip, 0"),
     ] {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -12407,7 +12404,7 @@ fn writable_set_clear_csrs_can_execute_as_pure_reads_without_a_restore_capsule()
         ("csrrs x13, mstatus, x14", "csrrs x13, mstatus, x0"),
         ("csrrc x14, mtvec, x15", "csrrc x14, mtvec, x0"),
         ("csrrsi x15, mie, 31", "csrrsi x15, mie, 0"),
-        ("csrrci x16, mip, 31", "csrrci x16, mip, 0"),
+        ("csrrci x16, mip, 31", "csrrci x20, mip, 0"),
     ] {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
@@ -12423,15 +12420,50 @@ fn writable_set_clear_csrs_can_execute_as_pure_reads_without_a_restore_capsule()
 }
 
 #[test]
+fn csr_immediate_write_scenarios_require_an_effective_writable_low_bit() {
+    let decode = || {
+        RiscvInstruction::decode_asm_with_context(
+            "csrrsi x13, minstretcfgh, 1",
+            IsaDecodeContext::RV32,
+        )
+        .expect("decode RV32 high-half counter-filter CSR access")
+    };
+    let mut config = test_random_config();
+    config.isa_profile = IsaProfile::new(XLen::X32, Some(FLen::F128));
+    config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
+    let error = build_instruction_sequence(
+        decode(),
+        &mut StdRng::seed_from_u64(0x4353_525f_4849_0000),
+        &config,
+    )
+    .expect_err("bits 4:0 cannot write minstretcfgh fields 30:26");
+    assert!(error.to_string().contains("no effective nonzero source"));
+
+    config.csr_execution_config.access_scenarios =
+        vec![CsrAccessScenario::PureRead, CsrAccessScenario::Write];
+    let sequence = build_instruction_sequence(
+        decode(),
+        &mut StdRng::seed_from_u64(0x4353_525f_4849_0001),
+        &config,
+    )
+    .expect("the explicitly configured pure-read domain remains feasible");
+    assert_eq!(
+        sequence.instruction.to_string(),
+        "csrrsi x13, minstretcfgh, 0"
+    );
+}
+
+#[test]
 fn csr_write_patterns_are_typed_and_post_write_readback_is_atomic_with_restore() {
     let mut config = test_random_config();
     config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
     config.csr_execution_config.write_value_patterns = vec![CsrValuePattern::AllWritableBits];
-    config.csr_execution_config.execution_control_writes = true;
     let mut rng = StdRng::seed_from_u64(0x4353_525f_5041_5454);
-    let instruction =
-        RiscvInstruction::decode_asm_with_context("csrrw x13, mtvec, x14", IsaDecodeContext::RV64)
-            .expect("decode directed CSR write");
+    let instruction = RiscvInstruction::decode_asm_with_context(
+        "csrrw x13, mscratch, x14",
+        IsaDecodeContext::RV64,
+    )
+    .expect("decode directed CSR write");
 
     let sequence = build_instruction_sequence(instruction, &mut rng, &config)
         .expect("build directed CSR write/readback capsule");
@@ -12446,7 +12478,7 @@ fn csr_write_patterns_are_typed_and_post_write_readback_is_atomic_with_restore()
     ));
     assert_eq!(
         sequence.post_instructions[0].to_string(),
-        "csrrw x31, mtvec, x30"
+        "csrrw x31, mscratch, x30"
     );
     assert_eq!(
         sequence.post_instructions[1].to_string(),
@@ -12459,10 +12491,10 @@ fn csr_write_patterns_are_typed_and_post_write_readback_is_atomic_with_restore()
 }
 
 #[test]
-fn csr_readback_contract_requires_a_fourth_disjoint_scratch_register() {
+fn csr_readback_contract_requires_a_fourth_comparable_helper_register() {
     let mut config = test_random_config();
     config.csr_execution_config.access_scenarios = vec![CsrAccessScenario::Write];
-    config.csr_execution_config.scratch_register_number_range = (28, 30);
+    config.register_operand_config.integer_register_number_range = (13, 17);
     let instruction = RiscvInstruction::decode_asm_with_context(
         "csrrw x13, mscratch, x14",
         IsaDecodeContext::RV64,
@@ -12472,14 +12504,14 @@ fn csr_readback_contract_requires_a_fourth_disjoint_scratch_register() {
 
     let error = build_instruction_sequence(instruction.clone(), &mut rng, &config)
         .expect_err("readback needs four scratch registers");
-    assert!(error.to_string().contains("does not contain 4"), "{error}");
+    assert!(error.to_string().contains("requires 4"), "{error}");
 
     config.csr_execution_config.capture_write_readback = false;
     let sequence = build_instruction_sequence(instruction, &mut rng, &config)
         .expect("three registers suffice when readback is explicitly disabled");
     assert_eq!(
         sequence.post_instructions[0].to_string(),
-        "csrrw x0, mscratch, x30"
+        "csrrw x0, mscratch, x15"
     );
 }
 
@@ -12527,10 +12559,10 @@ fn csr_write_generation_rejects_missing_or_overlapping_runtime_contracts() {
     );
 
     config.csr_execution_config.linearize_writes = true;
-    config.csr_execution_config.scratch_register_number_range = (18, 21);
+    config.register_operand_config.integer_register_number_range = (13, 16);
     let error = build_instruction_sequence(instruction, &mut rng, &config)
-        .expect_err("CSR scratch registers must not alias generated operands");
-    assert!(error.to_string().contains("overlaps"), "{error}");
+        .expect_err("CSR helpers must not silently widen a narrow ordinary register domain");
+    assert!(error.to_string().contains("requires 4"), "{error}");
 }
 
 #[test]
@@ -12555,12 +12587,12 @@ fn pmp_csr_writes_require_an_unlocked_platform_contract() {
     );
 
     config.csr_execution_config.pmp_entries_unlocked = true;
-    let sequence = build_instruction_sequence(instruction, &mut rng, &config)
-        .expect("unlocked PMP state should permit a reversible CSR capsule");
-    assert_eq!(sequence.instruction.to_string(), "csrrw x13, pmpcfg0, x14");
-    assert_eq!(
-        sequence.post_instructions[0].to_string(),
-        "csrrw x31, pmpcfg0, x30"
+    let error = build_instruction_sequence(instruction, &mut rng, &config)
+        .expect_err("PMP still requires a typed dedicated execution capsule");
+    assert!(
+        error
+            .to_string()
+            .contains("typed dedicated execution capsule")
     );
 }
 
@@ -12781,39 +12813,39 @@ fn bounded_wait_sequences_use_supervisor_tw_and_restore_machine_trap_state() {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
 
-        assert_eq!(pre[0], "csrrci x20, mstatus, 8");
-        assert_eq!(pre[1], "csrrs x21, mtvec, x0");
-        assert_eq!(pre[2], "csrrs x22, medeleg, x0");
-        assert_eq!(pre[3], "csrrs x23, mepc, x0");
-        assert_eq!(pre[4], "csrrs x24, mcause, x0");
-        assert_eq!(pre[5], "csrrs x25, mtval, x0");
-        assert!(pre[6].starts_with("lla x27, .Lriscv_wait_supervisor_"));
-        assert_eq!(pre[7], "csrrw x0, mepc, x27");
-        assert!(pre[8].starts_with("lla x28, .Lriscv_wait_trap_"));
-        assert_eq!(pre[9], "csrrw x0, mtvec, x28");
+        assert_eq!(pre[0], "csrrci x28, mstatus, 8");
+        assert_eq!(pre[1], "csrrs x29, mtvec, x0");
+        assert_eq!(pre[2], "csrrs x30, medeleg, x0");
+        assert_eq!(pre[3], "csrrs x31, mepc, x0");
+        assert_eq!(pre[4], "csrrs x27, mcause, x0");
+        assert_eq!(pre[5], "csrrs x26, mtval, x0");
+        assert!(pre[6].starts_with("lla x24, .Lriscv_wait_supervisor_"));
+        assert_eq!(pre[7], "csrrw x0, mepc, x24");
+        assert!(pre[8].starts_with("lla x23, .Lriscv_wait_trap_"));
+        assert_eq!(pre[9], "csrrw x0, mtvec, x23");
         assert_eq!(pre[10], "csrrw x0, medeleg, x0");
-        assert_eq!(pre[11], "li x26, 2099200");
-        assert_eq!(pre[12], "csrrw x0, mstatus, x26");
+        assert_eq!(pre[11], "li x25, 2099200");
+        assert_eq!(pre[12], "csrrw x0, mstatus, x25");
         assert_eq!(pre[13], "mret");
-        assert_eq!(pre[6].strip_prefix("lla x27, "), pre[14].strip_suffix(':'));
+        assert_eq!(pre[6].strip_prefix("lla x24, "), pre[14].strip_suffix(':'));
         assert_eq!(sequence.instruction.to_string(), asm);
 
         assert_eq!(post.len(), 15);
         assert_eq!(post[0], "ecall");
         assert_eq!(post[1], ".balign 4");
-        assert_eq!(pre[8].strip_prefix("lla x28, "), post[2].strip_suffix(':'));
-        assert!(post[3].starts_with("lla x27, .Lriscv_wait_resume_"));
-        assert_eq!(post[4], "csrrw x0, mepc, x27");
-        assert_eq!(post[5], "li x26, 6144");
-        assert_eq!(post[6], "csrrw x0, mstatus, x26");
+        assert_eq!(pre[8].strip_prefix("lla x23, "), post[2].strip_suffix(':'));
+        assert!(post[3].starts_with("lla x24, .Lriscv_wait_resume_"));
+        assert_eq!(post[4], "csrrw x0, mepc, x24");
+        assert_eq!(post[5], "li x25, 6144");
+        assert_eq!(post[6], "csrrw x0, mstatus, x25");
         assert_eq!(post[7], "mret");
-        assert_eq!(post[3].strip_prefix("lla x27, "), post[8].strip_suffix(':'));
-        assert_eq!(post[9], "csrrw x0, mtval, x25");
-        assert_eq!(post[10], "csrrw x0, mcause, x24");
-        assert_eq!(post[11], "csrrw x0, mepc, x23");
-        assert_eq!(post[12], "csrrw x0, medeleg, x22");
-        assert_eq!(post[13], "csrrw x0, mtvec, x21");
-        assert_eq!(post[14], "csrrw x0, mstatus, x20");
+        assert_eq!(post[3].strip_prefix("lla x24, "), post[8].strip_suffix(':'));
+        assert_eq!(post[9], "csrrw x0, mtval, x26");
+        assert_eq!(post[10], "csrrw x0, mcause, x27");
+        assert_eq!(post[11], "csrrw x0, mepc, x31");
+        assert_eq!(post[12], "csrrw x0, medeleg, x30");
+        assert_eq!(post[13], "csrrw x0, mtvec, x29");
+        assert_eq!(post[14], "csrrw x0, mstatus, x28");
         assert_sequence_roundtrip_with_context(&sequence, IsaDecodeContext::RV64);
     }
 }
@@ -12836,7 +12868,7 @@ fn bounded_wait_sequences_roundtrip_on_rv32() {
             sequence
                 .pre_instructions
                 .iter()
-                .any(|instruction| instruction.to_string() == "li x26, 2099200")
+                .any(|instruction| instruction.to_string() == "li x25, 2099200")
         );
         assert!(
             sequence
@@ -13082,6 +13114,11 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
         // execution run.  It intentionally samples every Zicsr instruction,
         // including explicit control-state CSR writes.
         config.csr_execution_config.execution_control_writes = true;
+        if extension == RV32Extensions::Zicsr {
+            // Register-form CSRRS/CSRRC require the architectural x0 source
+            // for the explicitly configured PURE_READ scenario.
+            config.register_operand_config.integer_register_number_range = (0, 31);
+        }
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),
             SAMPLE_COUNT,
@@ -13098,6 +13135,9 @@ fn separated_self_generated_asm_roundtrips_for_all_extensions() {
     {
         let mut config = rv64_test_random_config(extension);
         config.csr_execution_config.execution_control_writes = true;
+        if extension == RV64Extensions::Zicsr {
+            config.register_operand_config.integer_register_number_range = (0, 31);
+        }
         assert_random_generation_roundtrip_with_context(
             &format!("separated::{extension:?}"),
             SAMPLE_COUNT,

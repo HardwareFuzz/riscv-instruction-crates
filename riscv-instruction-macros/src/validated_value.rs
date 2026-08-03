@@ -433,6 +433,32 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
         }
     };
 
+    let configured_value_allowed = match args.random_domain.as_ref().map(|d| d.value()) {
+        Some(domain) if domain == "integer_register" => quote! {
+            fn configured_random_value_allowed(
+                value: #inner_type,
+                config: &::riscv_instruction_types::RandomConfig,
+            ) -> bool {
+                u8::try_from(value)
+                    .ok()
+                    .is_some_and(|number| config.integer_register_is_comparable(number))
+            }
+        },
+        Some(domain) if domain == "memory_register" => quote! {
+            fn configured_random_value_allowed(
+                value: #inner_type,
+                config: &::riscv_instruction_types::RandomConfig,
+            ) -> bool {
+                u8::try_from(value).ok().is_some_and(|number| {
+                    !config
+                        .register_operand_config
+                        .integer_register_is_record_only(number)
+                })
+            }
+        },
+        _ => quote! {},
+    };
+
     let random_range_impl = quote! {
         impl #impl_generics #random_range_trait_ident for #name #ty_generics #where_clause {
             fn configured_random_range(
@@ -440,6 +466,8 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             ) -> Result<(#inner_type, #inner_type), #random_error_ident> {
                 #configured_range_body
             }
+
+            #configured_value_allowed
         }
     };
 

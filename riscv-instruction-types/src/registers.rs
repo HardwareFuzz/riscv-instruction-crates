@@ -159,7 +159,19 @@ impl<P: RegisterProfile> Register<P> {
 
             values.retain(|value| {
                 let physical_index = P::physical_index(*value);
-                (config_min..=config_max).contains(&physical_index)
+                if !(config_min..=config_max).contains(&physical_index) {
+                    return false;
+                }
+                match source {
+                    RegisterRandomSource::IntegerRegisterRange => {
+                        config.integer_register_is_comparable(physical_index)
+                    }
+                    RegisterRandomSource::MemoryRegisterNumberRange => !config
+                        .register_operand_config
+                        .integer_register_is_record_only(physical_index),
+                    RegisterRandomSource::FloatingPointRegisterRange
+                    | RegisterRandomSource::VectorRegisterRange => true,
+                }
             });
 
             if values.is_empty() {

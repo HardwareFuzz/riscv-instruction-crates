@@ -97,8 +97,11 @@ pub struct GenerationCoverageConfig {
 /// - in `fadd.s f0, f1, f2`, they constrain `f0`, `f1`, and `f2`
 /// - in `vadd.vv v8, v9, v10`, they constrain `v8`, `v9`, and `v10`
 ///
-/// Helper bookkeeping registers are selected from the separate
-/// `CsrExecutionConfig::scratch_register_number_range`, not this range.
+/// Helper bookkeeping registers are leased from the comparable part of the
+/// integer operand range for one instruction capsule. The record-only range is
+/// always excluded from ordinary operands and helper leases. Memory-base
+/// registers remain comparable, but each executable memory capsule overwrites
+/// its base immediately before the target access.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterOperandConfig {
     /// Inclusive range of integer register numbers allowed in integer register
@@ -109,6 +112,17 @@ pub struct RegisterOperandConfig {
     /// controls the destination register `x10` but not the memory-base register
     /// `x8` when that base uses a memory-specific register wrapper.
     pub integer_register_number_range: (u8, u8),
+    /// Inclusive integer-register range used only for values whose raw bits
+    /// may legitimately differ across executions or conforming CPUs.
+    ///
+    /// Ordinary instruction operands, helper values, memory bases, dependency
+    /// feedback, addresses, and control flow must never use this range.  A
+    /// harness may record writes to it, but must not compare or feed them back.
+    /// Dynamic CSR reads are the first consumer; the ownership is deliberately
+    /// generic so any future implementation-dependent result uses the same
+    /// isolation contract.
+    #[serde(default = "RegisterOperandConfig::default_record_only_integer_register_number_range")]
+    pub record_only_integer_register_number_range: (u8, u8),
     /// Inclusive range of floating-point register numbers allowed in
     /// floating-point register operand slots.
     ///
@@ -123,10 +137,23 @@ pub struct RegisterOperandConfig {
     pub vector_register_number_range: (u8, u8),
 }
 
+impl RegisterOperandConfig {
+    const fn default_record_only_integer_register_number_range() -> (u8, u8) {
+        (20, 20)
+    }
+
+    pub const fn integer_register_is_record_only(&self, number: u8) -> bool {
+        self.record_only_integer_register_number_range.0 <= number
+            && number <= self.record_only_integer_register_number_range.1
+    }
+}
+
 impl Default for RegisterOperandConfig {
     fn default() -> Self {
         Self {
             integer_register_number_range: (0, 31),
+            record_only_integer_register_number_range:
+                Self::default_record_only_integer_register_number_range(),
             floating_point_register_number_range: (0, 31),
             vector_register_number_range: (0, 31),
         }
@@ -771,27 +798,6 @@ pub struct CsrExecutionConfig {
     /// WARL/WLRL/sticky behavior without extending the hazardous-state window.
     #[serde(default = "CsrExecutionConfig::default_capture_write_readback")]
     pub capture_write_readback: bool,
-    /// Inclusive integer-register range reserved exclusively for CSR capsule
-    /// bookkeeping.
-    ///
-    /// At least three nonzero registers are required. The range must not
-    /// overlap `RegisterOperandConfig::integer_register_number_range`; otherwise
-    /// a capsule could destroy a value intentionally carried between generated
-    /// instructions.
-    #[serde(default = "CsrExecutionConfig::default_scratch_register_number_range")]
-    pub scratch_register_number_range: (u8, u8),
-    /// Optional inclusive integer-register range reserved solely for the
-    /// destination of a CSR read whose raw value is allowed to differ between
-    /// conforming implementations (for example `cycle`, `misa`, or an
-    /// implementation ID).
-    ///
-    /// This range is deliberately outside the ordinary operand domain.  The
-    /// fuzz harness records writes to it, but must not use them as differential
-    /// result inputs, dependency feedback, memory/control-flow helpers, or a
-    /// final-state equality oracle.  `None` disables this special allocation
-    /// for callers that do not generate CSR reads.
-    #[serde(default)]
-    pub implementation_dynamic_read_result_register_number_range: Option<(u8, u8)>,
     /// Before a pure read of a writable, non-dynamic CSR, install one typed
     /// legal value and restore the incoming state after the target.  This lets
     /// every CPU begin the read from the same architectural CSR state.
@@ -844,10 +850,6 @@ impl CsrExecutionConfig {
         true
     }
 
-    const fn default_scratch_register_number_range() -> (u8, u8) {
-        (28, 31)
-    }
-
     const fn default_seed_comparable_pure_reads() -> bool {
         false
     }
@@ -867,8 +869,6 @@ impl Default for CsrExecutionConfig {
             write_value_patterns: Self::default_write_value_patterns(),
             intentional_warl_coercion: Self::default_intentional_warl_coercion(),
             capture_write_readback: Self::default_capture_write_readback(),
-            scratch_register_number_range: Self::default_scratch_register_number_range(),
-            implementation_dynamic_read_result_register_number_range: None,
             seed_comparable_pure_reads: Self::default_seed_comparable_pure_reads(),
         }
     }
@@ -1991,17 +1991,6 @@ pub struct InstructionFetchFaultConfig {
     /// invents an inaccessible address from an ordinary memory range.
     #[serde(default)]
     pub inaccessible_target_address: Option<u64>,
-    /// Inclusive nonzero integer-register range reserved exclusively for the
-    /// private trap capsule. At least seven registers are required, and the
-    /// range must not overlap ordinary integer operands.
-    #[serde(default = "InstructionFetchFaultConfig::default_scratch_register_number_range")]
-    pub scratch_register_number_range: (u8, u8),
-}
-
-impl InstructionFetchFaultConfig {
-    const fn default_scratch_register_number_range() -> (u8, u8) {
-        (21, 27)
-    }
 }
 
 impl Default for InstructionFetchFaultConfig {
@@ -2010,7 +1999,6 @@ impl Default for InstructionFetchFaultConfig {
             scenarios: Vec::new(),
             machine_mode_csr_access: false,
             inaccessible_target_address: None,
-            scratch_register_number_range: Self::default_scratch_register_number_range(),
         }
     }
 }
@@ -2517,6 +2505,22 @@ impl RandomConfig {
         matches!(self.isa_profile.xlen, XLen::X32)
     }
 
+    /// Whether an integer register may carry an ordinary comparable operand or
+    /// a deterministic capsule helper value.
+    ///
+    /// The configured record-only destination is an exclusive role even when
+    /// it lies inside the broad integer operand envelope. Memory bases remain
+    /// legal ordinary operands in other, non-overlapping instruction capsules;
+    /// every memory capsule establishes its own address immediately before use.
+    pub const fn integer_register_is_comparable(&self, number: u8) -> bool {
+        let operands = self.register_operand_config.integer_register_number_range;
+        operands.0 <= number
+            && number <= operands.1
+            && !self
+                .register_operand_config
+                .integer_register_is_record_only(number)
+    }
+
     pub const fn is_rv64(&self) -> bool {
         matches!(self.isa_profile.xlen, XLen::X64)
     }
@@ -2689,22 +2693,6 @@ impl RandomConfig {
             if self.is_rv32() && target > u64::from(u32::MAX) {
                 return Err(invalid_config(format!(
                     "instruction_fetch_fault_config.inaccessible_target_address {target:#x} exceeds RV32 address space"
-                )));
-            }
-            let (scratch_min, scratch_max) = fault.scratch_register_number_range;
-            let scratch_count = scratch_max
-                .checked_sub(scratch_min)
-                .and_then(|difference| difference.checked_add(1));
-            if scratch_min < 2 || scratch_count.is_none_or(|count| count < 7) {
-                return Err(invalid_config(format!(
-                    "instruction_fetch_fault_config.scratch_register_number_range must provide at least seven ordered registers in x2..x31, got x{scratch_min}-x{scratch_max}"
-                )));
-            }
-            let (operand_min, operand_max) =
-                self.register_operand_config.integer_register_number_range;
-            if scratch_min <= operand_max && operand_min <= scratch_max {
-                return Err(invalid_config(format!(
-                    "instruction_fetch_fault_config.scratch_register_number_range x{scratch_min}-x{scratch_max} overlaps ordinary integer operand range x{operand_min}-x{operand_max}"
                 )));
             }
         }
@@ -3116,50 +3104,25 @@ impl RandomConfig {
             "memory_access_config.memory_base_register_number_range",
             self.memory_access_config.memory_base_register_number_range,
         )?;
+        let record_only_range = self
+            .register_operand_config
+            .record_only_integer_register_number_range;
         validate_register_range(
-            "csr_execution_config.scratch_register_number_range",
-            self.csr_execution_config.scratch_register_number_range,
+            "register_operand_config.record_only_integer_register_number_range",
+            record_only_range,
         )?;
-        validate_register_range(
-            "instruction_fetch_fault_config.scratch_register_number_range",
-            self.instruction_fetch_fault_config
-                .scratch_register_number_range,
-        )?;
-        if let Some(dynamic_range) = self
-            .csr_execution_config
-            .implementation_dynamic_read_result_register_number_range
-        {
-            validate_register_range(
-                "csr_execution_config.implementation_dynamic_read_result_register_number_range",
-                dynamic_range,
-            )?;
-            let overlaps = |left: (u8, u8), right: (u8, u8)| left.0 <= right.1 && right.0 <= left.1;
-            for (name, range) in [
-                (
-                    "register_operand_config.integer_register_number_range",
-                    self.register_operand_config.integer_register_number_range,
-                ),
-                (
-                    "memory_access_config.memory_base_register_number_range",
-                    self.memory_access_config.memory_base_register_number_range,
-                ),
-                (
-                    "csr_execution_config.scratch_register_number_range",
-                    self.csr_execution_config.scratch_register_number_range,
-                ),
-                (
-                    "instruction_fetch_fault_config.scratch_register_number_range",
-                    self.instruction_fetch_fault_config
-                        .scratch_register_number_range,
-                ),
-            ] {
-                if overlaps(dynamic_range, range) {
-                    return Err(invalid_config(format!(
-                        "csr_execution_config.implementation_dynamic_read_result_register_number_range x{}-x{} overlaps {name} x{}-x{}; this range is reserved exclusively for record-only CSR read destinations",
-                        dynamic_range.0, dynamic_range.1, range.0, range.1,
-                    )));
-                }
-            }
+        if record_only_range.0 < 5 {
+            return Err(invalid_config(format!(
+                "register_operand_config.record_only_integer_register_number_range must stay outside x0-x4 because those registers have zero/link/stack/template roles, got x{}-x{}",
+                record_only_range.0, record_only_range.1,
+            )));
+        }
+        let memory_range = self.memory_access_config.memory_base_register_number_range;
+        if record_only_range.0 <= memory_range.1 && memory_range.0 <= record_only_range.1 {
+            return Err(invalid_config(format!(
+                "register_operand_config.record_only_integer_register_number_range x{}-x{} overlaps memory_access_config.memory_base_register_number_range x{}-x{}; record-only values may only be recorded and must never become addresses",
+                record_only_range.0, record_only_range.1, memory_range.0, memory_range.1,
+            )));
         }
 
         let (address_min, address_max) = self.memory_access_config.memory_base_address_range;
