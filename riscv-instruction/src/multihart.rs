@@ -1025,6 +1025,14 @@ where
         capabilities,
         rng,
     )?;
+    crate::dependency::apply_multihart_register_dependencies_with_rng(
+        &mut program,
+        random_config,
+        rng,
+    )
+    .map_err(|error| {
+        RandomGenerationError::new("multihart register dependency plan", error.to_string())
+    })?;
     Ok(program)
 }
 
@@ -1106,6 +1114,7 @@ where
         realized_correlated_register_count: 0,
         coupled_slots: scheduled.coupled_slots,
         cross_hart_lr_sc_protocols: Vec::new(),
+        register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
         protected_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
         generator_loops_are_bounded: true,

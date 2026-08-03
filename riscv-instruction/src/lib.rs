@@ -1,4 +1,5 @@
 pub mod catalog_audit;
+pub mod dependency;
 pub mod march_util;
 pub mod multihart;
 pub mod sequence_generator;

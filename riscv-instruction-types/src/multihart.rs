@@ -4,8 +4,42 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartInteractionKind, XLen,
+    MultihartAddressTopology, MultihartInteractionKind, RegisterBank, RegisterDependencyPattern,
+    XLen,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedRegisterDependencyChain {
+    pub pattern: RegisterDependencyPattern,
+    pub slots: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedRegisterDependencyEdge {
+    pub pattern: RegisterDependencyPattern,
+    pub earlier_slot: usize,
+    pub later_slot: usize,
+    pub register_bank: RegisterBank,
+    pub start_register: u8,
+    pub register_count: u8,
+    pub earlier_operands: Vec<String>,
+    pub later_operands: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HartRegisterDependencyPlan {
+    pub hart_id: u32,
+    pub scalar_eligible_slot_count: usize,
+    pub scalar_target_slot_count: usize,
+    pub scalar_covered_slot_count: usize,
+    pub scalar_chains: Vec<GeneratedRegisterDependencyChain>,
+    pub scalar_edges: Vec<GeneratedRegisterDependencyEdge>,
+    pub vector_eligible_slot_count: usize,
+    pub vector_target_slot_count: usize,
+    pub vector_covered_slot_count: usize,
+    pub vector_chains: Vec<GeneratedRegisterDependencyChain>,
+    pub vector_edges: Vec<GeneratedRegisterDependencyEdge>,
+}
 
 /// Exact ISA/property capabilities supplied by the caller for architecture
 /// helpers that are not ordinary random targets.  These flags are validated;
@@ -66,6 +100,10 @@ pub struct MultihartSequencePlan {
     pub realized_correlated_register_count: usize,
     pub coupled_slots: Vec<MultihartCoupledSlot>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
+    /// Per-hart cross-sequence scalar/vector dependency plans applied after
+    /// cross-hart coupling.  Their slots are also present in
+    /// `protected_sequence_indices`.
+    pub register_dependency_plans: Vec<HartRegisterDependencyPlan>,
     pub shared_base_address_sequence_indices: Vec<BTreeSet<usize>>,
     /// Slots that downstream register-dependency rewriting must leave intact.
     pub protected_sequence_indices: Vec<BTreeSet<usize>>,
