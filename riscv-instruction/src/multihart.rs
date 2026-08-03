@@ -813,11 +813,11 @@ where
     let original_slot_counts = vec![hart0.len(), hart1.len()];
     let eligible_memory_hart0 = hart0
         .iter()
-        .filter(|sequence| !sequence.instruction.memory_operands().is_empty())
+        .filter(|sequence| sequence_is_generic_memory_interaction_candidate(sequence))
         .count();
     let eligible_memory_hart1 = hart1
         .iter()
-        .filter(|sequence| !sequence.instruction.memory_operands().is_empty())
+        .filter(|sequence| sequence_is_generic_memory_interaction_candidate(sequence))
         .count();
     let target_interaction_count = ratio_count(
         eligible_memory_hart0.min(eligible_memory_hart1),
@@ -1087,7 +1087,7 @@ where
     let mut focused = Vec::new();
     let mut other = Vec::new();
     for (slot, sequence) in sequences.iter().enumerate() {
-        let has_memory = !sequence.instruction.memory_operands().is_empty();
+        let has_memory = sequence_is_generic_memory_interaction_candidate(sequence);
         let has_register = !sequence_registers(sequence).is_empty();
         if (require_memory && !has_memory) || (!require_memory && !has_register) {
             continue;
@@ -1116,6 +1116,21 @@ where
         focused.shuffle(rng);
         focused
     }
+}
+
+fn sequence_is_generic_memory_interaction_candidate<T>(
+    sequence: &InstructionSequence<T>,
+) -> bool
+where
+    T: RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+{
+    // LR/SC has a reservation and forward-progress contract that an arbitrary
+    // paired memory target can invalidate.  It is covered only by the
+    // dedicated bounded protocol builder below.  Vector/cache-block footprints
+    // are also excluded here because their concrete byte ranges require a
+    // family-specific adapter rather than a scalar base rewrite.
+    sequence.instruction.sequence_lr_sc_operation().is_none()
+        && first_effective_address(sequence).is_some()
 }
 
 fn schedule_blocks<T, R>(
