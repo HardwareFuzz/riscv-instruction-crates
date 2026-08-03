@@ -368,6 +368,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "enum-iterator",
+ "log",
  "rand",
  "regex",
  "riscv-instruction-macros",
