@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use log::info;
-use rand::{SeedableRng as _, prelude::IndexedRandom as _, seq::SliceRandom as _};
+use rand::{prelude::IndexedRandom as _, seq::SliceRandom as _};
 use riscv_instruction_types::{
     GeneratedRegisterDependencyChain, GeneratedRegisterDependencyEdge, HartRegisterDependencyPlan,
     InstructionSequence, InstructionSequenceHints, MultihartInstructionProgram,
@@ -1467,16 +1467,17 @@ pub fn apply_multihart_register_dependencies_with_rng<R: rand::Rng>(
     config: &RandomConfig,
     rng: &mut R,
 ) -> Result<Vec<HartRegisterDependencyPlan>, DependencyGenerationError> {
-    let mut result = Vec::with_capacity(program.harts.len());
-    for hart_id in 0..program.harts.len() {
-        let mut excluded = program
+    let mut candidate = program.clone();
+    let mut result = Vec::with_capacity(candidate.harts.len());
+    for hart_id in 0..candidate.harts.len() {
+        let mut excluded = candidate
             .plan
             .protected_sequence_indices(hart_id)
             .iter()
             .copied()
             .collect::<HashSet<_>>();
         let scalar = apply_register_dependency_chains(
-            &mut program.harts[hart_id],
+            &mut candidate.harts[hart_id],
             config,
             hart_id as u32,
             &excluded,
@@ -1489,13 +1490,13 @@ pub fn apply_multihart_register_dependencies_with_rng<R: rand::Rng>(
                 .flat_map(|chain| chain.slots.iter().copied()),
         );
         let vector = apply_vector_register_dependency_chains(
-            &mut program.harts[hart_id],
+            &mut candidate.harts[hart_id],
             config,
             hart_id as u32,
             &excluded,
             rng,
         )?;
-        let protected = program
+        let protected = candidate
             .plan
             .protected_sequence_indices
             .get_mut(hart_id)
@@ -1541,7 +1542,8 @@ pub fn apply_multihart_register_dependencies_with_rng<R: rand::Rng>(
         };
         result.push(plan);
     }
-    program.plan.register_dependency_plans = result.clone();
+    candidate.plan.register_dependency_plans = result.clone();
+    *program = candidate;
     Ok(result)
 }
 
@@ -1566,8 +1568,9 @@ pub fn apply_instruction_stream_register_dependencies_with_rng<R: rand::Rng>(
             ..MultihartSequencePlan::default()
         },
     };
-    let mut plans = apply_multihart_register_dependencies_with_rng(&mut program, config, rng)?;
+    let outcome = apply_multihart_register_dependencies_with_rng(&mut program, config, rng);
     *sequences = program.harts.pop().unwrap_or_default();
+    let mut plans = outcome?;
     Ok(plans.pop().unwrap_or_default())
 }
 #[cfg(test)]
@@ -1584,7 +1587,7 @@ fn normalized_instruction_mnemonic(instruction: &RiscvInstruction) -> String {
 #[cfg(test)]
 mod register_dependency_tests {
     use super::*;
-    use rand::rngs::StdRng;
+    use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, IsaDecodeContext, RegisterDependencyConfig,
     };
@@ -1788,7 +1791,7 @@ mod register_dependency_tests {
 #[cfg(test)]
 mod vector_register_dependency_tests {
     use super::*;
-    use rand::rngs::StdRng;
+    use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, IsaDecodeContext, RegisterDependencyConfig, VectorExecutionConfig,
         VectorIndexPattern, VectorLmul, VectorMaskPattern, VectorOperandValuePattern,
@@ -1989,6 +1992,57 @@ mod vector_register_dependency_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn complete_dependency_planners_leave_streams_unchanged_on_failure() {
+        let raw_target = || {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context(
+                    "vadd.vv v2, v4, v6",
+                    IsaDecodeContext::RV64,
+                )
+                .expect("decode raw vector target"),
+            )
+        };
+        let config = vector_dependency_config(RegisterDependencyPattern::Raw);
+
+        let mut single_hart = vec![raw_target(), raw_target()];
+        let original_single_hart = single_hart.clone();
+        apply_instruction_stream_register_dependencies_with_rng(
+            &mut single_hart,
+            &config,
+            &mut StdRng::seed_from_u64(17),
+        )
+        .expect_err("missing vector metadata must reject the complete single-hart plan");
+        assert_eq!(
+            single_hart, original_single_hart,
+            "a rejected single-hart plan must restore the caller's complete stream"
+        );
+
+        let mut multihart = MultihartInstructionProgram {
+            harts: vec![vector_stream(), vec![raw_target(), raw_target()]],
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                original_slot_counts: vec![4, 2],
+                final_slot_counts: vec![4, 2],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+                protected_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let original_multihart = multihart.clone();
+        apply_multihart_register_dependencies_with_rng(
+            &mut multihart,
+            &config,
+            &mut StdRng::seed_from_u64(18),
+        )
+        .expect_err("hart 1 must reject the complete multi-hart plan");
+        assert_eq!(
+            multihart, original_multihart,
+            "a later-hart failure must not commit earlier-hart rewrites or plan metadata"
+        );
     }
 
     #[test]
