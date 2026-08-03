@@ -1118,9 +1118,7 @@ where
     }
 }
 
-fn sequence_is_generic_memory_interaction_candidate<T>(
-    sequence: &InstructionSequence<T>,
-) -> bool
+fn sequence_is_generic_memory_interaction_candidate<T>(sequence: &InstructionSequence<T>) -> bool
 where
     T: RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
 {
