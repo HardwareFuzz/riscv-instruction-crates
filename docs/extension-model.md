@@ -65,5 +65,11 @@ Profile properties（例如 Unified DB 中作为 `VLEN` 参数出现的约束）
 删除 target。调用方还可使用 `generate_sequences_with_rng_filtered` 把实现级 mnemonic
 能力合同合并进同一个候选域。若某个请求扩展的合法候选域为空，直接返回错误。
 
+当前冻结 Unified DB 把 32 条 `vlux/vlox/vsux/vsox[seg*]ei64.v` 记录放在宽泛的
+`Zvl32b` bucket，却没有结构化表达 64-bit index EEW 所需的 `Zve64x`。parser 因此为这
+32 条具体指令补入 `Zve64x` 及其传递依赖；只声明 `Zve32x` 的 exact capability set 会在
+采样前排除这些 target，而 `ei8/ei16/ei32` family 不会获得这个额外依赖。该修正不会自动
+修改调用方的扩展集合，也不会在 GNU 拒绝后删除已经生成的 target。
+
 未检查的 `build_rv32_march` / `build_rv64_march` 也只编码调用方明确给出的名字，不再注入
 依赖、聚合子扩展或 GNU compatibility overlay。需要错误结果的调用方应使用 `try_build_*`。

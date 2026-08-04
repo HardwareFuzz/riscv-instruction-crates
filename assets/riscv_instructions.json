@@ -23255,6 +23255,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -23555,6 +23569,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -23855,6 +23883,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -24155,6 +24197,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -24455,6 +24511,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -24755,6 +24825,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -25055,6 +25139,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -25355,6 +25453,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -31583,6 +31695,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -31883,6 +32009,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -32183,6 +32323,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -32483,6 +32637,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -32783,6 +32951,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -33083,6 +33265,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -33383,6 +33579,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -33683,6 +33893,20 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -43185,6 +43409,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -43485,6 +43723,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -43785,6 +44037,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -44085,6 +44351,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -44385,6 +44665,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -44685,6 +44979,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -44985,6 +45293,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -45285,6 +45607,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -50901,6 +51237,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -51201,6 +51551,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -51501,6 +51865,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -51801,6 +52179,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -52101,6 +52493,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -52401,6 +52807,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -52701,6 +53121,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",
@@ -53001,6 +53435,20 @@
         "name": "vs3"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "address_operand": "xs1",

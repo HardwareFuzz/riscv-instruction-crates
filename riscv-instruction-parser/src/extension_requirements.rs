@@ -184,6 +184,23 @@ pub(crate) fn resolve_instruction_required_extensions(
                 dependencies.extend(companion_deps.iter().cloned());
             }
         }
+        // An indexed vector memory instruction whose index EEW is 64 needs the
+        // 64-bit vector integer capability even when its data EEW/SEW is only
+        // 8, 16, or 32 bits.  Unified DB main@2182be2 assigns these records to
+        // the broad Zvl32b bucket without a structured Zve64x companion.  If we
+        // leave that gap here, an exact Zve32x-only request can select a target
+        // that GNU and conforming implementations must reject.  This is an
+        // instruction-specific requirement: the ei8/ei16/ei32 indexed families
+        // remain valid with Zve32x.
+        if vector_indexed_memory_requires_zve64x(&yaml_inst.name) {
+            dependencies.insert("Zve64x".to_string());
+            if let Some(companion_deps) = extension_requirement_closure
+                .get("Zve64x")
+                .and_then(|per_base| per_base.get(&isa_base))
+            {
+                dependencies.extend(companion_deps.iter().cloned());
+            }
+        }
         dependencies.remove(instruction_extension.as_str());
 
         if !dependencies.is_empty() {
@@ -195,6 +212,13 @@ pub(crate) fn resolve_instruction_required_extensions(
     }
 
     required_extensions
+}
+
+fn vector_indexed_memory_requires_zve64x(name: &str) -> bool {
+    name.ends_with("ei64.v")
+        && ["vlux", "vlox", "vsux", "vsox"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 fn resolve_ext_path(root: &Path) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
@@ -858,5 +882,67 @@ extension:
             Some(vec![ISAExtension::new("Zaamo")]),
             "ordinary Zabha AMOs must not acquire a Zacas dependency"
         );
+    }
+
+    #[test]
+    fn indexed_eew64_vector_memory_requires_zve64x_as_a_companion() {
+        let closure = ExtensionRequirementClosure::from([(
+            "Zve64x".to_string(),
+            BTreeMap::from([
+                (ISABase::RV32, BTreeSet::from(["Zve32x".to_string()])),
+                (ISABase::RV64, BTreeSet::from(["Zve32x".to_string()])),
+            ]),
+        )]);
+
+        for prefix in ["vlux", "vlox", "vsux", "vsox"] {
+            for segment in ["", "seg2", "seg8"] {
+                let mut yaml_inst = yaml_instruction(
+                    r#"
+extension:
+  name: Zvl32b
+"#,
+                );
+                yaml_inst.name = format!("{prefix}{segment}ei64.v");
+                let required = resolve_instruction_required_extensions(
+                    &yaml_inst,
+                    &ISAExtension::new("Zvl32b"),
+                    &[ISABase::RV32, ISABase::RV64],
+                    &closure,
+                );
+
+                for base in [ISABase::RV32, ISABase::RV64] {
+                    assert_eq!(
+                        required.get(&base).cloned(),
+                        Some(vec![
+                            ISAExtension::new("Zve32x"),
+                            ISAExtension::new("Zve64x"),
+                        ]),
+                        "{} must retain its 64-bit index capability on {base}",
+                        yaml_inst.name
+                    );
+                }
+            }
+        }
+
+        for width in [8, 16, 32] {
+            let mut yaml_inst = yaml_instruction(
+                r#"
+extension:
+  name: Zvl32b
+"#,
+            );
+            yaml_inst.name = format!("vluxei{width}.v");
+            let required = resolve_instruction_required_extensions(
+                &yaml_inst,
+                &ISAExtension::new("Zvl32b"),
+                &[ISABase::RV32, ISABase::RV64],
+                &closure,
+            );
+            assert!(
+                required.is_empty(),
+                "{} must remain available without Zve64x",
+                yaml_inst.name
+            );
+        }
     }
 }

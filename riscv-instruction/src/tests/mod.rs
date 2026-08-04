@@ -976,6 +976,59 @@ fn frozen_atomic_catalog_preserves_joint_dependencies_and_xlen_specific_pairs() 
 }
 
 #[test]
+fn frozen_indexed_eew64_vector_memory_catalog_requires_zve64x() {
+    use riscv_instruction_schema::ISABase;
+
+    let catalog: Vec<Instruction> =
+        serde_json::from_str(include_str!("../../../assets/riscv_instructions.json"))
+            .expect("parse embedded frozen instruction catalog");
+    let indexed_memory = catalog
+        .iter()
+        .filter(|instruction| {
+            instruction.name.ends_with("ei64.v")
+                && ["vlux", "vlox", "vsux", "vsox"]
+                    .iter()
+                    .any(|prefix| instruction.name.starts_with(prefix))
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        indexed_memory.len(),
+        32,
+        "the frozen catalog must retain every indexed EEW=64 load/store target"
+    );
+    for instruction in indexed_memory {
+        for base in [ISABase::RV32, ISABase::RV64] {
+            let requirements = instruction.required_extensions_for(base);
+            assert!(
+                requirements
+                    .iter()
+                    .any(|extension| extension.as_str() == "Zve64x"),
+                "{} must require Zve64x on {base:?}: {requirements:?}",
+                instruction.name
+            );
+        }
+    }
+
+    for width in [8, 16, 32] {
+        let name = format!("vluxei{width}.v");
+        let instruction = catalog
+            .iter()
+            .find(|instruction| instruction.name == name)
+            .unwrap_or_else(|| panic!("missing frozen catalog record {name}"));
+        for base in [ISABase::RV32, ISABase::RV64] {
+            assert!(
+                instruction
+                    .required_extensions_for(base)
+                    .iter()
+                    .all(|extension| extension.as_str() != "Zve64x"),
+                "{name} must remain available without Zve64x on {base:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn every_atomic_and_ordering_catalog_record_has_typed_concurrency_metadata() {
     use crate::march_util::{InstructionBase, lookup_instruction_metadata};
     use riscv_instruction_schema::{AtomicOperationKind, MemoryConcurrencyClass};
