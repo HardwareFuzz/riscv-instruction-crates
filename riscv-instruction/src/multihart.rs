@@ -811,13 +811,20 @@ pub fn append_bounded_hotspot_rendezvous_with_rng<R: rand::Rng>(
         }
         member_scratch.sort_by_key(|(hart_id, _, _)| *hart_id);
         let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (epoch_minimum, epoch_maximum) = hotspot_config.target_epoch_count_range;
+        let target_epoch_count = if epoch_minimum == epoch_maximum {
+            epoch_minimum
+        } else {
+            rng.random_range(epoch_minimum..=epoch_maximum)
+        };
         let prefix_inputs = member_scratch
             .iter()
             .map(|(hart_id, _, scratch)| (*hart_id, *scratch))
             .collect::<Vec<_>>();
+        let label_nonce = rng.random();
         let prefixes = build_bounded_hotspot_rendezvous_prefixes(
             group.group_index,
-            rng.random(),
+            label_nonce,
             poll_budget,
             &prefix_inputs,
             random_config.isa_profile.xlen,
@@ -826,9 +833,40 @@ pub fn append_bounded_hotspot_rendezvous_with_rng<R: rand::Rng>(
         for ((hart_id, slot, scratch), prefix) in
             member_scratch.into_iter().zip(prefixes.into_iter())
         {
-            candidate.harts[hart_id as usize][slot]
-                .pre_instructions
-                .splice(0..0, prefix);
+            let sequence = &mut candidate.harts[hart_id as usize][slot];
+            sequence.pre_instructions.splice(0..0, prefix);
+            if target_epoch_count > 1 {
+                let loop_label = format!(
+                    ".Lriscv_hotspot_epoch_{label_nonce:016x}_{}_h{hart_id}",
+                    group.group_index
+                );
+                sequence.pre_instructions.extend([
+                    protocol_li(
+                        scratch.counter,
+                        u64::from(target_epoch_count),
+                        LoadImmediatePurpose::Generic,
+                        random_config.isa_profile.xlen,
+                    )?,
+                    RiscvInstruction::Pseudo(PseudoInstruction::Label {
+                        name: loop_label.clone(),
+                    }),
+                ]);
+                let decrement = protocol_decode(
+                    &format!("addi x{}, x{}, -1", scratch.counter, scratch.counter),
+                    random_config.isa_profile.xlen,
+                    "hotspot target epoch",
+                )?;
+                let repeat = RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                    rs: IntegerRegister::new(scratch.counter).map_err(|error| {
+                        RandomGenerationError::new(
+                            "hotspot target epoch",
+                            format!("invalid epoch counter x{}: {error}", scratch.counter),
+                        )
+                    })?,
+                    label: loop_label,
+                });
+                sequence.post_instructions.splice(0..0, [decrement, repeat]);
+            }
             records.push(MultihartHotspotRendezvousMemberRecord {
                 hart_id,
                 slot,
@@ -841,6 +879,7 @@ pub fn append_bounded_hotspot_rendezvous_with_rng<R: rand::Rng>(
             .push(MultihartHotspotRendezvousRecord {
                 group_index: group.group_index,
                 poll_budget,
+                target_epoch_count,
                 members: records,
             });
     }
@@ -4950,6 +4989,7 @@ mod tests {
             scenarios: vec![scenario],
             topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         });
         (random, multihart)
     }
@@ -5777,6 +5817,11 @@ mod tests {
     fn hotspot_rendezvous_is_n_way_bounded_and_preserves_every_target() {
         let (random, mut multihart) = hotspot_config(MultihartHotspotScenario::ManyPlainWriters, 4);
         multihart.poll_budget_range = (5, 5);
+        multihart
+            .hotspot_config
+            .as_mut()
+            .expect("hotspot config")
+            .target_epoch_count_range = (4, 4);
         let requested = [
             "sw x8, 0(x5)",
             "sw x9, 0(x5)",
@@ -5797,6 +5842,7 @@ mod tests {
         assert_eq!(program.plan.hotspot_rendezvous.len(), 1);
         let rendezvous = &program.plan.hotspot_rendezvous[0];
         assert_eq!(rendezvous.poll_budget, 5);
+        assert_eq!(rendezvous.target_epoch_count, 4);
         assert_eq!(rendezvous.members.len(), 4);
         assert_eq!(
             rendezvous
@@ -5826,6 +5872,26 @@ mod tests {
         assert!(prefixes.iter().all(|line| {
             !(line.starts_with("j .Lriscv_hotspot_launch_") && line.contains("_wait_h"))
         }));
+        for hart in &program.harts {
+            let sequence = &hart[0];
+            assert!(sequence.pre_instructions.iter().any(|instruction| {
+                instruction
+                    .to_string()
+                    .starts_with(".Lriscv_hotspot_epoch_")
+            }));
+            assert!(sequence.pre_instructions.iter().any(|instruction| {
+                instruction.to_string().starts_with("li x")
+                    && instruction.to_string().ends_with(", 4")
+            }));
+            assert!(sequence.post_instructions.iter().any(|instruction| {
+                instruction.to_string().starts_with("addi x")
+                    && instruction.to_string().ends_with(", -1")
+            }));
+            assert!(sequence.post_instructions.iter().any(|instruction| {
+                instruction.to_string().starts_with("bnez x")
+                    && instruction.to_string().contains(".Lriscv_hotspot_epoch_")
+            }));
+        }
         assert!(program.plan.generator_loops_are_bounded);
     }
 

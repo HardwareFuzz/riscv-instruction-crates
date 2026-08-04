@@ -22,7 +22,9 @@
   catch-all。
 - `append_bounded_hotspot_rendezvous_with_rng()` 给选中的 hotspot 增加真正的 N 路 launch rendezvous。
   每个 hart 发布独立 ready word，再以本地 countdown 扫描所有其他参与者；任一 hart 缺席时仍会在预算
-  耗尽后执行原 target，不会形成 N 路互等死锁。
+  耗尽后执行原 target，不会形成 N 路互等死锁。`target_epoch_count_range` 还可让每个参与 hart 在 rendezvous
+  后以本地有限 counter 重复执行同一个原始 typed target，增加 cache-line bouncing、store-buffer 与 AMO
+  contention 压力；上限固定为 1024，每个循环都可静态看到退出分支。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
   `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
   cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后
@@ -69,9 +71,11 @@ pair planner 使用 frozen catalog 的 typed concurrency metadata，显式覆盖
 
 hotspot 与 pairwise coupling 使用同一套 typed class 和严格地址重定位，但两者分开计数。hotspot 的每个
 member 必须来自不同 hart、使用不同原始 slot；生成器先保留 hotspot slots，再从剩余 slots 中建立普通
-pair 和寄存器依赖，因此不会把同一 target 重复执行来伪造 N-hart 压力。机器可读 plan 保存 group index、
+pair 和寄存器依赖，因此不会把同一 target 当成多个成员来伪造 N-hart 压力。配置的多 epoch 只增加每个
+真实成员的有限动态执行次数，不改变 group 分母。机器可读 plan 保存 group index、
 scenario、topology、anchor effective address、每个成员自己的 effective address、每个 hart 的最终 slot、
-原始 typed opcode、memory class，以及可选 N-way rendezvous 的 poll budget 和 helper registers。
+原始 typed opcode、memory class，以及可选 N-way rendezvous 的 poll budget、target epoch count 和 helper
+registers。
 
 `prefer_writer_pressure=true` 时，pair planner 会在用户已经允许的 scenario 中优先尝试
 `PlainStoreStore`、`AtomicWithPlainStore` 和 `AtomicAtomic`，提高 store buffer、coherence invalidation
@@ -108,7 +112,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
 `SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
 为空或重复、FENCE/Zawrs/CMO/vector-memory/stack-frame protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
-超过实际程序、或窄地址窗口无法实现选定 topology
+超过实际程序、hotspot epoch 域超出 `1..=1024`、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 
 ### 规范依据和终止性边界

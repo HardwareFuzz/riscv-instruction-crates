@@ -164,7 +164,15 @@ pub struct MultihartHotspotRendezvousMemberRecord {
 pub struct MultihartHotspotRendezvousRecord {
     pub group_index: usize,
     pub poll_budget: u32,
+    /// Finite number of dynamic executions of every member's original typed
+    /// target after the launch rendezvous.  Old persisted records ran once.
+    #[serde(default = "default_hotspot_target_epoch_count")]
+    pub target_epoch_count: u32,
     pub members: Vec<MultihartHotspotRendezvousMemberRecord>,
+}
+
+const fn default_hotspot_target_epoch_count() -> u32 {
+    1
 }
 
 /// Stateful publisher/observer protocol centered on an original typed fence.

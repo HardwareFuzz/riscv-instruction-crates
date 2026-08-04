@@ -1113,6 +1113,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
             topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         }),
         ..valid.clone()
     }
@@ -1127,6 +1128,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
             topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         }),
         ..valid.clone()
     }
@@ -1144,6 +1146,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             ],
             topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         }),
         ..valid.clone()
     }
@@ -1161,6 +1164,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
                 MultihartHotspotTopology::SameCacheLine,
             ],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         }),
         ..valid.clone()
     }
@@ -1175,6 +1179,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
             topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
+            target_epoch_count_range: (1, 1),
         }),
         ..valid.clone()
     };
@@ -1185,6 +1190,30 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     hotspot
         .validate_hart_count(4)
         .expect("the complete 3..=4 participant domain fits four harts");
+
+    for invalid_epoch_range in [
+        (0, 1),
+        (4, 3),
+        (
+            1,
+            MultihartHotspotConfig::MAX_TARGET_EPOCH_COUNT.saturating_add(1),
+        ),
+    ] {
+        let error = MultihartSequenceConfig {
+            hotspot_config: Some(MultihartHotspotConfig {
+                group_count: 1,
+                participant_hart_count_range: (3, 4),
+                scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+                topologies: vec![MultihartHotspotTopology::SameAddress],
+                rendezvous_ratio: 1.0,
+                target_epoch_count_range: invalid_epoch_range,
+            }),
+            ..valid.clone()
+        }
+        .validate()
+        .expect_err("hotspot epochs must always be finite and locally bounded");
+        assert!(error.to_string().contains("target_epoch_count_range"));
+    }
 
     let error = MultihartSequenceConfig {
         cross_hart_fence_config: Some(CrossHartFenceConfig {

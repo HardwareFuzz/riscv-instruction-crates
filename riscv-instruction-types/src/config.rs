@@ -666,11 +666,23 @@ pub struct MultihartHotspotConfig {
     /// Fraction of realized groups receiving an N-way bounded launch
     /// rendezvous in the high-level executable-program entrypoint.
     pub rendezvous_ratio: f64,
+    /// Inclusive number of dynamic executions of each original typed target
+    /// after a selected group's bounded launch rendezvous.  Repeating the
+    /// static target increases contention without cloning, replacing, or
+    /// deleting its typed instruction record.
+    #[serde(default = "MultihartHotspotConfig::default_target_epoch_count_range")]
+    pub target_epoch_count_range: (u32, u32),
 }
 
 impl MultihartHotspotConfig {
+    pub const MAX_TARGET_EPOCH_COUNT: u32 = 1_024;
+
     fn default_topologies() -> Vec<MultihartHotspotTopology> {
         vec![MultihartHotspotTopology::SameAddress]
+    }
+
+    fn default_target_epoch_count_range() -> (u32, u32) {
+        (1, 1)
     }
 
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
@@ -732,6 +744,19 @@ impl MultihartHotspotConfig {
                 format!(
                     "rendezvous_ratio must be finite and in [0, 1], got {}",
                     self.rendezvous_ratio
+                ),
+            ));
+        }
+        let (epoch_minimum, epoch_maximum) = self.target_epoch_count_range;
+        if epoch_minimum == 0
+            || epoch_minimum > epoch_maximum
+            || epoch_maximum > Self::MAX_TARGET_EPOCH_COUNT
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                format!(
+                    "target_epoch_count_range must be nonempty and within 1..={}, got {epoch_minimum}..={epoch_maximum}",
+                    Self::MAX_TARGET_EPOCH_COUNT
                 ),
             ));
         }
