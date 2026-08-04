@@ -1,12 +1,27 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartInteractionGraph, MultihartInteractionKind, RegisterBank,
-    RegisterDependencyPattern, XLen,
+    MultihartAddressTopology, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern, XLen,
 };
+
+/// Reduced typed concurrency class persisted for each coupled target.  LR/SC
+/// and waits use their dedicated protocol records rather than this generic
+/// fixed-footprint classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartMemoryAccessClass {
+    PlainLoad,
+    PlainStore,
+    AtomicRmw,
+    CompareAndSwap,
+    AcquireLoad,
+    ReleaseStore,
+    PrefetchHint,
+    OtherFixedMemory,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneratedRegisterDependencyChain {
@@ -64,6 +79,12 @@ pub struct MultihartCoupledSlot {
     pub hart_b_slot: usize,
     pub interaction_kind: MultihartInteractionKind,
     pub address_topology: Option<MultihartAddressTopology>,
+    #[serde(default)]
+    pub memory_scenario: Option<MultihartMemoryInteractionScenario>,
+    #[serde(default)]
+    pub hart_a_memory_class: Option<MultihartMemoryAccessClass>,
+    #[serde(default)]
+    pub hart_b_memory_class: Option<MultihartMemoryAccessClass>,
     pub register_numbers_correlated: bool,
     pub memory_addresses_related: bool,
 }
@@ -116,9 +137,13 @@ pub struct MultihartSequencePlan {
     pub final_slot_counts: Vec<usize>,
     pub target_interaction_count: usize,
     pub realized_shared_memory_count: usize,
+    #[serde(default)]
+    pub realized_partial_overlap_count: usize,
     pub realized_false_sharing_count: usize,
     pub realized_disjoint_control_count: usize,
     pub realized_correlated_register_count: usize,
+    #[serde(default)]
+    pub realized_memory_scenario_counts: BTreeMap<MultihartMemoryInteractionScenario, usize>,
     pub coupled_slots: Vec<MultihartCoupledSlot>,
     /// Bounded launch synchronization added to a configured subset of
     /// `coupled_slots`.  Old persisted plans deserialize this as an empty list.

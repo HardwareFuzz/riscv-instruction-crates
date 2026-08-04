@@ -356,21 +356,59 @@ impl CrossHartLrScScenario {
 /// sequences.  These names describe actual shared-memory topology; matching
 /// `xN` register numbers in different harts is intentionally not called an
 /// interaction because architectural register files are hart-local.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MultihartAddressTopology {
     /// Both targets use the same effective byte address.
     SameAddress,
-    /// Targets use non-overlapping addresses in one 64-byte cache line.
+    /// The two fixed-width footprints overlap, but begin at different byte
+    /// addresses.  This is useful for mixed-width and byte-lane hazards.
+    PartialOverlap,
+    /// Targets use non-overlapping addresses in one configured cache block.
     SameCacheLine,
-    /// Targets use addresses in different 64-byte cache lines.
+    /// Targets use addresses in different configured cache blocks.
     DifferentCacheLine,
 }
 
 impl MultihartAddressTopology {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::SameAddress,
+        Self::PartialOverlap,
         Self::SameCacheLine,
         Self::DifferentCacheLine,
+    ];
+
+    pub const fn shares_bytes(self) -> bool {
+        matches!(self, Self::SameAddress | Self::PartialOverlap)
+    }
+}
+
+/// Typed relationship requested between the two target instruction families
+/// of a coupled memory pair.  These scenarios control sampling only; they do
+/// not claim an ordering or a particular observed result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartMemoryInteractionScenario {
+    PlainLoadLoad,
+    PlainStoreStore,
+    PlainLoadStore,
+    AtomicAtomic,
+    AtomicWithPlainLoad,
+    AtomicWithPlainStore,
+    AcquireRelease,
+    PrefetchWithStore,
+    AnyMemory,
+}
+
+impl MultihartMemoryInteractionScenario {
+    pub const ALL: [Self; 9] = [
+        Self::PlainLoadLoad,
+        Self::PlainStoreStore,
+        Self::PlainLoadStore,
+        Self::AtomicAtomic,
+        Self::AtomicWithPlainLoad,
+        Self::AtomicWithPlainStore,
+        Self::AcquireRelease,
+        Self::PrefetchWithStore,
+        Self::AnyMemory,
     ];
 }
 
@@ -469,6 +507,12 @@ pub struct MultihartSequenceConfig {
     /// resulting plan. Empty is rejected for every multi-hart program.
     #[serde(default = "MultihartSequenceConfig::default_interaction_graphs")]
     pub interaction_graphs: Vec<MultihartInteractionGraph>,
+    /// Typed memory-family relationships available to the pair planner.  The
+    /// planner selects only scenarios that the already generated exact opcode
+    /// streams can realize; it never substitutes a scenario outside this
+    /// domain.  `AnyMemory` is an explicit catch-all, not an implicit fallback.
+    #[serde(default = "MultihartSequenceConfig::default_memory_interaction_scenarios")]
+    pub memory_interaction_scenarios: Vec<MultihartMemoryInteractionScenario>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -522,6 +566,10 @@ impl MultihartSequenceConfig {
 
     fn default_interaction_graphs() -> Vec<MultihartInteractionGraph> {
         MultihartInteractionGraph::ALL.to_vec()
+    }
+
+    fn default_memory_interaction_scenarios() -> Vec<MultihartMemoryInteractionScenario> {
+        MultihartMemoryInteractionScenario::ALL.to_vec()
     }
 
     const fn default_correlated_register_slot_ratio() -> f64 {
@@ -587,6 +635,12 @@ impl MultihartSequenceConfig {
                 "interaction_graphs must contain at least one connected N-hart graph",
             ));
         }
+        if self.interaction_slot_ratio > 0.0 && self.memory_interaction_scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                "memory_interaction_scenarios is empty while interaction_slot_ratio is nonzero",
+            ));
+        }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
             .interaction_graphs
@@ -597,6 +651,30 @@ impl MultihartSequenceConfig {
             return Err(RandomGenerationError::new(
                 "MultihartSequenceConfig",
                 format!("interaction_graphs contains duplicate {duplicate:?}"),
+            ));
+        }
+        let mut unique_topologies = std::collections::HashSet::new();
+        if let Some(duplicate) = self
+            .address_topologies
+            .iter()
+            .copied()
+            .find(|topology| !unique_topologies.insert(*topology))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                format!("address_topologies contains duplicate {duplicate:?}"),
+            ));
+        }
+        let mut unique_scenarios = std::collections::HashSet::new();
+        if let Some(duplicate) = self
+            .memory_interaction_scenarios
+            .iter()
+            .copied()
+            .find(|scenario| !unique_scenarios.insert(*scenario))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                format!("memory_interaction_scenarios contains duplicate {duplicate:?}"),
             ));
         }
         if self.poll_budget_range.0 == 0 || self.poll_budget_range.0 > self.poll_budget_range.1 {
@@ -656,6 +734,7 @@ impl Default for MultihartSequenceConfig {
             prefer_focused_sequences: Self::default_prefer_focused_sequences(),
             address_topologies: Self::default_address_topologies(),
             interaction_graphs: Self::default_interaction_graphs(),
+            memory_interaction_scenarios: Self::default_memory_interaction_scenarios(),
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

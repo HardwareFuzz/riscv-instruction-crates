@@ -9,20 +9,23 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rand::seq::SliceRandom as _;
+use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartLrScProtocolRecord,
     CrossHartLrScScenario, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartIsaCapabilities, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    ValidatedValue, XLen, XLenImmediate,
+    MultihartInteractionKind, MultihartIsaCapabilities, MultihartMemoryAccessClass,
+    MultihartMemoryInteractionScenario, MultihartSequenceConfig, MultihartSequencePlan,
+    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
+    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
+    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen,
+    XLenImmediate,
 };
 
 use crate::RiscvInstruction;
+use crate::march_util::lookup_instruction_metadata;
 use crate::sequence_generator::{
     ExtensionSequenceSource, GenerationPlan, generate_sequences_with_rng_filtered,
 };
@@ -62,6 +65,9 @@ struct SelectedPair<T> {
     hart_b_sequence: InstructionSequence<T>,
     kind: MultihartInteractionKind,
     topology: Option<MultihartAddressTopology>,
+    memory_scenario: Option<MultihartMemoryInteractionScenario>,
+    hart_a_memory_class: Option<MultihartMemoryAccessClass>,
+    hart_b_memory_class: Option<MultihartMemoryAccessClass>,
     registers_correlated: bool,
     memory_related: bool,
 }
@@ -678,6 +684,9 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
                     MultihartAddressTopology::SameAddress
                 },
             ),
+            memory_scenario: None,
+            hart_a_memory_class: None,
+            hart_b_memory_class: None,
             register_numbers_correlated: true,
             memory_addresses_related: true,
         });
@@ -1058,32 +1067,117 @@ fn build_bounded_lr_sc_protocol(
 
 fn sequence_is_atomic_memory_target<T>(sequence: &InstructionSequence<T>) -> bool
 where
-    T: InstructionSequenceHints,
+    T: InstructionSequenceHints + RuntimeOperandAccess,
 {
     if sequence.instruction.sequence_lr_sc_operation().is_some() {
         return true;
     }
-    sequence
+    sequence_memory_access_class(sequence).is_some_and(class_is_atomic_access)
+}
+
+fn sequence_memory_access_class<T>(
+    sequence: &InstructionSequence<T>,
+) -> Option<MultihartMemoryAccessClass>
+where
+    T: InstructionSequenceHints + RuntimeOperandAccess,
+{
+    let has_fixed_memory = sequence
+        .instruction
+        .memory_operands()
+        .into_iter()
+        .any(|operand| {
+            matches!(
+                operand.access,
+                RuntimeMemoryAccess::Fixed { .. } | RuntimeMemoryAccess::Prefetch
+            )
+        });
+    if !has_fixed_memory {
+        return None;
+    }
+    let class = sequence
         .instruction
         .sequence_catalog_instruction_name()
-        .is_some_and(|name| {
-            name.starts_with("amo")
-                || name.starts_with("ssamo")
-                || matches!(
-                    name,
-                    "lb.aq"
-                        | "lbu.aq"
-                        | "lh.aq"
-                        | "lhu.aq"
-                        | "lw.aq"
-                        | "lwu.aq"
-                        | "ld.aq"
-                        | "sb.rl"
-                        | "sh.rl"
-                        | "sw.rl"
-                        | "sd.rl"
-                )
-        })
+        .and_then(lookup_instruction_metadata)
+        .and_then(|metadata| metadata.concurrency_semantics())
+        .map(|semantics| semantics.class);
+    Some(match class {
+        Some(MemoryConcurrencyClass::PlainLoad) => MultihartMemoryAccessClass::PlainLoad,
+        Some(MemoryConcurrencyClass::PlainStore) => MultihartMemoryAccessClass::PlainStore,
+        Some(MemoryConcurrencyClass::AtomicRmw) => MultihartMemoryAccessClass::AtomicRmw,
+        Some(MemoryConcurrencyClass::CompareAndSwap) => MultihartMemoryAccessClass::CompareAndSwap,
+        Some(MemoryConcurrencyClass::AcquireLoad) => MultihartMemoryAccessClass::AcquireLoad,
+        Some(MemoryConcurrencyClass::ReleaseStore) => MultihartMemoryAccessClass::ReleaseStore,
+        Some(MemoryConcurrencyClass::PrefetchHint) => MultihartMemoryAccessClass::PrefetchHint,
+        _ => MultihartMemoryAccessClass::OtherFixedMemory,
+    })
+}
+
+fn class_is_atomic_rmw(class: MultihartMemoryAccessClass) -> bool {
+    matches!(
+        class,
+        MultihartMemoryAccessClass::AtomicRmw | MultihartMemoryAccessClass::CompareAndSwap
+    )
+}
+
+fn class_is_atomic_access(class: MultihartMemoryAccessClass) -> bool {
+    class_is_atomic_rmw(class)
+        || matches!(
+            class,
+            MultihartMemoryAccessClass::AcquireLoad | MultihartMemoryAccessClass::ReleaseStore
+        )
+}
+
+fn pair_matches_memory_scenario(
+    left: MultihartMemoryAccessClass,
+    right: MultihartMemoryAccessClass,
+    scenario: MultihartMemoryInteractionScenario,
+) -> bool {
+    use MultihartMemoryAccessClass as Class;
+    use MultihartMemoryInteractionScenario as Scenario;
+    let either = |a, b| (left == a && right == b) || (left == b && right == a);
+    match scenario {
+        Scenario::PlainLoadLoad => left == Class::PlainLoad && right == Class::PlainLoad,
+        Scenario::PlainStoreStore => left == Class::PlainStore && right == Class::PlainStore,
+        Scenario::PlainLoadStore => either(Class::PlainLoad, Class::PlainStore),
+        Scenario::AtomicAtomic => class_is_atomic_rmw(left) && class_is_atomic_rmw(right),
+        Scenario::AtomicWithPlainLoad => {
+            (class_is_atomic_rmw(left) && right == Class::PlainLoad)
+                || (class_is_atomic_rmw(right) && left == Class::PlainLoad)
+        }
+        Scenario::AtomicWithPlainStore => {
+            (class_is_atomic_rmw(left) && right == Class::PlainStore)
+                || (class_is_atomic_rmw(right) && left == Class::PlainStore)
+        }
+        Scenario::AcquireRelease => either(Class::AcquireLoad, Class::ReleaseStore),
+        Scenario::PrefetchWithStore => {
+            (left == Class::PrefetchHint
+                && matches!(right, Class::PlainStore | Class::ReleaseStore))
+                || (right == Class::PrefetchHint
+                    && matches!(left, Class::PlainStore | Class::ReleaseStore))
+        }
+        Scenario::AnyMemory => true,
+    }
+}
+
+fn classify_memory_scenario(
+    left: MultihartMemoryAccessClass,
+    right: MultihartMemoryAccessClass,
+) -> MultihartMemoryInteractionScenario {
+    for scenario in [
+        MultihartMemoryInteractionScenario::AcquireRelease,
+        MultihartMemoryInteractionScenario::AtomicAtomic,
+        MultihartMemoryInteractionScenario::AtomicWithPlainLoad,
+        MultihartMemoryInteractionScenario::AtomicWithPlainStore,
+        MultihartMemoryInteractionScenario::PrefetchWithStore,
+        MultihartMemoryInteractionScenario::PlainLoadLoad,
+        MultihartMemoryInteractionScenario::PlainStoreStore,
+        MultihartMemoryInteractionScenario::PlainLoadStore,
+    ] {
+        if pair_matches_memory_scenario(left, right, scenario) {
+            return scenario;
+        }
+    }
+    MultihartMemoryInteractionScenario::AnyMemory
 }
 
 fn required_sequence_alignment<T>(
@@ -1287,7 +1381,13 @@ where
         apply_instruction_stream_generation_constraints(&mut stream, random_config, constraints)?;
         harts.push(stream);
     }
-    build_multihart_instruction_program_with_rng(harts, random_config, multihart_config, rng)
+    build_multihart_instruction_program_with_rng_and_constraints(
+        harts,
+        random_config,
+        multihart_config,
+        constraints,
+        rng,
+    )
 }
 
 /// High-level N-hart generation entrypoint used by execution harnesses.  It
@@ -1355,8 +1455,31 @@ where
     T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
     R: rand::Rng,
 {
+    build_multihart_instruction_program_with_rng_and_constraints(
+        harts,
+        random_config,
+        config,
+        InstructionStreamGenerationConstraints::default(),
+        rng,
+    )
+}
+
+/// Relate and schedule already constrained typed streams while preserving the
+/// caller's exact alignment contract during every cross-hart relocation.
+pub fn build_multihart_instruction_program_with_rng_and_constraints<T, R>(
+    harts: Vec<Vec<InstructionSequence<T>>>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    constraints: InstructionStreamGenerationConstraints,
+    rng: &mut R,
+) -> Result<MultihartInstructionProgram<T>, RandomGenerationError>
+where
+    T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+    R: rand::Rng,
+{
     random_config.validate()?;
     config.validate()?;
+    constraints.validate()?;
     let hart_count = u32::try_from(harts.len()).map_err(|_| {
         RandomGenerationError::new("multihart program", "hart count does not fit u32")
     })?;
@@ -1389,13 +1512,14 @@ where
     let mut edge_cursor = 0usize;
     for request_shared in shared_requests {
         let mut selected = None;
+        let mut last_selection_error = None;
         for offset in 0..edges.len() {
             let edge_index = (edge_cursor + offset) % edges.len();
             let (hart_a, hart_b) = edges[edge_index];
             let (used_a, used_b) = two_mut(&mut used, hart_a, hart_b);
             let mut one_pair_config = config.clone();
             one_pair_config.shared_address_ratio = if request_shared { 1.0 } else { 0.0 };
-            if let Ok(mut candidate) = select_memory_pairs(
+            match select_memory_pairs(
                 hart_a,
                 hart_b,
                 &harts[hart_a],
@@ -1403,22 +1527,30 @@ where
                 1,
                 random_config,
                 &one_pair_config,
+                constraints,
                 used_a,
                 used_b,
                 rng,
             ) {
-                selected = candidate.pop();
-                if selected.is_some() {
-                    edge_cursor = (edge_index + 1) % edges.len();
-                    break;
+                Ok(mut candidate) => {
+                    selected = candidate.pop();
+                    if selected.is_some() {
+                        edge_cursor = (edge_index + 1) % edges.len();
+                        break;
+                    }
                 }
+                Err(error) => last_selection_error = Some(error),
             }
         }
         pairs.push(selected.ok_or_else(|| {
+            let detail = last_selection_error
+                .as_ref()
+                .map(|error| format!("; last typed-pair rejection: {error}"))
+                .unwrap_or_default();
             RandomGenerationError::new(
                 "multihart interaction graph",
                 format!(
-                    "cannot realize requested {} memory pair {}/{} across {interaction_graph:?}; no target was dropped",
+                    "cannot realize requested {} memory pair {}/{} across {interaction_graph:?}; no target was dropped{detail}",
                     if request_shared { "shared" } else { "non-shared" },
                     pairs.len() + 1,
                     target_interaction_count,
@@ -1477,9 +1609,11 @@ where
         final_slot_counts: scheduled.harts.iter().map(Vec::len).collect(),
         target_interaction_count,
         realized_shared_memory_count: 0,
+        realized_partial_overlap_count: 0,
         realized_false_sharing_count: 0,
         realized_disjoint_control_count: 0,
         realized_correlated_register_count: 0,
+        realized_memory_scenario_counts: std::collections::BTreeMap::new(),
         coupled_slots: scheduled.coupled_slots,
         coupled_target_rendezvous: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
@@ -1496,17 +1630,33 @@ where
         if coupled.interaction_kind == MultihartInteractionKind::CorrelatedHartLocalRegisters {
             plan.realized_correlated_register_count += 1;
         }
+        if let Some(scenario) = coupled.memory_scenario {
+            *plan
+                .realized_memory_scenario_counts
+                .entry(scenario)
+                .or_insert(0) += 1;
+        }
         match coupled.address_topology {
             Some(MultihartAddressTopology::SameAddress) => {
                 plan.realized_shared_memory_count += 1;
                 plan.shared_base_address_sequence_indices[hart_a].insert(coupled.hart_a_slot);
                 plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
             }
+            Some(MultihartAddressTopology::PartialOverlap) => {
+                plan.realized_shared_memory_count += 1;
+                plan.realized_partial_overlap_count += 1;
+                plan.shared_base_address_sequence_indices[hart_a].insert(coupled.hart_a_slot);
+                plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
+            }
             Some(MultihartAddressTopology::SameCacheLine) => {
                 plan.realized_false_sharing_count += 1;
+                plan.shared_base_address_sequence_indices[hart_a].insert(coupled.hart_a_slot);
+                plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
             }
             Some(MultihartAddressTopology::DifferentCacheLine) => {
                 plan.realized_disjoint_control_count += 1;
+                plan.shared_base_address_sequence_indices[hart_a].insert(coupled.hart_a_slot);
+                plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
             }
             None => {}
         }
@@ -1574,6 +1724,7 @@ fn select_memory_pairs<T, R>(
     target: usize,
     random_config: &RandomConfig,
     config: &MultihartSequenceConfig,
+    constraints: InstructionStreamGenerationConstraints,
     used_hart0: &mut HashSet<usize>,
     used_hart1: &mut HashSet<usize>,
     rng: &mut R,
@@ -1589,20 +1740,23 @@ where
     let mut candidates1 = candidate_slots(hart1, true, config.prefer_focused_sequences, rng);
     let shared_target = ratio_count(target, config.shared_address_ratio);
     let nonshared_target = target - shared_target;
-    let has_shared = config
+    let shared = config
         .address_topologies
-        .contains(&MultihartAddressTopology::SameAddress);
+        .iter()
+        .copied()
+        .filter(|topology| topology.shares_bytes())
+        .collect::<Vec<_>>();
     let nonshared = config
         .address_topologies
         .iter()
         .copied()
-        .filter(|topology| *topology != MultihartAddressTopology::SameAddress)
+        .filter(|topology| !topology.shares_bytes())
         .collect::<Vec<_>>();
-    if shared_target > 0 && !has_shared {
+    if shared_target > 0 && shared.is_empty() {
         return Err(RandomGenerationError::new(
             "multihart address topology",
             format!(
-                "shared_address_ratio requests {shared_target} same-address pair(s), but SameAddress is absent from address_topologies"
+                "shared_address_ratio requests {shared_target} byte-sharing pair(s), but neither SameAddress nor PartialOverlap is present in address_topologies"
             ),
         ));
     }
@@ -1614,6 +1768,17 @@ where
             ),
         ));
     }
+    if nonshared_target > 0
+        && random_config
+            .memory_access_config
+            .cache_block_size_bytes
+            .is_none()
+    {
+        return Err(RandomGenerationError::new(
+            "multihart address topology",
+            "SameCacheLine/DifferentCacheLine require memory_access_config.cache_block_size_bytes",
+        ));
+    }
     let mut shared_requests = Vec::with_capacity(target);
     shared_requests.extend(std::iter::repeat_n(true, shared_target));
     shared_requests.extend(std::iter::repeat_n(false, nonshared_target));
@@ -1622,44 +1787,95 @@ where
 
     for request_shared in shared_requests {
         let mut topology_domain = if request_shared {
-            vec![MultihartAddressTopology::SameAddress]
+            shared.clone()
         } else {
             nonshared.clone()
         };
         topology_domain.shuffle(rng);
+        let mut scenario_domain = config
+            .memory_interaction_scenarios
+            .iter()
+            .copied()
+            .filter(|scenario| *scenario != MultihartMemoryInteractionScenario::AnyMemory)
+            .collect::<Vec<_>>();
+        scenario_domain.shuffle(rng);
+        if config
+            .memory_interaction_scenarios
+            .contains(&MultihartMemoryInteractionScenario::AnyMemory)
+        {
+            // AnyMemory is an explicit final domain member.  Directed typed
+            // relationships get the first chance when both are configured.
+            scenario_domain.push(MultihartMemoryInteractionScenario::AnyMemory);
+        }
         let mut realized = None;
-        'topology: for topology in topology_domain.iter().copied() {
-            for &slot1 in &candidates1 {
-                if used_hart1.contains(&slot1) {
-                    continue;
-                }
-                for &slot0 in &candidates0 {
-                    if used_hart0.contains(&slot0) {
+        'scenario: for requested_scenario in scenario_domain.iter().copied() {
+            for topology in topology_domain.iter().copied() {
+                for &slot1 in &candidates1 {
+                    if used_hart1.contains(&slot1) {
                         continue;
                     }
-                    if let Some((rewritten, registers_correlated)) = attempt_memory_topology(
-                        &hart0[slot0],
-                        &hart1[slot1],
-                        topology,
-                        random_config,
-                    ) {
-                        realized = Some((slot0, slot1, rewritten, registers_correlated, topology));
-                        break 'topology;
+                    let Some(right_class) = sequence_memory_access_class(&hart1[slot1]) else {
+                        continue;
+                    };
+                    for &slot0 in &candidates0 {
+                        if used_hart0.contains(&slot0) {
+                            continue;
+                        }
+                        let Some(left_class) = sequence_memory_access_class(&hart0[slot0]) else {
+                            continue;
+                        };
+                        if !pair_matches_memory_scenario(
+                            left_class,
+                            right_class,
+                            requested_scenario,
+                        ) {
+                            continue;
+                        }
+                        if let Some((rewritten, registers_correlated)) = attempt_memory_topology(
+                            &hart0[slot0],
+                            &hart1[slot1],
+                            topology,
+                            random_config,
+                            constraints,
+                        ) {
+                            realized = Some((
+                                slot0,
+                                slot1,
+                                rewritten,
+                                registers_correlated,
+                                topology,
+                                classify_memory_scenario(left_class, right_class),
+                                left_class,
+                                right_class,
+                            ));
+                            break 'scenario;
+                        }
                     }
                 }
             }
         }
-        let Some((slot0, slot1, rewritten, registers_correlated, topology)) = realized else {
+        let Some((
+            slot0,
+            slot1,
+            rewritten,
+            registers_correlated,
+            topology,
+            memory_scenario,
+            hart_a_memory_class,
+            hart_b_memory_class,
+        )) = realized
+        else {
             return Err(RandomGenerationError::new(
                 "multihart address topology",
                 format!(
-                    "cannot realize any configured {} topology {:?} after selecting {} of {target}; no target was dropped and no unconfigured topology was substituted",
+                    "cannot realize any configured {} topology {:?} with typed memory scenario domain {:?} after selecting {} of {target}; no target was dropped and no unconfigured scenario/topology was substituted",
                     if request_shared {
                         "shared"
                     } else {
                         "non-shared"
                     },
                     topology_domain,
+                    scenario_domain,
                     selected.len(),
                 ),
             ));
@@ -1674,8 +1890,11 @@ where
             hart_b_id,
             hart_b_original_slot: slot1,
             hart_a_sequence: hart0[slot0].clone(),
-            kind: interaction_kind(&hart0[slot0], &rewritten),
+            kind: interaction_kind(hart_a_memory_class, hart_b_memory_class),
             topology: Some(topology),
+            memory_scenario: Some(memory_scenario),
+            hart_a_memory_class: Some(hart_a_memory_class),
+            hart_b_memory_class: Some(hart_b_memory_class),
             hart_b_sequence: rewritten,
             registers_correlated,
             memory_related: true,
@@ -1729,6 +1948,9 @@ where
                     hart_b_sequence: rewritten,
                     kind: MultihartInteractionKind::CorrelatedHartLocalRegisters,
                     topology: None,
+                    memory_scenario: None,
+                    hart_a_memory_class: None,
+                    hart_b_memory_class: None,
                     registers_correlated: true,
                     memory_related: false,
                 });
@@ -1853,6 +2075,9 @@ where
                     hart_b_slot,
                     interaction_kind: pair.kind,
                     address_topology: pair.topology,
+                    memory_scenario: pair.memory_scenario,
+                    hart_a_memory_class: pair.hart_a_memory_class,
+                    hart_b_memory_class: pair.hart_b_memory_class,
                     register_numbers_correlated: pair.registers_correlated,
                     memory_addresses_related: pair.memory_related,
                 });
@@ -1884,21 +2109,11 @@ where
     }
 }
 
-fn interaction_kind<T>(
-    hart0: &InstructionSequence<T>,
-    hart1: &InstructionSequence<T>,
-) -> MultihartInteractionKind
-where
-    T: InstructionSequenceHints,
-{
-    let atomic = |sequence: &InstructionSequence<T>| {
-        sequence.instruction.sequence_lr_sc_operation().is_some()
-            || sequence
-                .instruction
-                .sequence_catalog_instruction_name()
-                .is_some_and(|name| name.starts_with("amo") || name.starts_with("ssamo"))
-    };
-    match (atomic(hart0), atomic(hart1)) {
+fn interaction_kind(
+    left: MultihartMemoryAccessClass,
+    right: MultihartMemoryAccessClass,
+) -> MultihartInteractionKind {
+    match (class_is_atomic_access(left), class_is_atomic_access(right)) {
         (true, true) => MultihartInteractionKind::AtomicContention,
         (true, false) | (false, true) => MultihartInteractionKind::AtomicWithPlainMemory,
         (false, false) => MultihartInteractionKind::PlainMemory,
@@ -2132,39 +2347,150 @@ fn target_effective_address(
     source_effective: u64,
     source_width: u16,
     target_width: u16,
+    target_alignment: u16,
     topology: MultihartAddressTopology,
     range: (u64, u64),
+    cache_block_size_bytes: Option<u32>,
 ) -> Option<u64> {
-    let source_end = source_effective.checked_add(u64::from(source_width).saturating_sub(1))?;
+    let source_width = u64::from(source_width);
+    let target_width = u64::from(target_width);
+    let target_alignment = u64::from(target_alignment.max(1));
+    if source_width == 0 || target_width == 0 || range.0 > range.1 {
+        return None;
+    }
+    let source_end = source_effective.checked_add(source_width - 1)?;
+    let target_fits = |candidate: u64, upper_bound: u64| {
+        candidate >= range.0
+            && candidate % target_alignment == 0
+            && candidate
+                .checked_add(target_width - 1)
+                .is_some_and(|end| end <= range.1 && end <= upper_bound)
+    };
+    let align_up = |value: u64| {
+        let remainder = value % target_alignment;
+        if remainder == 0 {
+            Some(value)
+        } else {
+            value.checked_add(target_alignment - remainder)
+        }
+    };
     match topology {
-        MultihartAddressTopology::SameAddress => Some(source_effective),
-        MultihartAddressTopology::SameCacheLine => {
-            let line = source_effective & !63;
-            let target_width = u64::from(target_width);
-            let mut candidates = [line, line + 16, line + 32, line + 48].into_iter();
-            candidates.find(|candidate| {
-                let Some(end) = candidate.checked_add(target_width.saturating_sub(1)) else {
-                    return false;
+        MultihartAddressTopology::SameAddress => {
+            target_fits(source_effective, range.1).then_some(source_effective)
+        }
+        MultihartAddressTopology::PartialOverlap => {
+            let first = source_effective.saturating_sub(target_width - 1);
+            let last = source_end;
+            let mut candidate = align_up(first)?;
+            let mut best = None;
+            while candidate <= last {
+                if candidate != source_effective && target_fits(candidate, range.1) {
+                    let target_end = candidate.checked_add(target_width - 1)?;
+                    let overlap_start = candidate.max(source_effective);
+                    let overlap_end = target_end.min(source_end);
+                    if overlap_start <= overlap_end {
+                        let overlap = overlap_end - overlap_start + 1;
+                        let distance = candidate.abs_diff(source_effective);
+                        let score = (overlap, std::cmp::Reverse(distance), candidate);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(best_score, _)| score > *best_score)
+                        {
+                            best = Some((score, candidate));
+                        }
+                    }
+                }
+                if candidate == last {
+                    break;
+                }
+                let Some(next) = candidate.checked_add(target_alignment) else {
+                    break;
                 };
-                *candidate >= range.0
-                    && end <= range.1
-                    && (*candidate & !63) == line
-                    && (end < source_effective || *candidate > source_end)
-            })
+                candidate = next;
+            }
+            best.map(|(_, candidate)| candidate)
+        }
+        MultihartAddressTopology::SameCacheLine => {
+            let block_size = u64::from(cache_block_size_bytes?);
+            let block = source_effective & !(block_size - 1);
+            let block_end = block.checked_add(block_size - 1)?;
+            if source_end > block_end {
+                return None;
+            }
+            let after_start = source_end.checked_add(1)?.max(block).max(range.0);
+            let after =
+                align_up(after_start).filter(|candidate| target_fits(*candidate, block_end));
+            if after.is_some() {
+                return after;
+            }
+            let before_start = block.max(range.0);
+            let before = align_up(before_start)?;
+            target_fits(before, source_effective.checked_sub(1)?).then_some(before)
         }
         MultihartAddressTopology::DifferentCacheLine => {
-            let target_width = u64::from(target_width);
+            let block_size = u64::from(cache_block_size_bytes?);
+            let source_block = source_effective & !(block_size - 1);
+            let source_block_end = source_block.checked_add(block_size - 1)?;
+            if source_end > source_block_end {
+                return None;
+            }
             [
-                (source_effective & !63).checked_add(64),
-                (source_effective & !63).checked_sub(64),
+                source_block.checked_add(block_size),
+                source_block.checked_sub(block_size),
             ]
             .into_iter()
             .flatten()
-            .find(|candidate| {
-                candidate
-                    .checked_add(target_width.saturating_sub(1))
-                    .is_some_and(|end| *candidate >= range.0 && end <= range.1)
+            .find_map(|block| {
+                let block_end = block.checked_add(block_size - 1)?;
+                let candidate = align_up(block.max(range.0))?;
+                (block != source_block && target_fits(candidate, block_end)).then_some(candidate)
             })
+        }
+    }
+}
+
+fn address_topology_holds(
+    source_effective: u64,
+    source_width: u16,
+    target_effective: u64,
+    target_width: u16,
+    topology: MultihartAddressTopology,
+    cache_block_size_bytes: Option<u32>,
+) -> bool {
+    let Some(source_end) = source_effective.checked_add(u64::from(source_width).saturating_sub(1))
+    else {
+        return false;
+    };
+    let Some(target_end) = target_effective.checked_add(u64::from(target_width).saturating_sub(1))
+    else {
+        return false;
+    };
+    let overlaps = source_effective <= target_end && target_effective <= source_end;
+    match topology {
+        MultihartAddressTopology::SameAddress => source_effective == target_effective,
+        MultihartAddressTopology::PartialOverlap => {
+            source_effective != target_effective && overlaps
+        }
+        MultihartAddressTopology::SameCacheLine => {
+            let Some(block_size) = cache_block_size_bytes.map(u64::from) else {
+                return false;
+            };
+            let source_block = source_effective & !(block_size - 1);
+            let target_block = target_effective & !(block_size - 1);
+            source_block == target_block
+                && source_end < source_block.saturating_add(block_size)
+                && target_end < target_block.saturating_add(block_size)
+                && !overlaps
+        }
+        MultihartAddressTopology::DifferentCacheLine => {
+            let Some(block_size) = cache_block_size_bytes.map(u64::from) else {
+                return false;
+            };
+            let source_block = source_effective & !(block_size - 1);
+            let target_block = target_effective & !(block_size - 1);
+            source_block != target_block
+                && source_end < source_block.saturating_add(block_size)
+                && target_end < target_block.saturating_add(block_size)
         }
     }
 }
@@ -2174,9 +2500,10 @@ fn attempt_memory_topology<T>(
     hart1: &InstructionSequence<T>,
     topology: MultihartAddressTopology,
     random_config: &RandomConfig,
+    constraints: InstructionStreamGenerationConstraints,
 ) -> Option<(InstructionSequence<T>, bool)>
 where
-    T: Clone + RuntimeOperandAccess + InstructionSequenceItem,
+    T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
 {
     if hart0.instruction.memory_operands().is_empty()
         || hart1.instruction.memory_operands().is_empty()
@@ -2185,12 +2512,15 @@ where
     }
     let (source_effective, source_width, _) = first_effective_address(hart0)?;
     let (_, target_width, target_offset) = first_effective_address(hart1)?;
+    let target_alignment = required_sequence_alignment(hart1, constraints).unwrap_or(1);
     let target_effective = target_effective_address(
         source_effective,
         source_width,
         target_width,
+        target_alignment,
         topology,
         random_config.memory_access_config.memory_base_address_range,
+        random_config.memory_access_config.cache_block_size_bytes,
     )?;
     let target_base = if target_offset >= 0 {
         target_effective.checked_sub(target_offset as u64)?
@@ -2212,8 +2542,19 @@ where
             .register,
     );
     set_base_immediate(&mut candidate, target_register, target_base);
-    let (observed, _, _) = first_effective_address(&candidate)?;
-    (observed == target_effective).then_some((candidate, false))
+    let (observed, observed_width, _) = first_effective_address(&candidate)?;
+    (observed == target_effective
+        && observed % u64::from(target_alignment.max(1)) == 0
+        && observed_width == target_width
+        && address_topology_holds(
+            source_effective,
+            source_width,
+            observed,
+            observed_width,
+            topology,
+            random_config.memory_access_config.cache_block_size_bytes,
+        ))
+    .then_some((candidate, false))
 }
 
 #[cfg(test)]
@@ -2264,7 +2605,7 @@ mod tests {
         };
         let multihart = MultihartSequenceConfig {
             interaction_slot_ratio: 1.0,
-            shared_address_ratio: if topologies == vec![MultihartAddressTopology::SameAddress] {
+            shared_address_ratio: if topologies.iter().all(|topology| topology.shares_bytes()) {
                 1.0
             } else {
                 0.0
@@ -2296,10 +2637,28 @@ mod tests {
             assert_eq!(program.harts[0][0].instruction.to_string(), "sw x8, 0(x5)");
             assert_eq!(program.harts[1][0].instruction.to_string(), "lw x9, 0(x6)");
             assert!(!program.plan.coupled_slots[0].register_numbers_correlated);
+            assert_eq!(
+                program.plan.coupled_slots[0].memory_scenario,
+                Some(MultihartMemoryInteractionScenario::PlainLoadStore)
+            );
+            assert_eq!(
+                program.plan.shared_sequence_indices(0),
+                &BTreeSet::from([0])
+            );
+            assert_eq!(
+                program.plan.shared_sequence_indices(1),
+                &BTreeSet::from([0])
+            );
             let left = first_effective_address(&program.harts[0][0]).unwrap().0;
             let right = first_effective_address(&program.harts[1][0]).unwrap().0;
             match topology {
                 MultihartAddressTopology::SameAddress => assert_eq!(left, right),
+                MultihartAddressTopology::PartialOverlap => {
+                    assert_ne!(left, right);
+                    let left_end = left + 3;
+                    let right_end = right + 3;
+                    assert!(left <= right_end && right <= left_end);
+                }
                 MultihartAddressTopology::SameCacheLine => {
                     assert_ne!(left, right);
                     assert_eq!(left & !63, right & !63);
@@ -2309,6 +2668,221 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn partial_overlap_couples_mixed_width_byte_footprints_without_changing_targets() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::PartialOverlap]);
+        multihart.memory_interaction_scenarios =
+            vec![MultihartMemoryInteractionScenario::PlainStoreStore];
+        let program = build_multihart_instruction_program_with_rng_and_constraints(
+            vec![
+                vec![memory_sequence("sd x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("sw x9, 0(x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            InstructionStreamGenerationConstraints {
+                required_memory_alignment_bytes: Some(4),
+            },
+            &mut StdRng::seed_from_u64(0x5041_5254_4941_4c),
+        )
+        .expect("mixed-width partial overlap");
+
+        let (left, left_width, _) = first_effective_address(&program.harts[0][0]).unwrap();
+        let (right, right_width, _) = first_effective_address(&program.harts[1][0]).unwrap();
+        assert_eq!((left, left_width), (0x8080, 8));
+        assert_eq!((right, right_width), (0x8084, 4));
+        assert_ne!(left, right);
+        assert!(left <= right + u64::from(right_width) - 1);
+        assert!(right <= left + u64::from(left_width) - 1);
+        assert_eq!(program.harts[0][0].instruction.to_string(), "sd x8, 0(x5)");
+        assert_eq!(program.harts[1][0].instruction.to_string(), "sw x9, 0(x6)");
+        assert_eq!(program.plan.realized_shared_memory_count, 1);
+        assert_eq!(program.plan.realized_partial_overlap_count, 1);
+        assert_eq!(
+            program.plan.coupled_slots[0].memory_scenario,
+            Some(MultihartMemoryInteractionScenario::PlainStoreStore)
+        );
+    }
+
+    #[test]
+    fn same_address_rejects_a_source_that_would_misalign_a_wider_atomic_target() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.memory_interaction_scenarios =
+            vec![MultihartMemoryInteractionScenario::AtomicWithPlainStore];
+        let error = build_multihart_instruction_program_with_rng_and_constraints(
+            vec![
+                vec![memory_sequence("sw x8, 0(x5)", 0x8084)],
+                vec![memory_sequence("amoadd.d x9, x10, (x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            InstructionStreamGenerationConstraints::default(),
+            &mut StdRng::seed_from_u64(0x4154_4f4d_414c_4947),
+        )
+        .expect_err("8-byte atomic target must not be relocated to a 4-byte-only alignment");
+        assert!(error.to_string().contains("no target was dropped"));
+    }
+
+    #[test]
+    fn cache_topologies_use_the_configured_block_size() {
+        for block_size in [32u32, 64, 128] {
+            let range = (0x8000, 0x81ff);
+            let same = target_effective_address(
+                0x8080,
+                4,
+                4,
+                4,
+                MultihartAddressTopology::SameCacheLine,
+                range,
+                Some(block_size),
+            )
+            .expect("same configured cache block");
+            let different = target_effective_address(
+                0x8080,
+                4,
+                4,
+                4,
+                MultihartAddressTopology::DifferentCacheLine,
+                range,
+                Some(block_size),
+            )
+            .expect("different configured cache block");
+            let mask = !(u64::from(block_size) - 1);
+            assert_eq!(same & mask, 0x8080 & mask, "block={block_size}");
+            assert_ne!(same, 0x8080);
+            assert_ne!(different & mask, 0x8080 & mask, "block={block_size}");
+            assert_eq!(same % 4, 0);
+            assert_eq!(different % 4, 0);
+        }
+    }
+
+    #[test]
+    fn cache_topology_requires_an_explicit_cache_block_contract() {
+        let (mut random, multihart) = config(vec![MultihartAddressTopology::SameCacheLine]);
+        random.memory_access_config.cache_block_size_bytes = None;
+        let error = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4341_4348_454e_4f4e),
+        )
+        .expect_err("cache topology without a block-size contract");
+        assert!(error.to_string().contains("cache_block_size_bytes"));
+    }
+
+    #[test]
+    fn directed_memory_scenarios_preserve_opcodes_and_record_typed_classes() {
+        use MultihartMemoryAccessClass as Class;
+        use MultihartMemoryInteractionScenario as Scenario;
+
+        let cases = [
+            (
+                Scenario::PlainLoadLoad,
+                "lw x8, 0(x5)",
+                "lb x9, 0(x6)",
+                Class::PlainLoad,
+                Class::PlainLoad,
+            ),
+            (
+                Scenario::PlainStoreStore,
+                "sw x8, 0(x5)",
+                "sb x9, 0(x6)",
+                Class::PlainStore,
+                Class::PlainStore,
+            ),
+            (
+                Scenario::PlainLoadStore,
+                "lw x8, 0(x5)",
+                "sw x9, 0(x6)",
+                Class::PlainLoad,
+                Class::PlainStore,
+            ),
+            (
+                Scenario::AtomicAtomic,
+                "amoadd.w x8, x9, (x5)",
+                "amocas.w x10, x11, (x6)",
+                Class::AtomicRmw,
+                Class::CompareAndSwap,
+            ),
+            (
+                Scenario::AtomicWithPlainLoad,
+                "amoadd.w x8, x9, (x5)",
+                "lw x10, 0(x6)",
+                Class::AtomicRmw,
+                Class::PlainLoad,
+            ),
+            (
+                Scenario::AtomicWithPlainStore,
+                "amoadd.w x8, x9, (x5)",
+                "sw x10, 0(x6)",
+                Class::AtomicRmw,
+                Class::PlainStore,
+            ),
+            (
+                Scenario::AcquireRelease,
+                "lb.aq x8, (x5)",
+                "sb.rl x9, (x6)",
+                Class::AcquireLoad,
+                Class::ReleaseStore,
+            ),
+            (
+                Scenario::PrefetchWithStore,
+                "prefetch.r 0(x5)",
+                "sw x9, 0(x6)",
+                Class::PrefetchHint,
+                Class::PlainStore,
+            ),
+        ];
+        for (index, (scenario, left_asm, right_asm, left_class, right_class)) in
+            cases.into_iter().enumerate()
+        {
+            let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+            multihart.memory_interaction_scenarios = vec![scenario];
+            let program = build_multihart_instruction_program_with_rng(
+                vec![
+                    vec![memory_sequence(left_asm, 0x8080)],
+                    vec![memory_sequence(right_asm, 0x8880)],
+                ],
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x5343_454e_4152_4900 | index as u64),
+            )
+            .unwrap_or_else(|error| panic!("{scenario:?}: {error}"));
+            let coupled = &program.plan.coupled_slots[0];
+            assert_eq!(coupled.memory_scenario, Some(scenario));
+            assert_eq!(coupled.hart_a_memory_class, Some(left_class));
+            assert_eq!(coupled.hart_b_memory_class, Some(right_class));
+            assert_eq!(program.harts[0][0].instruction.to_string(), left_asm);
+            assert_eq!(program.harts[1][0].instruction.to_string(), right_asm);
+            assert_eq!(
+                program.plan.realized_memory_scenario_counts.get(&scenario),
+                Some(&1)
+            );
+        }
+    }
+
+    #[test]
+    fn directed_scenario_domain_never_falls_back_to_an_unconfigured_pair() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.memory_interaction_scenarios =
+            vec![MultihartMemoryInteractionScenario::AtomicAtomic];
+        let error = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4e4f_4641_4c4c_424b),
+        )
+        .expect_err("plain pair must not replace a requested atomic pair");
+        assert!(error.to_string().contains("AtomicAtomic"));
+        assert!(error.to_string().contains("no target was dropped"));
     }
 
     #[test]
@@ -2348,6 +2922,13 @@ mod tests {
         );
         assert_eq!(program.harts.len(), 4);
         assert_eq!(program.plan.coupled_slots.len(), 8);
+        assert_eq!(
+            program
+                .plan
+                .realized_memory_scenario_counts
+                .get(&MultihartMemoryInteractionScenario::PlainStoreStore),
+            Some(&8)
+        );
         assert_eq!(program.plan.coupled_target_rendezvous.len(), 8);
         let participating = program
             .plan

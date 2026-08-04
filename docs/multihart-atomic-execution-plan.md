@@ -5,9 +5,9 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-- `generate_multihart_sequences_with_rng_filtered()` 从同一个精确扩展集合为两个 hart 生成完整
+- `generate_multihart_sequences_with_rng_filtered()` 从同一个精确扩展集合为 `2..=64` 个 hart 生成完整
   typed stream；
-- `build_multihart_instruction_program_with_rng()` 可接收已经通过实现能力筛选的两个 stream，
+- `build_multihart_instruction_program_with_rng()` 可接收已经通过实现能力筛选的 N 个 stream，
   再产生实际地址关系、分块调度和机器可读 `MultihartSequencePlan`；
 - `build_bounded_multihart_initialization_boundary()` 产生初始化后的双 hart rendezvous；所有轮询
   都有本地 countdown，预算耗尽后沿有限路径继续，不再生成用于等待超时的自跳死循环。
@@ -22,8 +22,22 @@
 `CorrelatedHartLocalRegisters`。真正的共享状态关系分成：
 
 - `SameAddress`：同一有效字节地址，用于普通访存竞争、AMO/CAS contention、atomic/plain overlap；
-- `SameCacheLine`：不重叠地址但位于同一 64-byte line，用于 false-sharing 压力；
-- `DifferentCacheLine`：不同 line 的 control case，防止所有多 hart 样本都只覆盖竞争热点。
+- `PartialOverlap`：起始地址不同，但两个 fixed-width footprint 至少共享一个 byte，用于 mixed-width
+  和 byte-lane 压力；
+- `SameCacheLine`：不重叠地址但位于配置声明的同一 cache block，用于 false-sharing 压力；
+- `DifferentCacheLine`：位于不同的配置 cache block，作为 disjoint control case。
+
+cache block 大小不由 ISA 固定为 64 bytes。只有调用者提供
+`memory_access_config.cache_block_size_bytes`，生成器才允许选择 `SameCacheLine` 或
+`DifferentCacheLine`；缺少平台合同会结构化失败。地址重定位继续满足 harness alignment 与原子访问
+自然对齐的较大值，不能为了制造共享地址而把 8-byte AMO 放到只满足 4-byte 对齐的位置。
+
+pair planner 使用 frozen catalog 的 typed concurrency metadata，显式覆盖
+`PlainLoadLoad`、`PlainStoreStore`、`PlainLoadStore`、`AtomicAtomic`（AMO/CAS）、
+`AtomicWithPlainLoad`、`AtomicWithPlainStore`、Zalasr `AcquireRelease` 和
+`PrefetchWithStore`。`AnyMemory` 只有在配置明确包含它时才是 catch-all；请求 `AtomicAtomic` 但
+现有 stream 没有可行原子 pair 时直接失败，不用普通 load/store 顶替。计划会保存实际 scenario 以及
+两侧 typed memory class，方便 replay 和覆盖率统计。
 
 仅仅把两个相关 target 放在各自 stream 的相似 slot，并不能保证它们在真实执行时间上接近：trap、cache
 miss、不同长度的 capsule 都会让 hart 逐渐漂移。因此计划会从真实 memory-coupled pair 中随机抽取一部分，
@@ -36,14 +50,16 @@ RISC-V FENCE 规则，这只是对本 hart memory R/W 的排序，并不是“�
 它提高交互概率，但报告不会把它当成同步时序 oracle。生成计划记录 pair index、两个最终 slot、poll
 budget 和两侧四个 helper register，便于 replay 时完整复现。
 
-`interaction_slot_ratio` 现在按两个 stream 中可执行显式访存 slot 的较小值计算，不再把大量纯 ALU
-指令计入一个无法完成的“共享地址目标”。`shared_address_ratio`、
+`interaction_slot_ratio` 现在按所有 hart 中可执行 fixed-width 访存 slot 的总量计算，再沿配置的连通
+interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法完成的“共享地址目标”。
+`shared_address_ratio` 表示共享 byte footprint 的比例，即 `SameAddress + PartialOverlap`；
 `independent_block_len_range` 和 `interaction_block_len_range` 都会真正影响生成：前者决定同地址与
 非同地址 pair 数，后两者让 interaction/independent sequence 以随机长度 block 交替排列。旧代码只把
 两个 block-range 字段抄进 metrics，但完全没有用于生成。
 
-配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求同地址 pair 却没有
-`SameAddress` topology、请求非共享 pair 却没有非共享 topology、或窄地址窗口无法实现选定 topology
+配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
+`SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
+为空或重复、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 
 ### 规范依据和终止性边界

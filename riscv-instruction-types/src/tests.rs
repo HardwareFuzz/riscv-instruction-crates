@@ -1077,6 +1077,36 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     );
 
     let error = MultihartSequenceConfig {
+        memory_interaction_scenarios: Vec::new(),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("memory interactions need an explicit typed scenario domain");
+    assert!(error.to_string().contains("memory_interaction_scenarios"));
+
+    let error = MultihartSequenceConfig {
+        address_topologies: vec![
+            MultihartAddressTopology::SameAddress,
+            MultihartAddressTopology::SameAddress,
+        ],
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate address topology is ambiguous weighting");
+    assert!(error.to_string().contains("duplicate SameAddress"));
+
+    let error = MultihartSequenceConfig {
+        memory_interaction_scenarios: vec![
+            MultihartMemoryInteractionScenario::AtomicAtomic,
+            MultihartMemoryInteractionScenario::AtomicAtomic,
+        ],
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate memory scenario is ambiguous weighting");
+    assert!(error.to_string().contains("duplicate AtomicAtomic"));
+
+    let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
             CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,
