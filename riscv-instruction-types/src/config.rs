@@ -412,6 +412,100 @@ impl MultihartMemoryInteractionScenario {
     ];
 }
 
+/// N-hart relationships for a true same-address hotspot.  Every participating
+/// hart contributes one distinct original typed target; no target slot is
+/// duplicated to manufacture a larger group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartHotspotScenario {
+    /// Every member is a plain scalar store.
+    ManyPlainWriters,
+    /// Every member is an AMO RMW or compare-and-swap target.
+    ManyAtomicWriters,
+    /// Members are writers and include at least one plain store and one
+    /// AMO/compare-and-swap target.
+    MixedAtomicAndPlainWriters,
+    /// Exactly one store/release-store publisher and every other member is a
+    /// plain/acquire load observer.
+    OnePublisherManyReaders,
+    /// Explicit catch-all for any fixed-footprint memory target.
+    AnyMemory,
+}
+
+impl MultihartHotspotScenario {
+    pub const ALL: [Self; 5] = [
+        Self::ManyPlainWriters,
+        Self::ManyAtomicWriters,
+        Self::MixedAtomicAndPlainWriters,
+        Self::OnePublisherManyReaders,
+        Self::AnyMemory,
+    ];
+}
+
+/// Optional N-hart same-address hotspot strategy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MultihartHotspotConfig {
+    /// Number of independent hotspot groups to construct.
+    pub group_count: usize,
+    /// Inclusive number of distinct participating harts per group.  The full
+    /// configured domain must fit the requested program; it is never clamped.
+    pub participant_hart_count_range: (u32, u32),
+    /// Typed access-class relationships available to each group.
+    pub scenarios: Vec<MultihartHotspotScenario>,
+    /// Fraction of realized groups receiving an N-way bounded launch
+    /// rendezvous in the high-level executable-program entrypoint.
+    pub rendezvous_ratio: f64,
+}
+
+impl MultihartHotspotConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.group_count == 0 {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                "group_count must be nonzero when hotspot_config is present",
+            ));
+        }
+        let (minimum, maximum) = self.participant_hart_count_range;
+        if minimum < 3 || minimum > maximum || maximum > MultihartSequenceConfig::MAX_HART_COUNT {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                format!(
+                    "participant_hart_count_range must be within 3..={} and nonempty, got {minimum}..={maximum}",
+                    MultihartSequenceConfig::MAX_HART_COUNT
+                ),
+            ));
+        }
+        if self.scenarios.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                "scenarios must not be empty",
+            ));
+        }
+        let mut unique = std::collections::HashSet::new();
+        if let Some(duplicate) = self
+            .scenarios
+            .iter()
+            .copied()
+            .find(|scenario| !unique.insert(*scenario))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                format!("scenarios contains duplicate {duplicate:?}"),
+            ));
+        }
+        if !self.rendezvous_ratio.is_finite() || !(0.0..=1.0).contains(&self.rendezvous_ratio) {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                format!(
+                    "rendezvous_ratio must be finite and in [0, 1], got {}",
+                    self.rendezvous_ratio
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Semantic family recorded for a coupled pair.  It controls planning and
 /// reporting only; it is not an oracle that claims a particular interleaving
 /// or memory-model result must occur.
@@ -513,6 +607,16 @@ pub struct MultihartSequenceConfig {
     /// domain.  `AnyMemory` is an explicit catch-all, not an implicit fallback.
     #[serde(default = "MultihartSequenceConfig::default_memory_interaction_scenarios")]
     pub memory_interaction_scenarios: Vec<MultihartMemoryInteractionScenario>,
+    /// Prefer store/store and atomic-writer relationships before read-only
+    /// relationships when several configured scenarios are realizable.  This
+    /// affects sampling order only and never enables an unconfigured scenario.
+    #[serde(default = "MultihartSequenceConfig::default_prefer_writer_pressure")]
+    pub prefer_writer_pressure: bool,
+    /// Optional N-hart same-address hotspot generation.  `None` disables it;
+    /// a present but invalid or unrealizable request returns a structured
+    /// error instead of shrinking the group or reusing a target slot.
+    #[serde(default)]
+    pub hotspot_config: Option<MultihartHotspotConfig>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -570,6 +674,10 @@ impl MultihartSequenceConfig {
 
     fn default_memory_interaction_scenarios() -> Vec<MultihartMemoryInteractionScenario> {
         MultihartMemoryInteractionScenario::ALL.to_vec()
+    }
+
+    const fn default_prefer_writer_pressure() -> bool {
+        true
     }
 
     const fn default_correlated_register_slot_ratio() -> f64 {
@@ -640,6 +748,9 @@ impl MultihartSequenceConfig {
                 "MultihartSequenceConfig",
                 "memory_interaction_scenarios is empty while interaction_slot_ratio is nonzero",
             ));
+        }
+        if let Some(hotspot) = &self.hotspot_config {
+            hotspot.validate()?;
         }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
@@ -735,6 +846,8 @@ impl Default for MultihartSequenceConfig {
             address_topologies: Self::default_address_topologies(),
             interaction_graphs: Self::default_interaction_graphs(),
             memory_interaction_scenarios: Self::default_memory_interaction_scenarios(),
+            prefer_writer_pressure: Self::default_prefer_writer_pressure(),
+            hotspot_config: None,
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

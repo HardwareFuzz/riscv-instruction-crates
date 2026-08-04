@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern, XLen,
+    MultihartAddressTopology, MultihartHotspotScenario, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
+    RegisterDependencyPattern, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -123,6 +124,39 @@ pub struct CoupledTargetRendezvousRecord {
     pub hart_b_helper_registers: [u8; 4],
 }
 
+/// One distinct typed target participating in an N-hart same-address hotspot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHotspotMemberRecord {
+    pub hart_id: u32,
+    pub slot: usize,
+    pub memory_class: MultihartMemoryAccessClass,
+    pub original_typed_opcode: String,
+}
+
+/// Stable machine-readable description of one realized N-hart hotspot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHotspotGroupRecord {
+    pub group_index: usize,
+    pub scenario: MultihartHotspotScenario,
+    pub effective_address: u64,
+    pub members: Vec<MultihartHotspotMemberRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHotspotRendezvousMemberRecord {
+    pub hart_id: u32,
+    pub slot: usize,
+    pub helper_registers: [u8; 4],
+}
+
+/// One finite N-way launch rendezvous attached to a hotspot group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHotspotRendezvousRecord {
+    pub group_index: usize,
+    pub poll_budget: u32,
+    pub members: Vec<MultihartHotspotRendezvousMemberRecord>,
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -136,6 +170,8 @@ pub struct MultihartSequencePlan {
     pub original_slot_counts: Vec<usize>,
     pub final_slot_counts: Vec<usize>,
     pub target_interaction_count: usize,
+    #[serde(default)]
+    pub target_hotspot_group_count: usize,
     pub realized_shared_memory_count: usize,
     #[serde(default)]
     pub realized_partial_overlap_count: usize,
@@ -145,10 +181,14 @@ pub struct MultihartSequencePlan {
     #[serde(default)]
     pub realized_memory_scenario_counts: BTreeMap<MultihartMemoryInteractionScenario, usize>,
     pub coupled_slots: Vec<MultihartCoupledSlot>,
+    #[serde(default)]
+    pub hotspot_groups: Vec<MultihartHotspotGroupRecord>,
     /// Bounded launch synchronization added to a configured subset of
     /// `coupled_slots`.  Old persisted plans deserialize this as an empty list.
     #[serde(default)]
     pub coupled_target_rendezvous: Vec<CoupledTargetRendezvousRecord>,
+    #[serde(default)]
+    pub hotspot_rendezvous: Vec<MultihartHotspotRendezvousRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

@@ -1107,6 +1107,48 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     assert!(error.to_string().contains("duplicate AtomicAtomic"));
 
     let error = MultihartSequenceConfig {
+        hotspot_config: Some(MultihartHotspotConfig {
+            group_count: 0,
+            participant_hart_count_range: (3, 4),
+            scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            rendezvous_ratio: 1.0,
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("present hotspot config cannot silently request zero groups");
+    assert!(error.to_string().contains("group_count"));
+
+    let error = MultihartSequenceConfig {
+        hotspot_config: Some(MultihartHotspotConfig {
+            group_count: 1,
+            participant_hart_count_range: (2, 65),
+            scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            rendezvous_ratio: 1.0,
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("hotspot participant domain must stay within the N-hart contract");
+    assert!(error.to_string().contains("participant_hart_count_range"));
+
+    let error = MultihartSequenceConfig {
+        hotspot_config: Some(MultihartHotspotConfig {
+            group_count: 1,
+            participant_hart_count_range: (3, 4),
+            scenarios: vec![
+                MultihartHotspotScenario::ManyAtomicWriters,
+                MultihartHotspotScenario::ManyAtomicWriters,
+            ],
+            rendezvous_ratio: 1.0,
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate hotspot scenarios must not alter sampling weight implicitly");
+    assert!(error.to_string().contains("duplicate ManyAtomicWriters"));
+
+    let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
             CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,

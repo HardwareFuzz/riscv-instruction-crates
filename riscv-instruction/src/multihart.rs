@@ -15,7 +15,9 @@ use riscv_instruction_types::{
     CrossHartLrScScenario, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionGraph,
+    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
+    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
+    MultihartHotspotScenario, MultihartInstructionProgram, MultihartInteractionGraph,
     MultihartInteractionKind, MultihartIsaCapabilities, MultihartMemoryAccessClass,
     MultihartMemoryInteractionScenario, MultihartSequenceConfig, MultihartSequencePlan,
     PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
@@ -70,6 +72,32 @@ struct SelectedPair<T> {
     hart_b_memory_class: Option<MultihartMemoryAccessClass>,
     registers_correlated: bool,
     memory_related: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SelectedHotspotMember<T> {
+    hart_id: usize,
+    original_slot: usize,
+    sequence: InstructionSequence<T>,
+    memory_class: MultihartMemoryAccessClass,
+    original_typed_opcode: String,
+}
+
+#[derive(Debug, Clone)]
+struct SelectedHotspotGroup<T> {
+    group_index: usize,
+    scenario: MultihartHotspotScenario,
+    effective_address: u64,
+    members: Vec<SelectedHotspotMember<T>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotspotRole {
+    PlainWriter,
+    AtomicWriter,
+    Publisher,
+    Reader,
+    AnyMemory,
 }
 
 /// Build the architecture-level N-hart rendezvous inserted between shared
@@ -583,6 +611,231 @@ pub fn append_bounded_coupled_target_rendezvous_with_rng<R: rand::Rng>(
                 poll_budget,
                 hart_a_helper_registers: hart_a_scratch.registers(),
                 hart_b_helper_registers: hart_b_scratch.registers(),
+            });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_bounded_hotspot_rendezvous_prefixes(
+    group_index: usize,
+    label_nonce: u64,
+    poll_budget: u32,
+    members: &[(u32, RendezvousScratch)],
+    xlen: XLen,
+) -> Result<Vec<Vec<RiscvInstruction>>, RandomGenerationError> {
+    let context = match xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let failure = |message| RandomGenerationError::new("hotspot rendezvous", message);
+    let register = |number| {
+        IntegerRegister::new(number)
+            .map_err(|error| failure(format!("invalid helper x{number}: {error}")))
+    };
+    let decode = |assembly: &str| {
+        RiscvInstruction::decode_asm_with_context(assembly, context)
+            .map_err(|error| failure(format!("cannot decode `{assembly}`: {error}")))
+    };
+    let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+    let label = |name: &str| {
+        pseudo(PseudoInstruction::Label {
+            name: name.to_string(),
+        })
+    };
+    let jump = |target: &str| {
+        pseudo(PseudoInstruction::Jump {
+            label: target.to_string(),
+        })
+    };
+    let bnez = |rs: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::BranchNotZero {
+            rs: register(rs)?,
+            label: target.to_string(),
+        }))
+    };
+    let lla = |rd: u8, target: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+            rd: register(rd)?,
+            label: target.to_string(),
+        }))
+    };
+    let li = |rd: u8, value: i64| -> Result<RiscvInstruction, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadImmediate {
+            rd: register(rd)?,
+            immediate: match xlen {
+                XLen::X32 => XLenImmediate::X32(value as i32),
+                XLen::X64 => XLenImmediate::X64(value),
+            },
+            purpose: LoadImmediatePurpose::Generic,
+        }))
+    };
+
+    let prefix = format!(".Lriscv_hotspot_launch_{label_nonce:016x}_{group_index}");
+    let ready_labels = members
+        .iter()
+        .map(|(hart_id, _)| format!("{prefix}_ready_h{hart_id}"))
+        .collect::<Vec<_>>();
+    let after_data = format!("{prefix}_after_data");
+    let mut prefixes = Vec::with_capacity(members.len());
+    for (member_index, (hart_id, scratch)) in members.iter().copied().enumerate() {
+        let wait = format!("{prefix}_wait_h{hart_id}");
+        let retry = format!("{prefix}_retry_h{hart_id}");
+        let launch = format!("{prefix}_launch_h{hart_id}");
+        let mut side = Vec::new();
+        if member_index == 0 {
+            side.extend([
+                jump(&after_data),
+                pseudo(PseudoInstruction::Align { bytes: 4 }),
+            ]);
+            for ready in &ready_labels {
+                side.push(label(ready));
+                side.push(pseudo(PseudoInstruction::ZeroFill { bytes: 4 }));
+            }
+            side.push(label(&after_data));
+        }
+        side.extend([
+            lla(scratch.address, &ready_labels[member_index])?,
+            li(scratch.signal, 1)?,
+            decode(&format!("sw x{}, 0(x{})", scratch.signal, scratch.address))?,
+            decode("fence rw, rw")?,
+            li(scratch.counter, i64::from(poll_budget))?,
+            label(&wait),
+        ]);
+        for (peer_index, peer_ready) in ready_labels.iter().enumerate() {
+            if peer_index == member_index {
+                continue;
+            }
+            let peer_ready_label = format!("{prefix}_h{hart_id}_peer{peer_index}_ready");
+            side.extend([
+                lla(scratch.address, peer_ready)?,
+                decode(&format!("lw x{}, 0(x{})", scratch.loaded, scratch.address))?,
+                bnez(scratch.loaded, &peer_ready_label)?,
+                jump(&retry),
+                label(&peer_ready_label),
+            ]);
+        }
+        side.extend([
+            jump(&launch),
+            label(&retry),
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                scratch.counter, scratch.counter
+            ))?,
+            bnez(scratch.counter, &wait)?,
+            label(&launch),
+            decode("fence rw, rw")?,
+        ]);
+        prefixes.push(side);
+    }
+    Ok(prefixes)
+}
+
+/// Add finite N-way launch synchronization to a configured subset of realized
+/// same-address hotspot groups.  Each member publishes one private ready word
+/// and scans all peers with a local countdown.  A missing or delayed hart can
+/// never turn the generated workload into an intentional infinite wait.
+pub fn append_bounded_hotspot_rendezvous_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    config.validate()?;
+    random_config.validate()?;
+    let Some(hotspot_config) = &config.hotspot_config else {
+        return Ok(());
+    };
+    if hotspot_config.rendezvous_ratio == 0.0 || program.plan.hotspot_groups.is_empty() {
+        return Ok(());
+    }
+    if random_config.isa_profile.xlen == XLen::X32 && config.poll_budget_range.1 > i32::MAX as u32 {
+        return Err(RandomGenerationError::new(
+            "hotspot rendezvous",
+            format!(
+                "RV32 poll budget maximum {} exceeds i32::MAX",
+                config.poll_budget_range.1
+            ),
+        ));
+    }
+    let mut eligible = (0..program.plan.hotspot_groups.len()).collect::<Vec<_>>();
+    let target = ratio_count(eligible.len(), hotspot_config.rendezvous_ratio);
+    if target == 0 {
+        return Ok(());
+    }
+    eligible.shuffle(rng);
+    eligible.truncate(target);
+    eligible.sort_unstable();
+
+    let mut candidate = program.clone();
+    for group_slot in eligible {
+        let group = candidate.plan.hotspot_groups[group_slot].clone();
+        let mut member_scratch = Vec::with_capacity(group.members.len());
+        let mut unique_harts = HashSet::new();
+        for member in &group.members {
+            if !unique_harts.insert(member.hart_id) {
+                return Err(RandomGenerationError::new(
+                    "hotspot rendezvous",
+                    format!(
+                        "hotspot group {} contains more than one target on hart {}",
+                        group.group_index, member.hart_id
+                    ),
+                ));
+            }
+            let sequence = candidate
+                .harts
+                .get(member.hart_id as usize)
+                .and_then(|hart| hart.get(member.slot))
+                .ok_or_else(|| {
+                    RandomGenerationError::new(
+                        "hotspot rendezvous",
+                        format!(
+                            "hotspot group {} references missing hart {} slot {}",
+                            group.group_index, member.hart_id, member.slot
+                        ),
+                    )
+                })?;
+            member_scratch.push((
+                member.hart_id,
+                member.slot,
+                choose_rendezvous_scratch(sequence, random_config, rng)?,
+            ));
+        }
+        member_scratch.sort_by_key(|(hart_id, _, _)| *hart_id);
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let prefix_inputs = member_scratch
+            .iter()
+            .map(|(hart_id, _, scratch)| (*hart_id, *scratch))
+            .collect::<Vec<_>>();
+        let prefixes = build_bounded_hotspot_rendezvous_prefixes(
+            group.group_index,
+            rng.random(),
+            poll_budget,
+            &prefix_inputs,
+            random_config.isa_profile.xlen,
+        )?;
+        let mut records = Vec::with_capacity(member_scratch.len());
+        for ((hart_id, slot, scratch), prefix) in
+            member_scratch.into_iter().zip(prefixes.into_iter())
+        {
+            candidate.harts[hart_id as usize][slot]
+                .pre_instructions
+                .splice(0..0, prefix);
+            records.push(MultihartHotspotRendezvousMemberRecord {
+                hart_id,
+                slot,
+                helper_registers: scratch.registers(),
+            });
+        }
+        candidate
+            .plan
+            .hotspot_rendezvous
+            .push(MultihartHotspotRendezvousRecord {
+                group_index: group.group_index,
+                poll_budget,
+                members: records,
             });
     }
     candidate.plan.generator_loops_are_bounded = true;
@@ -1180,6 +1433,336 @@ fn classify_memory_scenario(
     MultihartMemoryInteractionScenario::AnyMemory
 }
 
+fn scenario_has_writer_pressure(scenario: MultihartMemoryInteractionScenario) -> bool {
+    matches!(
+        scenario,
+        MultihartMemoryInteractionScenario::PlainStoreStore
+            | MultihartMemoryInteractionScenario::AtomicAtomic
+            | MultihartMemoryInteractionScenario::AtomicWithPlainStore
+    )
+}
+
+fn hotspot_role_matches(role: HotspotRole, class: MultihartMemoryAccessClass) -> bool {
+    use MultihartMemoryAccessClass as Class;
+    match role {
+        HotspotRole::PlainWriter => class == Class::PlainStore,
+        HotspotRole::AtomicWriter => class_is_atomic_rmw(class),
+        HotspotRole::Publisher => matches!(class, Class::PlainStore | Class::ReleaseStore),
+        HotspotRole::Reader => matches!(class, Class::PlainLoad | Class::AcquireLoad),
+        HotspotRole::AnyMemory => true,
+    }
+}
+
+fn hotspot_role_patterns(
+    scenario: MultihartHotspotScenario,
+    participant_count: usize,
+) -> Vec<Vec<HotspotRole>> {
+    match scenario {
+        MultihartHotspotScenario::ManyPlainWriters => {
+            vec![vec![HotspotRole::PlainWriter; participant_count]]
+        }
+        MultihartHotspotScenario::ManyAtomicWriters => {
+            vec![vec![HotspotRole::AtomicWriter; participant_count]]
+        }
+        MultihartHotspotScenario::MixedAtomicAndPlainWriters => (1..participant_count)
+            .map(|atomic_count| {
+                std::iter::repeat_n(HotspotRole::AtomicWriter, atomic_count)
+                    .chain(std::iter::repeat_n(
+                        HotspotRole::PlainWriter,
+                        participant_count - atomic_count,
+                    ))
+                    .collect()
+            })
+            .collect(),
+        MultihartHotspotScenario::OnePublisherManyReaders => vec![
+            std::iter::once(HotspotRole::Publisher)
+                .chain(std::iter::repeat_n(
+                    HotspotRole::Reader,
+                    participant_count - 1,
+                ))
+                .collect(),
+        ],
+        MultihartHotspotScenario::AnyMemory => {
+            vec![vec![HotspotRole::AnyMemory; participant_count]]
+        }
+    }
+}
+
+fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> MultihartHotspotScenario {
+    use MultihartMemoryAccessClass as Class;
+    if classes.iter().all(|class| *class == Class::PlainStore) {
+        return MultihartHotspotScenario::ManyPlainWriters;
+    }
+    if classes.iter().copied().all(class_is_atomic_rmw) {
+        return MultihartHotspotScenario::ManyAtomicWriters;
+    }
+    if classes
+        .iter()
+        .all(|class| *class == Class::PlainStore || class_is_atomic_rmw(*class))
+        && classes.iter().any(|class| *class == Class::PlainStore)
+        && classes.iter().copied().any(class_is_atomic_rmw)
+    {
+        return MultihartHotspotScenario::MixedAtomicAndPlainWriters;
+    }
+    let publisher_count = classes
+        .iter()
+        .filter(|class| matches!(class, Class::PlainStore | Class::ReleaseStore))
+        .count();
+    if publisher_count == 1
+        && classes.iter().all(|class| {
+            matches!(
+                class,
+                Class::PlainStore | Class::ReleaseStore | Class::PlainLoad | Class::AcquireLoad
+            )
+        })
+    {
+        return MultihartHotspotScenario::OnePublisherManyReaders;
+    }
+    MultihartHotspotScenario::AnyMemory
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_hotspot_members<T, R>(
+    role_index: usize,
+    roles: &[HotspotRole],
+    anchor: &InstructionSequence<T>,
+    harts: &[Vec<InstructionSequence<T>>],
+    used: &[HashSet<usize>],
+    selected_harts: &mut HashSet<usize>,
+    members: &mut Vec<SelectedHotspotMember<T>>,
+    random_config: &RandomConfig,
+    constraints: InstructionStreamGenerationConstraints,
+    rng: &mut R,
+) -> bool
+where
+    T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+    R: rand::Rng,
+{
+    if role_index == roles.len() {
+        return true;
+    }
+    let role = roles[role_index];
+    let mut candidates = harts
+        .iter()
+        .enumerate()
+        .filter(|(hart_id, _)| !selected_harts.contains(hart_id))
+        .flat_map(|(hart_id, stream)| {
+            stream
+                .iter()
+                .enumerate()
+                .filter(move |(slot, _)| !used[hart_id].contains(slot))
+                .filter_map(move |(slot, sequence)| {
+                    let class = sequence_memory_access_class(sequence)?;
+                    (sequence_is_generic_memory_interaction_candidate(sequence)
+                        && hotspot_role_matches(role, class))
+                    .then_some((hart_id, slot, class))
+                })
+        })
+        .collect::<Vec<_>>();
+    candidates.shuffle(rng);
+    for (hart_id, slot, memory_class) in candidates {
+        let Some((rewritten, _)) = attempt_memory_topology(
+            anchor,
+            &harts[hart_id][slot],
+            MultihartAddressTopology::SameAddress,
+            random_config,
+            constraints,
+        ) else {
+            continue;
+        };
+        let Some(opcode) = harts[hart_id][slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        selected_harts.insert(hart_id);
+        members.push(SelectedHotspotMember {
+            hart_id,
+            original_slot: slot,
+            sequence: rewritten,
+            memory_class,
+            original_typed_opcode: opcode,
+        });
+        if fill_hotspot_members(
+            role_index + 1,
+            roles,
+            anchor,
+            harts,
+            used,
+            selected_harts,
+            members,
+            random_config,
+            constraints,
+            rng,
+        ) {
+            return true;
+        }
+        members.pop();
+        selected_harts.remove(&hart_id);
+    }
+    false
+}
+
+fn select_hotspot_groups<T, R>(
+    harts: &[Vec<InstructionSequence<T>>],
+    used: &mut [HashSet<usize>],
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    constraints: InstructionStreamGenerationConstraints,
+    rng: &mut R,
+) -> Result<Vec<SelectedHotspotGroup<T>>, RandomGenerationError>
+where
+    T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+    R: rand::Rng,
+{
+    let Some(hotspot_config) = &config.hotspot_config else {
+        return Ok(Vec::new());
+    };
+    if hotspot_config.participant_hart_count_range.1 > harts.len() as u32 {
+        return Err(RandomGenerationError::new(
+            "multihart hotspot",
+            format!(
+                "participant_hart_count_range {:?} exceeds the requested {}-hart program; the domain is not clamped",
+                hotspot_config.participant_hart_count_range,
+                harts.len()
+            ),
+        ));
+    }
+
+    let mut selected_groups = Vec::with_capacity(hotspot_config.group_count);
+    for group_index in 0..hotspot_config.group_count {
+        let mut participant_counts = (hotspot_config.participant_hart_count_range.0
+            ..=hotspot_config.participant_hart_count_range.1)
+            .map(|count| count as usize)
+            .collect::<Vec<_>>();
+        participant_counts.shuffle(rng);
+        let mut scenario_domain = hotspot_config
+            .scenarios
+            .iter()
+            .copied()
+            .filter(|scenario| *scenario != MultihartHotspotScenario::AnyMemory)
+            .collect::<Vec<_>>();
+        scenario_domain.shuffle(rng);
+        if hotspot_config
+            .scenarios
+            .contains(&MultihartHotspotScenario::AnyMemory)
+        {
+            scenario_domain.push(MultihartHotspotScenario::AnyMemory);
+        }
+
+        let mut realized = None;
+        'search: for participant_count in participant_counts.iter().copied() {
+            for requested_scenario in scenario_domain.iter().copied() {
+                let mut patterns = hotspot_role_patterns(requested_scenario, participant_count);
+                patterns.shuffle(rng);
+                for mut roles in patterns {
+                    roles.shuffle(rng);
+                    let mut distinct_anchor_roles = roles.clone();
+                    distinct_anchor_roles.sort_by_key(|role| *role as u8);
+                    distinct_anchor_roles.dedup();
+                    for anchor_role in distinct_anchor_roles {
+                        let mut anchors = Vec::new();
+                        for (hart_id, stream) in harts.iter().enumerate() {
+                            for (slot, sequence) in stream.iter().enumerate() {
+                                if used[hart_id].contains(&slot) {
+                                    continue;
+                                }
+                                let Some(class) = sequence_memory_access_class(sequence) else {
+                                    continue;
+                                };
+                                if sequence_is_generic_memory_interaction_candidate(sequence)
+                                    && hotspot_role_matches(anchor_role, class)
+                                {
+                                    anchors.push((hart_id, slot, class));
+                                }
+                            }
+                        }
+                        anchors.shuffle(rng);
+                        for (anchor_hart, anchor_slot, anchor_class) in anchors {
+                            let Some(opcode) = harts[anchor_hart][anchor_slot]
+                                .instruction
+                                .sequence_catalog_instruction_name()
+                                .map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            let Some(anchor_role_index) =
+                                roles.iter().position(|role| *role == anchor_role)
+                            else {
+                                continue;
+                            };
+                            let mut remaining_roles = roles.clone();
+                            remaining_roles.remove(anchor_role_index);
+                            let anchor = harts[anchor_hart][anchor_slot].clone();
+                            let Some((effective_address, _, _)) = first_effective_address(&anchor)
+                            else {
+                                continue;
+                            };
+                            let mut members = vec![SelectedHotspotMember {
+                                hart_id: anchor_hart,
+                                original_slot: anchor_slot,
+                                sequence: anchor.clone(),
+                                memory_class: anchor_class,
+                                original_typed_opcode: opcode,
+                            }];
+                            let mut selected_harts = HashSet::from([anchor_hart]);
+                            if fill_hotspot_members(
+                                0,
+                                &remaining_roles,
+                                &anchor,
+                                harts,
+                                used,
+                                &mut selected_harts,
+                                &mut members,
+                                random_config,
+                                constraints,
+                                rng,
+                            ) {
+                                let classes = members
+                                    .iter()
+                                    .map(|member| member.memory_class)
+                                    .collect::<Vec<_>>();
+                                realized = Some(SelectedHotspotGroup {
+                                    group_index,
+                                    scenario: if requested_scenario
+                                        == MultihartHotspotScenario::AnyMemory
+                                    {
+                                        classify_hotspot_scenario(&classes)
+                                    } else {
+                                        requested_scenario
+                                    },
+                                    effective_address,
+                                    members,
+                                });
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some(group) = realized else {
+            return Err(RandomGenerationError::new(
+                "multihart hotspot",
+                format!(
+                    "cannot realize hotspot group {}/{} with participant domain {:?} and scenario domain {:?}; no hart count was clamped, no target slot was reused, and no unconfigured scenario was substituted",
+                    group_index + 1,
+                    hotspot_config.group_count,
+                    participant_counts,
+                    scenario_domain,
+                ),
+            ));
+        };
+        for member in &group.members {
+            used[member.hart_id].insert(member.original_slot);
+        }
+        selected_groups.push(group);
+    }
+    Ok(selected_groups)
+}
+
 fn required_sequence_alignment<T>(
     sequence: &InstructionSequence<T>,
     constraints: InstructionStreamGenerationConstraints,
@@ -1418,6 +2001,7 @@ where
         constraints,
         candidate_filter,
     )?;
+    append_bounded_hotspot_rendezvous_with_rng(&mut program, random_config, multihart_config, rng)?;
     append_bounded_coupled_target_rendezvous_with_rng(
         &mut program,
         random_config,
@@ -1489,15 +2073,31 @@ where
         config.interaction_graphs[rng.random_range(0..config.interaction_graphs.len())];
     let edges = interaction_graph_edges(harts.len(), interaction_graph, rng);
     let mut used = vec![HashSet::new(); harts.len()];
-    let eligible_memory_total = harts
+    let hotspots =
+        select_hotspot_groups(&harts, &mut used, random_config, config, constraints, rng)?;
+    let hotspot_member_count = hotspots
         .iter()
-        .flatten()
-        .filter(|sequence| sequence_is_generic_memory_interaction_candidate(sequence))
-        .count();
+        .map(|group| group.members.len())
+        .sum::<usize>();
+    let mut eligible_memory_remaining = 0usize;
+    for (hart_id, stream) in harts.iter().enumerate() {
+        for (slot, sequence) in stream.iter().enumerate() {
+            if !used[hart_id].contains(&slot)
+                && sequence_is_generic_memory_interaction_candidate(sequence)
+            {
+                eligible_memory_remaining += 1;
+            }
+        }
+    }
     let target_interaction_count =
-        ratio_count(eligible_memory_total / 2, config.interaction_slot_ratio);
+        ratio_count(eligible_memory_remaining / 2, config.interaction_slot_ratio);
+    let remaining_sequence_total = harts
+        .iter()
+        .map(Vec::len)
+        .sum::<usize>()
+        .saturating_sub(hotspot_member_count);
     let target_correlated_count = ratio_count(
-        harts.iter().map(Vec::len).sum::<usize>() / 2,
+        remaining_sequence_total / 2,
         config.correlated_register_slot_ratio,
     );
     let mut shared_requests = vec![false; target_interaction_count];
@@ -1597,6 +2197,7 @@ where
     let scheduled = schedule_blocks(
         harts,
         pairs,
+        hotspots,
         config.independent_block_len_range,
         config.interaction_block_len_range,
         rng,
@@ -1608,6 +2209,7 @@ where
         original_slot_counts,
         final_slot_counts: scheduled.harts.iter().map(Vec::len).collect(),
         target_interaction_count,
+        target_hotspot_group_count: scheduled.hotspot_groups.len(),
         realized_shared_memory_count: 0,
         realized_partial_overlap_count: 0,
         realized_false_sharing_count: 0,
@@ -1615,7 +2217,9 @@ where
         realized_correlated_register_count: 0,
         realized_memory_scenario_counts: std::collections::BTreeMap::new(),
         coupled_slots: scheduled.coupled_slots,
+        hotspot_groups: scheduled.hotspot_groups,
         coupled_target_rendezvous: Vec::new(),
+        hotspot_rendezvous: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
@@ -1659,6 +2263,13 @@ where
                 plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
             }
             None => {}
+        }
+    }
+    for group in &plan.hotspot_groups {
+        for member in &group.members {
+            let hart = member.hart_id as usize;
+            plan.protected_sequence_indices[hart].insert(member.slot);
+            plan.shared_base_address_sequence_indices[hart].insert(member.slot);
         }
     }
 
@@ -1710,6 +2321,7 @@ fn interaction_graph_edges<R: rand::Rng>(
 struct ScheduledStreams<T> {
     harts: Vec<Vec<InstructionSequence<T>>>,
     coupled_slots: Vec<MultihartCoupledSlot>,
+    hotspot_groups: Vec<MultihartHotspotGroupRecord>,
 }
 
 fn ratio_count(total: usize, ratio: f64) -> usize {
@@ -1799,6 +2411,9 @@ where
             .filter(|scenario| *scenario != MultihartMemoryInteractionScenario::AnyMemory)
             .collect::<Vec<_>>();
         scenario_domain.shuffle(rng);
+        if config.prefer_writer_pressure {
+            scenario_domain.sort_by_key(|scenario| !scenario_has_writer_pressure(*scenario));
+        }
         if config
             .memory_interaction_scenarios
             .contains(&MultihartMemoryInteractionScenario::AnyMemory)
@@ -2021,6 +2636,7 @@ where
 fn schedule_blocks<T, R>(
     harts: Vec<Vec<InstructionSequence<T>>>,
     mut pairs: Vec<SelectedPair<T>>,
+    mut hotspots: Vec<SelectedHotspotGroup<T>>,
     independent_range: (usize, usize),
     interaction_range: (usize, usize),
     rng: &mut R,
@@ -2030,10 +2646,16 @@ where
     R: rand::Rng,
 {
     pairs.shuffle(rng);
+    hotspots.shuffle(rng);
     let mut paired_slots = vec![HashSet::new(); harts.len()];
     for pair in &pairs {
         paired_slots[pair.hart_a_id].insert(pair.hart_a_original_slot);
         paired_slots[pair.hart_b_id].insert(pair.hart_b_original_slot);
+    }
+    for group in &hotspots {
+        for member in &group.members {
+            paired_slots[member.hart_id].insert(member.original_slot);
+        }
     }
     let mut independent = harts
         .into_iter()
@@ -2055,6 +2677,27 @@ where
         .map(|_| Vec::new())
         .collect::<Vec<_>>();
     let mut coupled_slots = Vec::new();
+    let mut hotspot_groups = Vec::with_capacity(hotspots.len());
+    for group in hotspots {
+        let mut members = Vec::with_capacity(group.members.len());
+        for member in group.members {
+            let slot = output[member.hart_id].len();
+            output[member.hart_id].push(member.sequence);
+            members.push(MultihartHotspotMemberRecord {
+                hart_id: member.hart_id as u32,
+                slot,
+                memory_class: member.memory_class,
+                original_typed_opcode: member.original_typed_opcode,
+            });
+        }
+        members.sort_by_key(|member| member.hart_id);
+        hotspot_groups.push(MultihartHotspotGroupRecord {
+            group_index: group.group_index,
+            scenario: group.scenario,
+            effective_address: group.effective_address,
+            members,
+        });
+    }
     let mut emit_interaction = !pairs.is_empty() && rng.random::<bool>();
 
     while !pairs.is_empty() || independent.iter().any(|stream| !stream.is_empty()) {
@@ -2106,6 +2749,7 @@ where
     ScheduledStreams {
         harts: output,
         coupled_slots,
+        hotspot_groups,
     }
 }
 
@@ -2562,7 +3206,8 @@ mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
-        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
+        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
+        XLenImmediate,
     };
 
     use super::*;
@@ -2617,6 +3262,37 @@ mod tests {
             ..MultihartSequenceConfig::default()
         };
         (random, multihart)
+    }
+
+    fn hotspot_config(
+        scenario: MultihartHotspotScenario,
+        participant_hart_count: u32,
+    ) -> (RandomConfig, MultihartSequenceConfig) {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.hotspot_config = Some(MultihartHotspotConfig {
+            group_count: 1,
+            participant_hart_count_range: (participant_hart_count, participant_hart_count),
+            scenarios: vec![scenario],
+            rendezvous_ratio: 1.0,
+        });
+        (random, multihart)
+    }
+
+    fn four_hart_memory_program(
+        instructions: [&str; 4],
+    ) -> Vec<Vec<InstructionSequence<RiscvInstruction>>> {
+        instructions
+            .into_iter()
+            .enumerate()
+            .map(|(hart_id, instruction)| {
+                vec![memory_sequence(
+                    instruction,
+                    0x8080 + (hart_id as u64 * 0x100),
+                )]
+            })
+            .collect()
     }
 
     #[test]
@@ -2703,6 +3379,248 @@ mod tests {
         assert_eq!(
             program.plan.coupled_slots[0].memory_scenario,
             Some(MultihartMemoryInteractionScenario::PlainStoreStore)
+        );
+    }
+
+    #[test]
+    fn n_hart_hotspot_scenarios_use_one_distinct_original_target_per_hart() {
+        let cases = [
+            (
+                MultihartHotspotScenario::ManyPlainWriters,
+                [
+                    "sw x8, 0(x5)",
+                    "sw x9, 0(x5)",
+                    "sb x10, 0(x5)",
+                    "sh x11, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::ManyAtomicWriters,
+                [
+                    "amoadd.w x8, x9, (x5)",
+                    "amoswap.w x10, x11, (x5)",
+                    "amocas.w x12, x13, (x5)",
+                    "amoxor.w x14, x15, (x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::MixedAtomicAndPlainWriters,
+                [
+                    "sw x8, 0(x5)",
+                    "sb x9, 0(x5)",
+                    "amoadd.w x10, x11, (x5)",
+                    "amocas.w x12, x13, (x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::OnePublisherManyReaders,
+                [
+                    "sw x8, 0(x5)",
+                    "lw x9, 0(x5)",
+                    "lb x10, 0(x5)",
+                    "lhu x11, 0(x5)",
+                ],
+            ),
+        ];
+
+        for (case_index, (scenario, instructions)) in cases.into_iter().enumerate() {
+            let (random, multihart) = hotspot_config(scenario, 4);
+            let requested_opcodes = instructions
+                .iter()
+                .map(|instruction| instruction.split_whitespace().next().unwrap())
+                .collect::<HashSet<_>>();
+            let program = build_multihart_instruction_program_with_rng(
+                four_hart_memory_program(instructions),
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x484f_5453_504f_5400 | case_index as u64),
+            )
+            .unwrap_or_else(|error| panic!("{scenario:?}: {error}"));
+
+            assert_eq!(program.plan.target_interaction_count, 0);
+            assert_eq!(program.plan.target_hotspot_group_count, 1);
+            assert!(program.plan.coupled_slots.is_empty());
+            assert_eq!(program.plan.hotspot_groups.len(), 1);
+            let group = &program.plan.hotspot_groups[0];
+            assert_eq!(group.scenario, scenario);
+            assert_eq!(group.members.len(), 4);
+            assert_eq!(
+                group
+                    .members
+                    .iter()
+                    .map(|member| member.hart_id)
+                    .collect::<HashSet<_>>(),
+                HashSet::from([0, 1, 2, 3])
+            );
+            assert_eq!(
+                group
+                    .members
+                    .iter()
+                    .map(|member| member.original_typed_opcode.as_str())
+                    .collect::<HashSet<_>>(),
+                requested_opcodes
+            );
+            for member in &group.members {
+                let sequence = &program.harts[member.hart_id as usize][member.slot];
+                assert_eq!(
+                    first_effective_address(sequence).unwrap().0,
+                    group.effective_address
+                );
+                assert!(
+                    program
+                        .plan
+                        .shared_sequence_indices(member.hart_id as usize)
+                        .contains(&member.slot)
+                );
+                assert!(
+                    program
+                        .plan
+                        .protected_sequence_indices(member.hart_id as usize)
+                        .contains(&member.slot)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hotspot_scenario_never_reuses_a_slot_or_falls_back_to_plain_loads() {
+        let (random, multihart) = hotspot_config(MultihartHotspotScenario::ManyAtomicWriters, 3);
+        let error = build_multihart_instruction_program_with_rng(
+            (0..3)
+                .map(|hart_id| vec![memory_sequence("lw x8, 0(x5)", 0x8080 + hart_id * 0x100)])
+                .collect(),
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4e4f_484f_5453_504f),
+        )
+        .expect_err("plain loads cannot implement an atomic-writer hotspot");
+        assert!(error.to_string().contains("no target slot was reused"));
+        assert!(error.to_string().contains("no unconfigured scenario"));
+    }
+
+    #[test]
+    fn hotspot_rendezvous_is_n_way_bounded_and_preserves_every_target() {
+        let (random, mut multihart) = hotspot_config(MultihartHotspotScenario::ManyPlainWriters, 4);
+        multihart.poll_budget_range = (5, 5);
+        let requested = [
+            "sw x8, 0(x5)",
+            "sw x9, 0(x5)",
+            "sw x10, 0(x5)",
+            "sw x11, 0(x5)",
+        ];
+        let mut rng = StdRng::seed_from_u64(0x4e57_4159_484f_5453);
+        let mut program = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program(requested),
+            &random,
+            &multihart,
+            &mut rng,
+        )
+        .expect("four-hart hotspot");
+        append_bounded_hotspot_rendezvous_with_rng(&mut program, &random, &multihart, &mut rng)
+            .expect("bounded four-way hotspot launch");
+
+        assert_eq!(program.plan.hotspot_rendezvous.len(), 1);
+        let rendezvous = &program.plan.hotspot_rendezvous[0];
+        assert_eq!(rendezvous.poll_budget, 5);
+        assert_eq!(rendezvous.members.len(), 4);
+        assert_eq!(
+            rendezvous
+                .members
+                .iter()
+                .map(|member| member.hart_id)
+                .collect::<HashSet<_>>(),
+            HashSet::from([0, 1, 2, 3])
+        );
+        for (hart_id, target) in requested.into_iter().enumerate() {
+            assert_eq!(program.harts[hart_id][0].instruction.to_string(), target);
+        }
+        let prefixes = program
+            .harts
+            .iter()
+            .flat_map(|hart| &hart[0].pre_instructions)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(prefixes.iter().any(
+            |line| line.starts_with(".Lriscv_hotspot_launch_") && line.ends_with("_ready_h0:")
+        ));
+        assert!(
+            prefixes
+                .iter()
+                .any(|line| line.starts_with("li x") && line.ends_with(", 5"))
+        );
+        assert!(prefixes.iter().all(|line| {
+            !(line.starts_with("j .Lriscv_hotspot_launch_") && line.contains("_wait_h"))
+        }));
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn failed_hotspot_rendezvous_is_transactional() {
+        let (mut random, multihart) = hotspot_config(MultihartHotspotScenario::ManyPlainWriters, 3);
+        random.register_operand_config.integer_register_number_range = (8, 11);
+        let mut rng = StdRng::seed_from_u64(0x4853_545f_5458_4e4c);
+        let mut program = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "sw x8, 0(x5)",
+                "sw x8, 0(x5)",
+                "lw x8, 0(x5)",
+            ]),
+            &random,
+            &multihart,
+            &mut rng,
+        )
+        .expect("three-hart hotspot");
+        let original = program.clone();
+        let error =
+            append_bounded_hotspot_rendezvous_with_rng(&mut program, &random, &multihart, &mut rng)
+                .expect_err("only three unused comparable helpers remain on each member");
+        assert!(
+            error
+                .to_string()
+                .contains("four comparable helper registers")
+        );
+        assert_eq!(program, original, "failed N-way planning must be atomic");
+    }
+
+    #[test]
+    fn writer_pressure_preference_selects_store_store_before_load_load() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameCacheLine]);
+        multihart.interaction_slot_ratio = 0.5;
+        multihart.memory_interaction_scenarios = vec![
+            MultihartMemoryInteractionScenario::PlainLoadLoad,
+            MultihartMemoryInteractionScenario::PlainStoreStore,
+        ];
+        multihart.prefer_writer_pressure = true;
+        let program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![
+                    memory_sequence("lw x8, 0(x5)", 0x8080),
+                    memory_sequence("sw x9, 0(x5)", 0x8088),
+                ],
+                vec![
+                    memory_sequence("lw x10, 0(x5)", 0x8880),
+                    memory_sequence("sw x11, 0(x5)", 0x8888),
+                ],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5752_4954_4552_5052),
+        )
+        .expect("writer-pressure pair");
+        let memory_pair = program
+            .plan
+            .coupled_slots
+            .iter()
+            .find(|pair| pair.memory_addresses_related)
+            .expect("memory pair");
+        assert_eq!(
+            memory_pair.memory_scenario,
+            Some(MultihartMemoryInteractionScenario::PlainStoreStore)
+        );
+        assert_eq!(
+            memory_pair.address_topology,
+            Some(MultihartAddressTopology::SameCacheLine)
         );
     }
 
