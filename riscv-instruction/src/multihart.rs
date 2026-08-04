@@ -17,13 +17,13 @@ use riscv_instruction_types::{
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
     MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
-    MultihartHotspotScenario, MultihartInstructionProgram, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartIsaCapabilities, MultihartMemoryAccessClass,
-    MultihartMemoryInteractionScenario, MultihartSequenceConfig, MultihartSequencePlan,
-    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
-    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
-    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen,
-    XLenImmediate,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
+    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    ValidatedValue, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -81,12 +81,14 @@ struct SelectedHotspotMember<T> {
     sequence: InstructionSequence<T>,
     memory_class: MultihartMemoryAccessClass,
     original_typed_opcode: String,
+    effective_address: u64,
 }
 
 #[derive(Debug, Clone)]
 struct SelectedHotspotGroup<T> {
     group_index: usize,
     scenario: MultihartHotspotScenario,
+    topology: MultihartHotspotTopology,
     effective_address: u64,
     members: Vec<SelectedHotspotMember<T>>,
 }
@@ -1521,10 +1523,148 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
     MultihartHotspotScenario::AnyMemory
 }
 
+fn fixed_footprints_overlap<T>(
+    left: &InstructionSequence<T>,
+    right: &InstructionSequence<T>,
+) -> bool
+where
+    T: RuntimeOperandAccess + InstructionSequenceItem,
+{
+    let Some((left_start, left_width, _)) = first_effective_address(left) else {
+        return true;
+    };
+    let Some((right_start, right_width, _)) = first_effective_address(right) else {
+        return true;
+    };
+    let Some(left_end) = left_start.checked_add(u64::from(left_width).saturating_sub(1)) else {
+        return true;
+    };
+    let Some(right_end) = right_start.checked_add(u64::from(right_width).saturating_sub(1)) else {
+        return true;
+    };
+    left_start <= right_end && right_start <= left_end
+}
+
+fn hotspot_member_candidates<T>(
+    anchor: &InstructionSequence<T>,
+    target: &InstructionSequence<T>,
+    topology: MultihartHotspotTopology,
+    members: &[SelectedHotspotMember<T>],
+    random_config: &RandomConfig,
+    constraints: InstructionStreamGenerationConstraints,
+) -> Vec<InstructionSequence<T>>
+where
+    T: Clone + RuntimeOperandAccess + InstructionSequenceHints + InstructionSequenceItem,
+{
+    if topology == MultihartHotspotTopology::SameAddress {
+        return attempt_memory_topology(
+            anchor,
+            target,
+            MultihartAddressTopology::SameAddress,
+            random_config,
+            constraints,
+        )
+        .map(|(rewritten, _)| vec![rewritten])
+        .unwrap_or_default();
+    }
+
+    let Some(block_size) = random_config
+        .memory_access_config
+        .cache_block_size_bytes
+        .map(u64::from)
+    else {
+        return Vec::new();
+    };
+    let Some((anchor_effective, anchor_width, _)) = first_effective_address(anchor) else {
+        return Vec::new();
+    };
+    let Some((_, target_width, target_offset)) = first_effective_address(target) else {
+        return Vec::new();
+    };
+    let block_start = anchor_effective & !(block_size - 1);
+    let Some(block_end) = block_start.checked_add(block_size - 1) else {
+        return Vec::new();
+    };
+    if anchor_effective
+        .checked_add(u64::from(anchor_width).saturating_sub(1))
+        .is_none_or(|end| end > block_end)
+    {
+        return Vec::new();
+    }
+    let range = random_config.memory_access_config.memory_base_address_range;
+    let minimum = block_start.max(range.0);
+    let maximum = block_end.min(range.1);
+    let alignment = u64::from(
+        required_sequence_alignment(target, constraints)
+            .unwrap_or(1)
+            .max(1),
+    );
+    let Some(target_register) = target
+        .instruction
+        .memory_operands()
+        .into_iter()
+        .next()
+        .and_then(|memory| memory.base_register)
+        .map(|base| PhysicalRegisterKey::from(base.register))
+    else {
+        return Vec::new();
+    };
+    let align_up = |value: u64| {
+        let remainder = value % alignment;
+        if remainder == 0 {
+            value
+        } else {
+            value.saturating_add(alignment - remainder)
+        }
+    };
+    let mut effective = align_up(minimum);
+    let mut candidates = Vec::new();
+    while effective <= maximum {
+        let Some(end) = effective.checked_add(u64::from(target_width).saturating_sub(1)) else {
+            break;
+        };
+        if end > maximum {
+            break;
+        }
+        let target_base = if target_offset >= 0 {
+            effective.checked_sub(target_offset as u64)
+        } else {
+            effective.checked_add(target_offset.unsigned_abs())
+        };
+        if let Some(target_base) = target_base {
+            let mut rewritten = target.clone();
+            set_base_immediate(&mut rewritten, target_register, target_base);
+            if first_effective_address(&rewritten).is_some_and(|(observed, width, _)| {
+                observed == effective
+                    && width == target_width
+                    && address_topology_holds(
+                        anchor_effective,
+                        anchor_width,
+                        observed,
+                        width,
+                        MultihartAddressTopology::SameCacheLine,
+                        Some(block_size as u32),
+                    )
+                    && members
+                        .iter()
+                        .all(|member| !fixed_footprints_overlap(&member.sequence, &rewritten))
+            }) {
+                candidates.push(rewritten);
+            }
+        }
+        let Some(next) = effective.checked_add(alignment) else {
+            break;
+        };
+        effective = next;
+    }
+    candidates
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fill_hotspot_members<T, R>(
     role_index: usize,
     roles: &[HotspotRole],
+    topology: MultihartHotspotTopology,
     anchor: &InstructionSequence<T>,
     harts: &[Vec<InstructionSequence<T>>],
     used: &[HashSet<usize>],
@@ -1561,15 +1701,18 @@ where
         .collect::<Vec<_>>();
     candidates.shuffle(rng);
     for (hart_id, slot, memory_class) in candidates {
-        let Some((rewritten, _)) = attempt_memory_topology(
+        let mut rewritten_candidates = hotspot_member_candidates(
             anchor,
             &harts[hart_id][slot],
-            MultihartAddressTopology::SameAddress,
+            topology,
+            members,
             random_config,
             constraints,
-        ) else {
+        );
+        rewritten_candidates.shuffle(rng);
+        if rewritten_candidates.is_empty() {
             continue;
-        };
+        }
         let Some(opcode) = harts[hart_id][slot]
             .instruction
             .sequence_catalog_instruction_name()
@@ -1577,30 +1720,37 @@ where
         else {
             continue;
         };
-        selected_harts.insert(hart_id);
-        members.push(SelectedHotspotMember {
-            hart_id,
-            original_slot: slot,
-            sequence: rewritten,
-            memory_class,
-            original_typed_opcode: opcode,
-        });
-        if fill_hotspot_members(
-            role_index + 1,
-            roles,
-            anchor,
-            harts,
-            used,
-            selected_harts,
-            members,
-            random_config,
-            constraints,
-            rng,
-        ) {
-            return true;
+        for rewritten in rewritten_candidates {
+            let Some((effective_address, _, _)) = first_effective_address(&rewritten) else {
+                continue;
+            };
+            selected_harts.insert(hart_id);
+            members.push(SelectedHotspotMember {
+                hart_id,
+                original_slot: slot,
+                sequence: rewritten,
+                memory_class,
+                original_typed_opcode: opcode.clone(),
+                effective_address,
+            });
+            if fill_hotspot_members(
+                role_index + 1,
+                roles,
+                topology,
+                anchor,
+                harts,
+                used,
+                selected_harts,
+                members,
+                random_config,
+                constraints,
+                rng,
+            ) {
+                return true;
+            }
+            members.pop();
+            selected_harts.remove(&hart_id);
         }
-        members.pop();
-        selected_harts.remove(&hart_id);
     }
     false
 }
@@ -1651,92 +1801,100 @@ where
         {
             scenario_domain.push(MultihartHotspotScenario::AnyMemory);
         }
+        let mut topology_domain = hotspot_config.topologies.clone();
+        topology_domain.shuffle(rng);
 
         let mut realized = None;
-        'search: for participant_count in participant_counts.iter().copied() {
-            for requested_scenario in scenario_domain.iter().copied() {
-                let mut patterns = hotspot_role_patterns(requested_scenario, participant_count);
-                patterns.shuffle(rng);
-                for mut roles in patterns {
-                    roles.shuffle(rng);
-                    let mut distinct_anchor_roles = roles.clone();
-                    distinct_anchor_roles.sort_by_key(|role| *role as u8);
-                    distinct_anchor_roles.dedup();
-                    for anchor_role in distinct_anchor_roles {
-                        let mut anchors = Vec::new();
-                        for (hart_id, stream) in harts.iter().enumerate() {
-                            for (slot, sequence) in stream.iter().enumerate() {
-                                if used[hart_id].contains(&slot) {
-                                    continue;
-                                }
-                                let Some(class) = sequence_memory_access_class(sequence) else {
-                                    continue;
-                                };
-                                if sequence_is_generic_memory_interaction_candidate(sequence)
-                                    && hotspot_role_matches(anchor_role, class)
-                                {
-                                    anchors.push((hart_id, slot, class));
+        'search: for topology in topology_domain.iter().copied() {
+            for participant_count in participant_counts.iter().copied() {
+                for requested_scenario in scenario_domain.iter().copied() {
+                    let mut patterns = hotspot_role_patterns(requested_scenario, participant_count);
+                    patterns.shuffle(rng);
+                    for mut roles in patterns {
+                        roles.shuffle(rng);
+                        let mut distinct_anchor_roles = roles.clone();
+                        distinct_anchor_roles.sort_by_key(|role| *role as u8);
+                        distinct_anchor_roles.dedup();
+                        for anchor_role in distinct_anchor_roles {
+                            let mut anchors = Vec::new();
+                            for (hart_id, stream) in harts.iter().enumerate() {
+                                for (slot, sequence) in stream.iter().enumerate() {
+                                    if used[hart_id].contains(&slot) {
+                                        continue;
+                                    }
+                                    let Some(class) = sequence_memory_access_class(sequence) else {
+                                        continue;
+                                    };
+                                    if sequence_is_generic_memory_interaction_candidate(sequence)
+                                        && hotspot_role_matches(anchor_role, class)
+                                    {
+                                        anchors.push((hart_id, slot, class));
+                                    }
                                 }
                             }
-                        }
-                        anchors.shuffle(rng);
-                        for (anchor_hart, anchor_slot, anchor_class) in anchors {
-                            let Some(opcode) = harts[anchor_hart][anchor_slot]
-                                .instruction
-                                .sequence_catalog_instruction_name()
-                                .map(str::to_owned)
-                            else {
-                                continue;
-                            };
-                            let Some(anchor_role_index) =
-                                roles.iter().position(|role| *role == anchor_role)
-                            else {
-                                continue;
-                            };
-                            let mut remaining_roles = roles.clone();
-                            remaining_roles.remove(anchor_role_index);
-                            let anchor = harts[anchor_hart][anchor_slot].clone();
-                            let Some((effective_address, _, _)) = first_effective_address(&anchor)
-                            else {
-                                continue;
-                            };
-                            let mut members = vec![SelectedHotspotMember {
-                                hart_id: anchor_hart,
-                                original_slot: anchor_slot,
-                                sequence: anchor.clone(),
-                                memory_class: anchor_class,
-                                original_typed_opcode: opcode,
-                            }];
-                            let mut selected_harts = HashSet::from([anchor_hart]);
-                            if fill_hotspot_members(
-                                0,
-                                &remaining_roles,
-                                &anchor,
-                                harts,
-                                used,
-                                &mut selected_harts,
-                                &mut members,
-                                random_config,
-                                constraints,
-                                rng,
-                            ) {
-                                let classes = members
-                                    .iter()
-                                    .map(|member| member.memory_class)
-                                    .collect::<Vec<_>>();
-                                realized = Some(SelectedHotspotGroup {
-                                    group_index,
-                                    scenario: if requested_scenario
-                                        == MultihartHotspotScenario::AnyMemory
-                                    {
-                                        classify_hotspot_scenario(&classes)
-                                    } else {
-                                        requested_scenario
-                                    },
+                            anchors.shuffle(rng);
+                            for (anchor_hart, anchor_slot, anchor_class) in anchors {
+                                let Some(opcode) = harts[anchor_hart][anchor_slot]
+                                    .instruction
+                                    .sequence_catalog_instruction_name()
+                                    .map(str::to_owned)
+                                else {
+                                    continue;
+                                };
+                                let Some(anchor_role_index) =
+                                    roles.iter().position(|role| *role == anchor_role)
+                                else {
+                                    continue;
+                                };
+                                let mut remaining_roles = roles.clone();
+                                remaining_roles.remove(anchor_role_index);
+                                let anchor = harts[anchor_hart][anchor_slot].clone();
+                                let Some((effective_address, _, _)) =
+                                    first_effective_address(&anchor)
+                                else {
+                                    continue;
+                                };
+                                let mut members = vec![SelectedHotspotMember {
+                                    hart_id: anchor_hart,
+                                    original_slot: anchor_slot,
+                                    sequence: anchor.clone(),
+                                    memory_class: anchor_class,
+                                    original_typed_opcode: opcode,
                                     effective_address,
-                                    members,
-                                });
-                                break 'search;
+                                }];
+                                let mut selected_harts = HashSet::from([anchor_hart]);
+                                if fill_hotspot_members(
+                                    0,
+                                    &remaining_roles,
+                                    topology,
+                                    &anchor,
+                                    harts,
+                                    used,
+                                    &mut selected_harts,
+                                    &mut members,
+                                    random_config,
+                                    constraints,
+                                    rng,
+                                ) {
+                                    let classes = members
+                                        .iter()
+                                        .map(|member| member.memory_class)
+                                        .collect::<Vec<_>>();
+                                    realized = Some(SelectedHotspotGroup {
+                                        group_index,
+                                        scenario: if requested_scenario
+                                            == MultihartHotspotScenario::AnyMemory
+                                        {
+                                            classify_hotspot_scenario(&classes)
+                                        } else {
+                                            requested_scenario
+                                        },
+                                        topology,
+                                        effective_address,
+                                        members,
+                                    });
+                                    break 'search;
+                                }
                             }
                         }
                     }
@@ -1747,11 +1905,12 @@ where
             return Err(RandomGenerationError::new(
                 "multihart hotspot",
                 format!(
-                    "cannot realize hotspot group {}/{} with participant domain {:?} and scenario domain {:?}; no hart count was clamped, no target slot was reused, and no unconfigured scenario was substituted",
+                    "cannot realize hotspot group {}/{} with participant domain {:?}, scenario domain {:?}, and topology domain {:?}; no hart count was clamped, no target slot was reused, and no unconfigured scenario or topology was substituted",
                     group_index + 1,
                     hotspot_config.group_count,
                     participant_counts,
                     scenario_domain,
+                    topology_domain,
                 ),
             ));
         };
@@ -2216,6 +2375,8 @@ where
         realized_disjoint_control_count: 0,
         realized_correlated_register_count: 0,
         realized_memory_scenario_counts: std::collections::BTreeMap::new(),
+        realized_hotspot_scenario_counts: std::collections::BTreeMap::new(),
+        realized_hotspot_topology_counts: std::collections::BTreeMap::new(),
         coupled_slots: scheduled.coupled_slots,
         hotspot_groups: scheduled.hotspot_groups,
         coupled_target_rendezvous: Vec::new(),
@@ -2266,6 +2427,14 @@ where
         }
     }
     for group in &plan.hotspot_groups {
+        *plan
+            .realized_hotspot_scenario_counts
+            .entry(group.scenario)
+            .or_insert(0) += 1;
+        *plan
+            .realized_hotspot_topology_counts
+            .entry(group.topology)
+            .or_insert(0) += 1;
         for member in &group.members {
             let hart = member.hart_id as usize;
             plan.protected_sequence_indices[hart].insert(member.slot);
@@ -2688,12 +2857,14 @@ where
                 slot,
                 memory_class: member.memory_class,
                 original_typed_opcode: member.original_typed_opcode,
+                effective_address: member.effective_address,
             });
         }
         members.sort_by_key(|member| member.hart_id);
         hotspot_groups.push(MultihartHotspotGroupRecord {
             group_index: group.group_index,
             scenario: group.scenario,
+            topology: group.topology,
             effective_address: group.effective_address,
             members,
         });
@@ -3275,6 +3446,7 @@ mod tests {
             group_count: 1,
             participant_hart_count_range: (participant_hart_count, participant_hart_count),
             scenarios: vec![scenario],
+            topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
         });
         (random, multihart)
@@ -3443,6 +3615,13 @@ mod tests {
             assert_eq!(program.plan.hotspot_groups.len(), 1);
             let group = &program.plan.hotspot_groups[0];
             assert_eq!(group.scenario, scenario);
+            assert_eq!(group.topology, MultihartHotspotTopology::SameAddress);
+            assert_eq!(program.plan.realized_hotspot_scenario_counts[&scenario], 1);
+            assert_eq!(
+                program.plan.realized_hotspot_topology_counts
+                    [&MultihartHotspotTopology::SameAddress],
+                1
+            );
             assert_eq!(group.members.len(), 4);
             assert_eq!(
                 group
@@ -3462,6 +3641,7 @@ mod tests {
             );
             for member in &group.members {
                 let sequence = &program.harts[member.hart_id as usize][member.slot];
+                assert_eq!(member.effective_address, group.effective_address);
                 assert_eq!(
                     first_effective_address(sequence).unwrap().0,
                     group.effective_address
@@ -3480,6 +3660,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn n_hart_false_sharing_uses_distinct_nonoverlapping_addresses_in_one_cache_block() {
+        let (random, mut multihart) = hotspot_config(MultihartHotspotScenario::ManyPlainWriters, 4);
+        multihart.hotspot_config.as_mut().unwrap().topologies =
+            vec![MultihartHotspotTopology::SameCacheLine];
+        let program = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "sw x9, 0(x5)",
+                "sw x10, 0(x5)",
+                "sw x11, 0(x5)",
+            ]),
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4641_4c53_4553_4841),
+        )
+        .expect("four-hart same-cache-line writer group");
+
+        let group = &program.plan.hotspot_groups[0];
+        assert_eq!(group.topology, MultihartHotspotTopology::SameCacheLine);
+        assert_eq!(group.members.len(), 4);
+        assert_eq!(
+            program.plan.realized_hotspot_topology_counts[&MultihartHotspotTopology::SameCacheLine],
+            1
+        );
+        let mut footprints = Vec::new();
+        for member in &group.members {
+            let sequence = &program.harts[member.hart_id as usize][member.slot];
+            let (start, width, _) = first_effective_address(sequence).unwrap();
+            assert_eq!(member.effective_address, start);
+            assert_eq!(start & !63, group.effective_address & !63);
+            footprints.push((start, start + u64::from(width) - 1));
+        }
+        for left in 0..footprints.len() {
+            for right in left + 1..footprints.len() {
+                assert!(
+                    footprints[left].1 < footprints[right].0
+                        || footprints[right].1 < footprints[left].0,
+                    "false-sharing members must not share bytes: {footprints:?}"
+                );
+            }
+        }
+
+        let mut without_cache_contract = random.clone();
+        without_cache_contract
+            .memory_access_config
+            .cache_block_size_bytes = None;
+        let error = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "sw x9, 0(x5)",
+                "sw x10, 0(x5)",
+                "sw x11, 0(x5)",
+            ]),
+            &without_cache_contract,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4e4f_4341_4348_4544),
+        )
+        .expect_err("N-way false sharing requires an explicit cache-block contract");
+        assert!(error.to_string().contains("SameCacheLine"));
+        assert!(
+            error
+                .to_string()
+                .contains("no unconfigured scenario or topology")
+        );
     }
 
     #[test]

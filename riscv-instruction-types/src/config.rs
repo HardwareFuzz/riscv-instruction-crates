@@ -412,7 +412,24 @@ impl MultihartMemoryInteractionScenario {
     ];
 }
 
-/// N-hart relationships for a true same-address hotspot.  Every participating
+/// Address relationship shared by every member of an N-hart contention group.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum MultihartHotspotTopology {
+    /// Every member accesses the same effective address.
+    #[default]
+    SameAddress,
+    /// Every member has a distinct, non-overlapping footprint in the same
+    /// configured cache block.  This deliberately targets N-way false sharing.
+    SameCacheLine,
+}
+
+impl MultihartHotspotTopology {
+    pub const ALL: [Self; 2] = [Self::SameAddress, Self::SameCacheLine];
+}
+
+/// N-hart relationships for a shared contention group.  Every participating
 /// hart contributes one distinct original typed target; no target slot is
 /// duplicated to manufacture a larger group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -441,7 +458,7 @@ impl MultihartHotspotScenario {
     ];
 }
 
-/// Optional N-hart same-address hotspot strategy.
+/// Optional N-hart shared-memory contention strategy.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MultihartHotspotConfig {
@@ -452,12 +469,20 @@ pub struct MultihartHotspotConfig {
     pub participant_hart_count_range: (u32, u32),
     /// Typed access-class relationships available to each group.
     pub scenarios: Vec<MultihartHotspotScenario>,
+    /// Address relationships available to each group.  The default preserves
+    /// the original same-address-only behavior for persisted configurations.
+    #[serde(default = "MultihartHotspotConfig::default_topologies")]
+    pub topologies: Vec<MultihartHotspotTopology>,
     /// Fraction of realized groups receiving an N-way bounded launch
     /// rendezvous in the high-level executable-program entrypoint.
     pub rendezvous_ratio: f64,
 }
 
 impl MultihartHotspotConfig {
+    fn default_topologies() -> Vec<MultihartHotspotTopology> {
+        vec![MultihartHotspotTopology::SameAddress]
+    }
+
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.group_count == 0 {
             return Err(RandomGenerationError::new(
@@ -479,6 +504,24 @@ impl MultihartHotspotConfig {
             return Err(RandomGenerationError::new(
                 "MultihartHotspotConfig",
                 "scenarios must not be empty",
+            ));
+        }
+        if self.topologies.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                "topologies must not be empty",
+            ));
+        }
+        let mut unique_topologies = std::collections::HashSet::new();
+        if let Some(duplicate) = self
+            .topologies
+            .iter()
+            .copied()
+            .find(|topology| !unique_topologies.insert(*topology))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                format!("topologies contains duplicate {duplicate:?}"),
             ));
         }
         let mut unique = std::collections::HashSet::new();

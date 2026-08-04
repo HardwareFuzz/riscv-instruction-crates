@@ -1111,6 +1111,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             group_count: 0,
             participant_hart_count_range: (3, 4),
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
         }),
         ..valid.clone()
@@ -1124,6 +1125,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             group_count: 1,
             participant_hart_count_range: (2, 65),
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
         }),
         ..valid.clone()
@@ -1140,6 +1142,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
                 MultihartHotspotScenario::ManyAtomicWriters,
                 MultihartHotspotScenario::ManyAtomicWriters,
             ],
+            topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
         }),
         ..valid.clone()
@@ -1148,11 +1151,29 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .expect_err("duplicate hotspot scenarios must not alter sampling weight implicitly");
     assert!(error.to_string().contains("duplicate ManyAtomicWriters"));
 
+    let error = MultihartSequenceConfig {
+        hotspot_config: Some(MultihartHotspotConfig {
+            group_count: 1,
+            participant_hart_count_range: (3, 4),
+            scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            topologies: vec![
+                MultihartHotspotTopology::SameCacheLine,
+                MultihartHotspotTopology::SameCacheLine,
+            ],
+            rendezvous_ratio: 1.0,
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate hotspot topologies must not alter sampling weight implicitly");
+    assert!(error.to_string().contains("duplicate SameCacheLine"));
+
     let hotspot = MultihartSequenceConfig {
         hotspot_config: Some(MultihartHotspotConfig {
             group_count: 1,
             participant_hart_count_range: (3, 4),
             scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            topologies: vec![MultihartHotspotTopology::SameAddress],
             rendezvous_ratio: 1.0,
         }),
         ..valid.clone()

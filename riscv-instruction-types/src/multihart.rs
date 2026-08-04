@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartHotspotScenario, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
-    RegisterDependencyPattern, XLen,
+    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
+    RegisterBank, RegisterDependencyPattern, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -124,13 +124,15 @@ pub struct CoupledTargetRendezvousRecord {
     pub hart_b_helper_registers: [u8; 4],
 }
 
-/// One distinct typed target participating in an N-hart same-address hotspot.
+/// One distinct typed target participating in an N-hart shared-memory group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartHotspotMemberRecord {
     pub hart_id: u32,
     pub slot: usize,
     pub memory_class: MultihartMemoryAccessClass,
     pub original_typed_opcode: String,
+    #[serde(default)]
+    pub effective_address: u64,
 }
 
 /// Stable machine-readable description of one realized N-hart hotspot.
@@ -138,6 +140,10 @@ pub struct MultihartHotspotMemberRecord {
 pub struct MultihartHotspotGroupRecord {
     pub group_index: usize,
     pub scenario: MultihartHotspotScenario,
+    #[serde(default)]
+    pub topology: MultihartHotspotTopology,
+    /// Anchor effective address.  For `SameAddress` every member equals this;
+    /// for `SameCacheLine` member records carry their distinct addresses.
     pub effective_address: u64,
     pub members: Vec<MultihartHotspotMemberRecord>,
 }
@@ -180,6 +186,10 @@ pub struct MultihartSequencePlan {
     pub realized_correlated_register_count: usize,
     #[serde(default)]
     pub realized_memory_scenario_counts: BTreeMap<MultihartMemoryInteractionScenario, usize>,
+    #[serde(default)]
+    pub realized_hotspot_scenario_counts: BTreeMap<MultihartHotspotScenario, usize>,
+    #[serde(default)]
+    pub realized_hotspot_topology_counts: BTreeMap<MultihartHotspotTopology, usize>,
     pub coupled_slots: Vec<MultihartCoupledSlot>,
     #[serde(default)]
     pub hotspot_groups: Vec<MultihartHotspotGroupRecord>,

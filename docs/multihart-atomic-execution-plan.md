@@ -15,9 +15,11 @@
   `coupled_target_rendezvous_ratio` 为已经建立真实地址关系的 target pair 增加双向 launch
   rendezvous。每个 hart 先发布独立 ready word，再以本地 countdown 轮询对端；对端缺席或延迟时预算
   耗尽后直接进入原 target，不把正常退出建立在另一个 hart 必须响应的前提上。
-- 可选 `MultihartHotspotConfig` 从至少三个不同 hart 各选择一个不同的原始 typed target，把它们重定位
-  到同一有效地址，并记录完整 N-hart hotspot group。它覆盖多普通写者、多 AMO/CAS 写者、普通/原子
-  混合写者和单发布者多读取者；只有显式配置 `AnyMemory` 才允许 catch-all。
+- 可选 `MultihartHotspotConfig` 从至少三个不同 hart 各选择一个不同的原始 typed target，并记录完整
+  N-hart contention group。`SameAddress` 把它们重定位到同一有效地址；`SameCacheLine` 给每个成员分配
+  同一配置 cache block 中互不重叠的不同 byte footprint，用于真正的 N 路 false sharing。它覆盖多普通
+  写者、多 AMO/CAS 写者、普通/原子混合写者和单发布者多读取者；只有显式配置 `AnyMemory` 才允许
+  catch-all。
 - `append_bounded_hotspot_rendezvous_with_rng()` 给选中的 hotspot 增加真正的 N 路 launch rendezvous。
   每个 hart 发布独立 ready word，再以本地 countdown 扫描所有其他参与者；任一 hart 缺席时仍会在预算
   耗尽后执行原 target，不会形成 N 路互等死锁。
@@ -48,8 +50,8 @@ pair planner 使用 frozen catalog 的 typed concurrency metadata，显式覆盖
 hotspot 与 pairwise coupling 使用同一套 typed class 和严格地址重定位，但两者分开计数。hotspot 的每个
 member 必须来自不同 hart、使用不同原始 slot；生成器先保留 hotspot slots，再从剩余 slots 中建立普通
 pair 和寄存器依赖，因此不会把同一 target 重复执行来伪造 N-hart 压力。机器可读 plan 保存 group index、
-scenario、共同 effective address、每个 hart 的最终 slot、原始 typed opcode、memory class，以及可选
-N-way rendezvous 的 poll budget 和 helper registers。
+scenario、topology、anchor effective address、每个成员自己的 effective address、每个 hart 的最终 slot、
+原始 typed opcode、memory class，以及可选 N-way rendezvous 的 poll budget 和 helper registers。
 
 `prefer_writer_pressure=true` 时，pair planner 会在用户已经允许的 scenario 中优先尝试
 `PlainStoreStore`、`AtomicWithPlainStore` 和 `AtomicAtomic`，提高 store buffer、coherence invalidation
