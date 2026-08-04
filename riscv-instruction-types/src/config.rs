@@ -498,6 +498,37 @@ pub struct CrossHartZawrsConfig {
     pub scenarios: Vec<CrossHartZawrsScenario>,
 }
 
+/// Stateful cross-hart cache-block operation protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartCmoScenario {
+    /// Preserve an original CBO target and an original typed load whose
+    /// effective address lies in the same configured cache block.
+    SameBlockObserver,
+}
+
+impl CrossHartCmoScenario {
+    pub const ALL: [Self; 1] = [Self::SameBlockObserver];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartCmoConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartCmoScenario>,
+}
+
+impl CrossHartCmoConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartCmoConfig",
+                "pair_count must be nonzero when cross_hart_cmo_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartCmoConfig", "scenarios", &self.scenarios)
+    }
+}
+
 impl CrossHartZawrsConfig {
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
@@ -755,6 +786,10 @@ pub struct MultihartSequenceConfig {
     /// explicit Zawrs and Zalrsc capabilities; neither extension is inferred.
     #[serde(default)]
     pub cross_hart_zawrs_config: Option<CrossHartZawrsConfig>,
+    /// Optional stateful CBO/observer pairs.  Same-block planning requires an
+    /// explicit cache-block-size platform contract.
+    #[serde(default)]
+    pub cross_hart_cmo_config: Option<CrossHartCmoConfig>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -896,6 +931,9 @@ impl MultihartSequenceConfig {
         if let Some(zawrs) = &self.cross_hart_zawrs_config {
             zawrs.validate()?;
         }
+        if let Some(cmo) = &self.cross_hart_cmo_config {
+            cmo.validate()?;
+        }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
             .interaction_graphs
@@ -1006,6 +1044,7 @@ impl Default for MultihartSequenceConfig {
             hotspot_config: None,
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
+            cross_hart_cmo_config: None,
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

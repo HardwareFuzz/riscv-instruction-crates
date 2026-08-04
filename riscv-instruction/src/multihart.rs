@@ -11,11 +11,11 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartFenceProtocolRecord,
-    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartZawrsProtocolRecord,
-    InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
-    InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
-    LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
+    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
+    CrossHartFenceProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
+    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
+    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
     MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
     MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
@@ -923,6 +923,247 @@ where
         .and_then(lookup_instruction_metadata)
         .and_then(|metadata| metadata.concurrency_semantics())
         .map(|semantics| semantics.class)
+}
+
+fn cache_block_effective_address<T>(sequence: &InstructionSequence<T>) -> Option<u64>
+where
+    T: RuntimeOperandAccess + InstructionSequenceItem,
+{
+    let operand = sequence.instruction.memory_operands().into_iter().next()?;
+    if operand.access != RuntimeMemoryAccess::CacheBlock {
+        return None;
+    }
+    let base = resolve_base_immediate(sequence, &operand)?;
+    operand.effective_address_from_base_value(base)
+}
+
+fn relocate_cache_block_sequence(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    effective_address: u64,
+) -> Option<InstructionSequence<RiscvInstruction>> {
+    let operand = sequence.instruction.memory_operands().into_iter().next()?;
+    if operand.access != RuntimeMemoryAccess::CacheBlock {
+        return None;
+    }
+    let offset = operand.offset_value.unwrap_or(0);
+    let base_register = PhysicalRegisterKey::from(operand.base_register?.register);
+    let base = if offset >= 0 {
+        effective_address.checked_sub(offset as u64)?
+    } else {
+        effective_address.checked_add(offset.unsigned_abs())?
+    };
+    let mut relocated = sequence.clone();
+    set_base_immediate(&mut relocated, base_register, base);
+    (cache_block_effective_address(&relocated) == Some(effective_address)).then_some(relocated)
+}
+
+/// Attach a bounded same-cache-block observer to original typed CBO targets.
+/// CBO effects are implementation/platform state, so this exit-only adapter
+/// verifies execution and continuation without claiming a particular value
+/// must be observed by the peer load.
+pub fn append_bounded_cross_hart_cmo_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(cmo_config) = &config.cross_hart_cmo_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+    let Some(block_size) = random_config
+        .memory_access_config
+        .cache_block_size_bytes
+        .map(u64::from)
+    else {
+        return Err(RandomGenerationError::new(
+            "cross-hart CMO protocol",
+            "SameBlockObserver requires an explicit cache_block_size_bytes platform contract",
+        ));
+    };
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(cmo_config.pair_count);
+    while scheduled.len() < cmo_config.pair_count {
+        let mut cycle = cmo_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = cmo_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut operators = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::CacheBlockOperation)
+                        && cache_block_effective_address(sequence).is_some())
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut observers = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    let class = sequence_concurrency_class(sequence);
+                    let word =
+                        first_effective_address(sequence).is_some_and(|(_, width, _)| width == 4);
+                    (!protected[hart_id].contains(&slot)
+                        && word
+                        && matches!(
+                            class,
+                            Some(MemoryConcurrencyClass::PlainLoad)
+                                | Some(MemoryConcurrencyClass::AcquireLoad)
+                        ))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        operators.shuffle(rng);
+        observers.shuffle(rng);
+        let Some((operator_hart, cmo_slot, observer_hart, observer_slot)) = operators
+            .iter()
+            .flat_map(|(operator_hart, cmo_slot)| {
+                observers
+                    .iter()
+                    .filter_map(move |(observer_hart, observer_slot)| {
+                        (*operator_hart != *observer_hart).then_some((
+                            *operator_hart,
+                            *cmo_slot,
+                            *observer_hart,
+                            *observer_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart CMO protocol",
+                format!(
+                    "cannot realize CMO pair {}/{} without reusing protected slots, replacing an opcode, or substituting an unconfigured scenario",
+                    pair_index + 1,
+                    cmo_config.pair_count
+                ),
+            ));
+        };
+        let Some((observer_effective, observer_width, _)) =
+            first_effective_address(&candidate.harts[observer_hart][observer_slot])
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart CMO protocol",
+                "selected observer lost its effective address",
+            ));
+        };
+        let cache_block_address = observer_effective & !(block_size - 1);
+        let Some(observer_end) =
+            observer_effective.checked_add(u64::from(observer_width).saturating_sub(1))
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart CMO protocol",
+                "observer footprint overflowed its configured memory domain",
+            ));
+        };
+        if observer_end >= cache_block_address.saturating_add(block_size) {
+            return Err(RandomGenerationError::new(
+                "cross-hart CMO protocol",
+                "observer footprint crosses the selected cache-block boundary",
+            ));
+        }
+        let Some(relocated_cmo) = relocate_cache_block_sequence(
+            &candidate.harts[operator_hart][cmo_slot],
+            observer_effective,
+        ) else {
+            return Err(RandomGenerationError::new(
+                "cross-hart CMO protocol",
+                "selected CBO target cannot be relocated into the observer cache block",
+            ));
+        };
+        candidate.harts[operator_hart][cmo_slot] = relocated_cmo;
+        let operator_scratch = choose_rendezvous_scratch(
+            &candidate.harts[operator_hart][cmo_slot],
+            random_config,
+            rng,
+        )?;
+        let observer_scratch = choose_rendezvous_scratch(
+            &candidate.harts[observer_hart][observer_slot],
+            random_config,
+            rng,
+        )?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (operator_prefix, observer_prefix) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            rng.random(),
+            poll_budget,
+            operator_hart as u32,
+            operator_scratch,
+            observer_hart as u32,
+            observer_scratch,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[operator_hart][cmo_slot]
+            .pre_instructions
+            .splice(0..0, operator_prefix);
+        candidate.harts[observer_hart][observer_slot]
+            .pre_instructions
+            .splice(0..0, observer_prefix);
+        let original_cmo_opcode = candidate.harts[operator_hart][cmo_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart CMO protocol",
+                    "selected CBO target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_observer_opcode = candidate.harts[observer_hart][observer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart CMO protocol",
+                    "selected CBO observer has no original typed opcode",
+                )
+            })?
+            .to_string();
+        reserved[operator_hart].insert(cmo_slot);
+        reserved[observer_hart].insert(observer_slot);
+        candidate.plan.protected_sequence_indices[operator_hart].insert(cmo_slot);
+        candidate.plan.protected_sequence_indices[observer_hart].insert(observer_slot);
+        candidate.plan.shared_base_address_sequence_indices[operator_hart].insert(cmo_slot);
+        candidate.plan.shared_base_address_sequence_indices[observer_hart].insert(observer_slot);
+        candidate
+            .plan
+            .cross_hart_cmo_protocols
+            .push(CrossHartCmoProtocolRecord {
+                pair_index,
+                scenario,
+                operator_hart_id: operator_hart as u32,
+                cmo_slot,
+                original_typed_cmo_opcode: original_cmo_opcode,
+                observer_hart_id: observer_hart as u32,
+                observer_slot,
+                original_typed_observer_opcode: original_observer_opcode,
+                cache_block_address,
+                observer_effective_address: observer_effective,
+                poll_budget,
+                operator_helper_registers: operator_scratch.registers(),
+                observer_helper_registers: observer_scratch.registers(),
+            });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
 }
 
 /// Attach bounded stateful publisher/observer protocols to original typed
@@ -2770,6 +3011,12 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_cmo_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_cross_hart_fence_protocols_with_rng(
         &mut program,
         random_config,
@@ -2999,6 +3246,7 @@ where
         hotspot_rendezvous: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
+        cross_hart_cmo_protocols: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
@@ -3994,10 +4242,10 @@ where
 mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, CrossHartFenceConfig, CrossHartFenceScenario, CrossHartZawrsConfig,
-        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
-        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
-        XLenImmediate,
+        AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
+        CrossHartFenceScenario, CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext,
+        MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
+        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -4345,6 +4593,79 @@ mod tests {
             error
                 .to_string()
                 .contains("no unconfigured scenario or topology")
+        );
+    }
+
+    #[test]
+    fn cross_hart_cmo_protocol_uses_one_cache_block_and_a_bounded_rendezvous() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (9, 9);
+        multihart.cross_hart_cmo_config = Some(CrossHartCmoConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartCmoScenario::SameBlockObserver],
+        });
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![memory_sequence("cbo.zero (x5)", 0x8880)],
+                vec![memory_sequence("lw x8, 0(x5)", 0x8084)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x434d_4f5f_4241_5345),
+        )
+        .expect("base CBO/observer streams");
+        append_bounded_cross_hart_cmo_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x434d_4f5f_4150_504c),
+        )
+        .expect("bounded CBO/observer protocol");
+
+        assert_eq!(program.plan.cross_hart_cmo_protocols.len(), 1);
+        let record = &program.plan.cross_hart_cmo_protocols[0];
+        assert_eq!(record.poll_budget, 9);
+        assert_eq!(record.original_typed_cmo_opcode, "cbo.zero");
+        assert_eq!(record.original_typed_observer_opcode, "lw");
+        assert_eq!(
+            record.cache_block_address,
+            record.observer_effective_address & !63
+        );
+        let operator = &program.harts[record.operator_hart_id as usize][record.cmo_slot];
+        let observer = &program.harts[record.observer_hart_id as usize][record.observer_slot];
+        assert_eq!(operator.instruction.to_string(), "cbo.zero (x5)");
+        assert_eq!(observer.instruction.to_string(), "lw x8, 0(x5)");
+        assert_eq!(
+            cache_block_effective_address(operator).unwrap() & !63,
+            record.cache_block_address
+        );
+        for sequence in [operator, observer] {
+            let prefix = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(prefix.iter().any(|line| line.ends_with(", 9")));
+            assert!(prefix.iter().any(|line| line.starts_with("bnez ")));
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+
+        let mut missing_contract = random.clone();
+        missing_contract.memory_access_config.cache_block_size_bytes = None;
+        let original = program.clone();
+        let error = append_bounded_cross_hart_cmo_protocols_with_rng(
+            &mut program,
+            &missing_contract,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x434d_4f5f_4e4f_4342),
+        )
+        .expect_err("CMO family requires an explicit block-size contract");
+        assert!(error.to_string().contains("cache_block_size_bytes"));
+        assert_eq!(
+            program, original,
+            "missing contract must not mutate the plan"
         );
     }
 

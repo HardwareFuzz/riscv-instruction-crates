@@ -23,6 +23,12 @@
 - `append_bounded_hotspot_rendezvous_with_rng()` 给选中的 hotspot 增加真正的 N 路 launch rendezvous。
   每个 hart 发布独立 ready word，再以本地 countdown 扫描所有其他参与者；任一 hart 缺席时仍会在预算
   耗尽后执行原 target，不会形成 N 路互等死锁。
+- 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
+  `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
+  cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后
+  执行原 target。plan 保存 cache-block 起始地址、observer 地址、两个原始 opcode/slot、poll budget 和
+  helper registers。生成器只验证 target 被执行、continuation 可达和程序可退出，不把 peer load 的某个
+  具体数值当作 CMO 正确性 oracle。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
@@ -87,7 +93,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 
 配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
 `SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
-为空或重复、FENCE/Zawrs protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
+为空或重复、FENCE/Zawrs/CMO protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
 超过实际程序、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 
@@ -112,6 +118,10 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 - FENCE、acquire/release 和 RVWMO 规定的是允许的全局观察关系，不承诺 Spike 必须在有限次随机运行
   中表现出每一种弱序结果。本项目的开发期 Spike 判据仍只是 target/marker/最终退出；不能据此宣称
   Spike 的内存模型结果等同于规范 oracle。
+- Zicbom 的 clean/flush/inval 是否可执行以及地址范围权限属于执行环境合同，Zicboz 还受相应 state-enable
+  和环境配置约束。CMO 作用于包含有效地址的 cache block，但 cache block 大小不是 ISA 固定的 64 bytes。
+  因此跨 hart CMO family 必须取得显式 `cache_block_size_bytes`，也不会从一次 peer load 的结果反推 cache
+  一致性或 Spike 是否实现了规范要求。
 
 对应官方章节：
 
@@ -119,6 +129,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/zalasr.html
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/cmo.html
 
 `riscv_fuzz_test` 的合理剩余职责是：把计划中的 shared/private object 映射到模板，安装 trap、marker、
 唯一退出 owner 和 instruction-limit，调用 GNU assembler，再用 Spike 检查每 hart 的 target/marker 与

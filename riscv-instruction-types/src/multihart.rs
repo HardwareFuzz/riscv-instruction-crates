@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartFenceScenario, CrossHartLrScScenario, CrossHartZawrsScenario, InstructionSequence,
-    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
-    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern, XLen,
+    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario, CrossHartZawrsScenario,
+    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
+    RegisterDependencyPattern, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -201,6 +202,24 @@ pub struct CrossHartZawrsProtocolRecord {
     pub writer_delay_register: u8,
 }
 
+/// Same-cache-block CBO/observer pair with a bounded launch rendezvous.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartCmoProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartCmoScenario,
+    pub operator_hart_id: u32,
+    pub cmo_slot: usize,
+    pub original_typed_cmo_opcode: String,
+    pub observer_hart_id: u32,
+    pub observer_slot: usize,
+    pub original_typed_observer_opcode: String,
+    pub cache_block_address: u64,
+    pub observer_effective_address: u64,
+    pub poll_budget: u32,
+    pub operator_helper_registers: [u8; 4],
+    pub observer_helper_registers: [u8; 4],
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -241,6 +260,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]
     pub cross_hart_zawrs_protocols: Vec<CrossHartZawrsProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_cmo_protocols: Vec<CrossHartCmoProtocolRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

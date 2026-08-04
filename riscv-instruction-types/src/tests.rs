@@ -1216,6 +1216,17 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     );
 
     let error = MultihartSequenceConfig {
+        cross_hart_cmo_config: Some(CrossHartCmoConfig {
+            pair_count: 0,
+            scenarios: vec![CrossHartCmoScenario::SameBlockObserver],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("a present CMO family cannot silently request zero pairs");
+    assert!(error.to_string().contains("pair_count"));
+
+    let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
             CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,
