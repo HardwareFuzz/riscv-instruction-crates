@@ -831,6 +831,18 @@ impl MultihartSequenceConfig {
                 ),
             ));
         }
+        if let Some(hotspot) = &self.hotspot_config {
+            let (_, maximum) = hotspot.participant_hart_count_range;
+            if maximum > hart_count {
+                return Err(RandomGenerationError::new(
+                    "MultihartSequenceConfig",
+                    format!(
+                        "hotspot participant_hart_count_range {:?} exceeds hart_count {hart_count}; the configured domain is not clamped",
+                        hotspot.participant_hart_count_range
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
 }

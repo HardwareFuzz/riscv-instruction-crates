@@ -1148,6 +1148,23 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .expect_err("duplicate hotspot scenarios must not alter sampling weight implicitly");
     assert!(error.to_string().contains("duplicate ManyAtomicWriters"));
 
+    let hotspot = MultihartSequenceConfig {
+        hotspot_config: Some(MultihartHotspotConfig {
+            group_count: 1,
+            participant_hart_count_range: (3, 4),
+            scenarios: vec![MultihartHotspotScenario::ManyPlainWriters],
+            rendezvous_ratio: 1.0,
+        }),
+        ..valid.clone()
+    };
+    let error = hotspot
+        .validate_hart_count(3)
+        .expect_err("the full participant-count domain must fit the program");
+    assert!(error.to_string().contains("not clamped"));
+    hotspot
+        .validate_hart_count(4)
+        .expect("the complete 3..=4 participant domain fits four harts");
+
     let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
