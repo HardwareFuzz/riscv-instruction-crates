@@ -57,6 +57,16 @@ scenario、topology、anchor effective address、每个成员自己的 effective
 `PlainStoreStore`、`AtomicWithPlainStore` 和 `AtomicAtomic`，提高 store buffer、coherence invalidation
 和 false-sharing writer path 的命中率。它只改变域内采样顺序，不会启用未配置 scenario。
 
+可选 `CrossHartFenceConfig` 从一个 hart 保留原始 typed `fence`/`fence.tso` target，在其前后放置
+data/flag store；另一个 hart 保留原始 typed word load，并在它之前执行带本地 countdown 的 flag poll。
+plan 记录两个原始 opcode、两个 slot、data/flag 地址、helper registers 和 poll budget。observer 即使
+永远看不到 flag 也会在预算耗尽后执行原 load，不会卡住程序。
+
+可选 `CrossHartZawrsConfig` 只为原始 typed `wrs.sto` 建立 `LR.W reservation + external plain-store`
+场景。writer delay 有本地 countdown，WRS.STO 自身有短 timeout；`wrs.nto` 继续使用 supervisor-TW trap
+capsule，因为缺席 writer 时不能为它构造无条件终止保证。该 family 要求调用者显式提供 Zawrs 与
+Zalrsc capability，不从使用关系推导依赖。
+
 仅仅把两个相关 target 放在各自 stream 的相似 slot，并不能保证它们在真实执行时间上接近：trap、cache
 miss、不同长度的 capsule 都会让 hart 逐渐漂移。因此计划会从真实 memory-coupled pair 中随机抽取一部分，
 在不改 target opcode、operand、地址 topology 和原有 setup 的前提下，把有界 rendezvous 插到原 setup
@@ -77,7 +87,8 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 
 配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
 `SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
-为空或重复、hotspot 少于三个 hart、hotspot 参与 hart 域超过实际程序、或窄地址窗口无法实现选定 topology
+为空或重复、FENCE/Zawrs protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
+超过实际程序、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 
 ### 规范依据和终止性边界
@@ -96,8 +107,8 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
   naturally-aligned 64B 或 128B strategy 后，生成器才可构造相应 profile-shaped scenario。
 - `wrs.sto` 有实现定义的短 timeout；`wrs.nto` 可以因 store、interrupt 或实现选择而返回，但本身没有
   普遍有限等待保证。两者都允许 spurious return，也都不能放入 constrained LR/SC loop。因此
-  `wrs.nto` 必须由已建立 reservation、确定 writer 和外层有限预算共同保护；没有 interrupt/writer
-  合同时不能随机塞进通用 sequence。
+  当前跨 hart external-writer family 只使用 WRS.STO；WRS.NTO 使用 supervisor-TW trap capsule，不能
+  仅依赖另一个 hart 的 writer 来承诺退出。
 - FENCE、acquire/release 和 RVWMO 规定的是允许的全局观察关系，不承诺 Spike 必须在有限次随机运行
   中表现出每一种弱序结果。本项目的开发期 Spike 判据仍只是 target/marker/最终退出；不能据此宣称
   Spike 的内存模型结果等同于规范 oracle。

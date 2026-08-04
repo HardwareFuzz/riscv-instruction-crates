@@ -1187,6 +1187,35 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
         .expect("the complete 3..=4 participant domain fits four harts");
 
     let error = MultihartSequenceConfig {
+        cross_hart_fence_config: Some(CrossHartFenceConfig {
+            pair_count: 0,
+            scenarios: vec![CrossHartFenceScenario::StoreFenceStoreObserved],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("a present fence family cannot silently request zero pairs");
+    assert!(error.to_string().contains("pair_count"));
+
+    let error = MultihartSequenceConfig {
+        cross_hart_zawrs_config: Some(CrossHartZawrsConfig {
+            pair_count: 1,
+            scenarios: vec![
+                CrossHartZawrsScenario::ShortTimeoutExternalStore,
+                CrossHartZawrsScenario::ShortTimeoutExternalStore,
+            ],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate Zawrs scenarios must not become implicit weighting");
+    assert!(
+        error
+            .to_string()
+            .contains("duplicate ShortTimeoutExternalStore")
+    );
+
+    let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![
             CrossHartLrScScenario::ExternalStoreWithinReservationSetForcesFailure,

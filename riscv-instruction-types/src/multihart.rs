@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
-    RegisterBank, RegisterDependencyPattern, XLen,
+    CrossHartFenceScenario, CrossHartLrScScenario, CrossHartZawrsScenario, InstructionSequence,
+    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
+    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -67,6 +67,8 @@ pub struct MultihartIsaCapabilities {
     pub zaamo: bool,
     pub za64rs: bool,
     pub za128rs: bool,
+    #[serde(default)]
+    pub zawrs: bool,
 }
 
 /// One pair of slots that the instruction generator deliberately related.
@@ -163,6 +165,42 @@ pub struct MultihartHotspotRendezvousRecord {
     pub members: Vec<MultihartHotspotRendezvousMemberRecord>,
 }
 
+/// Stateful publisher/observer protocol centered on an original typed fence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartFenceProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartFenceScenario,
+    pub publisher_hart_id: u32,
+    pub fence_slot: usize,
+    pub original_typed_fence_opcode: String,
+    pub observer_hart_id: u32,
+    pub observer_slot: usize,
+    pub original_typed_observer_opcode: String,
+    pub data_address: u64,
+    pub flag_address: u64,
+    pub poll_budget: u32,
+    pub publisher_helper_registers: [u8; 4],
+    pub observer_helper_registers: [u8; 4],
+}
+
+/// Bounded cross-hart reservation-wait protocol using an original WRS.STO and
+/// an original typed plain-store writer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartZawrsProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartZawrsScenario,
+    pub victim_hart_id: u32,
+    pub wait_slot: usize,
+    pub original_typed_wait_opcode: String,
+    pub writer_hart_id: u32,
+    pub writer_slot: usize,
+    pub original_typed_writer_opcode: String,
+    pub reservation_address: u64,
+    pub delay_budget: u32,
+    pub victim_address_register: u8,
+    pub writer_delay_register: u8,
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -199,6 +237,10 @@ pub struct MultihartSequencePlan {
     pub coupled_target_rendezvous: Vec<CoupledTargetRendezvousRecord>,
     #[serde(default)]
     pub hotspot_rendezvous: Vec<MultihartHotspotRendezvousRecord>,
+    #[serde(default)]
+    pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_zawrs_protocols: Vec<CrossHartZawrsProtocolRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

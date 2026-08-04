@@ -448,6 +448,92 @@ pub enum MultihartHotspotScenario {
     AnyMemory,
 }
 
+/// Stateful cross-hart protocol centered on an original typed memory fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartFenceScenario {
+    /// Publisher executes `store data; original fence; store flag`; a second
+    /// hart performs a finite flag poll and then its original typed load.
+    StoreFenceStoreObserved,
+}
+
+impl CrossHartFenceScenario {
+    pub const ALL: [Self; 1] = [Self::StoreFenceStoreObserved];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartFenceConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartFenceScenario>,
+}
+
+impl CrossHartFenceConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartFenceConfig",
+                "pair_count must be nonzero when cross_hart_fence_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartFenceConfig", "scenarios", &self.scenarios)
+    }
+}
+
+/// Stateful cross-hart protocol centered on an original typed Zawrs target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartZawrsScenario {
+    /// Victim establishes an LR.W reservation and executes its original
+    /// WRS.STO while another hart performs an original typed plain store.
+    ShortTimeoutExternalStore,
+}
+
+impl CrossHartZawrsScenario {
+    pub const ALL: [Self; 1] = [Self::ShortTimeoutExternalStore];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartZawrsConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartZawrsScenario>,
+}
+
+impl CrossHartZawrsConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartZawrsConfig",
+                "pair_count must be nonzero when cross_hart_zawrs_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartZawrsConfig", "scenarios", &self.scenarios)
+    }
+}
+
+fn validate_unique_nonempty_domain<T>(
+    target: &'static str,
+    name: &'static str,
+    values: &[T],
+) -> Result<(), RandomGenerationError>
+where
+    T: Copy + Eq + std::hash::Hash + std::fmt::Debug,
+{
+    if values.is_empty() {
+        return Err(RandomGenerationError::new(
+            target,
+            format!("{name} must not be empty"),
+        ));
+    }
+    let mut unique = std::collections::HashSet::new();
+    if let Some(duplicate) = values.iter().copied().find(|value| !unique.insert(*value)) {
+        return Err(RandomGenerationError::new(
+            target,
+            format!("{name} contains duplicate {duplicate:?}"),
+        ));
+    }
+    Ok(())
+}
+
 impl MultihartHotspotScenario {
     pub const ALL: [Self; 5] = [
         Self::ManyPlainWriters,
@@ -660,6 +746,15 @@ pub struct MultihartSequenceConfig {
     /// error instead of shrinking the group or reusing a target slot.
     #[serde(default)]
     pub hotspot_config: Option<MultihartHotspotConfig>,
+    /// Optional stateful protocols that preserve an original typed `fence` or
+    /// `fence.tso` target between publisher stores and pair it with an original
+    /// typed load on another hart.
+    #[serde(default)]
+    pub cross_hart_fence_config: Option<CrossHartFenceConfig>,
+    /// Optional bounded WRS.STO protocols.  The family additionally requires
+    /// explicit Zawrs and Zalrsc capabilities; neither extension is inferred.
+    #[serde(default)]
+    pub cross_hart_zawrs_config: Option<CrossHartZawrsConfig>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -795,6 +890,12 @@ impl MultihartSequenceConfig {
         if let Some(hotspot) = &self.hotspot_config {
             hotspot.validate()?;
         }
+        if let Some(fence) = &self.cross_hart_fence_config {
+            fence.validate()?;
+        }
+        if let Some(zawrs) = &self.cross_hart_zawrs_config {
+            zawrs.validate()?;
+        }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
             .interaction_graphs
@@ -903,6 +1004,8 @@ impl Default for MultihartSequenceConfig {
             memory_interaction_scenarios: Self::default_memory_interaction_scenarios(),
             prefer_writer_pressure: Self::default_prefer_writer_pressure(),
             hotspot_config: None,
+            cross_hart_fence_config: None,
+            cross_hart_zawrs_config: None,
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

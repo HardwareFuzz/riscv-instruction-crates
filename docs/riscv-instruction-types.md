@@ -472,8 +472,9 @@ let lr_sc_execution_config = LrScExecutionConfig {
 
 该模型覆盖单 hart success 与规范必败的 intervening-SC 关系。上层 testcase 拓扑已经另外实现六种
 确定性跨 hart writer：同地址及显式 64B/128B reservation region 内不同地址的普通 store、AMO 和
-成功 SC。它们不改变这个单 hart 配置的含义；连续竞争、停止干扰后的 progress、无先前 LR、地址/宽度
-不匹配和 Zawrs 外部唤醒仍按多 hart 计划继续补齐。
+成功 SC。它们不改变这个单 hart 配置的含义。多 hart 层另外为原始 typed WRS.STO 实现了
+`LR.W reservation + external plain-store + finite writer delay`；WRS.NTO 仍使用 supervisor-TW trap
+保证退出。连续竞争、停止干扰后的 progress、无先前 LR 以及 LR/SC 地址/宽度不匹配仍需继续补齐。
 
 ### CsrSelectionConfig
 

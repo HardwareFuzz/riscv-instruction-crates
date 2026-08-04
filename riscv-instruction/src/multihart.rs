@@ -11,8 +11,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartLrScProtocolRecord,
-    CrossHartLrScScenario, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
+    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartFenceProtocolRecord,
+    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartZawrsProtocolRecord,
+    InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
@@ -838,6 +839,608 @@ pub fn append_bounded_hotspot_rendezvous_with_rng<R: rand::Rng>(
                 group_index: group.group_index,
                 poll_budget,
                 members: records,
+            });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+fn protocol_li(
+    register: u8,
+    value: u64,
+    purpose: LoadImmediatePurpose,
+    xlen: XLen,
+) -> Result<RiscvInstruction, RandomGenerationError> {
+    Ok(RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+        rd: IntegerRegister::new(register).map_err(|error| {
+            RandomGenerationError::new(
+                "cross-hart stateful protocol",
+                format!("invalid helper x{register}: {error}"),
+            )
+        })?,
+        immediate: match xlen {
+            XLen::X32 => XLenImmediate::X32(value as u32 as i32),
+            XLen::X64 => XLenImmediate::X64(value as i64),
+        },
+        purpose,
+    }))
+}
+
+fn protocol_decode(
+    assembly: &str,
+    xlen: XLen,
+    target: &'static str,
+) -> Result<RiscvInstruction, RandomGenerationError> {
+    let context = match xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    RiscvInstruction::decode_asm_with_context(assembly, context).map_err(|error| {
+        RandomGenerationError::new(target, format!("cannot decode `{assembly}`: {error}"))
+    })
+}
+
+fn protocol_flag_addresses(data_address: u64, data_width: u16, range: (u64, u64)) -> Vec<u64> {
+    if range.0 > range.1 {
+        return Vec::new();
+    }
+    let Some(data_end) = data_address.checked_add(u64::from(data_width).saturating_sub(1)) else {
+        return Vec::new();
+    };
+    let Some(first) = range.0.checked_add(3).map(|value| (value / 4) * 4) else {
+        return Vec::new();
+    };
+    let mut addresses = Vec::new();
+    let mut address = first;
+    while address <= range.1 {
+        let Some(end) = address.checked_add(3) else {
+            break;
+        };
+        if end > range.1 {
+            break;
+        }
+        if end < data_address || data_end < address {
+            addresses.push(address);
+        }
+        let Some(next) = address.checked_add(4) else {
+            break;
+        };
+        address = next;
+    }
+    addresses
+}
+
+fn sequence_concurrency_class<T>(
+    sequence: &InstructionSequence<T>,
+) -> Option<MemoryConcurrencyClass>
+where
+    T: InstructionSequenceHints,
+{
+    sequence
+        .instruction
+        .sequence_catalog_instruction_name()
+        .and_then(lookup_instruction_metadata)
+        .and_then(|metadata| metadata.concurrency_semantics())
+        .map(|semantics| semantics.class)
+}
+
+/// Attach bounded stateful publisher/observer protocols to original typed
+/// `fence`/`fence.tso` targets.  The observer poll always has a local
+/// countdown; observing a particular value is deliberately not an exit
+/// condition for the overall program.
+pub fn append_bounded_cross_hart_fence_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(fence_config) = &config.cross_hart_fence_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(fence_config.pair_count);
+    while scheduled.len() < fence_config.pair_count {
+        let mut cycle = fence_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = fence_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut fences = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::MemoryFence))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut observers = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    let class = sequence_concurrency_class(sequence);
+                    let width_is_word =
+                        first_effective_address(sequence).is_some_and(|(_, width, _)| width == 4);
+                    (!protected[hart_id].contains(&slot)
+                        && width_is_word
+                        && matches!(
+                            class,
+                            Some(MemoryConcurrencyClass::PlainLoad)
+                                | Some(MemoryConcurrencyClass::AcquireLoad)
+                        ))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        fences.shuffle(rng);
+        observers.shuffle(rng);
+        let Some((publisher_hart, fence_slot, observer_hart, observer_slot)) = fences
+            .iter()
+            .flat_map(|(publisher_hart, fence_slot)| {
+                observers
+                    .iter()
+                    .filter_map(move |(observer_hart, observer_slot)| {
+                        (*publisher_hart != *observer_hart).then_some((
+                            *publisher_hart,
+                            *fence_slot,
+                            *observer_hart,
+                            *observer_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart fence protocol",
+                format!(
+                    "cannot realize fence pair {}/{} without reusing a protected slot, changing an opcode, or substituting an unconfigured scenario",
+                    pair_index + 1,
+                    fence_config.pair_count
+                ),
+            ));
+        };
+
+        let observer_sequence = &candidate.harts[observer_hart][observer_slot];
+        let Some((data_address, data_width, _)) = first_effective_address(observer_sequence) else {
+            return Err(RandomGenerationError::new(
+                "cross-hart fence protocol",
+                "selected observer lost its fixed effective address",
+            ));
+        };
+        let mut flag_addresses = protocol_flag_addresses(
+            data_address,
+            data_width,
+            random_config.memory_access_config.memory_base_address_range,
+        );
+        flag_addresses.shuffle(rng);
+        let Some(flag_address) = flag_addresses.first().copied() else {
+            return Err(RandomGenerationError::new(
+                "cross-hart fence protocol",
+                "memory range contains no distinct aligned word for the publication flag",
+            ));
+        };
+        let publisher_scratch = choose_rendezvous_scratch(
+            &candidate.harts[publisher_hart][fence_slot],
+            random_config,
+            rng,
+        )?;
+        let observer_scratch = choose_rendezvous_scratch(observer_sequence, random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let label_nonce = rng.random::<u64>();
+        let wait_label = format!(".Lriscv_fence_observer_{label_nonce:016x}_{pair_index}_wait");
+        let observe_label =
+            format!(".Lriscv_fence_observer_{label_nonce:016x}_{pair_index}_observe");
+        let label = |name: &str| {
+            RiscvInstruction::Pseudo(PseudoInstruction::Label {
+                name: name.to_string(),
+            })
+        };
+        let bnez = |register: u8, target: &str| {
+            Ok::<_, RandomGenerationError>(RiscvInstruction::Pseudo(
+                PseudoInstruction::BranchNotZero {
+                    rs: IntegerRegister::new(register).map_err(|error| {
+                        RandomGenerationError::new(
+                            "cross-hart fence protocol",
+                            format!("invalid helper x{register}: {error}"),
+                        )
+                    })?,
+                    label: target.to_string(),
+                },
+            ))
+        };
+
+        let original_fence_opcode = candidate.harts[publisher_hart][fence_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart fence protocol",
+                    "selected fence has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_observer_opcode = candidate.harts[observer_hart][observer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart fence protocol",
+                    "selected observer has no original typed opcode",
+                )
+            })?
+            .to_string();
+
+        let publisher_prefix = vec![
+            protocol_li(
+                publisher_scratch.address,
+                data_address,
+                LoadImmediatePurpose::BaseAddress,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_li(
+                publisher_scratch.signal,
+                0xa5a5_5a5a,
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!(
+                    "sw x{}, 0(x{})",
+                    publisher_scratch.signal, publisher_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart fence protocol",
+            )?,
+        ];
+        candidate.harts[publisher_hart][fence_slot]
+            .pre_instructions
+            .splice(0..0, publisher_prefix);
+        let publisher_suffix = vec![
+            protocol_li(
+                publisher_scratch.address,
+                flag_address,
+                LoadImmediatePurpose::BaseAddress,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!(
+                    "sw x{}, 0(x{})",
+                    publisher_scratch.signal, publisher_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart fence protocol",
+            )?,
+        ];
+        candidate.harts[publisher_hart][fence_slot]
+            .post_instructions
+            .splice(0..0, publisher_suffix);
+
+        let observer_prefix = vec![
+            protocol_li(
+                observer_scratch.address,
+                flag_address,
+                LoadImmediatePurpose::BaseAddress,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_li(
+                observer_scratch.counter,
+                u64::from(poll_budget),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            label(&wait_label),
+            protocol_decode(
+                &format!(
+                    "lw x{}, 0(x{})",
+                    observer_scratch.loaded, observer_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart fence protocol",
+            )?,
+            bnez(observer_scratch.loaded, &observe_label)?,
+            protocol_decode(
+                &format!(
+                    "addi x{}, x{}, -1",
+                    observer_scratch.counter, observer_scratch.counter
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart fence protocol",
+            )?,
+            bnez(observer_scratch.counter, &wait_label)?,
+            label(&observe_label),
+        ];
+        candidate.harts[observer_hart][observer_slot]
+            .pre_instructions
+            .splice(0..0, observer_prefix);
+
+        reserved[publisher_hart].insert(fence_slot);
+        reserved[observer_hart].insert(observer_slot);
+        candidate.plan.protected_sequence_indices[publisher_hart].insert(fence_slot);
+        candidate.plan.protected_sequence_indices[observer_hart].insert(observer_slot);
+        candidate.plan.shared_base_address_sequence_indices[publisher_hart].insert(fence_slot);
+        candidate.plan.shared_base_address_sequence_indices[observer_hart].insert(observer_slot);
+        candidate
+            .plan
+            .cross_hart_fence_protocols
+            .push(CrossHartFenceProtocolRecord {
+                pair_index,
+                scenario,
+                publisher_hart_id: publisher_hart as u32,
+                fence_slot,
+                original_typed_fence_opcode: original_fence_opcode,
+                observer_hart_id: observer_hart as u32,
+                observer_slot,
+                original_typed_observer_opcode: original_observer_opcode,
+                data_address,
+                flag_address,
+                poll_budget,
+                publisher_helper_registers: publisher_scratch.registers(),
+                observer_helper_registers: observer_scratch.registers(),
+            });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+fn relocate_sequence_to_effective_address(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    effective_address: u64,
+) -> Option<InstructionSequence<RiscvInstruction>> {
+    let memory = sequence.instruction.memory_operands().into_iter().next()?;
+    let offset = memory.offset_value.unwrap_or(0);
+    let base_register = PhysicalRegisterKey::from(memory.base_register?.register);
+    let base = if offset >= 0 {
+        effective_address.checked_sub(offset as u64)?
+    } else {
+        effective_address.checked_add(offset.unsigned_abs())?
+    };
+    let mut relocated = sequence.clone();
+    set_base_immediate(&mut relocated, base_register, base);
+    first_effective_address(&relocated)
+        .is_some_and(|(observed, _, _)| observed == effective_address)
+        .then_some(relocated)
+}
+
+/// Attach bounded external-store wake pressure to original WRS.STO targets.
+/// WRS.NTO remains in its supervisor-TW trap capsule because a missing writer
+/// must never manufacture an unbounded generator-owned wait.
+pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(zawrs_config) = &config.cross_hart_zawrs_config else {
+        return Ok(());
+    };
+    if !capabilities.zawrs || !capabilities.zalrsc {
+        return Err(RandomGenerationError::new(
+            "cross-hart Zawrs protocol",
+            format!(
+                "ShortTimeoutExternalStore requires explicit Zawrs and Zalrsc capabilities (zawrs={}, zalrsc={})",
+                capabilities.zawrs, capabilities.zalrsc
+            ),
+        ));
+    }
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(zawrs_config.pair_count);
+    while scheduled.len() < zawrs_config.pair_count {
+        let mut cycle = zawrs_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = zawrs_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut waits = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::ReservationWait)
+                        && sequence
+                            .instruction
+                            .sequence_privileged_wait_setup()
+                            .is_none())
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut writers = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::PlainStore)
+                        && first_effective_address(sequence)
+                            .is_some_and(|(_, width, _)| width == 4))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        waits.shuffle(rng);
+        writers.shuffle(rng);
+        let Some((victim_hart, wait_slot, writer_hart, writer_slot)) = waits
+            .iter()
+            .flat_map(|(victim_hart, wait_slot)| {
+                writers
+                    .iter()
+                    .filter_map(move |(writer_hart, writer_slot)| {
+                        (*victim_hart != *writer_hart).then_some((
+                            *victim_hart,
+                            *wait_slot,
+                            *writer_hart,
+                            *writer_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart Zawrs protocol",
+                format!(
+                    "cannot realize Zawrs pair {}/{} without reusing a protected slot or replacing the requested WRS.STO/plain-store targets",
+                    pair_index + 1,
+                    zawrs_config.pair_count
+                ),
+            ));
+        };
+
+        let mut addresses = protocol_flag_addresses(
+            u64::MAX,
+            1,
+            random_config.memory_access_config.memory_base_address_range,
+        )
+        .into_iter()
+        .filter(|address| *address % 4 == 0)
+        .collect::<Vec<_>>();
+        addresses.shuffle(rng);
+        let Some(reservation_address) = addresses.first().copied() else {
+            return Err(RandomGenerationError::new(
+                "cross-hart Zawrs protocol",
+                "memory range contains no naturally aligned LR.W reservation address",
+            ));
+        };
+        let Some(relocated_writer) = relocate_sequence_to_effective_address(
+            &candidate.harts[writer_hart][writer_slot],
+            reservation_address,
+        ) else {
+            return Err(RandomGenerationError::new(
+                "cross-hart Zawrs protocol",
+                "selected writer cannot be relocated to the reservation address",
+            ));
+        };
+        candidate.harts[writer_hart][writer_slot] = relocated_writer;
+        let victim_scratch = choose_rendezvous_scratch(
+            &candidate.harts[victim_hart][wait_slot],
+            random_config,
+            rng,
+        )?;
+        let writer_scratch = choose_rendezvous_scratch(
+            &candidate.harts[writer_hart][writer_slot],
+            random_config,
+            rng,
+        )?;
+        let delay_budget =
+            rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let label_nonce = rng.random::<u64>();
+        let delay_label = format!(".Lriscv_zawrs_{label_nonce:016x}_{pair_index}_delay");
+        let label = RiscvInstruction::Pseudo(PseudoInstruction::Label {
+            name: delay_label.clone(),
+        });
+        let original_wait_opcode = candidate.harts[victim_hart][wait_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart Zawrs protocol",
+                    "selected wait has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_writer_opcode = candidate.harts[writer_hart][writer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart Zawrs protocol",
+                    "selected writer has no original typed opcode",
+                )
+            })?
+            .to_string();
+
+        let victim_prefix = vec![
+            protocol_li(
+                victim_scratch.address,
+                reservation_address,
+                LoadImmediatePurpose::BaseAddress,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!("lr.w x0, (x{})", victim_scratch.address),
+                random_config.isa_profile.xlen,
+                "cross-hart Zawrs protocol",
+            )?,
+        ];
+        candidate.harts[victim_hart][wait_slot]
+            .pre_instructions
+            .splice(0..0, victim_prefix);
+        let writer_prefix = vec![
+            protocol_li(
+                writer_scratch.counter,
+                u64::from(delay_budget),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            label,
+            protocol_decode(
+                &format!(
+                    "addi x{}, x{}, -1",
+                    writer_scratch.counter, writer_scratch.counter
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart Zawrs protocol",
+            )?,
+            RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                rs: IntegerRegister::new(writer_scratch.counter).map_err(|error| {
+                    RandomGenerationError::new(
+                        "cross-hart Zawrs protocol",
+                        format!("invalid delay helper: {error}"),
+                    )
+                })?,
+                label: delay_label,
+            }),
+        ];
+        candidate.harts[writer_hart][writer_slot]
+            .pre_instructions
+            .splice(0..0, writer_prefix);
+
+        reserved[victim_hart].insert(wait_slot);
+        reserved[writer_hart].insert(writer_slot);
+        candidate.plan.protected_sequence_indices[victim_hart].insert(wait_slot);
+        candidate.plan.protected_sequence_indices[writer_hart].insert(writer_slot);
+        candidate.plan.shared_base_address_sequence_indices[victim_hart].insert(wait_slot);
+        candidate.plan.shared_base_address_sequence_indices[writer_hart].insert(writer_slot);
+        candidate
+            .plan
+            .cross_hart_zawrs_protocols
+            .push(CrossHartZawrsProtocolRecord {
+                pair_index,
+                scenario,
+                victim_hart_id: victim_hart as u32,
+                wait_slot,
+                original_typed_wait_opcode: original_wait_opcode,
+                writer_hart_id: writer_hart as u32,
+                writer_slot,
+                original_typed_writer_opcode: original_writer_opcode,
+                reservation_address,
+                delay_budget,
+                victim_address_register: victim_scratch.address,
+                writer_delay_register: writer_scratch.counter,
             });
     }
     candidate.plan.generator_loops_are_bounded = true;
@@ -2167,6 +2770,19 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_fence_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
+    append_bounded_cross_hart_zawrs_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
     append_bounded_cross_hart_lr_sc_protocols_with_rng(
         &mut program,
         random_config,
@@ -2381,6 +2997,8 @@ where
         hotspot_groups: scheduled.hotspot_groups,
         coupled_target_rendezvous: Vec::new(),
         hotspot_rendezvous: Vec::new(),
+        cross_hart_fence_protocols: Vec::new(),
+        cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
@@ -3376,7 +3994,8 @@ where
 mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
+        AsmDecodeWithContext, CrossHartFenceConfig, CrossHartFenceScenario, CrossHartZawrsConfig,
+        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
         MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
         XLenImmediate,
     };
@@ -3727,6 +4346,165 @@ mod tests {
                 .to_string()
                 .contains("no unconfigured scenario or topology")
         );
+    }
+
+    #[test]
+    fn cross_hart_fence_protocol_preserves_typed_targets_and_bounds_the_observer() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (5, 5);
+        multihart.cross_hart_fence_config = Some(CrossHartFenceConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartFenceScenario::StoreFenceStoreObserved],
+        });
+        let fence = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("fence rw, rw", IsaDecodeContext::RV64)
+                .expect("decode typed fence"),
+        );
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![vec![fence], vec![memory_sequence("lw x8, 0(x5)", 0x8080)]],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4645_4e43_455f_5055),
+        )
+        .expect("base fence publisher/observer streams");
+        append_bounded_cross_hart_fence_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4645_4e43_455f_4150),
+        )
+        .expect("bounded stateful fence protocol");
+
+        assert_eq!(program.plan.cross_hart_fence_protocols.len(), 1);
+        let record = &program.plan.cross_hart_fence_protocols[0];
+        assert_eq!(record.poll_budget, 5);
+        assert_eq!(record.original_typed_fence_opcode, "fence");
+        assert_eq!(record.original_typed_observer_opcode, "lw");
+        assert_ne!(record.data_address, record.flag_address);
+        let publisher = &program.harts[record.publisher_hart_id as usize][record.fence_slot];
+        let observer = &program.harts[record.observer_hart_id as usize][record.observer_slot];
+        assert_eq!(publisher.instruction.to_string(), "fence rw, rw");
+        assert_eq!(observer.instruction.to_string(), "lw x8, 0(x5)");
+        assert!(
+            publisher
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("sw "))
+        );
+        assert!(
+            publisher
+                .post_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("sw "))
+        );
+        let observer_prefix = observer
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(observer_prefix.iter().any(|line| line.ends_with(", 5")));
+        assert!(observer_prefix.iter().any(|line| line.starts_with("lw ")));
+        assert!(observer_prefix.iter().any(|line| line.starts_with("bnez ")));
+        assert!(program.plan.generator_loops_are_bounded);
+        for (hart_id, slot) in [
+            (record.publisher_hart_id as usize, record.fence_slot),
+            (record.observer_hart_id as usize, record.observer_slot),
+        ] {
+            assert!(program.plan.protected_sequence_indices[hart_id].contains(&slot));
+            assert!(
+                program
+                    .plan
+                    .shared_sequence_indices(hart_id)
+                    .contains(&slot)
+            );
+        }
+    }
+
+    #[test]
+    fn cross_hart_zawrs_uses_wrs_sto_and_a_finite_external_store_delay() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (7, 7);
+        multihart.cross_hart_zawrs_config = Some(CrossHartZawrsConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartZawrsScenario::ShortTimeoutExternalStore],
+        });
+        let wait = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("wrs.sto", IsaDecodeContext::RV64)
+                .expect("decode typed WRS.STO"),
+        );
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![vec![wait], vec![memory_sequence("sw x8, 0(x5)", 0x8080)]],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5a41_5752_535f_4241),
+        )
+        .expect("base WRS.STO/writer streams");
+        let original = program.clone();
+        let error = append_bounded_cross_hart_zawrs_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zalrsc: true,
+                zaamo: false,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x5a41_5752_535f_4341),
+        )
+        .expect_err("missing explicit Zawrs capability must reject the family");
+        assert!(error.to_string().contains("explicit Zawrs and Zalrsc"));
+        assert_eq!(
+            program, original,
+            "capability failure must be transactional"
+        );
+
+        append_bounded_cross_hart_zawrs_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zalrsc: true,
+                zaamo: false,
+                za64rs: false,
+                za128rs: false,
+                zawrs: true,
+            },
+            &mut StdRng::seed_from_u64(0x5a41_5752_535f_4f4b),
+        )
+        .expect("bounded external-store WRS.STO protocol");
+
+        assert_eq!(program.plan.cross_hart_zawrs_protocols.len(), 1);
+        let record = &program.plan.cross_hart_zawrs_protocols[0];
+        assert_eq!(record.delay_budget, 7);
+        assert_eq!(record.original_typed_wait_opcode, "wrs.sto");
+        assert_eq!(record.original_typed_writer_opcode, "sw");
+        assert_eq!(record.reservation_address % 4, 0);
+        let victim = &program.harts[record.victim_hart_id as usize][record.wait_slot];
+        let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+        assert_eq!(victim.instruction.to_string(), "wrs.sto");
+        assert_eq!(writer.instruction.to_string(), "sw x8, 0(x5)");
+        assert!(
+            victim
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("lr.w x0"))
+        );
+        let writer_prefix = writer
+            .pre_instructions
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(writer_prefix.iter().any(|line| line.ends_with(", 7")));
+        assert!(writer_prefix.iter().any(|line| line.starts_with("bnez ")));
+        assert!(program.plan.generator_loops_are_bounded);
     }
 
     #[test]
@@ -4419,6 +5197,7 @@ mod tests {
                 zaamo: true,
                 za64rs: false,
                 za128rs: false,
+                zawrs: false,
             },
             &mut StdRng::seed_from_u64(0x4c52_5343),
         )
