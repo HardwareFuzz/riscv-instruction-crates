@@ -354,7 +354,7 @@ impl CrossHartLrScScenario {
 
 /// Physical-address relationship selected for a pair of generated memory
 /// sequences.  These names describe actual shared-memory topology; matching
-/// `xN` register numbers in two harts is intentionally not called an
+/// `xN` register numbers in different harts is intentionally not called an
 /// interaction because architectural register files are hart-local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MultihartAddressTopology {
@@ -387,6 +387,29 @@ pub enum MultihartInteractionKind {
     CorrelatedHartLocalRegisters,
 }
 
+/// Connected pair graph used to distribute interactions across an N-hart
+/// program.  Every variant covers every hart when `hart_count >= 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MultihartInteractionGraph {
+    /// `(0,1), (1,2), ..., (N-1,0)` with duplicate undirected edges removed.
+    Ring,
+    /// Hart 0 interacts with every other hart.
+    Star,
+    /// Every unordered hart pair may receive interactions.
+    AllPairs,
+    /// A seeded random spanning tree; connected but cheaper than all-pairs.
+    RandomConnected,
+}
+
+impl MultihartInteractionGraph {
+    pub const ALL: [Self; 4] = [
+        Self::Ring,
+        Self::Star,
+        Self::AllPairs,
+        Self::RandomConnected,
+    ];
+}
+
 /// Execution constraints supplied by the harness before a complete random
 /// instruction stream is generated.  These are capabilities/requirements of
 /// the selected execution targets, not permission to repair an already
@@ -417,7 +440,7 @@ impl InstructionStreamGenerationConstraints {
     }
 }
 
-/// Provider-neutral random strategy for two-hart instruction streams.
+/// Provider-neutral random strategy for N-hart instruction streams.
 ///
 /// The instruction crate owns these choices because they determine which
 /// typed instructions are generated, how their operands are coupled, and
@@ -441,6 +464,11 @@ pub struct MultihartSequenceConfig {
     /// `interaction_slot_ratio` is nonzero.
     #[serde(default = "MultihartSequenceConfig::default_address_topologies")]
     pub address_topologies: Vec<MultihartAddressTopology>,
+    /// Connected hart-pair graph strategies available to each generated
+    /// program.  One is selected with the testcase RNG and recorded in the
+    /// resulting plan. Empty is rejected for every multi-hart program.
+    #[serde(default = "MultihartSequenceConfig::default_interaction_graphs")]
+    pub interaction_graphs: Vec<MultihartInteractionGraph>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -466,6 +494,8 @@ pub struct MultihartSequenceConfig {
 }
 
 impl MultihartSequenceConfig {
+    pub const MAX_HART_COUNT: u32 = 64;
+
     const fn default_interaction_slot_ratio() -> f64 {
         0.35
     }
@@ -488,6 +518,10 @@ impl MultihartSequenceConfig {
 
     fn default_address_topologies() -> Vec<MultihartAddressTopology> {
         MultihartAddressTopology::ALL.to_vec()
+    }
+
+    fn default_interaction_graphs() -> Vec<MultihartInteractionGraph> {
+        MultihartInteractionGraph::ALL.to_vec()
     }
 
     const fn default_correlated_register_slot_ratio() -> f64 {
@@ -547,6 +581,24 @@ impl MultihartSequenceConfig {
                 "address_topologies is empty while interaction_slot_ratio is nonzero",
             ));
         }
+        if self.interaction_graphs.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                "interaction_graphs must contain at least one connected N-hart graph",
+            ));
+        }
+        let mut unique_graphs = std::collections::HashSet::new();
+        if let Some(duplicate) = self
+            .interaction_graphs
+            .iter()
+            .copied()
+            .find(|graph| !unique_graphs.insert(*graph))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                format!("interaction_graphs contains duplicate {duplicate:?}"),
+            ));
+        }
         if self.poll_budget_range.0 == 0 || self.poll_budget_range.0 > self.poll_budget_range.1 {
             return Err(RandomGenerationError::new(
                 "MultihartSequenceConfig",
@@ -579,6 +631,19 @@ impl MultihartSequenceConfig {
         }
         Ok(())
     }
+
+    pub fn validate_hart_count(&self, hart_count: u32) -> Result<(), RandomGenerationError> {
+        if !(2..=Self::MAX_HART_COUNT).contains(&hart_count) {
+            return Err(RandomGenerationError::new(
+                "MultihartSequenceConfig",
+                format!(
+                    "hart_count must be in 2..={}, got {hart_count}",
+                    Self::MAX_HART_COUNT
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for MultihartSequenceConfig {
@@ -590,6 +655,7 @@ impl Default for MultihartSequenceConfig {
             interaction_block_len_range: Self::default_interaction_block_len_range(),
             prefer_focused_sequences: Self::default_prefer_focused_sequences(),
             address_topologies: Self::default_address_topologies(),
+            interaction_graphs: Self::default_interaction_graphs(),
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

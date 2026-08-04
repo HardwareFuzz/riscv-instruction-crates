@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartLrScScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartInteractionKind, RegisterBank, RegisterDependencyPattern,
-    XLen,
+    MultihartAddressTopology, MultihartInteractionGraph, MultihartInteractionKind, RegisterBank,
+    RegisterDependencyPattern, XLen,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +58,10 @@ pub struct MultihartIsaCapabilities {
 /// [`MultihartInstructionProgram`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartCoupledSlot {
-    pub hart0_slot: usize,
-    pub hart1_slot: usize,
+    pub hart_a_id: u32,
+    pub hart_a_slot: usize,
+    pub hart_b_id: u32,
+    pub hart_b_slot: usize,
     pub interaction_kind: MultihartInteractionKind,
     pub address_topology: Option<MultihartAddressTopology>,
     pub register_numbers_correlated: bool,
@@ -75,8 +77,10 @@ pub struct CrossHartLrScProtocolRecord {
     pub scenario: CrossHartLrScScenario,
     pub reservation_set_strategy: Option<LrScReservationSetStrategy>,
     pub writer_address_offset: u16,
-    pub hart0_slot: usize,
-    pub hart1_slot: usize,
+    pub victim_hart_id: u32,
+    pub victim_slot: usize,
+    pub aggressor_hart_id: u32,
+    pub aggressor_slot: usize,
     pub access_width_bytes: u16,
     pub victim_mnemonic: String,
     pub aggressor_mnemonic: String,
@@ -89,11 +93,13 @@ pub struct CrossHartLrScProtocolRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoupledTargetRendezvousRecord {
     pub pair_index: usize,
-    pub hart0_slot: usize,
-    pub hart1_slot: usize,
+    pub hart_a_id: u32,
+    pub hart_a_slot: usize,
+    pub hart_b_id: u32,
+    pub hart_b_slot: usize,
     pub poll_budget: u32,
-    pub hart0_helper_registers: [u8; 4],
-    pub hart1_helper_registers: [u8; 4],
+    pub hart_a_helper_registers: [u8; 4],
+    pub hart_b_helper_registers: [u8; 4],
 }
 
 /// Machine-readable plan produced together with the instruction streams.
@@ -104,6 +110,8 @@ pub struct CoupledTargetRendezvousRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MultihartSequencePlan {
     pub hart_count: u32,
+    #[serde(default)]
+    pub interaction_graph: Option<MultihartInteractionGraph>,
     pub original_slot_counts: Vec<usize>,
     pub final_slot_counts: Vec<usize>,
     pub target_interaction_count: usize,

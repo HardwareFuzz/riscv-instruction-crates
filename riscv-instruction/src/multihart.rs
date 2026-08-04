@@ -14,11 +14,12 @@ use riscv_instruction_types::{
     CrossHartLrScScenario, InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
-    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
-    RuntimeRegisterAssignment, RuntimeRegisterOperand, ValidatedValue, XLen, XLenImmediate,
+    MultihartCoupledSlot, MultihartInstructionProgram, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartIsaCapabilities, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    ValidatedValue, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -53,17 +54,19 @@ impl From<RuntimeRegister> for PhysicalRegisterKey {
 
 #[derive(Debug, Clone)]
 struct SelectedPair<T> {
-    hart0_original_slot: usize,
-    hart1_original_slot: usize,
-    hart0_sequence: InstructionSequence<T>,
-    hart1_sequence: InstructionSequence<T>,
+    hart_a_id: usize,
+    hart_a_original_slot: usize,
+    hart_b_id: usize,
+    hart_b_original_slot: usize,
+    hart_a_sequence: InstructionSequence<T>,
+    hart_b_sequence: InstructionSequence<T>,
     kind: MultihartInteractionKind,
     topology: Option<MultihartAddressTopology>,
     registers_correlated: bool,
     memory_related: bool,
 }
 
-/// Build the architecture-level two-hart rendezvous inserted between shared
+/// Build the architecture-level N-hart rendezvous inserted between shared
 /// initialization and random target execution.
 ///
 /// Both polling loops are finite.  If one hart is absent or fails to publish,
@@ -72,10 +75,12 @@ struct SelectedPair<T> {
 /// program manufacturing an intentional infinite loop.
 pub fn build_bounded_multihart_initialization_boundary(
     random_config: &RandomConfig,
+    hart_count: u32,
     poll_budget: u32,
     label_nonce: u64,
 ) -> Result<Vec<Vec<InstructionSequence<RiscvInstruction>>>, RandomGenerationError> {
     random_config.validate()?;
+    MultihartSequenceConfig::default().validate_hart_count(hart_count)?;
     if poll_budget == 0 {
         return Err(RandomGenerationError::new(
             "multihart initialization boundary",
@@ -149,7 +154,9 @@ pub fn build_bounded_multihart_initialization_boundary(
         })
     };
     let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
-    let labels = BoundaryLabels::new(label_nonce);
+    let prefix = format!(".Lriscv_multihart_{label_nonce:016x}");
+    let ready_object = ".Lriscv_fuzz_init_ready";
+    let release_object = ".Lriscv_fuzz_init_release";
 
     let marker = |hart_id| -> Result<RiscvInstruction, RandomGenerationError> {
         Ok(pseudo(PseudoInstruction::LoadImmediate {
@@ -157,7 +164,7 @@ pub fn build_bounded_multihart_initialization_boundary(
             immediate: immediate(0),
             purpose: LoadImmediatePurpose::MultihartInitializationBoundary {
                 hart_id,
-                hart_count: 2,
+                hart_count,
             },
         }))
     };
@@ -186,67 +193,60 @@ pub fn build_bounded_multihart_initialization_boundary(
         }))
     };
 
-    let hart0 = vec![
-        marker(0)?,
-        li(counter, i64::from(poll_budget))?,
-        label(&labels.wait_ready_h0),
-        lla(address_register, &labels.ready_object)?,
-        decode(&format!("lw x{loaded}, 0(x{address_register})"))?,
-        bnez(loaded, &labels.publish_release_h0)?,
-        decode(&format!("addi x{counter}, x{counter}, -1"))?,
-        bnez(counter, &labels.wait_ready_h0)?,
-        label(&labels.publish_release_h0),
-        decode("fence rw, rw")?,
-        lla(address_register, &labels.release_object)?,
-        li(published, 1)?,
-        decode(&format!("sw x{published}, 0(x{address_register})"))?,
-        decode("fence rw, rw")?,
-    ];
-    let hart1 = vec![
-        marker(1)?,
-        li(published, 1)?,
-        lla(address_register, &labels.ready_object)?,
-        decode(&format!("sw x{published}, 0(x{address_register})"))?,
-        decode("fence rw, rw")?,
-        li(counter, i64::from(poll_budget))?,
-        label(&labels.wait_release_h1),
-        lla(address_register, &labels.release_object)?,
-        decode(&format!("lw x{loaded}, 0(x{address_register})"))?,
-        bnez(loaded, &labels.released_h1)?,
-        decode(&format!("addi x{counter}, x{counter}, -1"))?,
-        bnez(counter, &labels.wait_release_h1)?,
-        label(&labels.released_h1),
-        decode("fence rw, rw")?,
-    ];
-    Ok(vec![
-        hart0.into_iter().map(InstructionSequence::new).collect(),
-        hart1.into_iter().map(InstructionSequence::new).collect(),
-    ])
-}
-
-struct BoundaryLabels {
-    ready_object: String,
-    release_object: String,
-    wait_ready_h0: String,
-    publish_release_h0: String,
-    wait_release_h1: String,
-    released_h1: String,
-}
-
-impl BoundaryLabels {
-    fn new(nonce: u64) -> Self {
-        let prefix = format!(".Lriscv_multihart_{nonce:016x}");
-        Self {
-            // These two provider-neutral ABI symbols are declared by the
-            // testcase data template.  Only local code labels need a nonce.
-            ready_object: ".Lriscv_fuzz_init_ready".to_string(),
-            release_object: ".Lriscv_fuzz_init_release".to_string(),
-            wait_ready_h0: format!("{prefix}_wait_ready_h0"),
-            publish_release_h0: format!("{prefix}_publish_release_h0"),
-            wait_release_h1: format!("{prefix}_wait_release_h1"),
-            released_h1: format!("{prefix}_released_h1"),
-        }
+    let mut harts = Vec::with_capacity(hart_count as usize);
+    let wait_ready_h0 = format!("{prefix}_wait_ready_h0");
+    let publish_release_h0 = format!("{prefix}_publish_release_h0");
+    let mut hart0 = vec![marker(0)?, li(counter, i64::from(poll_budget))?];
+    hart0.push(label(&wait_ready_h0));
+    hart0.push(li(published, 1)?);
+    hart0.push(lla(address_register, ready_object)?);
+    for peer in 1..hart_count {
+        let offset = peer * 4;
+        hart0.push(decode(&format!(
+            "lw x{loaded}, {offset}(x{address_register})"
+        ))?);
+        hart0.push(decode(&format!(
+            "and x{published}, x{published}, x{loaded}"
+        ))?);
     }
+    hart0.extend([
+        bnez(published, &publish_release_h0)?,
+        decode(&format!("addi x{counter}, x{counter}, -1"))?,
+        bnez(counter, &wait_ready_h0)?,
+        label(&publish_release_h0),
+        decode("fence rw, rw")?,
+        lla(address_register, release_object)?,
+        li(published, 1)?,
+        decode(&format!("sw x{published}, 0(x{address_register})"))?,
+        decode("fence rw, rw")?,
+    ]);
+    harts.push(hart0.into_iter().map(InstructionSequence::new).collect());
+
+    for hart_id in 1..hart_count {
+        let wait_release = format!("{prefix}_wait_release_h{hart_id}");
+        let released = format!("{prefix}_released_h{hart_id}");
+        let ready_offset = hart_id * 4;
+        let hart = vec![
+            marker(hart_id)?,
+            li(published, 1)?,
+            lla(address_register, ready_object)?,
+            decode(&format!(
+                "sw x{published}, {ready_offset}(x{address_register})"
+            ))?,
+            decode("fence rw, rw")?,
+            li(counter, i64::from(poll_budget))?,
+            label(&wait_release),
+            lla(address_register, release_object)?,
+            decode(&format!("lw x{loaded}, 0(x{address_register})"))?,
+            bnez(loaded, &released)?,
+            decode(&format!("addi x{counter}, x{counter}, -1"))?,
+            bnez(counter, &wait_release)?,
+            label(&released),
+            decode("fence rw, rw")?,
+        ];
+        harts.push(hart.into_iter().map(InstructionSequence::new).collect());
+    }
+    Ok(harts)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,8 +364,10 @@ fn build_bounded_target_rendezvous_prefixes(
     pair_index: usize,
     label_nonce: u64,
     poll_budget: u32,
-    hart0: RendezvousScratch,
-    hart1: RendezvousScratch,
+    hart_a_id: u32,
+    hart_a: RendezvousScratch,
+    hart_b_id: u32,
+    hart_b: RendezvousScratch,
     xlen: XLen,
 ) -> Result<(Vec<RiscvInstruction>, Vec<RiscvInstruction>), RandomGenerationError> {
     let context = match xlen {
@@ -416,13 +418,13 @@ fn build_bounded_target_rendezvous_prefixes(
     };
 
     let prefix = format!(".Lriscv_coupled_launch_{label_nonce:016x}_{pair_index}");
-    let ready0 = format!("{prefix}_ready_h0");
-    let ready1 = format!("{prefix}_ready_h1");
+    let ready_a = format!("{prefix}_ready_h{hart_a_id}");
+    let ready_b = format!("{prefix}_ready_h{hart_b_id}");
     let after_data = format!("{prefix}_after_data");
-    let wait0 = format!("{prefix}_wait_h0");
-    let wait1 = format!("{prefix}_wait_h1");
-    let launch0 = format!("{prefix}_launch_h0");
-    let launch1 = format!("{prefix}_launch_h1");
+    let wait_a = format!("{prefix}_wait_h{hart_a_id}");
+    let wait_b = format!("{prefix}_wait_h{hart_b_id}");
+    let launch_a = format!("{prefix}_launch_h{hart_a_id}");
+    let launch_b = format!("{prefix}_launch_h{hart_b_id}");
 
     let side = |scratch: RendezvousScratch,
                 own_ready: &str,
@@ -453,18 +455,18 @@ fn build_bounded_target_rendezvous_prefixes(
         ])
     };
 
-    let mut hart0_prefix = vec![
+    let mut hart_a_prefix = vec![
         jump(&after_data),
         pseudo(PseudoInstruction::Align { bytes: 4 }),
-        label(&ready0),
+        label(&ready_a),
         pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
-        label(&ready1),
+        label(&ready_b),
         pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
         label(&after_data),
     ];
-    hart0_prefix.extend(side(hart0, &ready0, &ready1, &wait0, &launch0)?);
-    let hart1_prefix = side(hart1, &ready1, &ready0, &wait1, &launch1)?;
-    Ok((hart0_prefix, hart1_prefix))
+    hart_a_prefix.extend(side(hart_a, &ready_a, &ready_b, &wait_a, &launch_a)?);
+    let hart_b_prefix = side(hart_b, &ready_b, &ready_a, &wait_b, &launch_b)?;
+    Ok((hart_a_prefix, hart_b_prefix))
 }
 
 /// Add finite two-sided launch synchronization to a configured subset of the
@@ -486,15 +488,7 @@ pub fn append_bounded_coupled_target_rendezvous_with_rng<R: rand::Rng>(
     if config.coupled_target_rendezvous_ratio == 0.0 {
         return Ok(());
     }
-    if program.harts.len() != 2 {
-        return Err(RandomGenerationError::new(
-            "coupled-target rendezvous",
-            format!(
-                "requires exactly two hart streams, found {}",
-                program.harts.len()
-            ),
-        ));
-    }
+    config.validate_hart_count(program.harts.len() as u32)?;
     if random_config.isa_profile.xlen == XLen::X32 && config.poll_budget_range.1 > i32::MAX as u32 {
         return Err(RandomGenerationError::new(
             "coupled-target rendezvous",
@@ -523,59 +517,66 @@ pub fn append_bounded_coupled_target_rendezvous_with_rng<R: rand::Rng>(
     let mut candidate = program.clone();
     for pair_index in eligible {
         let coupled = candidate.plan.coupled_slots[pair_index].clone();
-        let hart0_sequence = candidate
+        let hart_a = coupled.hart_a_id as usize;
+        let hart_b = coupled.hart_b_id as usize;
+        let hart_a_sequence = candidate
             .harts
-            .first()
-            .and_then(|hart| hart.get(coupled.hart0_slot))
+            .get(hart_a)
+            .and_then(|hart| hart.get(coupled.hart_a_slot))
             .ok_or_else(|| {
                 RandomGenerationError::new(
                     "coupled-target rendezvous",
                     format!(
-                        "coupled pair {pair_index} references missing hart 0 slot {}",
-                        coupled.hart0_slot
+                        "coupled pair {pair_index} references missing hart {} slot {}",
+                        coupled.hart_a_id, coupled.hart_a_slot
                     ),
                 )
             })?;
-        let hart1_sequence = candidate
+        let hart_b_sequence = candidate
             .harts
-            .get(1)
-            .and_then(|hart| hart.get(coupled.hart1_slot))
+            .get(hart_b)
+            .and_then(|hart| hart.get(coupled.hart_b_slot))
             .ok_or_else(|| {
                 RandomGenerationError::new(
                     "coupled-target rendezvous",
                     format!(
-                        "coupled pair {pair_index} references missing hart 1 slot {}",
-                        coupled.hart1_slot
+                        "coupled pair {pair_index} references missing hart {} slot {}",
+                        coupled.hart_b_id, coupled.hart_b_slot
                     ),
                 )
             })?;
-        let hart0_scratch = choose_rendezvous_scratch(hart0_sequence, random_config, rng)?;
-        let hart1_scratch = choose_rendezvous_scratch(hart1_sequence, random_config, rng)?;
+        let hart_a_scratch = choose_rendezvous_scratch(hart_a_sequence, random_config, rng)?;
+        let hart_b_scratch = choose_rendezvous_scratch(hart_b_sequence, random_config, rng)?;
         let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
-        let (hart0_prefix, hart1_prefix) = build_bounded_target_rendezvous_prefixes(
+        let (hart_a_prefix, hart_b_prefix) = build_bounded_target_rendezvous_prefixes(
             pair_index,
             rng.random(),
             poll_budget,
-            hart0_scratch,
-            hart1_scratch,
+            coupled.hart_a_id,
+            hart_a_scratch,
+            coupled.hart_b_id,
+            hart_b_scratch,
             random_config.isa_profile.xlen,
         )?;
-        candidate.harts[0][coupled.hart0_slot]
+        let (stream_a, stream_b) = two_mut(&mut candidate.harts, hart_a, hart_b);
+        stream_a[coupled.hart_a_slot]
             .pre_instructions
-            .splice(0..0, hart0_prefix);
-        candidate.harts[1][coupled.hart1_slot]
+            .splice(0..0, hart_a_prefix);
+        stream_b[coupled.hart_b_slot]
             .pre_instructions
-            .splice(0..0, hart1_prefix);
+            .splice(0..0, hart_b_prefix);
         candidate
             .plan
             .coupled_target_rendezvous
             .push(CoupledTargetRendezvousRecord {
                 pair_index,
-                hart0_slot: coupled.hart0_slot,
-                hart1_slot: coupled.hart1_slot,
+                hart_a_id: coupled.hart_a_id,
+                hart_a_slot: coupled.hart_a_slot,
+                hart_b_id: coupled.hart_b_id,
+                hart_b_slot: coupled.hart_b_slot,
                 poll_budget,
-                hart0_helper_registers: hart0_scratch.registers(),
-                hart1_helper_registers: hart1_scratch.registers(),
+                hart_a_helper_registers: hart_a_scratch.registers(),
+                hart_b_helper_registers: hart_b_scratch.registers(),
             });
     }
     candidate.plan.generator_loops_are_bounded = true;
@@ -599,15 +600,7 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
         return Ok(());
     }
     validate_protocol_capabilities(config, capabilities)?;
-    if program.harts.len() != 2 {
-        return Err(RandomGenerationError::new(
-            "cross-hart LR/SC protocol",
-            format!(
-                "requires exactly two hart streams, found {}",
-                program.harts.len()
-            ),
-        ));
-    }
+    config.validate_hart_count(program.harts.len() as u32)?;
     if capabilities.xlen == XLen::X32 && config.poll_budget_range.1 > i32::MAX as u32 {
         return Err(RandomGenerationError::new(
             "cross-hart LR/SC protocol",
@@ -625,9 +618,25 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
         let remaining = config.cross_hart_lr_sc_pair_count - scheduled.len();
         scheduled.extend(cycle.into_iter().take(remaining));
     }
+    let graph = program
+        .plan
+        .interaction_graph
+        .unwrap_or(MultihartInteractionGraph::Ring);
+    let mut protocol_edges = interaction_graph_edges(program.harts.len(), graph, rng);
+    let mut assigned_edges = Vec::with_capacity(config.cross_hart_lr_sc_pair_count);
+    while assigned_edges.len() < config.cross_hart_lr_sc_pair_count {
+        protocol_edges.shuffle(rng);
+        let remaining = config.cross_hart_lr_sc_pair_count - assigned_edges.len();
+        assigned_edges.extend(protocol_edges.iter().copied().take(remaining));
+    }
 
     const ORDERINGS: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
-    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+    for (pair_index, (scenario, (mut victim_hart, mut aggressor_hart))) in
+        scheduled.into_iter().zip(assigned_edges).enumerate()
+    {
+        if rng.random::<bool>() {
+            std::mem::swap(&mut victim_hart, &mut aggressor_hart);
+        }
         let width = match capabilities.xlen {
             XLen::X32 => ProtocolWidth::Word,
             XLen::X64 if rng.random::<bool>() => ProtocolWidth::Word,
@@ -650,15 +659,17 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
             poll_budget,
             capabilities.xlen,
         )?;
-        let hart0_slot = program.harts[0].len();
-        let hart1_slot = program.harts[1].len();
+        let victim_slot = program.harts[victim_hart].len();
+        let aggressor_slot = program.harts[aggressor_hart].len();
         let victim_mnemonic = victim.instruction.to_string();
         let aggressor_mnemonic = aggressor.instruction.to_string();
-        program.harts[0].push(victim);
-        program.harts[1].push(aggressor);
+        program.harts[victim_hart].push(victim);
+        program.harts[aggressor_hart].push(aggressor);
         program.plan.coupled_slots.push(MultihartCoupledSlot {
-            hart0_slot,
-            hart1_slot,
+            hart_a_id: victim_hart as u32,
+            hart_a_slot: victim_slot,
+            hart_b_id: aggressor_hart as u32,
+            hart_b_slot: aggressor_slot,
             interaction_kind: MultihartInteractionKind::ReservationInvalidation,
             address_topology: Some(
                 if scenario.writes_different_address_within_reservation_set() {
@@ -670,8 +681,8 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
             register_numbers_correlated: true,
             memory_addresses_related: true,
         });
-        program.plan.protected_sequence_indices[0].insert(hart0_slot);
-        program.plan.protected_sequence_indices[1].insert(hart1_slot);
+        program.plan.protected_sequence_indices[victim_hart].insert(victim_slot);
+        program.plan.protected_sequence_indices[aggressor_hart].insert(aggressor_slot);
         program
             .plan
             .cross_hart_lr_sc_protocols
@@ -685,8 +696,10 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
                 } else {
                     0
                 },
-                hart0_slot,
-                hart1_slot,
+                victim_hart_id: victim_hart as u32,
+                victim_slot,
+                aggressor_hart_id: aggressor_hart as u32,
+                aggressor_slot,
                 access_width_bytes: width.bytes(),
                 victim_mnemonic,
                 aggressor_mnemonic,
@@ -1208,13 +1221,14 @@ where
     Ok(())
 }
 
-/// Generate two complete streams from the same exact extension plan and then
+/// Generate N complete streams from the same exact extension plan and then
 /// apply the configured multi-hart relationships.  No extension is inserted,
 /// no target is dropped, and a requested relationship that cannot be realized
 /// is reported by the returned plan rather than replaced by a different
 /// opcode.  Configuration-domain errors fail before instruction sampling.
 pub fn generate_multihart_sequences_with_rng_filtered<E, R, F>(
     rng: &mut R,
+    hart_count: u32,
     generation_plan: &GenerationPlan<E>,
     random_config: &RandomConfig,
     multihart_config: &MultihartSequenceConfig,
@@ -1229,6 +1243,7 @@ where
 {
     generate_multihart_sequences_with_rng_filtered_and_constraints(
         rng,
+        hart_count,
         generation_plan,
         random_config,
         multihart_config,
@@ -1237,13 +1252,14 @@ where
     )
 }
 
-/// Generate both typed hart streams, enforce caller-supplied execution
+/// Generate every typed hart stream, enforce caller-supplied execution
 /// constraints on each complete stream, and only then select cross-hart
 /// address/register relationships.  This ordering prevents a downstream
 /// harness alignment rewrite from silently destroying an already planned
 /// same-address or cache-line topology.
 pub fn generate_multihart_sequences_with_rng_filtered_and_constraints<E, R, F>(
     rng: &mut R,
+    hart_count: u32,
     generation_plan: &GenerationPlan<E>,
     random_config: &RandomConfig,
     multihart_config: &MultihartSequenceConfig,
@@ -1258,30 +1274,29 @@ where
     F: Fn(&str) -> bool,
 {
     multihart_config.validate()?;
+    multihart_config.validate_hart_count(hart_count)?;
     constraints.validate()?;
-    let mut hart0 = generate_sequences_with_rng_filtered(
-        rng,
-        generation_plan,
-        random_config,
-        candidate_filter,
-    )?;
-    let mut hart1 = generate_sequences_with_rng_filtered(
-        rng,
-        generation_plan,
-        random_config,
-        candidate_filter,
-    )?;
-    apply_instruction_stream_generation_constraints(&mut hart0, random_config, constraints)?;
-    apply_instruction_stream_generation_constraints(&mut hart1, random_config, constraints)?;
-    build_multihart_instruction_program_with_rng(hart0, hart1, random_config, multihart_config, rng)
+    let mut harts = Vec::with_capacity(hart_count as usize);
+    for _ in 0..hart_count {
+        let mut stream = generate_sequences_with_rng_filtered(
+            rng,
+            generation_plan,
+            random_config,
+            candidate_filter,
+        )?;
+        apply_instruction_stream_generation_constraints(&mut stream, random_config, constraints)?;
+        harts.push(stream);
+    }
+    build_multihart_instruction_program_with_rng(harts, random_config, multihart_config, rng)
 }
 
-/// High-level two-hart generation entrypoint used by execution harnesses.  It
+/// High-level N-hart generation entrypoint used by execution harnesses.  It
 /// owns both base stream generation and all configured cross-hart LR/SC
 /// capsules, so a harness only has to validate capabilities, place the typed
 /// result into its template, assemble it, and execute it.
 pub fn generate_multihart_instruction_program_with_rng_filtered<E, R, F>(
     rng: &mut R,
+    hart_count: u32,
     generation_plan: &GenerationPlan<E>,
     random_config: &RandomConfig,
     multihart_config: &MultihartSequenceConfig,
@@ -1296,6 +1311,7 @@ where
 {
     let mut program = generate_multihart_sequences_with_rng_filtered_and_constraints(
         rng,
+        hart_count,
         generation_plan,
         random_config,
         multihart_config,
@@ -1326,12 +1342,11 @@ where
     Ok(program)
 }
 
-/// Relate and schedule two already generated typed streams.  This entrypoint
+/// Relate and schedule N already generated typed streams.  This entrypoint
 /// is useful when a caller must perform implementation capability filtering
 /// immediately after target generation, before any cross-hart rewrite.
 pub fn build_multihart_instruction_program_with_rng<T, R>(
-    hart0: Vec<InstructionSequence<T>>,
-    hart1: Vec<InstructionSequence<T>>,
+    harts: Vec<Vec<InstructionSequence<T>>>,
     random_config: &RandomConfig,
     config: &MultihartSequenceConfig,
     rng: &mut R,
@@ -1342,51 +1357,113 @@ where
 {
     random_config.validate()?;
     config.validate()?;
-
-    let original_slot_counts = vec![hart0.len(), hart1.len()];
-    let eligible_memory_hart0 = hart0
+    let hart_count = u32::try_from(harts.len()).map_err(|_| {
+        RandomGenerationError::new("multihart program", "hart count does not fit u32")
+    })?;
+    config.validate_hart_count(hart_count)?;
+    let original_slot_counts = harts.iter().map(Vec::len).collect::<Vec<_>>();
+    let interaction_graph =
+        config.interaction_graphs[rng.random_range(0..config.interaction_graphs.len())];
+    let edges = interaction_graph_edges(harts.len(), interaction_graph, rng);
+    let mut used = vec![HashSet::new(); harts.len()];
+    let eligible_memory_total = harts
         .iter()
+        .flatten()
         .filter(|sequence| sequence_is_generic_memory_interaction_candidate(sequence))
         .count();
-    let eligible_memory_hart1 = hart1
-        .iter()
-        .filter(|sequence| sequence_is_generic_memory_interaction_candidate(sequence))
-        .count();
-    let target_interaction_count = ratio_count(
-        eligible_memory_hart0.min(eligible_memory_hart1),
-        config.interaction_slot_ratio,
-    );
+    let target_interaction_count =
+        ratio_count(eligible_memory_total / 2, config.interaction_slot_ratio);
     let target_correlated_count = ratio_count(
-        hart0.len().min(hart1.len()),
+        harts.iter().map(Vec::len).sum::<usize>() / 2,
         config.correlated_register_slot_ratio,
     );
-
-    let mut used_hart0 = HashSet::new();
-    let mut used_hart1 = HashSet::new();
-    let mut pairs = select_memory_pairs(
-        &hart0,
-        &hart1,
+    let mut shared_requests = vec![false; target_interaction_count];
+    for request in shared_requests.iter_mut().take(ratio_count(
         target_interaction_count,
-        random_config,
-        config,
-        &mut used_hart0,
-        &mut used_hart1,
-        rng,
-    )?;
-    pairs.extend(select_correlated_register_pairs(
-        &hart0,
-        &hart1,
-        target_correlated_count,
-        random_config,
-        config,
-        &mut used_hart0,
-        &mut used_hart1,
-        rng,
-    ));
+        config.shared_address_ratio,
+    )) {
+        *request = true;
+    }
+    shared_requests.shuffle(rng);
+    let mut pairs = Vec::with_capacity(target_interaction_count + target_correlated_count);
+    let mut edge_cursor = 0usize;
+    for request_shared in shared_requests {
+        let mut selected = None;
+        for offset in 0..edges.len() {
+            let edge_index = (edge_cursor + offset) % edges.len();
+            let (hart_a, hart_b) = edges[edge_index];
+            let (used_a, used_b) = two_mut(&mut used, hart_a, hart_b);
+            let mut one_pair_config = config.clone();
+            one_pair_config.shared_address_ratio = if request_shared { 1.0 } else { 0.0 };
+            if let Ok(mut candidate) = select_memory_pairs(
+                hart_a,
+                hart_b,
+                &harts[hart_a],
+                &harts[hart_b],
+                1,
+                random_config,
+                &one_pair_config,
+                used_a,
+                used_b,
+                rng,
+            ) {
+                selected = candidate.pop();
+                if selected.is_some() {
+                    edge_cursor = (edge_index + 1) % edges.len();
+                    break;
+                }
+            }
+        }
+        pairs.push(selected.ok_or_else(|| {
+            RandomGenerationError::new(
+                "multihart interaction graph",
+                format!(
+                    "cannot realize requested {} memory pair {}/{} across {interaction_graph:?}; no target was dropped",
+                    if request_shared { "shared" } else { "non-shared" },
+                    pairs.len() + 1,
+                    target_interaction_count,
+                ),
+            )
+        })?);
+    }
+    for _ in 0..target_correlated_count {
+        let mut selected = None;
+        for offset in 0..edges.len() {
+            let edge_index = (edge_cursor + offset) % edges.len();
+            let (hart_a, hart_b) = edges[edge_index];
+            let (used_a, used_b) = two_mut(&mut used, hart_a, hart_b);
+            let mut candidate = select_correlated_register_pairs(
+                hart_a,
+                hart_b,
+                &harts[hart_a],
+                &harts[hart_b],
+                1,
+                random_config,
+                config,
+                used_a,
+                used_b,
+                rng,
+            );
+            selected = candidate.pop();
+            if selected.is_some() {
+                edge_cursor = (edge_index + 1) % edges.len();
+                break;
+            }
+        }
+        pairs.push(selected.ok_or_else(|| {
+            RandomGenerationError::new(
+                "multihart interaction graph",
+                format!(
+                    "cannot realize requested hart-local register correlation {}/{} across {interaction_graph:?}; no target was dropped",
+                    pairs.len() + 1 - target_interaction_count,
+                    target_correlated_count,
+                ),
+            )
+        })?);
+    }
 
     let scheduled = schedule_blocks(
-        hart0,
-        hart1,
+        harts,
         pairs,
         config.independent_block_len_range,
         config.interaction_block_len_range,
@@ -1394,9 +1471,10 @@ where
     );
 
     let mut plan = MultihartSequencePlan {
-        hart_count: 2,
+        hart_count,
+        interaction_graph: Some(interaction_graph),
         original_slot_counts,
-        final_slot_counts: vec![scheduled.hart0.len(), scheduled.hart1.len()],
+        final_slot_counts: scheduled.harts.iter().map(Vec::len).collect(),
         target_interaction_count,
         realized_shared_memory_count: 0,
         realized_false_sharing_count: 0,
@@ -1406,21 +1484,23 @@ where
         coupled_target_rendezvous: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
-        shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
-        protected_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+        shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
+        protected_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
         generator_loops_are_bounded: true,
     };
     for coupled in &plan.coupled_slots {
-        plan.protected_sequence_indices[0].insert(coupled.hart0_slot);
-        plan.protected_sequence_indices[1].insert(coupled.hart1_slot);
+        let hart_a = coupled.hart_a_id as usize;
+        let hart_b = coupled.hart_b_id as usize;
+        plan.protected_sequence_indices[hart_a].insert(coupled.hart_a_slot);
+        plan.protected_sequence_indices[hart_b].insert(coupled.hart_b_slot);
         if coupled.interaction_kind == MultihartInteractionKind::CorrelatedHartLocalRegisters {
             plan.realized_correlated_register_count += 1;
         }
         match coupled.address_topology {
             Some(MultihartAddressTopology::SameAddress) => {
                 plan.realized_shared_memory_count += 1;
-                plan.shared_base_address_sequence_indices[0].insert(coupled.hart0_slot);
-                plan.shared_base_address_sequence_indices[1].insert(coupled.hart1_slot);
+                plan.shared_base_address_sequence_indices[hart_a].insert(coupled.hart_a_slot);
+                plan.shared_base_address_sequence_indices[hart_b].insert(coupled.hart_b_slot);
             }
             Some(MultihartAddressTopology::SameCacheLine) => {
                 plan.realized_false_sharing_count += 1;
@@ -1433,14 +1513,52 @@ where
     }
 
     Ok(MultihartInstructionProgram {
-        harts: vec![scheduled.hart0, scheduled.hart1],
+        harts: scheduled.harts,
         plan,
     })
 }
 
+fn two_mut<T>(values: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
+    debug_assert_ne!(a, b);
+    if a < b {
+        let (left, right) = values.split_at_mut(b);
+        (&mut left[a], &mut right[0])
+    } else {
+        let (left, right) = values.split_at_mut(a);
+        (&mut right[0], &mut left[b])
+    }
+}
+
+fn interaction_graph_edges<R: rand::Rng>(
+    hart_count: usize,
+    graph: MultihartInteractionGraph,
+    rng: &mut R,
+) -> Vec<(usize, usize)> {
+    let canonical = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+    let mut edges = match graph {
+        MultihartInteractionGraph::Ring => (0..hart_count)
+            .map(|hart| canonical(hart, (hart + 1) % hart_count))
+            .collect::<Vec<_>>(),
+        MultihartInteractionGraph::Star => (1..hart_count).map(|hart| (0, hart)).collect(),
+        MultihartInteractionGraph::AllPairs => (0..hart_count)
+            .flat_map(|a| ((a + 1)..hart_count).map(move |b| (a, b)))
+            .collect(),
+        MultihartInteractionGraph::RandomConnected => {
+            let mut vertices = (0..hart_count).collect::<Vec<_>>();
+            vertices.shuffle(rng);
+            (1..vertices.len())
+                .map(|index| canonical(vertices[index], vertices[rng.random_range(0..index)]))
+                .collect()
+        }
+    };
+    edges.sort_unstable();
+    edges.dedup();
+    edges.shuffle(rng);
+    edges
+}
+
 struct ScheduledStreams<T> {
-    hart0: Vec<InstructionSequence<T>>,
-    hart1: Vec<InstructionSequence<T>>,
+    harts: Vec<Vec<InstructionSequence<T>>>,
     coupled_slots: Vec<MultihartCoupledSlot>,
 }
 
@@ -1449,6 +1567,8 @@ fn ratio_count(total: usize, ratio: f64) -> usize {
 }
 
 fn select_memory_pairs<T, R>(
+    hart_a_id: usize,
+    hart_b_id: usize,
     hart0: &[InstructionSequence<T>],
     hart1: &[InstructionSequence<T>],
     target: usize,
@@ -1549,12 +1669,14 @@ where
         candidates0.retain(|slot| *slot != slot0);
         candidates1.retain(|slot| *slot != slot1);
         selected.push(SelectedPair {
-            hart0_original_slot: slot0,
-            hart1_original_slot: slot1,
-            hart0_sequence: hart0[slot0].clone(),
+            hart_a_id,
+            hart_a_original_slot: slot0,
+            hart_b_id,
+            hart_b_original_slot: slot1,
+            hart_a_sequence: hart0[slot0].clone(),
             kind: interaction_kind(&hart0[slot0], &rewritten),
             topology: Some(topology),
-            hart1_sequence: rewritten,
+            hart_b_sequence: rewritten,
             registers_correlated,
             memory_related: true,
         });
@@ -1563,6 +1685,8 @@ where
 }
 
 fn select_correlated_register_pairs<T, R>(
+    hart_a_id: usize,
+    hart_b_id: usize,
     hart0: &[InstructionSequence<T>],
     hart1: &[InstructionSequence<T>],
     target: usize,
@@ -1597,10 +1721,12 @@ where
                 used_hart0.insert(slot0);
                 used_hart1.insert(slot1);
                 selected.push(SelectedPair {
-                    hart0_original_slot: slot0,
-                    hart1_original_slot: slot1,
-                    hart0_sequence: hart0[slot0].clone(),
-                    hart1_sequence: rewritten,
+                    hart_a_id,
+                    hart_a_original_slot: slot0,
+                    hart_b_id,
+                    hart_b_original_slot: slot1,
+                    hart_a_sequence: hart0[slot0].clone(),
+                    hart_b_sequence: rewritten,
                     kind: MultihartInteractionKind::CorrelatedHartLocalRegisters,
                     topology: None,
                     registers_correlated: true,
@@ -1671,8 +1797,7 @@ where
 }
 
 fn schedule_blocks<T, R>(
-    hart0: Vec<InstructionSequence<T>>,
-    hart1: Vec<InstructionSequence<T>>,
+    harts: Vec<Vec<InstructionSequence<T>>>,
     mut pairs: Vec<SelectedPair<T>>,
     independent_range: (usize, usize),
     interaction_range: (usize, usize),
@@ -1683,48 +1808,49 @@ where
     R: rand::Rng,
 {
     pairs.shuffle(rng);
-    let paired_hart0 = pairs
-        .iter()
-        .map(|pair| pair.hart0_original_slot)
-        .collect::<HashSet<_>>();
-    let paired_hart1 = pairs
-        .iter()
-        .map(|pair| pair.hart1_original_slot)
-        .collect::<HashSet<_>>();
-    let mut independent0 = hart0
+    let mut paired_slots = vec![HashSet::new(); harts.len()];
+    for pair in &pairs {
+        paired_slots[pair.hart_a_id].insert(pair.hart_a_original_slot);
+        paired_slots[pair.hart_b_id].insert(pair.hart_b_original_slot);
+    }
+    let mut independent = harts
         .into_iter()
         .enumerate()
-        .filter_map(|(slot, sequence)| (!paired_hart0.contains(&slot)).then_some(sequence))
+        .map(|(hart_id, stream)| {
+            let mut values = stream
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, sequence)| {
+                    (!paired_slots[hart_id].contains(&slot)).then_some(sequence)
+                })
+                .collect::<Vec<_>>();
+            values.shuffle(rng);
+            VecDeque::from(values)
+        })
         .collect::<Vec<_>>();
-    let mut independent1 = hart1
-        .into_iter()
-        .enumerate()
-        .filter_map(|(slot, sequence)| (!paired_hart1.contains(&slot)).then_some(sequence))
-        .collect::<Vec<_>>();
-    independent0.shuffle(rng);
-    independent1.shuffle(rng);
-    let mut independent0 = VecDeque::from(independent0);
-    let mut independent1 = VecDeque::from(independent1);
     let mut pairs = VecDeque::from(pairs);
-    let mut output0 = Vec::new();
-    let mut output1 = Vec::new();
+    let mut output = (0..independent.len())
+        .map(|_| Vec::new())
+        .collect::<Vec<_>>();
     let mut coupled_slots = Vec::new();
     let mut emit_interaction = !pairs.is_empty() && rng.random::<bool>();
 
-    while !pairs.is_empty() || !independent0.is_empty() || !independent1.is_empty() {
+    while !pairs.is_empty() || independent.iter().any(|stream| !stream.is_empty()) {
         if emit_interaction && !pairs.is_empty() {
             let length = rng.random_range(interaction_range.0..=interaction_range.1);
             for _ in 0..length {
                 let Some(pair) = pairs.pop_front() else {
                     break;
                 };
-                let hart0_slot = output0.len();
-                let hart1_slot = output1.len();
-                output0.push(pair.hart0_sequence);
-                output1.push(pair.hart1_sequence);
+                let hart_a_slot = output[pair.hart_a_id].len();
+                let hart_b_slot = output[pair.hart_b_id].len();
+                output[pair.hart_a_id].push(pair.hart_a_sequence);
+                output[pair.hart_b_id].push(pair.hart_b_sequence);
                 coupled_slots.push(MultihartCoupledSlot {
-                    hart0_slot,
-                    hart1_slot,
+                    hart_a_id: pair.hart_a_id as u32,
+                    hart_a_slot,
+                    hart_b_id: pair.hart_b_id as u32,
+                    hart_b_slot,
                     interaction_kind: pair.kind,
                     address_topology: pair.topology,
                     register_numbers_correlated: pair.registers_correlated,
@@ -1734,13 +1860,12 @@ where
         } else {
             let length = rng.random_range(independent_range.0..=independent_range.1);
             for _ in 0..length {
-                if let Some(sequence) = independent0.pop_front() {
-                    output0.push(sequence);
+                for (hart_id, stream) in independent.iter_mut().enumerate() {
+                    if let Some(sequence) = stream.pop_front() {
+                        output[hart_id].push(sequence);
+                    }
                 }
-                if let Some(sequence) = independent1.pop_front() {
-                    output1.push(sequence);
-                }
-                if independent0.is_empty() && independent1.is_empty() {
+                if independent.iter().all(VecDeque::is_empty) {
                     break;
                 }
             }
@@ -1748,14 +1873,13 @@ where
         emit_interaction = !emit_interaction;
         if pairs.is_empty() {
             emit_interaction = false;
-        } else if independent0.is_empty() && independent1.is_empty() {
+        } else if independent.iter().all(VecDeque::is_empty) {
             emit_interaction = true;
         }
     }
 
     ScheduledStreams {
-        hart0: output0,
-        hart1: output1,
+        harts: output,
         coupled_slots,
     }
 }
@@ -2159,8 +2283,10 @@ mod tests {
         for topology in MultihartAddressTopology::ALL {
             let (random, multihart) = config(vec![topology]);
             let program = build_multihart_instruction_program_with_rng(
-                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
-                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+                vec![
+                    vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                    vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+                ],
                 &random,
                 &multihart,
                 &mut StdRng::seed_from_u64(1),
@@ -2183,6 +2309,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn four_hart_ring_distributes_coupled_targets_across_every_hart() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_graphs = vec![MultihartInteractionGraph::Ring];
+        multihart.coupled_target_rendezvous_ratio = 1.0;
+        multihart.poll_budget_range = (5, 5);
+        let harts = (0..4)
+            .map(|hart_id| {
+                (0..4)
+                    .map(|slot| {
+                        memory_sequence(
+                            "sw x8, 0(x5)",
+                            0x8080 + (hart_id * 0x100 + slot * 8) as u64,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut rng = StdRng::seed_from_u64(0x4e48_4152_545f_524e);
+        let mut program =
+            build_multihart_instruction_program_with_rng(harts, &random, &multihart, &mut rng)
+                .expect("four-hart ring plan");
+        append_bounded_coupled_target_rendezvous_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut rng,
+        )
+        .expect("four-hart rendezvous");
+
+        assert_eq!(program.plan.hart_count, 4);
+        assert_eq!(
+            program.plan.interaction_graph,
+            Some(MultihartInteractionGraph::Ring)
+        );
+        assert_eq!(program.harts.len(), 4);
+        assert_eq!(program.plan.coupled_slots.len(), 8);
+        assert_eq!(program.plan.coupled_target_rendezvous.len(), 8);
+        let participating = program
+            .plan
+            .coupled_slots
+            .iter()
+            .flat_map(|pair| [pair.hart_a_id, pair.hart_b_id])
+            .collect::<HashSet<_>>();
+        assert_eq!(participating, HashSet::from([0, 1, 2, 3]));
+        assert!(
+            program
+                .plan
+                .protected_sequence_indices
+                .iter()
+                .all(|slots| !slots.is_empty())
+        );
+        assert!(
+            program
+                .plan
+                .coupled_target_rendezvous
+                .iter()
+                .all(|record| record.poll_budget == 5)
+        );
     }
 
     #[test]
@@ -2256,8 +2443,10 @@ mod tests {
         let (random, mut multihart) = config(Vec::new());
         multihart.interaction_slot_ratio = 1.0;
         let error = build_multihart_instruction_program_with_rng(
-            vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
-            vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            vec![
+                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            ],
             &random,
             &multihart,
             &mut StdRng::seed_from_u64(2),
@@ -2274,8 +2463,10 @@ mod tests {
             multihart.poll_budget_range = (3, 3);
             let mut rng = StdRng::seed_from_u64(0x5245_4e44_455a_564f);
             let mut program = build_multihart_instruction_program_with_rng(
-                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
-                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+                vec![
+                    vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                    vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+                ],
                 &random,
                 &multihart,
                 &mut rng,
@@ -2340,8 +2531,10 @@ mod tests {
         multihart.coupled_target_rendezvous_ratio = 1.0;
         let mut rng = StdRng::seed_from_u64(0x5458_4e5f_5245_4e44);
         let mut program = build_multihart_instruction_program_with_rng(
-            vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
-            vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            vec![
+                vec![memory_sequence("sw x8, 0(x5)", 0x8080)],
+                vec![memory_sequence("lw x9, 0(x6)", 0x8880)],
+            ],
             &random,
             &multihart,
             &mut rng,
@@ -2364,11 +2557,11 @@ mod tests {
     }
 
     #[test]
-    fn initialization_rendezvous_has_finite_poll_fallthrough_on_both_harts() {
+    fn initialization_rendezvous_has_finite_poll_fallthrough_on_every_hart() {
         let random = RandomConfig::default();
-        let harts = build_bounded_multihart_initialization_boundary(&random, 17, 9)
+        let harts = build_bounded_multihart_initialization_boundary(&random, 4, 17, 9)
             .expect("bounded rendezvous");
-        assert_eq!(harts.len(), 2);
+        assert_eq!(harts.len(), 4);
         let rendered = harts
             .iter()
             .map(|hart| {
@@ -2387,11 +2580,6 @@ mod tests {
                 .iter()
                 .all(|line| line != "j .Lriscv_fuzz_init_timeout_h0")
         );
-        assert!(
-            rendered[1]
-                .iter()
-                .all(|line| line != "j .Lriscv_fuzz_init_timeout_h1")
-        );
         assert!(rendered.iter().all(|hart| {
             hart.iter()
                 .any(|line| line.starts_with("bnez x10, .Lriscv_multihart_"))
@@ -2409,19 +2597,20 @@ mod tests {
                 CrossHartLrScScenario::ExternalAmoForcesFailure,
                 CrossHartLrScScenario::ExternalStoreConditionalForcesFailure,
             ],
-            cross_hart_lr_sc_pair_count: 3,
+            cross_hart_lr_sc_pair_count: 4,
             lr_sc_reservation_set_strategy: Some(LrScReservationSetStrategy::ExactAccess),
             poll_budget_range: (3, 3),
             ..MultihartSequenceConfig::default()
         };
         let mut program = MultihartInstructionProgram {
-            harts: vec![Vec::new(), Vec::new()],
+            harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             plan: MultihartSequencePlan {
-                hart_count: 2,
-                original_slot_counts: vec![0, 0],
-                final_slot_counts: vec![0, 0],
-                shared_base_address_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
-                protected_sequence_indices: vec![BTreeSet::new(), BTreeSet::new()],
+                hart_count: 4,
+                interaction_graph: Some(MultihartInteractionGraph::Ring),
+                original_slot_counts: vec![0, 0, 0, 0],
+                final_slot_counts: vec![0, 0, 0, 0],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                protected_sequence_indices: vec![BTreeSet::new(); 4],
                 generator_loops_are_bounded: true,
                 ..MultihartSequencePlan::default()
             },
@@ -2441,7 +2630,14 @@ mod tests {
         )
         .expect("bounded LR/SC protocols");
 
-        assert_eq!(program.plan.cross_hart_lr_sc_protocols.len(), 3);
+        assert_eq!(program.plan.cross_hart_lr_sc_protocols.len(), 4);
+        let participating_harts = program
+            .plan
+            .cross_hart_lr_sc_protocols
+            .iter()
+            .flat_map(|record| [record.victim_hart_id, record.aggressor_hart_id])
+            .collect::<HashSet<_>>();
+        assert_eq!(participating_harts, HashSet::from([0, 1, 2, 3]));
         assert!(program.plan.generator_loops_are_bounded);
         assert!(
             program

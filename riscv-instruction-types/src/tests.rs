@@ -1035,6 +1035,18 @@ fn pseudo_instruction_serde_roundtrip_and_profile_validation() {
 fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     let valid = MultihartSequenceConfig::default();
     valid.validate().expect("default multihart config");
+    valid
+        .validate_hart_count(2)
+        .expect("minimum multi-hart count");
+    valid
+        .validate_hart_count(MultihartSequenceConfig::MAX_HART_COUNT)
+        .expect("maximum multi-hart count");
+    assert!(valid.validate_hart_count(1).is_err());
+    assert!(
+        valid
+            .validate_hart_count(MultihartSequenceConfig::MAX_HART_COUNT + 1)
+            .is_err()
+    );
 
     let error = MultihartSequenceConfig {
         poll_budget_range: (0, 0),
@@ -1043,6 +1055,14 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .validate()
     .expect_err("zero poll budget must not produce an unbounded wait");
     assert!(error.to_string().contains("poll_budget_range"));
+
+    let error = MultihartSequenceConfig {
+        interaction_graphs: Vec::new(),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("an N-hart program needs a connected interaction graph");
+    assert!(error.to_string().contains("interaction_graphs"));
 
     let error = MultihartSequenceConfig {
         coupled_target_rendezvous_ratio: 1.1,
