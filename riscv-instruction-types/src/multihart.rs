@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario, CrossHartZawrsScenario,
-    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
-    RegisterDependencyPattern, XLen,
+    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario,
+    CrossHartVectorMemoryScenario, CrossHartZawrsScenario, InstructionSequence,
+    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
+    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern,
+    VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -220,6 +221,46 @@ pub struct CrossHartCmoProtocolRecord {
     pub observer_helper_registers: [u8; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VectorMemoryOperation {
+    Load,
+    Store,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VectorMemoryAddressingClass {
+    Linear,
+    Strided,
+    Indexed,
+}
+
+/// One active vector-memory footprint coupled to an original typed byte
+/// access on another hart.  The vector base is retained and the byte target is
+/// relocated to it, so the complete vector footprint remains inside the
+/// generator's original safe mapped range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartVectorMemoryProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartVectorMemoryScenario,
+    pub vector_operation: VectorMemoryOperation,
+    pub addressing_class: VectorMemoryAddressingClass,
+    pub vector_hart_id: u32,
+    pub vector_slot: usize,
+    pub original_typed_vector_opcode: String,
+    pub peer_hart_id: u32,
+    pub peer_slot: usize,
+    pub original_typed_peer_opcode: String,
+    pub active_element_anchor_address: u64,
+    pub original_vl: u32,
+    pub active_vl: u32,
+    pub active_vtype: VectorTypeImmediate,
+    pub vstart_forced_zero: bool,
+    pub index_forced_zero: bool,
+    pub poll_budget: u32,
+    pub vector_helper_registers: [u8; 4],
+    pub peer_helper_registers: [u8; 4],
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -262,6 +303,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_zawrs_protocols: Vec<CrossHartZawrsProtocolRecord>,
     #[serde(default)]
     pub cross_hart_cmo_protocols: Vec<CrossHartCmoProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_vector_memory_protocols: Vec<CrossHartVectorMemoryProtocolRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

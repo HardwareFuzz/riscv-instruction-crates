@@ -29,6 +29,13 @@
   执行原 target。plan 保存 cache-block 起始地址、observer 地址、两个原始 opcode/slot、poll budget 和
   helper registers。生成器只验证 target 被执行、continuation 可达和程序可退出，不把 peer load 的某个
   具体数值当作 CMO 正确性 oracle。
+- 可选 `CrossHartVectorMemoryConfig` 保留一个 hart 的原始 typed vector-memory target 和另一个 hart 的
+  原始 typed byte load/store。vector target 继续使用生成器已经证明安全的完整地址窗口，peer byte target
+  被重定位到 vector base；紧邻 target 的 typed setup 显式选择 `VL=1`、`vstart=0`，indexed form 还把原
+  `vs2` 第一个 index 初始化为 0，所以 base 确实是一个 active element 地址，而不是把动态 footprint 当成
+  fixed-width scalar 来猜。plan 保存原/执行 VL、VTYPE、linear/strided/indexed class、两个 opcode/slot、
+  anchor 地址、helper registers 和 poll budget。masked target 不会被偷偷改成 unmasked；当前 adapter 找不到
+  足够的原始 unmasked target/byte peer 时结构化失败。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
@@ -93,7 +100,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 
 配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
 `SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
-为空或重复、FENCE/Zawrs/CMO protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
+为空或重复、FENCE/Zawrs/CMO/vector-memory protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
 超过实际程序、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 
@@ -122,6 +129,9 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
   和环境配置约束。CMO 作用于包含有效地址的 cache block，但 cache block 大小不是 ISA 固定的 64 bytes。
   因此跨 hart CMO family 必须取得显式 `cache_block_size_bytes`，也不会从一次 peer load 的结果反推 cache
   一致性或 Spike 是否实现了规范要求。
+- vector memory 的实际访问集合取决于 VL、VTYPE、vstart、mask、segment field、stride/index 和 VLEN。
+  因此专用 adapter 只在自己能构造一个明确 active anchor 时建立跨 hart 关系；它不把整个可能地址包络
+  都假称为实际访问，也不改原 target 的 vm 位来绕过 masked execution。
 
 对应官方章节：
 
@@ -130,6 +140,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/zawrs.html
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/zalasr.html
 - https://docs.riscv.org/reference/isa/v20260120/unpriv/cmo.html
+- https://docs.riscv.org/reference/isa/v20260120/unpriv/v-st-ext.html
 
 `riscv_fuzz_test` 的合理剩余职责是：把计划中的 shared/private object 映射到模板，安装 trap、marker、
 唯一退出 owner 和 instruction-limit，调用 GNU assembler，再用 Spike 检查每 hart 的 target/marker 与

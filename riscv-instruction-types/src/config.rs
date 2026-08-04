@@ -529,6 +529,44 @@ impl CrossHartCmoConfig {
     }
 }
 
+/// Cross-hart interaction centered on one original typed vector-memory
+/// instruction and one original typed byte access from another hart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartVectorMemoryScenario {
+    /// The vector target loads while the peer performs a plain byte store at
+    /// an address touched by an active vector element.
+    VectorLoadWithPlainStore,
+    /// The vector target stores while the peer performs a plain byte load at
+    /// an address touched by an active vector element.
+    VectorStoreWithPlainLoad,
+}
+
+impl CrossHartVectorMemoryScenario {
+    pub const ALL: [Self; 2] = [
+        Self::VectorLoadWithPlainStore,
+        Self::VectorStoreWithPlainLoad,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartVectorMemoryConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartVectorMemoryScenario>,
+}
+
+impl CrossHartVectorMemoryConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartVectorMemoryConfig",
+                "pair_count must be nonzero when cross_hart_vector_memory_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartVectorMemoryConfig", "scenarios", &self.scenarios)
+    }
+}
+
 impl CrossHartZawrsConfig {
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
@@ -790,6 +828,12 @@ pub struct MultihartSequenceConfig {
     /// explicit cache-block-size platform contract.
     #[serde(default)]
     pub cross_hart_cmo_config: Option<CrossHartCmoConfig>,
+    /// Optional vector-memory/byte-access pairs.  Only original unmasked
+    /// vector targets are eligible; the explicit family adapter preserves the
+    /// opcode/register operands and VTYPE while selecting VL=1, vstart=0, and
+    /// a zero first index for indexed forms.
+    #[serde(default)]
+    pub cross_hart_vector_memory_config: Option<CrossHartVectorMemoryConfig>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -934,6 +978,9 @@ impl MultihartSequenceConfig {
         if let Some(cmo) = &self.cross_hart_cmo_config {
             cmo.validate()?;
         }
+        if let Some(vector_memory) = &self.cross_hart_vector_memory_config {
+            vector_memory.validate()?;
+        }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
             .interaction_graphs
@@ -1045,6 +1092,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,
+            cross_hart_vector_memory_config: None,
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

@@ -11,8 +11,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
+    AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
     CrossHartFenceProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
     CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
     InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
     IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
@@ -24,7 +25,8 @@ use riscv_instruction_types::{
     MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
     RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
     RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    ValidatedValue, XLen, XLenImmediate,
+    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
+    XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -1160,6 +1162,344 @@ pub fn append_bounded_cross_hart_cmo_protocols_with_rng<R: rand::Rng>(
                 operator_helper_registers: operator_scratch.registers(),
                 observer_helper_registers: observer_scratch.registers(),
             });
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VectorMemoryTargetInfo {
+    operation: VectorMemoryOperation,
+    addressing_class: VectorMemoryAddressingClass,
+    base_address: u64,
+    original_vl: u32,
+    active_vtype: VectorTypeImmediate,
+}
+
+fn vector_memory_target_info(
+    sequence: &InstructionSequence<RiscvInstruction>,
+) -> Option<VectorMemoryTargetInfo> {
+    let memory = sequence.instruction.memory_operands().into_iter().next()?;
+    if memory.access != RuntimeMemoryAccess::Vector
+        || sequence.instruction.sequence_vector_masked() == Some(true)
+    {
+        return None;
+    }
+    let registers = sequence.instruction.register_operands();
+    let operation = if registers.iter().any(|operand| {
+        operand.register.bank == RegisterBank::Vector
+            && operand.usage == RuntimeOperandUsage::Destination
+    }) {
+        VectorMemoryOperation::Load
+    } else if registers.iter().any(|operand| {
+        operand.register.bank == RegisterBank::Vector
+            && operand.usage == RuntimeOperandUsage::Source
+    }) {
+        VectorMemoryOperation::Store
+    } else {
+        return None;
+    };
+    let addressing_class = if registers.iter().any(|operand| {
+        operand.name == "vs2"
+            && operand.register.bank == RegisterBank::Vector
+            && operand.usage == RuntimeOperandUsage::Source
+    }) {
+        VectorMemoryAddressingClass::Indexed
+    } else if registers.iter().any(|operand| {
+        operand.name == "xs2"
+            && operand.register.bank == RegisterBank::Integer
+            && operand.usage == RuntimeOperandUsage::Source
+    }) {
+        VectorMemoryAddressingClass::Strided
+    } else {
+        VectorMemoryAddressingClass::Linear
+    };
+    let base_address = resolve_base_immediate(sequence, &memory)?;
+    let (active_vtype, original_vl) =
+        sequence
+            .pre_instructions
+            .iter()
+            .rev()
+            .find_map(|component| {
+                Some((
+                    component.sequence_vector_type_immediate()?,
+                    component.sequence_vector_length_immediate()?,
+                ))
+            })?;
+    (original_vl != 0).then_some(VectorMemoryTargetInfo {
+        operation,
+        addressing_class,
+        base_address,
+        original_vl,
+        active_vtype,
+    })
+}
+
+fn indexed_vector_element_bits(name: &str) -> Option<u16> {
+    let (_, suffix) = name.split_once("ei")?;
+    let digits = suffix
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    let bits = digits.parse::<u16>().ok()?;
+    matches!(bits, 8 | 16 | 32 | 64).then_some(bits)
+}
+
+fn vector_memory_active_anchor_setup(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    info: VectorMemoryTargetInfo,
+    xlen: XLen,
+) -> Result<(Vec<RiscvInstruction>, bool), RandomGenerationError> {
+    let target = "cross-hart vector-memory protocol";
+    let mut setup = Vec::new();
+    let index_forced_zero = info.addressing_class == VectorMemoryAddressingClass::Indexed;
+    if index_forced_zero {
+        let opcode = sequence
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| RandomGenerationError::new(target, "indexed target has no opcode"))?;
+        let index_bits = indexed_vector_element_bits(opcode).ok_or_else(|| {
+            RandomGenerationError::new(
+                target,
+                format!("indexed vector-memory opcode `{opcode}` has no typed ei8/16/32/64 width"),
+            )
+        })?;
+        let index = sequence
+            .instruction
+            .register_operands()
+            .into_iter()
+            .find(|operand| {
+                operand.name == "vs2"
+                    && operand.register.bank == RegisterBank::Vector
+                    && operand.usage == RuntimeOperandUsage::Source
+            })
+            .ok_or_else(|| {
+                RandomGenerationError::new(target, "indexed target has no typed vector vs2 source")
+            })?;
+        setup.push(protocol_decode(
+            &format!("vsetivli x0, 1, e{index_bits}, m1, tu, mu"),
+            xlen,
+            target,
+        )?);
+        setup.push(protocol_decode(
+            &format!("vmv.v.i {}, 0", index.register),
+            xlen,
+            target,
+        )?);
+    }
+    setup.push(protocol_decode(
+        &format!("vsetivli x0, 1, {}", info.active_vtype.encode_asm()),
+        xlen,
+        target,
+    )?);
+    setup.push(protocol_decode("csrrwi x0, vstart, 0", xlen, target)?);
+    Ok((setup, index_forced_zero))
+}
+
+fn vector_memory_scenario_matches(
+    operation: VectorMemoryOperation,
+    peer_class: MemoryConcurrencyClass,
+    scenario: CrossHartVectorMemoryScenario,
+) -> bool {
+    matches!(
+        (operation, peer_class, scenario),
+        (
+            VectorMemoryOperation::Load,
+            MemoryConcurrencyClass::PlainStore,
+            CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
+        ) | (
+            VectorMemoryOperation::Store,
+            MemoryConcurrencyClass::PlainLoad,
+            CrossHartVectorMemoryScenario::VectorStoreWithPlainLoad,
+        )
+    )
+}
+
+/// Couple an original unmasked vector-memory target to one original typed byte
+/// access on another hart.  The adapter selects VL=1 and vstart=0 immediately
+/// before the target; indexed forms additionally receive a typed zero first
+/// index.  The vector base is therefore an active address without relocating
+/// the vector sequence or invalidating its complete safe footprint.  Only the
+/// byte peer is relocated to that active anchor.
+pub fn append_bounded_cross_hart_vector_memory_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(vector_config) = &config.cross_hart_vector_memory_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(vector_config.pair_count);
+    while scheduled.len() < vector_config.pair_count {
+        let mut cycle = vector_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = vector_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut vector_targets = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot))
+                        .then(|| vector_memory_target_info(sequence))
+                        .flatten()
+                        .map(|info| (hart_id, slot, info))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut peers = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    let class = sequence_concurrency_class(sequence)?;
+                    let byte =
+                        first_effective_address(sequence).is_some_and(|(_, width, _)| width == 1);
+                    (!protected[hart_id].contains(&slot) && byte).then_some((hart_id, slot, class))
+                })
+            })
+            .collect::<Vec<_>>();
+        vector_targets.shuffle(rng);
+        peers.shuffle(rng);
+        let Some((vector_hart, vector_slot, vector_info, peer_hart, peer_slot)) = vector_targets
+            .iter()
+            .flat_map(|(vector_hart, vector_slot, vector_info)| {
+                peers
+                    .iter()
+                    .filter_map(move |(peer_hart, peer_slot, peer_class)| {
+                        (*vector_hart != *peer_hart
+                            && vector_memory_scenario_matches(
+                                vector_info.operation,
+                                *peer_class,
+                                scenario,
+                            ))
+                        .then_some((
+                            *vector_hart,
+                            *vector_slot,
+                            *vector_info,
+                            *peer_hart,
+                            *peer_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart vector-memory protocol",
+                format!(
+                    "cannot realize vector-memory pair {}/{} for {scenario:?} without reusing protected slots, changing a typed opcode, or selecting a masked target",
+                    pair_index + 1,
+                    vector_config.pair_count
+                ),
+            ));
+        };
+        let Some(relocated_peer) = relocate_sequence_to_effective_address(
+            &candidate.harts[peer_hart][peer_slot],
+            vector_info.base_address,
+        ) else {
+            return Err(RandomGenerationError::new(
+                "cross-hart vector-memory protocol",
+                "selected byte peer cannot be relocated to the vector active-element anchor",
+            ));
+        };
+        candidate.harts[peer_hart][peer_slot] = relocated_peer;
+
+        let vector_scratch = choose_rendezvous_scratch(
+            &candidate.harts[vector_hart][vector_slot],
+            random_config,
+            rng,
+        )?;
+        let peer_scratch =
+            choose_rendezvous_scratch(&candidate.harts[peer_hart][peer_slot], random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (vector_prefix, peer_prefix) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            rng.random(),
+            poll_budget,
+            vector_hart as u32,
+            vector_scratch,
+            peer_hart as u32,
+            peer_scratch,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[vector_hart][vector_slot]
+            .pre_instructions
+            .splice(0..0, vector_prefix);
+        candidate.harts[peer_hart][peer_slot]
+            .pre_instructions
+            .splice(0..0, peer_prefix);
+        let (anchor_setup, index_forced_zero) = vector_memory_active_anchor_setup(
+            &candidate.harts[vector_hart][vector_slot],
+            vector_info,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[vector_hart][vector_slot]
+            .pre_instructions
+            .extend(anchor_setup);
+
+        let original_vector_opcode = candidate.harts[vector_hart][vector_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart vector-memory protocol",
+                    "selected vector target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_peer_opcode = candidate.harts[peer_hart][peer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart vector-memory protocol",
+                    "selected byte peer has no original typed opcode",
+                )
+            })?
+            .to_string();
+
+        reserved[vector_hart].insert(vector_slot);
+        reserved[peer_hart].insert(peer_slot);
+        candidate.plan.protected_sequence_indices[vector_hart].insert(vector_slot);
+        candidate.plan.protected_sequence_indices[peer_hart].insert(peer_slot);
+        candidate.plan.shared_base_address_sequence_indices[vector_hart].insert(vector_slot);
+        candidate.plan.shared_base_address_sequence_indices[peer_hart].insert(peer_slot);
+        candidate.plan.cross_hart_vector_memory_protocols.push(
+            CrossHartVectorMemoryProtocolRecord {
+                pair_index,
+                scenario,
+                vector_operation: vector_info.operation,
+                addressing_class: vector_info.addressing_class,
+                vector_hart_id: vector_hart as u32,
+                vector_slot,
+                original_typed_vector_opcode: original_vector_opcode,
+                peer_hart_id: peer_hart as u32,
+                peer_slot,
+                original_typed_peer_opcode: original_peer_opcode,
+                active_element_anchor_address: vector_info.base_address,
+                original_vl: vector_info.original_vl,
+                active_vl: 1,
+                active_vtype: vector_info.active_vtype,
+                vstart_forced_zero: true,
+                index_forced_zero,
+                poll_budget,
+                vector_helper_registers: vector_scratch.registers(),
+                peer_helper_registers: peer_scratch.registers(),
+            },
+        );
     }
     candidate.plan.generator_loops_are_bounded = true;
     *program = candidate;
@@ -3017,6 +3357,12 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_vector_memory_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_cross_hart_fence_protocols_with_rng(
         &mut program,
         random_config,
@@ -3247,6 +3593,7 @@ where
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
+        cross_hart_vector_memory_protocols: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
@@ -4243,9 +4590,10 @@ mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
-        CrossHartFenceScenario, CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext,
-        MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
-        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
+        CrossHartFenceScenario, CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario,
+        CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig,
+        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
+        PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -4271,6 +4619,19 @@ mod tests {
             instruction,
             post_instructions: Vec::new(),
         }
+    }
+
+    fn vector_memory_sequence(asm: &str, base: u64) -> InstructionSequence<RiscvInstruction> {
+        let mut sequence = memory_sequence(asm, base);
+        sequence.pre_instructions.insert(
+            0,
+            RiscvInstruction::decode_asm_with_context(
+                "vsetivli x0, 4, e8, m1, tu, mu",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode typed vector context"),
+        );
+        sequence
     }
 
     fn config(
@@ -4667,6 +5028,189 @@ mod tests {
             program, original,
             "missing contract must not mutate the plan"
         );
+    }
+
+    #[test]
+    fn cross_hart_vector_memory_protocol_uses_an_active_element_and_bounded_rendezvous() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (11, 11);
+        multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartVectorMemoryScenario::VectorLoadWithPlainStore],
+        });
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![vector_memory_sequence("vle8.v v1, (x5)", 0x8083)],
+                vec![memory_sequence("sb x8, 0(x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x564d_454d_5f42_4153),
+        )
+        .expect("base vector/byte streams");
+        append_bounded_cross_hart_vector_memory_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x564d_454d_5f41_5050),
+        )
+        .expect("bounded vector-memory protocol");
+
+        assert_eq!(program.plan.cross_hart_vector_memory_protocols.len(), 1);
+        let record = &program.plan.cross_hart_vector_memory_protocols[0];
+        assert_eq!(record.poll_budget, 11);
+        assert_eq!(record.vector_operation, VectorMemoryOperation::Load);
+        assert_eq!(record.addressing_class, VectorMemoryAddressingClass::Linear);
+        assert_eq!(record.original_typed_vector_opcode, "vle8.v");
+        assert_eq!(record.original_typed_peer_opcode, "sb");
+        assert_eq!(record.active_element_anchor_address, 0x8083);
+        assert_eq!(record.original_vl, 4);
+        assert_eq!(record.active_vl, 1);
+        assert_eq!(record.active_vtype.sew_bits(), 8);
+        assert!(record.vstart_forced_zero);
+        assert!(!record.index_forced_zero);
+        let vector = &program.harts[record.vector_hart_id as usize][record.vector_slot];
+        let peer = &program.harts[record.peer_hart_id as usize][record.peer_slot];
+        assert_eq!(vector.instruction.to_string(), "vle8.v v1, (x5)");
+        assert_eq!(peer.instruction.to_string(), "sb x8, 0(x6)");
+        assert_eq!(first_effective_address(peer).unwrap().0, 0x8083);
+        assert_eq!(
+            vector.pre_instructions.last().unwrap().to_string(),
+            "csrrwi x0, vstart, 0"
+        );
+        for sequence in [vector, peer] {
+            let prefix = sequence
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(prefix.iter().any(|line| line.ends_with(", 11")));
+            assert!(prefix.iter().any(|line| line.starts_with("bnez ")));
+        }
+        assert!(
+            program.plan.protected_sequence_indices[record.vector_hart_id as usize]
+                .contains(&record.vector_slot)
+        );
+        assert!(
+            program.plan.protected_sequence_indices[record.peer_hart_id as usize]
+                .contains(&record.peer_slot)
+        );
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn cross_hart_vector_memory_protocol_covers_indexed_and_strided_addressing() {
+        for (vector_asm, peer_asm, scenario, operation, addressing, index_zeroed) in [
+            (
+                "vluxei16.v v1, (x5), v2",
+                "sb x8, 0(x6)",
+                CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
+                VectorMemoryOperation::Load,
+                VectorMemoryAddressingClass::Indexed,
+                true,
+            ),
+            (
+                "vsse8.v v1, (x5), x7",
+                "lb x8, 0(x6)",
+                CrossHartVectorMemoryScenario::VectorStoreWithPlainLoad,
+                VectorMemoryOperation::Store,
+                VectorMemoryAddressingClass::Strided,
+                false,
+            ),
+        ] {
+            let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+            multihart.interaction_slot_ratio = 0.0;
+            multihart.correlated_register_slot_ratio = 0.0;
+            multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
+                pair_count: 1,
+                scenarios: vec![scenario],
+            });
+            let mut program = build_multihart_instruction_program_with_rng(
+                vec![
+                    vec![vector_memory_sequence(vector_asm, 0x8081)],
+                    vec![memory_sequence(peer_asm, 0x8880)],
+                ],
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x564d_5f41_4444_5230),
+            )
+            .expect("base vector/byte streams");
+            append_bounded_cross_hart_vector_memory_protocols_with_rng(
+                &mut program,
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x564d_5f41_4444_5231),
+            )
+            .unwrap_or_else(|error| panic!("append {vector_asm}: {error}"));
+            let record = &program.plan.cross_hart_vector_memory_protocols[0];
+            assert_eq!(record.vector_operation, operation);
+            assert_eq!(record.addressing_class, addressing);
+            assert_eq!(record.index_forced_zero, index_zeroed);
+            assert_eq!(record.active_vl, 1);
+            assert_eq!(record.active_element_anchor_address, 0x8081);
+            let vector = &program.harts[record.vector_hart_id as usize][record.vector_slot];
+            assert_eq!(vector.instruction.to_string(), vector_asm);
+            assert_eq!(
+                first_effective_address(
+                    &program.harts[record.peer_hart_id as usize][record.peer_slot]
+                )
+                .unwrap()
+                .0,
+                0x8081
+            );
+            let setup = vector
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert_eq!(setup.last().unwrap(), "csrrwi x0, vstart, 0");
+            assert!(
+                setup
+                    .iter()
+                    .any(|line| line.starts_with("vsetivli x0, 1, e8, m1"))
+            );
+            if index_zeroed {
+                assert!(
+                    setup
+                        .iter()
+                        .any(|line| line.starts_with("vsetivli x0, 1, e16, m1"))
+                );
+                assert!(setup.iter().any(|line| line == "vmv.v.i v2, 0"));
+            }
+        }
+    }
+
+    #[test]
+    fn cross_hart_vector_memory_protocol_does_not_rewrite_masked_targets() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartVectorMemoryScenario::VectorLoadWithPlainStore],
+        });
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![vector_memory_sequence("vle8.v v1, (x5), v0.t", 0x8080)],
+                vec![memory_sequence("sb x8, 0(x6)", 0x8880)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x564d_5f4d_4153_4b30),
+        )
+        .expect("base masked vector/byte streams");
+        let original = program.clone();
+        let error = append_bounded_cross_hart_vector_memory_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x564d_5f4d_4153_4b31),
+        )
+        .expect_err("masked target must not be silently changed to unmasked");
+        assert!(error.to_string().contains("masked target"));
+        assert_eq!(program, original, "failed adapter must be transactional");
     }
 
     #[test]

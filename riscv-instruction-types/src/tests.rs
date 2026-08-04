@@ -1198,6 +1198,24 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     assert!(error.to_string().contains("pair_count"));
 
     let error = MultihartSequenceConfig {
+        cross_hart_vector_memory_config: Some(CrossHartVectorMemoryConfig {
+            pair_count: 1,
+            scenarios: vec![
+                CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
+                CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
+            ],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate vector-memory scenarios must not become implicit weighting");
+    assert!(
+        error
+            .to_string()
+            .contains("duplicate VectorLoadWithPlainStore")
+    );
+
+    let error = MultihartSequenceConfig {
         cross_hart_zawrs_config: Some(CrossHartZawrsConfig {
             pair_count: 1,
             scenarios: vec![

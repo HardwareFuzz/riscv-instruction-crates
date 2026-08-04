@@ -1505,6 +1505,15 @@ fn generate_sequence_hints_impl(
                     .then(|| field.ident.clone())
                     .flatten()
             });
+            let vector_length_immediate_field_ident =
+                if sequence_args.vector_instruction.as_deref() == Some("vsetivli") {
+                    match find_named_field(fields_named, "uimm") {
+                        Ok(field) => field.ident.clone(),
+                        Err(err) => return err.to_compile_error(),
+                    }
+                } else {
+                    None
+                };
 
             if sequence_args.stack_frame_operation.is_some()
                 != sequence_args.stack_frame_operand.is_some()
@@ -2165,6 +2174,12 @@ fn generate_sequence_hints_impl(
                 Some(field_ident) => quote! { Some(self.#field_ident) },
                 None => quote! { None },
             };
+            let vector_length_immediate_body = match vector_length_immediate_field_ident {
+                Some(field_ident) => quote! {
+                    Some(<_ as ::riscv_instruction_types::ValidatedValue<u32>>::get(&self.#field_ident))
+                },
+                None => quote! { None },
+            };
             let vector_masked_body = match vector_mask_field_ident.as_ref() {
                 Some(field_ident) => quote! { Some(!self.#field_ident) },
                 None => quote! { None },
@@ -2330,6 +2345,10 @@ fn generate_sequence_hints_impl(
                         &self,
                     ) -> Option<::riscv_instruction_types::VectorTypeImmediate> {
                         #vector_type_immediate_body
+                    }
+
+                    fn sequence_vector_length_immediate(&self) -> Option<u32> {
+                        #vector_length_immediate_body
                     }
 
                     fn sequence_vector_masked(&self) -> Option<bool> {
@@ -2737,6 +2756,17 @@ fn generate_sequence_hints_impl(
                     Fields::Unit => quote! { Self::#variant_ident => None },
                 }
             });
+            let vector_length_immediate_match_arms = data_enum.variants.iter().map(|variant| {
+                let variant_ident = &variant.ident;
+                match &variant.fields {
+                    Fields::Unnamed(fields_unnamed) if fields_unnamed.unnamed.len() == 1 => {
+                        quote! { Self::#variant_ident(inner) => #sequence_hints_trait_ident::sequence_vector_length_immediate(inner) }
+                    }
+                    Fields::Named(_) => quote! { Self::#variant_ident { .. } => None },
+                    Fields::Unnamed(_) => quote! { Self::#variant_ident(..) => None },
+                    Fields::Unit => quote! { Self::#variant_ident => None },
+                }
+            });
             let vector_masked_match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_ident = &variant.ident;
                 match &variant.fields {
@@ -2984,6 +3014,12 @@ fn generate_sequence_hints_impl(
                     ) -> Option<::riscv_instruction_types::VectorTypeImmediate> {
                         match self {
                             #(#vector_type_immediate_match_arms),*
+                        }
+                    }
+
+                    fn sequence_vector_length_immediate(&self) -> Option<u32> {
+                        match self {
+                            #(#vector_length_immediate_match_arms),*
                         }
                     }
 

@@ -2496,6 +2496,11 @@ fn vsetvli_uses_a_structured_legal_vtype_operand() {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, ctx)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));
         assert_eq!(instruction.encode_asm(), asm);
+        if asm.starts_with("vsetivli") {
+            assert_eq!(instruction.sequence_vector_length_immediate(), Some(7));
+        } else {
+            assert_eq!(instruction.sequence_vector_length_immediate(), None);
+        }
     }
 }
 

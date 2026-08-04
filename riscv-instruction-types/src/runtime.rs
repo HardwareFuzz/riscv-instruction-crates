@@ -1475,6 +1475,13 @@ pub trait InstructionSequenceHints {
         None
     }
 
+    /// Immediate AVL selected by a typed VSETIVLI helper.  This is kept
+    /// separate from `vtypei` so sequence consumers can recover the exact
+    /// active `vl` without parsing rendered assembly.
+    fn sequence_vector_length_immediate(&self) -> Option<u32> {
+        None
+    }
+
     /// Concrete encoded masking state for instructions with a mutable `vm` field. `Some(true)`
     /// means the instruction reads architectural `v0` as its source mask.
     fn sequence_vector_masked(&self) -> Option<bool> {
