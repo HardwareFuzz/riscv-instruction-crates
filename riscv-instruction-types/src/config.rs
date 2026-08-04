@@ -495,6 +495,55 @@ impl CrossHartNonTemporalHintConfig {
     }
 }
 
+/// Cross-hart instruction-fetch protocol centered on two original typed
+/// `FENCE.I` targets.  The writer patches one naturally aligned instruction
+/// word, executes its target, and publishes a handoff.  The executor performs
+/// a finite poll, executes its own target, then fetches the safe code slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartInstructionFetchScenario {
+    PortableRemoteFenceI,
+}
+
+impl CrossHartInstructionFetchScenario {
+    pub const ALL: [Self; 1] = [Self::PortableRemoteFenceI];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartInstructionFetchConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartInstructionFetchScenario>,
+    /// Explicit harness/platform contract.  The generated code slot is in the
+    /// inline program text, must be writable and executable, and must name the
+    /// same physical bytes for every participating hart.  A false value is a
+    /// structured configuration error rather than permission to fall back to
+    /// a no-op FENCE.I sequence.
+    pub writable_executable_shared_text: bool,
+}
+
+impl CrossHartInstructionFetchConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartInstructionFetchConfig",
+                "pair_count must be nonzero when cross_hart_instruction_fetch_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain(
+            "CrossHartInstructionFetchConfig",
+            "scenarios",
+            &self.scenarios,
+        )?;
+        if !self.writable_executable_shared_text {
+            return Err(RandomGenerationError::new(
+                "CrossHartInstructionFetchConfig",
+                "writable_executable_shared_text must be explicitly true; the generator will not assume a writable/executable shared code region",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed memory fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartFenceScenario {
@@ -929,6 +978,11 @@ pub struct MultihartSequenceConfig {
     /// local memory target.
     #[serde(default)]
     pub cross_hart_non_temporal_hint_config: Option<CrossHartNonTemporalHintConfig>,
+    /// Optional bounded remote code-update protocols.  Each pair consumes two
+    /// distinct original typed FENCE.I targets and requires the explicit
+    /// writable/executable shared-text platform contract above.
+    #[serde(default)]
+    pub cross_hart_instruction_fetch_config: Option<CrossHartInstructionFetchConfig>,
     /// Optional stateful protocols that preserve an original typed `fence` or
     /// `fence.tso` target between publisher stores and pair it with an original
     /// typed load on another hart.
@@ -1091,6 +1145,9 @@ impl MultihartSequenceConfig {
         if let Some(non_temporal_hint) = &self.cross_hart_non_temporal_hint_config {
             non_temporal_hint.validate()?;
         }
+        if let Some(instruction_fetch) = &self.cross_hart_instruction_fetch_config {
+            instruction_fetch.validate()?;
+        }
         if let Some(fence) = &self.cross_hart_fence_config {
             fence.validate()?;
         }
@@ -1215,6 +1272,7 @@ impl Default for MultihartSequenceConfig {
             prefer_writer_pressure: Self::default_prefer_writer_pressure(),
             hotspot_config: None,
             cross_hart_non_temporal_hint_config: None,
+            cross_hart_instruction_fetch_config: None,
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,

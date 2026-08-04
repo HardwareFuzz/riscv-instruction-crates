@@ -12,23 +12,24 @@ use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
-    CrossHartFenceProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
-    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario,
-    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
-    CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
-    CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
-    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
-    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
-    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
-    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
-    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
+    CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
+    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
+    CrossHartNonTemporalHintScenario, CrossHartStackFrameProtocolRecord,
+    CrossHartStackFrameScenario, CrossHartVectorMemoryProtocolRecord,
+    CrossHartVectorMemoryScenario, CrossHartZawrsProtocolRecord, InstructionSequence,
+    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartCoupledSlot, MultihartHotspotGroupRecord,
+    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
+    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartIsaCapabilities, MultihartMemoryAccessClass, MultihartMemoryInteractionScenario,
+    MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction, RandomConfig,
+    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
+    StackFrameSequenceSetup, ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation,
+    VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -376,12 +377,26 @@ where
     T: RuntimeOperandAccess,
     R: rand::Rng,
 {
-    let used = sequences
+    choose_rendezvous_scratch_for_sequences_excluding(sequences, &[], config, rng)
+}
+
+fn choose_rendezvous_scratch_for_sequences_excluding<T, R>(
+    sequences: &[&InstructionSequence<T>],
+    additionally_excluded: &[u8],
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<RendezvousScratch, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let mut used = sequences
         .iter()
         .flat_map(|sequence| sequence_registers(sequence))
         .filter(|register| register.bank == RegisterBank::Integer)
         .map(|register| register.physical_number)
         .collect::<HashSet<_>>();
+    used.extend(additionally_excluded.iter().copied());
     let mut available = (config
         .register_operand_config
         .integer_register_number_range
@@ -2105,6 +2120,312 @@ pub fn append_bounded_cross_hart_non_temporal_hint_protocols_with_rng<R: rand::R
                 poll_budget,
                 hinted_helper_registers: hinted_scratch.registers(),
                 peer_helper_registers: peer_scratch.registers(),
+            },
+        );
+    }
+
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+const REMOTE_FENCE_I_PATCHED_RESULT_REGISTER: u8 = 16;
+const REMOTE_FENCE_I_PATCHED_RESULT_VALUE: u64 = 77;
+const REMOTE_FENCE_I_PATCHED_ENCODING: u32 = 0x04d0_0813; // addi x16, x0, 77
+
+/// Attach a bounded remote code-update capsule to two original typed FENCE.I
+/// targets.  The writer patches an aligned four-byte code slot, executes its
+/// FENCE.I, then publishes a handoff word.  The executor polls that word with
+/// a local countdown, executes its own FENCE.I, and calls the code slot.  Both
+/// the old slot (`addi x0, x0, 0`) and the patched slot return through the same
+/// finite continuation, so an absent or delayed peer cannot deadlock or divert
+/// the remaining random stream.
+///
+/// This helper deliberately requires an explicit writable/executable shared
+/// text contract in configuration.  It does not infer Ziccid/Ziccif, does not
+/// substitute a memory FENCE, and does not replace either original target.
+pub fn append_bounded_cross_hart_instruction_fetch_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(fetch_config) = &config.cross_hart_instruction_fetch_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(fetch_config.pair_count);
+    while scheduled.len() < fetch_config.pair_count {
+        let mut cycle = fetch_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = fetch_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut targets = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::InstructionFetchFence))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        targets.shuffle(rng);
+        let Some((writer_hart, writer_slot, executor_hart, executor_slot)) = targets
+            .iter()
+            .flat_map(|(writer_hart, writer_slot)| {
+                targets
+                    .iter()
+                    .filter_map(move |(executor_hart, executor_slot)| {
+                        (*writer_hart != *executor_hart).then_some((
+                            *writer_hart,
+                            *writer_slot,
+                            *executor_hart,
+                            *executor_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart instruction-fetch protocol",
+                format!(
+                    "cannot realize FENCE.I pair {}/{} with two distinct harts and unprotected original typed targets; no opcode was inserted, cloned, or substituted",
+                    pair_index + 1,
+                    fetch_config.pair_count
+                ),
+            ));
+        };
+
+        let writer_sequence = &candidate.harts[writer_hart][writer_slot];
+        let executor_sequence = &candidate.harts[executor_hart][executor_slot];
+        let writer_opcode = writer_sequence
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart instruction-fetch protocol",
+                    "writer FENCE.I target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let executor_opcode = executor_sequence
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart instruction-fetch protocol",
+                    "executor FENCE.I target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let writer_scratch = choose_rendezvous_scratch_for_sequences_excluding(
+            &[writer_sequence],
+            &[REMOTE_FENCE_I_PATCHED_RESULT_REGISTER],
+            random_config,
+            rng,
+        )?;
+        let executor_scratch = choose_rendezvous_scratch_for_sequences_excluding(
+            &[executor_sequence],
+            &[REMOTE_FENCE_I_PATCHED_RESULT_REGISTER],
+            random_config,
+            rng,
+        )?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let nonce = rng.random::<u64>();
+        let prefix = format!(".Lriscv_remote_fence_i_{nonce:016x}_{pair_index}");
+        let ready_label = format!("{prefix}_ready");
+        let after_ready_label = format!("{prefix}_after_ready");
+        let wait_label = format!("{prefix}_wait");
+        let execute_label = format!("{prefix}_execute");
+        let code_label = format!("{prefix}_code");
+        let continuation_label = format!("{prefix}_continuation");
+        let register = |number: u8| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    "cross-hart instruction-fetch protocol",
+                    format!("invalid helper x{number}: {error}"),
+                )
+            })
+        };
+        let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+        let label = |name: &str| {
+            pseudo(PseudoInstruction::Label {
+                name: name.to_string(),
+            })
+        };
+        let lla = |rd: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+                rd: register(rd)?,
+                label: name.to_string(),
+            }))
+        };
+        let jump = |name: &str| {
+            pseudo(PseudoInstruction::Jump {
+                label: name.to_string(),
+            })
+        };
+        let bnez = |rs: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(pseudo(PseudoInstruction::BranchNotZero {
+                rs: register(rs)?,
+                label: name.to_string(),
+            }))
+        };
+
+        let writer_prefix = vec![
+            jump(&after_ready_label),
+            pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&ready_label),
+            pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&after_ready_label),
+            lla(writer_scratch.address, &code_label)?,
+            protocol_li(
+                writer_scratch.signal,
+                u64::from(REMOTE_FENCE_I_PATCHED_ENCODING),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.signal, writer_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+        ];
+        let writer_suffix = vec![
+            protocol_decode(
+                "fence rw, rw",
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+            lla(writer_scratch.address, &ready_label)?,
+            protocol_li(
+                writer_scratch.signal,
+                1,
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.signal, writer_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+        ];
+        let executor_prefix = vec![
+            lla(executor_scratch.address, &ready_label)?,
+            protocol_li(
+                executor_scratch.counter,
+                u64::from(poll_budget),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            label(&wait_label),
+            protocol_decode(
+                &format!(
+                    "lw x{}, 0(x{})",
+                    executor_scratch.loaded, executor_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+            bnez(executor_scratch.loaded, &execute_label)?,
+            protocol_decode(
+                &format!(
+                    "addi x{}, x{}, -1",
+                    executor_scratch.counter, executor_scratch.counter
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+            bnez(executor_scratch.counter, &wait_label)?,
+            label(&execute_label),
+            protocol_decode(
+                "fence rw, rw",
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+        ];
+        let executor_suffix = vec![
+            lla(executor_scratch.signal, &continuation_label)?,
+            lla(executor_scratch.address, &code_label)?,
+            pseudo(PseudoInstruction::JumpRegister {
+                rs: register(executor_scratch.address)?,
+            }),
+            protocol_decode(
+                "ebreak",
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+            pseudo(PseudoInstruction::OptionPush),
+            pseudo(PseudoInstruction::OptionNoRvc),
+            pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&code_label),
+            protocol_decode(
+                "addi x0, x0, 0",
+                random_config.isa_profile.xlen,
+                "cross-hart instruction-fetch protocol",
+            )?,
+            pseudo(PseudoInstruction::OptionPop),
+            pseudo(PseudoInstruction::JumpRegister {
+                rs: register(executor_scratch.signal)?,
+            }),
+            label(&continuation_label),
+        ];
+
+        let (writer_stream, executor_stream) =
+            two_mut(&mut candidate.harts, writer_hart, executor_hart);
+        writer_stream[writer_slot]
+            .pre_instructions
+            .splice(0..0, writer_prefix);
+        writer_stream[writer_slot]
+            .post_instructions
+            .splice(0..0, writer_suffix);
+        executor_stream[executor_slot]
+            .pre_instructions
+            .splice(0..0, executor_prefix);
+        executor_stream[executor_slot]
+            .post_instructions
+            .splice(0..0, executor_suffix);
+
+        reserved[writer_hart].insert(writer_slot);
+        reserved[executor_hart].insert(executor_slot);
+        candidate.plan.protected_sequence_indices[writer_hart].insert(writer_slot);
+        candidate.plan.protected_sequence_indices[executor_hart].insert(executor_slot);
+        candidate.plan.cross_hart_instruction_fetch_protocols.push(
+            CrossHartInstructionFetchProtocolRecord {
+                pair_index,
+                scenario,
+                writer_hart_id: writer_hart as u32,
+                writer_slot,
+                original_typed_writer_opcode: writer_opcode,
+                executor_hart_id: executor_hart as u32,
+                executor_slot,
+                original_typed_executor_opcode: executor_opcode,
+                poll_budget,
+                patched_instruction_encoding: REMOTE_FENCE_I_PATCHED_ENCODING,
+                patched_result_register: REMOTE_FENCE_I_PATCHED_RESULT_REGISTER,
+                patched_result_value: REMOTE_FENCE_I_PATCHED_RESULT_VALUE,
+                ready_label,
+                code_label,
+                continuation_label,
+                writer_helper_registers: writer_scratch.registers(),
+                executor_helper_registers: executor_scratch.registers(),
             },
         );
     }
@@ -3977,6 +4298,12 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_instruction_fetch_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_hotspot_rendezvous_with_rng(&mut program, random_config, multihart_config, rng)?;
     append_bounded_coupled_target_rendezvous_with_rng(
         &mut program,
@@ -4230,6 +4557,7 @@ where
         coupled_target_rendezvous: Vec::new(),
         hotspot_rendezvous: Vec::new(),
         cross_hart_non_temporal_hint_protocols: Vec::new(),
+        cross_hart_instruction_fetch_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
@@ -5232,7 +5560,8 @@ mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
-        CrossHartFenceScenario, CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
+        CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
+        CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
         CrossHartStackFrameConfig, CrossHartStackFrameScenario, CrossHartVectorMemoryConfig,
         CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
         IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
@@ -6210,6 +6539,164 @@ mod tests {
         assert_eq!(
             program, original,
             "failed NTL planning must not move, replace, or drop any target"
+        );
+    }
+
+    #[test]
+    fn remote_fence_i_protocol_preserves_both_targets_and_has_a_finite_fallback() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (7, 7);
+        multihart.cross_hart_instruction_fetch_config = Some(CrossHartInstructionFetchConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartInstructionFetchScenario::PortableRemoteFenceI],
+            writable_executable_shared_text: true,
+        });
+        let fence_i = || {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context("fence.i", IsaDecodeContext::RV64)
+                    .expect("decode typed FENCE.I"),
+            )
+        };
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![vec![fence_i()], vec![fence_i()]],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4649_5f42_4153_4530),
+        )
+        .expect("base FENCE.I streams");
+        append_bounded_cross_hart_instruction_fetch_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4649_5f41_5050_454e),
+        )
+        .expect("bounded remote FENCE.I protocol");
+
+        assert_eq!(program.plan.cross_hart_instruction_fetch_protocols.len(), 1);
+        let record = &program.plan.cross_hart_instruction_fetch_protocols[0];
+        assert_eq!(
+            record.scenario,
+            CrossHartInstructionFetchScenario::PortableRemoteFenceI
+        );
+        assert_eq!(record.poll_budget, 7);
+        assert_eq!(record.original_typed_writer_opcode, "fence.i");
+        assert_eq!(record.original_typed_executor_opcode, "fence.i");
+        assert_eq!(record.patched_instruction_encoding, 0x04d0_0813);
+        assert_eq!(record.patched_result_register, 16);
+        assert_eq!(record.patched_result_value, 77);
+        assert!(!record.writer_helper_registers.contains(&16));
+        assert!(!record.executor_helper_registers.contains(&16));
+        assert_ne!(record.writer_hart_id, record.executor_hart_id);
+        let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+        let executor = &program.harts[record.executor_hart_id as usize][record.executor_slot];
+        assert_eq!(writer.instruction.to_string(), "fence.i");
+        assert_eq!(executor.instruction.to_string(), "fence.i");
+        assert!(
+            program.plan.protected_sequence_indices[record.writer_hart_id as usize]
+                .contains(&record.writer_slot)
+        );
+        assert!(
+            program.plan.protected_sequence_indices[record.executor_hart_id as usize]
+                .contains(&record.executor_slot)
+        );
+        let writer_lines = writer
+            .pre_instructions
+            .iter()
+            .chain(&writer.post_instructions)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let executor_lines = executor
+            .pre_instructions
+            .iter()
+            .chain(&executor.post_instructions)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(writer_lines.iter().any(|line| {
+            line == &format!(
+                "li x{}, {}",
+                record.writer_helper_registers[2], record.patched_instruction_encoding
+            )
+        }));
+        assert!(writer_lines.iter().any(|line| line == "fence rw, rw"));
+        assert!(executor_lines.iter().any(|line| line.ends_with(", 7")));
+        assert!(executor_lines.iter().any(|line| line == "fence rw, rw"));
+        assert!(executor_lines.iter().any(|line| line == ".option norvc"));
+        assert!(executor_lines.iter().any(|line| line == "addi x0, x0, 0"));
+        assert!(
+            executor_lines
+                .iter()
+                .any(|line| line == &format!("{}:", record.code_label))
+        );
+        assert!(
+            executor_lines
+                .iter()
+                .any(|line| line == &format!("{}:", record.continuation_label))
+        );
+        assert!(
+            !executor_lines.iter().any(|line| {
+                line == &format!("j {}", record.ready_label)
+                    || line == &format!("j {}", record.code_label)
+            }),
+            "no peer-dependent path may use an unconditional wait loop"
+        );
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn remote_fence_i_protocol_requires_contract_and_is_transactional() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.cross_hart_instruction_fetch_config = Some(CrossHartInstructionFetchConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartInstructionFetchScenario::PortableRemoteFenceI],
+            writable_executable_shared_text: true,
+        });
+        let fence_i = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("fence.i", IsaDecodeContext::RV64)
+                .expect("decode typed FENCE.I"),
+        );
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![fence_i],
+                vec![InstructionSequence::new(
+                    RiscvInstruction::decode_asm_with_context(
+                        "addi x1, x1, 1",
+                        IsaDecodeContext::RV64,
+                    )
+                    .expect("decode unrelated target"),
+                )],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4649_5f54_584e_3030),
+        )
+        .expect("base streams");
+        let original = program.clone();
+        let error = append_bounded_cross_hart_instruction_fetch_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4649_5f54_584e_3031),
+        )
+        .expect_err("one original target cannot implement a two-hart protocol");
+        assert!(error.to_string().contains("two distinct harts"));
+        assert_eq!(program, original, "failed planning must be transactional");
+
+        multihart
+            .cross_hart_instruction_fetch_config
+            .as_mut()
+            .unwrap()
+            .writable_executable_shared_text = false;
+        let contract_error = multihart
+            .validate()
+            .expect_err("the executable shared-text contract is mandatory");
+        assert!(
+            contract_error
+                .to_string()
+                .contains("writable_executable_shared_text")
         );
     }
 

@@ -32,6 +32,13 @@
   main instruction，因此实际 executable stream 中 NTL 后面紧跟它所修饰的访存；另一 hart 的原始
   plain store/load 被重定位到同一有效地址。两侧 launch rendezvous 有本地 countdown，plan 同时保存
   三个 opcode/slot、地址、helper registers 和 poll budget；不会把 hint 自身误报成 memory access。
+- 可选 `CrossHartInstructionFetchConfig` 从两个不同 hart 各保留一个原始 typed `fence.i` target。writer
+  先改写一个自然对齐的 32-bit inline code slot，执行自己的原 target，再发布 ready；executor 用本地
+  countdown 有限轮询 ready，执行自己的原 target，然后调用该 code slot。slot 的旧内容是安全 32-bit
+  NOP，patch 后是 `addi x16, x0, 77`，两条路径都通过保存的私有 return register 回到同一个精确
+  continuation。helper registers 明确排除 x16，避免 patch 覆盖返回地址；任一 hart 缺席或延迟时也没有
+  无界 peer wait。该 family 只有在配置显式声明 `writable_executable_shared_text=true` 时才能生成，不会
+  猜测平台代码区权限，也不会把 Ziccid/Ziccif 自动加入 exact extension set。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
   `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
   cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后

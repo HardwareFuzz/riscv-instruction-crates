@@ -3,13 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario,
-    CrossHartNonTemporalHintScenario, CrossHartStackFrameScenario, CrossHartVectorMemoryScenario,
-    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
-    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
-    XLen,
+    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
+    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartStackFrameScenario,
+    CrossHartVectorMemoryScenario, CrossHartZawrsScenario, InstructionSequence,
+    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
+    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern,
+    StackFrameSequenceOperation, VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -201,6 +201,31 @@ pub struct CrossHartNonTemporalHintProtocolRecord {
     pub peer_helper_registers: [u8; 4],
 }
 
+/// One bounded remote code-update protocol using two original typed FENCE.I
+/// targets.  Labels are persisted because the executable code/ready objects
+/// are symbolic inline-text resources rather than ordinary fuzz-memory base
+/// addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartInstructionFetchProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartInstructionFetchScenario,
+    pub writer_hart_id: u32,
+    pub writer_slot: usize,
+    pub original_typed_writer_opcode: String,
+    pub executor_hart_id: u32,
+    pub executor_slot: usize,
+    pub original_typed_executor_opcode: String,
+    pub poll_budget: u32,
+    pub patched_instruction_encoding: u32,
+    pub patched_result_register: u8,
+    pub patched_result_value: u64,
+    pub ready_label: String,
+    pub code_label: String,
+    pub continuation_label: String,
+    pub writer_helper_registers: [u8; 4],
+    pub executor_helper_registers: [u8; 4],
+}
+
 /// Stateful publisher/observer protocol centered on an original typed fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossHartFenceProtocolRecord {
@@ -358,6 +383,8 @@ pub struct MultihartSequencePlan {
     pub hotspot_rendezvous: Vec<MultihartHotspotRendezvousRecord>,
     #[serde(default)]
     pub cross_hart_non_temporal_hint_protocols: Vec<CrossHartNonTemporalHintProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_instruction_fetch_protocols: Vec<CrossHartInstructionFetchProtocolRecord>,
     #[serde(default)]
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]
