@@ -448,6 +448,48 @@ pub enum MultihartHotspotScenario {
     AnyMemory,
 }
 
+/// Cross-hart protocol in which an original non-temporal locality hint remains
+/// immediately adjacent to the original explicit memory target it modifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartNonTemporalHintScenario {
+    /// One hart executes `original NTL; original plain load` while another
+    /// hart executes an original plain store to the same effective address.
+    HintedLoadWithPlainStore,
+    /// One hart executes `original NTL; original plain store` while another
+    /// hart executes an original plain load from the same effective address.
+    HintedStoreWithPlainLoad,
+}
+
+impl CrossHartNonTemporalHintScenario {
+    pub const ALL: [Self; 2] = [
+        Self::HintedLoadWithPlainStore,
+        Self::HintedStoreWithPlainLoad,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartNonTemporalHintConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartNonTemporalHintScenario>,
+}
+
+impl CrossHartNonTemporalHintConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartNonTemporalHintConfig",
+                "pair_count must be nonzero when cross_hart_non_temporal_hint_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain(
+            "CrossHartNonTemporalHintConfig",
+            "scenarios",
+            &self.scenarios,
+        )
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed memory fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartFenceScenario {
@@ -875,6 +917,12 @@ pub struct MultihartSequenceConfig {
     /// error instead of shrinking the group or reusing a target slot.
     #[serde(default)]
     pub hotspot_config: Option<MultihartHotspotConfig>,
+    /// Optional NTL+explicit-memory capsules paired with a plain access on a
+    /// different hart.  The adapter preserves both original typed targets and
+    /// proves that no executable instruction separates the hint from the
+    /// local memory target.
+    #[serde(default)]
+    pub cross_hart_non_temporal_hint_config: Option<CrossHartNonTemporalHintConfig>,
     /// Optional stateful protocols that preserve an original typed `fence` or
     /// `fence.tso` target between publisher stores and pair it with an original
     /// typed load on another hart.
@@ -1034,6 +1082,9 @@ impl MultihartSequenceConfig {
         if let Some(hotspot) = &self.hotspot_config {
             hotspot.validate()?;
         }
+        if let Some(non_temporal_hint) = &self.cross_hart_non_temporal_hint_config {
+            non_temporal_hint.validate()?;
+        }
         if let Some(fence) = &self.cross_hart_fence_config {
             fence.validate()?;
         }
@@ -1157,6 +1208,7 @@ impl Default for MultihartSequenceConfig {
             memory_interaction_scenarios: Self::default_memory_interaction_scenarios(),
             prefer_writer_pressure: Self::default_prefer_writer_pressure(),
             hotspot_config: None,
+            cross_hart_non_temporal_hint_config: None,
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,

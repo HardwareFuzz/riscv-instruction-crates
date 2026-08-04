@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario,
-    CrossHartStackFrameScenario, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
-    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
-    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
+    CrossHartNonTemporalHintScenario, CrossHartStackFrameScenario, CrossHartVectorMemoryScenario,
+    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
+    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
+    XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -175,6 +176,26 @@ const fn default_hotspot_target_epoch_count() -> u32 {
     1
 }
 
+/// Original NTL target plus the immediately following explicit memory target,
+/// paired with an original plain access on another hart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartNonTemporalHintProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartNonTemporalHintScenario,
+    pub hinted_hart_id: u32,
+    pub hint_slot: usize,
+    pub original_typed_hint_opcode: String,
+    pub hinted_memory_slot: usize,
+    pub original_typed_memory_opcode: String,
+    pub peer_hart_id: u32,
+    pub peer_slot: usize,
+    pub original_typed_peer_opcode: String,
+    pub effective_address: u64,
+    pub poll_budget: u32,
+    pub hinted_helper_registers: [u8; 4],
+    pub peer_helper_registers: [u8; 4],
+}
+
 /// Stateful publisher/observer protocol centered on an original typed fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossHartFenceProtocolRecord {
@@ -330,6 +351,8 @@ pub struct MultihartSequencePlan {
     pub coupled_target_rendezvous: Vec<CoupledTargetRendezvousRecord>,
     #[serde(default)]
     pub hotspot_rendezvous: Vec<MultihartHotspotRendezvousRecord>,
+    #[serde(default)]
+    pub cross_hart_non_temporal_hint_protocols: Vec<CrossHartNonTemporalHintProtocolRecord>,
     #[serde(default)]
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]

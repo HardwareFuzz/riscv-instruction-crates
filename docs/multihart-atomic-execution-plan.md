@@ -25,6 +25,11 @@
   耗尽后执行原 target，不会形成 N 路互等死锁。`target_epoch_count_range` 还可让每个参与 hart 在 rendezvous
   后以本地有限 counter 重复执行同一个原始 typed target，增加 cache-line bouncing、store-buffer 与 AMO
   contention 压力；上限固定为 1024，每个循环都可静态看到退出分支。
+- 可选 `CrossHartNonTemporalHintConfig` 保留原始 typed `ntl.*`/`c.ntl.*` target 和同一 hart 的原始
+  typed plain load/store target。生成器把访存 setup 移到 hint 之前，并把两个未受保护 slot 排成相邻
+  main instruction，因此实际 executable stream 中 NTL 后面紧跟它所修饰的访存；另一 hart 的原始
+  plain store/load 被重定位到同一有效地址。两侧 launch rendezvous 有本地 countdown，plan 同时保存
+  三个 opcode/slot、地址、helper registers 和 poll budget；不会把 hint 自身误报成 memory access。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
   `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
   cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后
@@ -182,8 +187,10 @@ GNU 不支持或 Spike 以 illegal-instruction trap 处理的指令仍保留在 
 每个 `definedBy` 分支、RV32/RV64 ownership、隐式访存和无 opcode property。发现了两类真实遗漏：
 
 1. `ntl.p1/pall/s1/all` 与四条 `c.ntl.*` 共 8 条 instruction records 原先没有 typed concurrency
-   class；现在统一标为 `NonTemporalHint`。它们的目标是“紧邻的下一条显式访存指令”，所以 adapter
-   必须把 hint 与 target 作为不可拆散的两指令 capsule，而不是把 NTL 当作独立 cache operation。
+   class；现在统一标为 `NonTemporalHint`。它们的目标是“紧邻的下一条显式访存指令”，所以专用 adapter
+   已把 hint 与 target 建成不可拆散的两个 typed slot capsule，而不是把 NTL 当作独立 cache operation。
+   为保持相邻性，memory target 的 `BaseAddress` setup 由前一个 hint slot 持有；machine-readable shared
+   mapping 也明确指向这个 setup owner，而不是假装空的 memory prelude 仍能独立解析地址。
 2. Unified DB 用 `(XLEN=64 && Zca) || Zclsd` 表示 `c.ld/c.sd/c.sdsp`。旧 parser 只收集显式
    `xlen: 64`，漏掉了由 RV32-only `Zclsd` extension metadata 携带的分支。现在 `definedBy` 的
    `allOf/anyOf/oneOf` 会按交集/并集计算 XLEN，恢复这 3 个 RV32 variants。连同原本已保留的

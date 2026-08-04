@@ -1216,6 +1216,35 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     }
 
     let error = MultihartSequenceConfig {
+        cross_hart_non_temporal_hint_config: Some(CrossHartNonTemporalHintConfig {
+            pair_count: 0,
+            scenarios: vec![CrossHartNonTemporalHintScenario::HintedLoadWithPlainStore],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("a present NTL family cannot silently request zero pairs");
+    assert!(error.to_string().contains("pair_count"));
+
+    let error = MultihartSequenceConfig {
+        cross_hart_non_temporal_hint_config: Some(CrossHartNonTemporalHintConfig {
+            pair_count: 1,
+            scenarios: vec![
+                CrossHartNonTemporalHintScenario::HintedStoreWithPlainLoad,
+                CrossHartNonTemporalHintScenario::HintedStoreWithPlainLoad,
+            ],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate NTL scenarios must not change sampling weight implicitly");
+    assert!(
+        error
+            .to_string()
+            .contains("duplicate HintedStoreWithPlainLoad")
+    );
+
+    let error = MultihartSequenceConfig {
         cross_hart_fence_config: Some(CrossHartFenceConfig {
             pair_count: 0,
             scenarios: vec![CrossHartFenceScenario::StoreFenceStoreObserved],

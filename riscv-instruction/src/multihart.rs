@@ -13,6 +13,7 @@ use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
     CrossHartFenceProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario,
     CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
     CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
@@ -362,8 +363,21 @@ where
     T: RuntimeOperandAccess,
     R: rand::Rng,
 {
-    let used = sequence_registers(sequence)
-        .into_iter()
+    choose_rendezvous_scratch_for_sequences(&[sequence], config, rng)
+}
+
+fn choose_rendezvous_scratch_for_sequences<T, R>(
+    sequences: &[&InstructionSequence<T>],
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<RendezvousScratch, RandomGenerationError>
+where
+    T: RuntimeOperandAccess,
+    R: rand::Rng,
+{
+    let used = sequences
+        .iter()
+        .flat_map(|sequence| sequence_registers(sequence))
         .filter(|register| register.bank == RegisterBank::Integer)
         .map(|register| register.physical_number)
         .collect::<HashSet<_>>();
@@ -1806,6 +1820,294 @@ pub fn append_bounded_cross_hart_stack_frame_protocols_with_rng<R: rand::Rng>(
                 peer_helper_registers: peer_scratch.registers(),
             });
     }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+/// Build an NTL+memory capsule without losing either typed target.  All setup
+/// instructions for the local memory access execute before the hint; the hint
+/// main instruction is then followed immediately by the memory main
+/// instruction in the next typed slot.  A bounded launch rendezvous pairs that
+/// access with an original plain access on another hart.
+pub fn append_bounded_cross_hart_non_temporal_hint_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(ntl_config) = &config.cross_hart_non_temporal_hint_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(ntl_config.pair_count);
+    while scheduled.len() < ntl_config.pair_count {
+        let mut cycle = ntl_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = ntl_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let (local_class, peer_class) = match scenario {
+            CrossHartNonTemporalHintScenario::HintedLoadWithPlainStore => (
+                MemoryConcurrencyClass::PlainLoad,
+                MemoryConcurrencyClass::PlainStore,
+            ),
+            CrossHartNonTemporalHintScenario::HintedStoreWithPlainLoad => (
+                MemoryConcurrencyClass::PlainStore,
+                MemoryConcurrencyClass::PlainLoad,
+            ),
+        };
+
+        let protected = &reserved;
+        let mut hints = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot)
+                        && sequence.post_instructions.is_empty()
+                        && sequence_concurrency_class(sequence)
+                            == Some(MemoryConcurrencyClass::NonTemporalHint))
+                    .then_some((hart_id, slot))
+                })
+            })
+            .collect::<Vec<_>>();
+        hints.shuffle(rng);
+
+        let mut selection = None;
+        'search: for (hinted_hart, source_hint_slot) in hints {
+            let mut adjacent_windows = (0..candidate.harts[hinted_hart].len().saturating_sub(1))
+                .filter(|slot| {
+                    !protected[hinted_hart].contains(slot)
+                        && !protected[hinted_hart].contains(&(slot + 1))
+                })
+                .collect::<Vec<_>>();
+            adjacent_windows.shuffle(rng);
+            let mut local_memories = candidate.harts[hinted_hart]
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, sequence)| {
+                    (!protected[hinted_hart].contains(&slot)
+                        && slot != source_hint_slot
+                        && sequence_concurrency_class(sequence) == Some(local_class)
+                        && first_effective_address(sequence).is_some())
+                    .then_some(slot)
+                })
+                .collect::<Vec<_>>();
+            local_memories.shuffle(rng);
+
+            for source_memory_slot in local_memories {
+                let Some((effective_address, _, _)) =
+                    first_effective_address(&candidate.harts[hinted_hart][source_memory_slot])
+                else {
+                    continue;
+                };
+                let mut peers = candidate
+                    .harts
+                    .iter()
+                    .enumerate()
+                    .filter(|(hart_id, _)| *hart_id != hinted_hart)
+                    .flat_map(|(hart_id, hart)| {
+                        hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                            (!protected[hart_id].contains(&slot)
+                                && sequence_concurrency_class(sequence) == Some(peer_class)
+                                && first_effective_address(sequence).is_some())
+                            .then_some((hart_id, slot))
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                peers.shuffle(rng);
+
+                for &capsule_hint_slot in &adjacent_windows {
+                    let capsule_memory_slot = capsule_hint_slot + 1;
+                    for (peer_hart, peer_slot) in peers.iter().copied() {
+                        let Some(relocated_peer) = relocate_sequence_to_effective_address(
+                            &candidate.harts[peer_hart][peer_slot],
+                            effective_address,
+                        ) else {
+                            continue;
+                        };
+                        let Some((observed_address, peer_width, _)) =
+                            first_effective_address(&relocated_peer)
+                        else {
+                            continue;
+                        };
+                        let range = random_config.memory_access_config.memory_base_address_range;
+                        let Some(peer_end) =
+                            observed_address.checked_add(u64::from(peer_width).saturating_sub(1))
+                        else {
+                            continue;
+                        };
+                        if observed_address < range.0 || peer_end > range.1 {
+                            continue;
+                        }
+                        selection = Some((
+                            hinted_hart,
+                            source_hint_slot,
+                            source_memory_slot,
+                            capsule_hint_slot,
+                            capsule_memory_slot,
+                            peer_hart,
+                            peer_slot,
+                            effective_address,
+                            relocated_peer,
+                        ));
+                        break 'search;
+                    }
+                }
+            }
+        }
+
+        let Some((
+            hinted_hart,
+            source_hint_slot,
+            source_memory_slot,
+            hint_slot,
+            hinted_memory_slot,
+            peer_hart,
+            peer_slot,
+            effective_address,
+            relocated_peer,
+        )) = selection
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart non-temporal hint protocol",
+                format!(
+                    "cannot realize NTL pair {}/{} without reusing a protected slot, separating the hint from its explicit memory target, replacing an opcode, or substituting an unconfigured scenario",
+                    pair_index + 1,
+                    ntl_config.pair_count
+                ),
+            ));
+        };
+
+        let original_hint_opcode = candidate.harts[hinted_hart][source_hint_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart non-temporal hint protocol",
+                    "selected NTL target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_memory_opcode = candidate.harts[hinted_hart][source_memory_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart non-temporal hint protocol",
+                    "selected local memory target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_peer_opcode = candidate.harts[peer_hart][peer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart non-temporal hint protocol",
+                    "selected peer memory target has no original typed opcode",
+                )
+            })?
+            .to_string();
+
+        let mut current_memory_slot = source_memory_slot;
+        if source_hint_slot != hint_slot {
+            candidate.harts[hinted_hart].swap(source_hint_slot, hint_slot);
+            if current_memory_slot == hint_slot {
+                current_memory_slot = source_hint_slot;
+            }
+        }
+        if current_memory_slot != hinted_memory_slot {
+            candidate.harts[hinted_hart].swap(current_memory_slot, hinted_memory_slot);
+        }
+        candidate.harts[peer_hart][peer_slot] = relocated_peer;
+
+        let memory_setup =
+            std::mem::take(&mut candidate.harts[hinted_hart][hinted_memory_slot].pre_instructions);
+        candidate.harts[hinted_hart][hint_slot]
+            .pre_instructions
+            .extend(memory_setup);
+        if !candidate.harts[hinted_hart][hinted_memory_slot]
+            .pre_instructions
+            .is_empty()
+            || !candidate.harts[hinted_hart][hint_slot]
+                .post_instructions
+                .is_empty()
+        {
+            return Err(RandomGenerationError::new(
+                "cross-hart non-temporal hint protocol",
+                "NTL adjacency construction left executable setup between the hint and memory targets",
+            ));
+        }
+
+        let hinted_scratch = choose_rendezvous_scratch_for_sequences(
+            &[
+                &candidate.harts[hinted_hart][hint_slot],
+                &candidate.harts[hinted_hart][hinted_memory_slot],
+            ],
+            random_config,
+            rng,
+        )?;
+        let peer_scratch =
+            choose_rendezvous_scratch(&candidate.harts[peer_hart][peer_slot], random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (hinted_prefix, peer_prefix) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            rng.random(),
+            poll_budget,
+            hinted_hart as u32,
+            hinted_scratch,
+            peer_hart as u32,
+            peer_scratch,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[hinted_hart][hint_slot]
+            .pre_instructions
+            .splice(0..0, hinted_prefix);
+        candidate.harts[peer_hart][peer_slot]
+            .pre_instructions
+            .splice(0..0, peer_prefix);
+
+        for slot in [hint_slot, hinted_memory_slot] {
+            reserved[hinted_hart].insert(slot);
+            candidate.plan.protected_sequence_indices[hinted_hart].insert(slot);
+        }
+        reserved[peer_hart].insert(peer_slot);
+        candidate.plan.protected_sequence_indices[peer_hart].insert(peer_slot);
+        // The memory target's BaseAddress setup was deliberately moved before
+        // the NTL target.  The shared physical mapping therefore belongs to
+        // the hint slot that now owns that setup, not the immediately following
+        // memory slot whose pre-instruction list must stay empty.
+        candidate.plan.shared_base_address_sequence_indices[hinted_hart].insert(hint_slot);
+        candidate.plan.shared_base_address_sequence_indices[peer_hart].insert(peer_slot);
+        candidate.plan.cross_hart_non_temporal_hint_protocols.push(
+            CrossHartNonTemporalHintProtocolRecord {
+                pair_index,
+                scenario,
+                hinted_hart_id: hinted_hart as u32,
+                hint_slot,
+                original_typed_hint_opcode: original_hint_opcode,
+                hinted_memory_slot,
+                original_typed_memory_opcode: original_memory_opcode,
+                peer_hart_id: peer_hart as u32,
+                peer_slot,
+                original_typed_peer_opcode: original_peer_opcode,
+                effective_address,
+                poll_budget,
+                hinted_helper_registers: hinted_scratch.registers(),
+                peer_helper_registers: peer_scratch.registers(),
+            },
+        );
+    }
+
     candidate.plan.generator_loops_are_bounded = true;
     *program = candidate;
     Ok(())
@@ -3649,6 +3951,12 @@ where
         constraints,
         candidate_filter,
     )?;
+    append_bounded_cross_hart_non_temporal_hint_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_hotspot_rendezvous_with_rng(&mut program, random_config, multihart_config, rng)?;
     append_bounded_coupled_target_rendezvous_with_rng(
         &mut program,
@@ -3901,6 +4209,7 @@ where
         hotspot_groups: scheduled.hotspot_groups,
         coupled_target_rendezvous: Vec::new(),
         hotspot_rendezvous: Vec::new(),
+        cross_hart_non_temporal_hint_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
@@ -4902,11 +5211,11 @@ mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
-        CrossHartFenceScenario, CrossHartStackFrameConfig, CrossHartStackFrameScenario,
-        CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
-        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
-        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
-        XLenImmediate,
+        CrossHartFenceScenario, CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
+        CrossHartStackFrameConfig, CrossHartStackFrameScenario, CrossHartVectorMemoryConfig,
+        CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
+        IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
+        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -5636,6 +5945,192 @@ mod tests {
             );
         }
         assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn cross_hart_non_temporal_hints_remain_adjacent_to_their_memory_targets() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (7, 7);
+        multihart.cross_hart_non_temporal_hint_config = Some(CrossHartNonTemporalHintConfig {
+            pair_count: 2,
+            scenarios: vec![
+                CrossHartNonTemporalHintScenario::HintedLoadWithPlainStore,
+                CrossHartNonTemporalHintScenario::HintedStoreWithPlainLoad,
+            ],
+        });
+        let decode = |assembly: &str| {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context(assembly, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{assembly}`: {error}")),
+            )
+        };
+        let harts = vec![
+            vec![
+                decode("ntl.p1"),
+                decode("addi x18, x18, 1"),
+                memory_sequence("lw x8, 0(x5)", 0x8080),
+                decode("c.ntl.p1"),
+                decode("addi x19, x19, 1"),
+                memory_sequence("sw x9, 0(x5)", 0x8180),
+            ],
+            vec![
+                memory_sequence("sw x10, 0(x6)", 0x8280),
+                memory_sequence("lw x11, 0(x6)", 0x8380),
+            ],
+        ];
+        let mut program = MultihartInstructionProgram {
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                original_slot_counts: vec![6, 2],
+                final_slot_counts: vec![6, 2],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 2],
+                protected_sequence_indices: vec![BTreeSet::new(); 2],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+            harts,
+        };
+
+        append_bounded_cross_hart_non_temporal_hint_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4e54_4c5f_5041_4952),
+        )
+        .expect("two bounded NTL+memory pairs");
+
+        assert_eq!(program.plan.cross_hart_non_temporal_hint_protocols.len(), 2);
+        assert_eq!(
+            program
+                .plan
+                .cross_hart_non_temporal_hint_protocols
+                .iter()
+                .map(|record| record.scenario)
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                CrossHartNonTemporalHintScenario::HintedLoadWithPlainStore,
+                CrossHartNonTemporalHintScenario::HintedStoreWithPlainLoad,
+            ])
+        );
+        assert_eq!(
+            program
+                .plan
+                .cross_hart_non_temporal_hint_protocols
+                .iter()
+                .map(|record| record.original_typed_hint_opcode.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["ntl.p1", "c.ntl.p1"])
+        );
+        for record in &program.plan.cross_hart_non_temporal_hint_protocols {
+            assert_eq!(record.hinted_memory_slot, record.hint_slot + 1);
+            assert_eq!(record.poll_budget, 7);
+            let hint = &program.harts[record.hinted_hart_id as usize][record.hint_slot];
+            let memory = &program.harts[record.hinted_hart_id as usize][record.hinted_memory_slot];
+            let peer = &program.harts[record.peer_hart_id as usize][record.peer_slot];
+            assert_eq!(
+                hint.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_hint_opcode.as_str())
+            );
+            assert_eq!(
+                memory.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_memory_opcode.as_str())
+            );
+            assert_eq!(
+                peer.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_peer_opcode.as_str())
+            );
+            assert!(hint.post_instructions.is_empty());
+            assert!(memory.pre_instructions.is_empty());
+            let mut memory_with_capsule_setup = memory.clone();
+            memory_with_capsule_setup.pre_instructions = hint.pre_instructions.clone();
+            assert_eq!(
+                first_effective_address(&memory_with_capsule_setup).map(|(address, _, _)| address),
+                Some(record.effective_address)
+            );
+            assert_eq!(
+                first_effective_address(peer).map(|(address, _, _)| address),
+                Some(record.effective_address)
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.hinted_hart_id as usize]
+                    .contains(&record.hint_slot)
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.hinted_hart_id as usize]
+                    .contains(&record.hinted_memory_slot)
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.peer_hart_id as usize]
+                    .contains(&record.peer_slot)
+            );
+            assert!(
+                program.plan.shared_base_address_sequence_indices[record.hinted_hart_id as usize]
+                    .contains(&record.hint_slot)
+            );
+            assert!(
+                !program.plan.shared_base_address_sequence_indices[record.hinted_hart_id as usize]
+                    .contains(&record.hinted_memory_slot)
+            );
+            assert!(
+                hint.pre_instructions.iter().any(|instruction| {
+                    instruction
+                        .to_string()
+                        .starts_with(".Lriscv_coupled_launch_")
+                }),
+                "the bounded rendezvous must execute before the NTL capsule"
+            );
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn failed_non_temporal_hint_adjacency_is_transactional() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.cross_hart_non_temporal_hint_config = Some(CrossHartNonTemporalHintConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartNonTemporalHintScenario::HintedLoadWithPlainStore],
+        });
+        let hint = InstructionSequence::new(
+            RiscvInstruction::decode_asm_with_context("ntl.p1", IsaDecodeContext::RV64)
+                .expect("decode NTL.P1"),
+        );
+        let harts = vec![
+            vec![hint],
+            vec![
+                memory_sequence("lw x8, 0(x5)", 0x8080),
+                memory_sequence("sw x9, 0(x6)", 0x8180),
+            ],
+        ];
+        let mut program = MultihartInstructionProgram {
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                original_slot_counts: vec![1, 2],
+                final_slot_counts: vec![1, 2],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 2],
+                protected_sequence_indices: vec![BTreeSet::new(); 2],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+            harts,
+        };
+        let original = program.clone();
+
+        let error = append_bounded_cross_hart_non_temporal_hint_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4e54_4c5f_5458_4e4c),
+        )
+        .expect_err("the hint hart has neither a local memory target nor an adjacent window");
+        assert!(error.to_string().contains("cannot realize NTL pair"));
+        assert_eq!(
+            program, original,
+            "failed NTL planning must not move, replace, or drop any target"
+        );
     }
 
     #[test]
