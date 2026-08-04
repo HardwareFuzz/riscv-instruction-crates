@@ -21,6 +21,9 @@
   写者、多 AMO/CAS 写者、普通/原子混合写者和单发布者多读取者。新增的
   `MixedWidthPlainWriters` 要求至少两种不同的 fixed access width，并强制所有成员从同一地址开始，形成
   真实的 N-hart overlapping byte-lane hotspot；它不能静默退化成统一宽度或 same-line non-overlap。
+  `MixedWidthAtomicAndPlainWriters` 把相同约束扩展到至少一个原始 AMO/CAS 与至少一个原始 plain store，
+  用同一地址上的不同 access width 增加 mixed-size atomic/plain byte-lane 压力；结果值不被误当作一个
+  未建模的 mixed-size linearization oracle。
   只有显式配置 `AnyMemory` 才允许 catch-all。
 - `append_bounded_hotspot_rendezvous_with_rng()` 给选中的 hotspot 增加真正的 N 路 launch rendezvous。
   每个 hart 发布独立 ready word，再以本地 countdown 扫描所有其他参与者；任一 hart 缺席时仍会在预算

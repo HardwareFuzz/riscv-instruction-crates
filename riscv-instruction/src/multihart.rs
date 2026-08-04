@@ -3580,7 +3580,8 @@ fn hotspot_role_patterns(
         MultihartHotspotScenario::ManyAtomicWriters => {
             vec![vec![HotspotRole::AtomicWriter; participant_count]]
         }
-        MultihartHotspotScenario::MixedAtomicAndPlainWriters => (1..participant_count)
+        MultihartHotspotScenario::MixedAtomicAndPlainWriters
+        | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters => (1..participant_count)
             .map(|atomic_count| {
                 std::iter::repeat_n(HotspotRole::AtomicWriter, atomic_count)
                     .chain(std::iter::repeat_n(
@@ -3794,13 +3795,16 @@ where
     R: rand::Rng,
 {
     if role_index == roles.len() {
-        return scenario != MultihartHotspotScenario::MixedWidthPlainWriters
-            || members
-                .iter()
-                .map(|member| member.access_width_bytes)
-                .collect::<BTreeSet<_>>()
-                .len()
-                >= 2;
+        return !matches!(
+            scenario,
+            MultihartHotspotScenario::MixedWidthPlainWriters
+                | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
+        ) || members
+            .iter()
+            .map(|member| member.access_width_bytes)
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2;
     }
     let role = roles[role_index];
     let mut candidates = harts
@@ -3933,8 +3937,11 @@ where
         'search: for topology in topology_domain.iter().copied() {
             for participant_count in participant_counts.iter().copied() {
                 for requested_scenario in scenario_domain.iter().copied() {
-                    if requested_scenario == MultihartHotspotScenario::MixedWidthPlainWriters
-                        && topology != MultihartHotspotTopology::SameAddress
+                    if matches!(
+                        requested_scenario,
+                        MultihartHotspotScenario::MixedWidthPlainWriters
+                            | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
+                    ) && topology != MultihartHotspotTopology::SameAddress
                     {
                         continue;
                     }
@@ -5795,6 +5802,15 @@ mod tests {
                 ],
             ),
             (
+                MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters,
+                [
+                    "sd x8, 0(x5)",
+                    "sb x9, 0(x5)",
+                    "amoadd.d x10, x11, (x5)",
+                    "amoadd.h x12, x13, (x5)",
+                ],
+            ),
+            (
                 MultihartHotspotScenario::OnePublisherManyReaders,
                 [
                     "sw x8, 0(x5)",
@@ -5869,15 +5885,24 @@ mod tests {
                         .contains(&member.slot)
                 );
             }
-            if scenario == MultihartHotspotScenario::MixedWidthPlainWriters {
-                assert_eq!(
+            match scenario {
+                MultihartHotspotScenario::MixedWidthPlainWriters => assert_eq!(
                     group
                         .members
                         .iter()
                         .map(|member| member.access_width_bytes)
                         .collect::<BTreeSet<_>>(),
                     BTreeSet::from([1, 2, 4, 8])
-                );
+                ),
+                MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters => assert_eq!(
+                    group
+                        .members
+                        .iter()
+                        .map(|member| member.access_width_bytes)
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from([1, 2, 8])
+                ),
+                _ => {}
             }
         }
     }
@@ -5917,6 +5942,50 @@ mod tests {
         .expect_err("mixed-width overlap cannot silently become false sharing");
         assert!(
             topology_error
+                .to_string()
+                .contains("cannot realize hotspot")
+        );
+
+        let (random, atomic_mixed) =
+            hotspot_config(MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters, 4);
+        let atomic_uniform_error = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "sw x9, 0(x5)",
+                "amoadd.w x10, x11, (x5)",
+                "amoxor.w x12, x13, (x5)",
+            ]),
+            &random,
+            &atomic_mixed,
+            &mut StdRng::seed_from_u64(0x4d49_5841_544f_4d30),
+        )
+        .expect_err("uniform-width atomic/plain writers cannot satisfy mixed-width pressure");
+        assert!(
+            atomic_uniform_error
+                .to_string()
+                .contains("cannot realize hotspot")
+        );
+
+        let mut atomic_nonoverlapping = atomic_mixed;
+        atomic_nonoverlapping
+            .hotspot_config
+            .as_mut()
+            .unwrap()
+            .topologies = vec![MultihartHotspotTopology::SameCacheLine];
+        let atomic_topology_error = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sd x8, 0(x5)",
+                "sb x9, 0(x5)",
+                "amoadd.d x10, x11, (x5)",
+                "amoadd.h x12, x13, (x5)",
+            ]),
+            &random,
+            &atomic_nonoverlapping,
+            &mut StdRng::seed_from_u64(0x4d49_5841_544f_4d31),
+        )
+        .expect_err("mixed-width atomic/plain overlap cannot become false sharing");
+        assert!(
+            atomic_topology_error
                 .to_string()
                 .contains("cannot realize hotspot")
         );

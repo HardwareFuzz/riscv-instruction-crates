@@ -446,6 +446,11 @@ pub enum MultihartHotspotScenario {
     /// Members are writers and include at least one plain store and one
     /// AMO/compare-and-swap target.
     MixedAtomicAndPlainWriters,
+    /// Same as `MixedAtomicAndPlainWriters`, but all members start at one
+    /// effective address and the group must contain at least two distinct
+    /// fixed access widths.  This targets mixed-size atomic/plain byte-lane
+    /// interference while retaining every original typed opcode.
+    MixedWidthAtomicAndPlainWriters,
     /// Exactly one store/release-store publisher and every other member is a
     /// plain/acquire load observer.
     OnePublisherManyReaders,
@@ -735,11 +740,12 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
         Self::MixedAtomicAndPlainWriters,
+        Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
         Self::AnyMemory,
     ];
