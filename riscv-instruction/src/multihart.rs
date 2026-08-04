@@ -87,6 +87,7 @@ struct SelectedHotspotMember<T> {
     memory_class: MultihartMemoryAccessClass,
     original_typed_opcode: String,
     effective_address: u64,
+    access_width_bytes: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -3251,7 +3252,8 @@ fn hotspot_role_patterns(
     participant_count: usize,
 ) -> Vec<Vec<HotspotRole>> {
     match scenario {
-        MultihartHotspotScenario::ManyPlainWriters => {
+        MultihartHotspotScenario::ManyPlainWriters
+        | MultihartHotspotScenario::MixedWidthPlainWriters => {
             vec![vec![HotspotRole::PlainWriter; participant_count]]
         }
         MultihartHotspotScenario::ManyAtomicWriters => {
@@ -3455,6 +3457,7 @@ where
 fn fill_hotspot_members<T, R>(
     role_index: usize,
     roles: &[HotspotRole],
+    scenario: MultihartHotspotScenario,
     topology: MultihartHotspotTopology,
     anchor: &InstructionSequence<T>,
     harts: &[Vec<InstructionSequence<T>>],
@@ -3470,7 +3473,13 @@ where
     R: rand::Rng,
 {
     if role_index == roles.len() {
-        return true;
+        return scenario != MultihartHotspotScenario::MixedWidthPlainWriters
+            || members
+                .iter()
+                .map(|member| member.access_width_bytes)
+                .collect::<BTreeSet<_>>()
+                .len()
+                >= 2;
     }
     let role = roles[role_index];
     let mut candidates = harts
@@ -3512,7 +3521,9 @@ where
             continue;
         };
         for rewritten in rewritten_candidates {
-            let Some((effective_address, _, _)) = first_effective_address(&rewritten) else {
+            let Some((effective_address, access_width_bytes, _)) =
+                first_effective_address(&rewritten)
+            else {
                 continue;
             };
             selected_harts.insert(hart_id);
@@ -3523,10 +3534,12 @@ where
                 memory_class,
                 original_typed_opcode: opcode.clone(),
                 effective_address,
+                access_width_bytes,
             });
             if fill_hotspot_members(
                 role_index + 1,
                 roles,
+                scenario,
                 topology,
                 anchor,
                 harts,
@@ -3599,6 +3612,11 @@ where
         'search: for topology in topology_domain.iter().copied() {
             for participant_count in participant_counts.iter().copied() {
                 for requested_scenario in scenario_domain.iter().copied() {
+                    if requested_scenario == MultihartHotspotScenario::MixedWidthPlainWriters
+                        && topology != MultihartHotspotTopology::SameAddress
+                    {
+                        continue;
+                    }
                     let mut patterns = hotspot_role_patterns(requested_scenario, participant_count);
                     patterns.shuffle(rng);
                     for mut roles in patterns {
@@ -3640,7 +3658,7 @@ where
                                 let mut remaining_roles = roles.clone();
                                 remaining_roles.remove(anchor_role_index);
                                 let anchor = harts[anchor_hart][anchor_slot].clone();
-                                let Some((effective_address, _, _)) =
+                                let Some((effective_address, access_width_bytes, _)) =
                                     first_effective_address(&anchor)
                                 else {
                                     continue;
@@ -3652,11 +3670,13 @@ where
                                     memory_class: anchor_class,
                                     original_typed_opcode: opcode,
                                     effective_address,
+                                    access_width_bytes,
                                 }];
                                 let mut selected_harts = HashSet::from([anchor_hart]);
                                 if fill_hotspot_members(
                                     0,
                                     &remaining_roles,
+                                    requested_scenario,
                                     topology,
                                     &anchor,
                                     harts,
@@ -4692,6 +4712,7 @@ where
                 memory_class: member.memory_class,
                 original_typed_opcode: member.original_typed_opcode,
                 effective_address: member.effective_address,
+                access_width_bytes: member.access_width_bytes,
             });
         }
         members.sort_by_key(|member| member.hart_id);
@@ -5413,8 +5434,17 @@ mod tests {
                 [
                     "sw x8, 0(x5)",
                     "sw x9, 0(x5)",
-                    "sb x10, 0(x5)",
-                    "sh x11, 0(x5)",
+                    "sw x10, 0(x5)",
+                    "sw x11, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::MixedWidthPlainWriters,
+                [
+                    "sd x8, 0(x5)",
+                    "sw x9, 0(x5)",
+                    "sh x10, 0(x5)",
+                    "sb x11, 0(x5)",
                 ],
             ),
             (
@@ -5493,10 +5523,10 @@ mod tests {
             for member in &group.members {
                 let sequence = &program.harts[member.hart_id as usize][member.slot];
                 assert_eq!(member.effective_address, group.effective_address);
-                assert_eq!(
-                    first_effective_address(sequence).unwrap().0,
-                    group.effective_address
-                );
+                let (effective_address, access_width_bytes, _) =
+                    first_effective_address(sequence).unwrap();
+                assert_eq!(effective_address, group.effective_address);
+                assert_eq!(member.access_width_bytes, access_width_bytes);
                 assert!(
                     program
                         .plan
@@ -5510,7 +5540,57 @@ mod tests {
                         .contains(&member.slot)
                 );
             }
+            if scenario == MultihartHotspotScenario::MixedWidthPlainWriters {
+                assert_eq!(
+                    group
+                        .members
+                        .iter()
+                        .map(|member| member.access_width_bytes)
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from([1, 2, 4, 8])
+                );
+            }
         }
+    }
+
+    #[test]
+    fn mixed_width_hotspot_rejects_uniform_widths_and_nonoverlapping_topology() {
+        let (random, multihart) =
+            hotspot_config(MultihartHotspotScenario::MixedWidthPlainWriters, 4);
+        let uniform_error = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "sw x9, 0(x5)",
+                "sw x10, 0(x5)",
+                "sw x11, 0(x5)",
+            ]),
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4d49_5845_4457_4944),
+        )
+        .expect_err("uniform-width writers cannot satisfy a mixed-width hotspot");
+        assert!(uniform_error.to_string().contains("cannot realize hotspot"));
+
+        let mut nonoverlapping = multihart;
+        nonoverlapping.hotspot_config.as_mut().unwrap().topologies =
+            vec![MultihartHotspotTopology::SameCacheLine];
+        let topology_error = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sd x8, 0(x5)",
+                "sw x9, 0(x5)",
+                "sh x10, 0(x5)",
+                "sb x11, 0(x5)",
+            ]),
+            &random,
+            &nonoverlapping,
+            &mut StdRng::seed_from_u64(0x4d49_5845_4454_4f50),
+        )
+        .expect_err("mixed-width overlap cannot silently become false sharing");
+        assert!(
+            topology_error
+                .to_string()
+                .contains("cannot realize hotspot")
+        );
     }
 
     #[test]

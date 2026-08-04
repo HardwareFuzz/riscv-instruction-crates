@@ -138,6 +138,11 @@ pub struct MultihartHotspotMemberRecord {
     pub original_typed_opcode: String,
     #[serde(default)]
     pub effective_address: u64,
+    /// Fixed target footprint in bytes.  Persisting it makes mixed-width
+    /// groups auditable without reparsing generated assembly.  Zero denotes
+    /// an older serialized plan that predates this field.
+    #[serde(default)]
+    pub access_width_bytes: u16,
 }
 
 /// Stable machine-readable description of one realized N-hart hotspot.

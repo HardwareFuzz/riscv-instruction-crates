@@ -436,6 +436,11 @@ impl MultihartHotspotTopology {
 pub enum MultihartHotspotScenario {
     /// Every member is a plain scalar store.
     ManyPlainWriters,
+    /// Every member is a plain scalar store, all members start at the same
+    /// effective address, and the group contains at least two distinct access
+    /// widths.  This creates an N-hart overlapping byte-lane hotspot without
+    /// weakening natural-alignment constraints or inventing a result oracle.
+    MixedWidthPlainWriters,
     /// Every member is an AMO RMW or compare-and-swap target.
     ManyAtomicWriters,
     /// Members are writers and include at least one plain store and one
@@ -681,8 +686,9 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ManyPlainWriters,
+        Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
         Self::MixedAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
