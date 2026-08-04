@@ -2373,6 +2373,54 @@ mod tests {
     }
 
     #[test]
+    fn every_interaction_graph_is_unique_connected_and_covers_every_hart() {
+        for hart_count in 2..=8 {
+            for graph in MultihartInteractionGraph::ALL {
+                let edges = interaction_graph_edges(
+                    hart_count,
+                    graph,
+                    &mut StdRng::seed_from_u64(0x4752_4150_485f_0000 | hart_count as u64),
+                );
+                assert!(edges.iter().all(|(left, right)| left < right));
+                assert_eq!(
+                    edges.iter().copied().collect::<HashSet<_>>().len(),
+                    edges.len()
+                );
+
+                let expected_edges = match graph {
+                    MultihartInteractionGraph::Ring if hart_count == 2 => 1,
+                    MultihartInteractionGraph::Ring => hart_count,
+                    MultihartInteractionGraph::Star
+                    | MultihartInteractionGraph::RandomConnected => hart_count - 1,
+                    MultihartInteractionGraph::AllPairs => hart_count * (hart_count - 1) / 2,
+                };
+                assert_eq!(edges.len(), expected_edges, "{graph:?}, N={hart_count}");
+
+                let mut reached = HashSet::from([0usize]);
+                loop {
+                    let before = reached.len();
+                    for &(left, right) in &edges {
+                        if reached.contains(&left) {
+                            reached.insert(right);
+                        }
+                        if reached.contains(&right) {
+                            reached.insert(left);
+                        }
+                    }
+                    if reached.len() == before {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    reached,
+                    (0..hart_count).collect::<HashSet<_>>(),
+                    "{graph:?}, N={hart_count}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hart_local_correlation_preserves_zero_and_record_only_register_roles() {
         let random = RandomConfig::default();
         let left = InstructionSequence::new(
