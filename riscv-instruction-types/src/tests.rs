@@ -1216,6 +1216,17 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     );
 
     let error = MultihartSequenceConfig {
+        cross_hart_stack_frame_config: Some(CrossHartStackFrameConfig {
+            pair_count: 0,
+            scenarios: vec![CrossHartStackFrameScenario::PushWithPlainByteLoad],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("a present stack-frame family cannot silently request zero pairs");
+    assert!(error.to_string().contains("pair_count"));
+
+    let error = MultihartSequenceConfig {
         cross_hart_zawrs_config: Some(CrossHartZawrsConfig {
             pair_count: 1,
             scenarios: vec![

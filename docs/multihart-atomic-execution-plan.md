@@ -36,6 +36,13 @@
   fixed-width scalar 来猜。plan 保存原/执行 VL、VTYPE、linear/strided/indexed class、两个 opcode/slot、
   anchor 地址、helper registers 和 poll budget。masked target 不会被偷偷改成 unmasked；当前 adapter 找不到
   足够的原始 unmasked target/byte peer 时结构化失败。
+- 可选 `CrossHartStackFrameConfig` 用 typed `StackFrameSequenceSetup` 计算 CM.PUSH/CM.POP 的真实隐式
+  register-frame byte 区间。原 stack target 保持生成器给出的 16-byte aligned SP 和完整安全 frame，另一
+  hart 的原始 byte load/store 只重定位到实际被保存/恢复的一个 byte；两侧仍使用有界 rendezvous。plan
+  保存初始 SP、stack adjustment、register count、XLEN word bytes、anchor、slot/opcode 和 helper/poll。
+  CM.POPRET/POPZ 不进入这个 domain，因为让 peer 改写它们即将加载的 link address 会把退出性绑定到竞态；
+  CM.JT/JALT 的 JVT table 与隐式 shadow-stack 指令也需要独立的 writable-table/SSP 权限平台合同，当前不会
+  用普通 RAM byte pair 冒充。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
@@ -100,7 +107,7 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 
 配置严格校验：比例必须在 `[0,1]`；block/poll 范围必须非空且为正；请求共享 byte pair 却没有
 `SameAddress/PartialOverlap` topology、请求非共享 pair 却没有非共享 topology、typed scenario 域
-为空或重复、FENCE/Zawrs/CMO/vector-memory protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
+为空或重复、FENCE/Zawrs/CMO/vector-memory/stack-frame protocol 数为零或场景域为空/重复、hotspot 少于三个 hart、hotspot 参与 hart 域
 超过实际程序、或窄地址窗口无法实现选定 topology
 时都会返回结构化生成错误。生成器不会换 topology、扩大地址范围、删除 target 或自动加扩展。
 

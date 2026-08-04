@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartCmoScenario, CrossHartFenceScenario, CrossHartLrScScenario,
-    CrossHartVectorMemoryScenario, CrossHartZawrsScenario, InstructionSequence,
-    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
-    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern,
-    VectorTypeImmediate, XLen,
+    CrossHartStackFrameScenario, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
+    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
+    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -261,6 +261,31 @@ pub struct CrossHartVectorMemoryProtocolRecord {
     pub peer_helper_registers: [u8; 4],
 }
 
+/// Exact implicit Zcmp stack-frame footprint coupled to a byte access on
+/// another hart. Pop-return forms are deliberately absent because racing on
+/// their saved link address would make control-flow termination depend on the
+/// interleaving.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartStackFrameProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartStackFrameScenario,
+    pub stack_operation: StackFrameSequenceOperation,
+    pub stack_hart_id: u32,
+    pub stack_slot: usize,
+    pub original_typed_stack_opcode: String,
+    pub peer_hart_id: u32,
+    pub peer_slot: usize,
+    pub original_typed_peer_opcode: String,
+    pub initial_stack_pointer: u64,
+    pub stack_adjustment: u32,
+    pub register_count: u8,
+    pub register_word_bytes: u8,
+    pub active_byte_anchor_address: u64,
+    pub poll_budget: u32,
+    pub stack_helper_registers: [u8; 4],
+    pub peer_helper_registers: [u8; 4],
+}
+
 /// Machine-readable plan produced together with the instruction streams.
 ///
 /// A consumer uses `shared_base_address_sequence_indices` only to relocate
@@ -305,6 +330,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_cmo_protocols: Vec<CrossHartCmoProtocolRecord>,
     #[serde(default)]
     pub cross_hart_vector_memory_protocols: Vec<CrossHartVectorMemoryProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_stack_frame_protocols: Vec<CrossHartStackFrameProtocolRecord>,
     pub cross_hart_lr_sc_protocols: Vec<CrossHartLrScProtocolRecord>,
     /// Per-hart cross-sequence scalar/vector dependency plans applied after
     /// cross-hart coupling.  Their slots are also present in

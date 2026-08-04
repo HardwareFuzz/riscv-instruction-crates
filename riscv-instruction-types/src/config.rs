@@ -567,6 +567,41 @@ impl CrossHartVectorMemoryConfig {
     }
 }
 
+/// Cross-hart interaction centered on an original typed Zcmp stack-frame
+/// instruction whose implicit byte footprint is known exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartStackFrameScenario {
+    /// CM.PUSH writes a register frame while another hart performs an original
+    /// typed byte load from one stored byte.
+    PushWithPlainByteLoad,
+    /// CM.POP reads a register frame while another hart performs an original
+    /// typed byte store to one loaded byte. Pop-return forms are excluded.
+    PopWithPlainByteStore,
+}
+
+impl CrossHartStackFrameScenario {
+    pub const ALL: [Self; 2] = [Self::PushWithPlainByteLoad, Self::PopWithPlainByteStore];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartStackFrameConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartStackFrameScenario>,
+}
+
+impl CrossHartStackFrameConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartStackFrameConfig",
+                "pair_count must be nonzero when cross_hart_stack_frame_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartStackFrameConfig", "scenarios", &self.scenarios)
+    }
+}
+
 impl CrossHartZawrsConfig {
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
@@ -834,6 +869,11 @@ pub struct MultihartSequenceConfig {
     /// a zero first index for indexed forms.
     #[serde(default)]
     pub cross_hart_vector_memory_config: Option<CrossHartVectorMemoryConfig>,
+    /// Optional exact implicit-footprint Zcmp push/pop pairs.  Pop-return,
+    /// table-jump, and implicit shadow-stack state require different execution
+    /// contracts and are not substituted into this domain.
+    #[serde(default)]
+    pub cross_hart_stack_frame_config: Option<CrossHartStackFrameConfig>,
     /// Optional correlation of hart-local operand register numbers.  This can
     /// expose symmetric per-hart datapath bugs but is reported separately from
     /// shared-state interaction.
@@ -981,6 +1021,9 @@ impl MultihartSequenceConfig {
         if let Some(vector_memory) = &self.cross_hart_vector_memory_config {
             vector_memory.validate()?;
         }
+        if let Some(stack_frame) = &self.cross_hart_stack_frame_config {
+            stack_frame.validate()?;
+        }
         let mut unique_graphs = std::collections::HashSet::new();
         if let Some(duplicate) = self
             .interaction_graphs
@@ -1093,6 +1136,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,
             cross_hart_vector_memory_config: None,
+            cross_hart_stack_frame_config: None,
             correlated_register_slot_ratio: Self::default_correlated_register_slot_ratio(),
             coupled_target_rendezvous_ratio: Self::default_coupled_target_rendezvous_ratio(),
             cross_hart_lr_sc_scenarios: Vec::new(),

@@ -13,6 +13,7 @@ use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
     CrossHartFenceProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
     CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
     InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
@@ -25,8 +26,8 @@ use riscv_instruction_types::{
     MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
     RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
     RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
-    XLenImmediate,
+    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
+    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -1500,6 +1501,271 @@ pub fn append_bounded_cross_hart_vector_memory_protocols_with_rng<R: rand::Rng>(
                 peer_helper_registers: peer_scratch.registers(),
             },
         );
+    }
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StackFrameTargetInfo {
+    setup: StackFrameSequenceSetup,
+    initial_stack_pointer: u64,
+    register_word_bytes: u8,
+    active_byte_anchor_address: u64,
+}
+
+fn stack_frame_target_info(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    xlen: XLen,
+) -> Option<StackFrameTargetInfo> {
+    let setup = sequence.instruction.sequence_stack_frame_setup()?;
+    if setup.operation == StackFrameSequenceOperation::PopReturn || setup.register_count == 0 {
+        return None;
+    }
+    let initial_stack_pointer = sequence.pre_instructions.iter().find_map(|component| {
+        let PseudoInstruction::LoadImmediate {
+            rd,
+            immediate,
+            purpose: LoadImmediatePurpose::BaseAddress,
+        } = component.as_pseudo_instruction()?
+        else {
+            return None;
+        };
+        (rd.get() == 2).then_some(immediate.as_i64() as u64)
+    })?;
+    let register_word_bytes = match xlen {
+        XLen::X32 => 4u8,
+        XLen::X64 => 8u8,
+    };
+    let restored_bytes =
+        u64::from(setup.register_count).checked_mul(u64::from(register_word_bytes))?;
+    let adjustment = u64::from(setup.stack_adjustment);
+    if adjustment < restored_bytes {
+        return None;
+    }
+    let active_byte_anchor_address = match setup.operation {
+        StackFrameSequenceOperation::Push => initial_stack_pointer.checked_sub(restored_bytes)?,
+        StackFrameSequenceOperation::Pop => initial_stack_pointer
+            .checked_add(adjustment)?
+            .checked_sub(restored_bytes)?,
+        StackFrameSequenceOperation::PopReturn => unreachable!("excluded above"),
+    };
+    let frame_start = match setup.operation {
+        StackFrameSequenceOperation::Push => initial_stack_pointer.checked_sub(adjustment)?,
+        StackFrameSequenceOperation::Pop => initial_stack_pointer,
+        StackFrameSequenceOperation::PopReturn => unreachable!("excluded above"),
+    };
+    let frame_end_exclusive = match setup.operation {
+        StackFrameSequenceOperation::Push => initial_stack_pointer,
+        StackFrameSequenceOperation::Pop => initial_stack_pointer.checked_add(adjustment)?,
+        StackFrameSequenceOperation::PopReturn => unreachable!("excluded above"),
+    };
+    let accessed_end = active_byte_anchor_address.checked_add(restored_bytes)?;
+    (active_byte_anchor_address >= frame_start && accessed_end <= frame_end_exclusive).then_some(
+        StackFrameTargetInfo {
+            setup,
+            initial_stack_pointer,
+            register_word_bytes,
+            active_byte_anchor_address,
+        },
+    )
+}
+
+fn stack_frame_scenario_matches(
+    operation: StackFrameSequenceOperation,
+    peer_class: MemoryConcurrencyClass,
+    scenario: CrossHartStackFrameScenario,
+) -> bool {
+    matches!(
+        (operation, peer_class, scenario),
+        (
+            StackFrameSequenceOperation::Push,
+            MemoryConcurrencyClass::PlainLoad,
+            CrossHartStackFrameScenario::PushWithPlainByteLoad,
+        ) | (
+            StackFrameSequenceOperation::Pop,
+            MemoryConcurrencyClass::PlainStore,
+            CrossHartStackFrameScenario::PopWithPlainByteStore,
+        )
+    )
+}
+
+/// Couple an original CM.PUSH/CM.POP implicit frame access to one original
+/// typed byte access on another hart. The stack target keeps its generated
+/// aligned SP and complete safe frame; only the peer is relocated to a byte
+/// that the register save/restore set actually touches. CM.POPRET/POPZ,
+/// table-jump reads, and implicit shadow-stack instructions are not silently
+/// substituted because their control-flow or platform-state contracts differ.
+pub fn append_bounded_cross_hart_stack_frame_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(stack_config) = &config.cross_hart_stack_frame_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(stack_config.pair_count);
+    while scheduled.len() < stack_config.pair_count {
+        let mut cycle = stack_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = stack_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let protected = &reserved;
+        let mut stack_targets = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    (!protected[hart_id].contains(&slot))
+                        .then(|| stack_frame_target_info(sequence, random_config.isa_profile.xlen))
+                        .flatten()
+                        .map(|info| (hart_id, slot, info))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut peers = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    let class = sequence_concurrency_class(sequence)?;
+                    let byte =
+                        first_effective_address(sequence).is_some_and(|(_, width, _)| width == 1);
+                    (!protected[hart_id].contains(&slot) && byte).then_some((hart_id, slot, class))
+                })
+            })
+            .collect::<Vec<_>>();
+        stack_targets.shuffle(rng);
+        peers.shuffle(rng);
+        let Some((stack_hart, stack_slot, stack_info, peer_hart, peer_slot)) = stack_targets
+            .iter()
+            .flat_map(|(stack_hart, stack_slot, stack_info)| {
+                peers
+                    .iter()
+                    .filter_map(move |(peer_hart, peer_slot, peer_class)| {
+                        (*stack_hart != *peer_hart
+                            && stack_frame_scenario_matches(
+                                stack_info.setup.operation,
+                                *peer_class,
+                                scenario,
+                            ))
+                        .then_some((
+                            *stack_hart,
+                            *stack_slot,
+                            *stack_info,
+                            *peer_hart,
+                            *peer_slot,
+                        ))
+                    })
+            })
+            .next()
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart stack-frame protocol",
+                format!(
+                    "cannot realize stack-frame pair {}/{} for {scenario:?} without reusing protected slots, changing an opcode, or substituting pop-return/table-jump/shadow-stack state",
+                    pair_index + 1,
+                    stack_config.pair_count
+                ),
+            ));
+        };
+        let Some(relocated_peer) = relocate_sequence_to_effective_address(
+            &candidate.harts[peer_hart][peer_slot],
+            stack_info.active_byte_anchor_address,
+        ) else {
+            return Err(RandomGenerationError::new(
+                "cross-hart stack-frame protocol",
+                "selected byte peer cannot be relocated to the implicit stack-frame anchor",
+            ));
+        };
+        candidate.harts[peer_hart][peer_slot] = relocated_peer;
+
+        let stack_scratch = choose_rendezvous_scratch(
+            &candidate.harts[stack_hart][stack_slot],
+            random_config,
+            rng,
+        )?;
+        let peer_scratch =
+            choose_rendezvous_scratch(&candidate.harts[peer_hart][peer_slot], random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let (stack_prefix, peer_prefix) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            rng.random(),
+            poll_budget,
+            stack_hart as u32,
+            stack_scratch,
+            peer_hart as u32,
+            peer_scratch,
+            random_config.isa_profile.xlen,
+        )?;
+        candidate.harts[stack_hart][stack_slot]
+            .pre_instructions
+            .splice(0..0, stack_prefix);
+        candidate.harts[peer_hart][peer_slot]
+            .pre_instructions
+            .splice(0..0, peer_prefix);
+
+        let original_stack_opcode = candidate.harts[stack_hart][stack_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart stack-frame protocol",
+                    "selected stack target has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let original_peer_opcode = candidate.harts[peer_hart][peer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart stack-frame protocol",
+                    "selected byte peer has no original typed opcode",
+                )
+            })?
+            .to_string();
+
+        reserved[stack_hart].insert(stack_slot);
+        reserved[peer_hart].insert(peer_slot);
+        candidate.plan.protected_sequence_indices[stack_hart].insert(stack_slot);
+        candidate.plan.protected_sequence_indices[peer_hart].insert(peer_slot);
+        candidate.plan.shared_base_address_sequence_indices[stack_hart].insert(stack_slot);
+        candidate.plan.shared_base_address_sequence_indices[peer_hart].insert(peer_slot);
+        candidate
+            .plan
+            .cross_hart_stack_frame_protocols
+            .push(CrossHartStackFrameProtocolRecord {
+                pair_index,
+                scenario,
+                stack_operation: stack_info.setup.operation,
+                stack_hart_id: stack_hart as u32,
+                stack_slot,
+                original_typed_stack_opcode: original_stack_opcode,
+                peer_hart_id: peer_hart as u32,
+                peer_slot,
+                original_typed_peer_opcode: original_peer_opcode,
+                initial_stack_pointer: stack_info.initial_stack_pointer,
+                stack_adjustment: stack_info.setup.stack_adjustment,
+                register_count: stack_info.setup.register_count,
+                register_word_bytes: stack_info.register_word_bytes,
+                active_byte_anchor_address: stack_info.active_byte_anchor_address,
+                poll_budget,
+                stack_helper_registers: stack_scratch.registers(),
+                peer_helper_registers: peer_scratch.registers(),
+            });
     }
     candidate.plan.generator_loops_are_bounded = true;
     *program = candidate;
@@ -3363,6 +3629,12 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_stack_frame_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        rng,
+    )?;
     append_bounded_cross_hart_fence_protocols_with_rng(
         &mut program,
         random_config,
@@ -3594,6 +3866,7 @@ where
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
         cross_hart_vector_memory_protocols: Vec::new(),
+        cross_hart_stack_frame_protocols: Vec::new(),
         cross_hart_lr_sc_protocols: Vec::new(),
         register_dependency_plans: Vec::new(),
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
@@ -4590,10 +4863,11 @@ mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
-        CrossHartFenceScenario, CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario,
-        CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig,
-        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
-        PseudoInstruction, RandomConfig, XLenImmediate,
+        CrossHartFenceScenario, CrossHartStackFrameConfig, CrossHartStackFrameScenario,
+        CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
+        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
+        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
+        XLenImmediate,
     };
 
     use super::*;
@@ -5211,6 +5485,117 @@ mod tests {
         .expect_err("masked target must not be silently changed to unmasked");
         assert!(error.to_string().contains("masked target"));
         assert_eq!(program, original, "failed adapter must be transactional");
+    }
+
+    #[test]
+    fn cross_hart_stack_frame_protocol_covers_push_and_nonreturning_pop() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (13, 13);
+        multihart.cross_hart_stack_frame_config = Some(CrossHartStackFrameConfig {
+            pair_count: 2,
+            scenarios: vec![
+                CrossHartStackFrameScenario::PushWithPlainByteLoad,
+                CrossHartStackFrameScenario::PopWithPlainByteStore,
+            ],
+        });
+        let mut sequence_rng = StdRng::seed_from_u64(0x5a43_4d50_5f53_4551);
+        let push = crate::build_instruction_sequence(
+            RiscvInstruction::decode_asm_with_context(
+                "cm.push {ra, s0-s1}, -32",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode cm.push"),
+            &mut sequence_rng,
+            &random,
+        )
+        .expect("build safe cm.push sequence");
+        let pop = crate::build_instruction_sequence(
+            RiscvInstruction::decode_asm_with_context(
+                "cm.pop {ra, s0-s1}, 32",
+                IsaDecodeContext::RV64,
+            )
+            .expect("decode cm.pop"),
+            &mut sequence_rng,
+            &random,
+        )
+        .expect("build safe cm.pop sequence");
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![push, pop],
+                vec![
+                    memory_sequence("lb x8, 0(x6)", 0x8800),
+                    memory_sequence("sb x9, 0(x6)", 0x8810),
+                ],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5a43_4d50_5f42_4153),
+        )
+        .expect("base Zcmp/byte streams");
+        append_bounded_cross_hart_stack_frame_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5a43_4d50_5f41_5050),
+        )
+        .expect("bounded stack-frame protocols");
+
+        assert_eq!(program.plan.cross_hart_stack_frame_protocols.len(), 2);
+        assert_eq!(
+            program
+                .plan
+                .cross_hart_stack_frame_protocols
+                .iter()
+                .map(|record| record.scenario)
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                CrossHartStackFrameScenario::PushWithPlainByteLoad,
+                CrossHartStackFrameScenario::PopWithPlainByteStore,
+            ])
+        );
+        for record in &program.plan.cross_hart_stack_frame_protocols {
+            assert_eq!(record.poll_budget, 13);
+            assert_eq!(record.register_count, 3);
+            assert_eq!(record.register_word_bytes, 8);
+            assert_eq!(record.stack_adjustment, 32);
+            let expected_anchor = match record.stack_operation {
+                StackFrameSequenceOperation::Push => record.initial_stack_pointer - 24,
+                StackFrameSequenceOperation::Pop => record.initial_stack_pointer + 8,
+                StackFrameSequenceOperation::PopReturn => panic!("pop-return must be excluded"),
+            };
+            assert_eq!(record.active_byte_anchor_address, expected_anchor);
+            let stack = &program.harts[record.stack_hart_id as usize][record.stack_slot];
+            let peer = &program.harts[record.peer_hart_id as usize][record.peer_slot];
+            assert_eq!(first_effective_address(peer).unwrap().0, expected_anchor);
+            assert_eq!(
+                stack
+                    .instruction
+                    .sequence_stack_frame_setup()
+                    .unwrap()
+                    .operation,
+                record.stack_operation
+            );
+            for sequence in [stack, peer] {
+                let prefix = sequence
+                    .pre_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                assert!(prefix.iter().any(|line| line.ends_with(", 13")));
+                assert!(prefix.iter().any(|line| line.starts_with("bnez ")));
+            }
+            assert!(
+                program.plan.protected_sequence_indices[record.stack_hart_id as usize]
+                    .contains(&record.stack_slot)
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.peer_hart_id as usize]
+                    .contains(&record.peer_slot)
+            );
+        }
+        assert!(program.plan.generator_loops_are_bounded);
     }
 
     #[test]
