@@ -472,6 +472,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub asid: u16,
     #[serde(default)]
     pub vmid: u16,
+    #[serde(default)]
+    pub asid_width_bits: u8,
+    #[serde(default)]
+    pub vmid_width_bits: u8,
+    #[serde(default)]
+    pub target_identifier_value: Option<u16>,
+    #[serde(default)]
+    pub target_identifier_zero_value_uses_nonzero_register: bool,
     pub virtual_alias_offset_bytes: u64,
     pub old_page_label: String,
     pub new_page_label: String,

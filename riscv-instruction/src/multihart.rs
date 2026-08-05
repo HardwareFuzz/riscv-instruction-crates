@@ -4581,6 +4581,38 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             ),
         ));
     }
+    let (asid_width_bits, vmid_width_bits, maximum_asid, maximum_vmid) = match capabilities.xlen {
+        XLen::X32 => (9, 7, 0x01ff, 0x007f),
+        XLen::X64 => (16, 14, u16::MAX, 0x3fff),
+    };
+    if let Some(value) = active_config
+        .asid_values
+        .iter()
+        .copied()
+        .find(|value| *value > maximum_asid)
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            format!(
+                "ASID value {value} exceeds the {asid_width_bits}-bit {:?} active-translation contract; the generator will not clamp it",
+                capabilities.xlen
+            ),
+        ));
+    }
+    if let Some(value) = active_config
+        .vmid_values
+        .iter()
+        .copied()
+        .find(|value| *value > maximum_vmid)
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            format!(
+                "VMID value {value} exceeds the {vmid_width_bits}-bit {:?} active-translation contract; the generator will not clamp it",
+                capabilities.xlen
+            ),
+        ));
+    }
 
     let mut scheduled_targets = Vec::with_capacity(active_config.pair_count);
     while scheduled_targets.len() < active_config.pair_count {
@@ -4603,6 +4635,51 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         scheduled_pte_globalities.extend(cycle);
     }
     scheduled_pte_globalities.truncate(active_config.pair_count);
+    let asid_pair_count = scheduled_targets
+        .iter()
+        .filter(|target| target.translation_stage().uses_asid())
+        .count();
+    let mut scheduled_asids = Vec::with_capacity(asid_pair_count);
+    while scheduled_asids.len() < asid_pair_count {
+        let mut cycle = active_config.asid_values.clone();
+        cycle.shuffle(rng);
+        scheduled_asids.extend(cycle);
+    }
+    scheduled_asids.truncate(asid_pair_count);
+    let mut asid_iter = scheduled_asids.into_iter();
+    let vmid_pair_count = scheduled_targets
+        .iter()
+        .filter(|target| target.translation_stage().uses_vmid())
+        .count();
+    let mut scheduled_vmids = Vec::with_capacity(vmid_pair_count);
+    while scheduled_vmids.len() < vmid_pair_count {
+        let mut cycle = active_config.vmid_values.clone();
+        cycle.shuffle(rng);
+        scheduled_vmids.extend(cycle);
+    }
+    scheduled_vmids.truncate(vmid_pair_count);
+    let mut vmid_iter = scheduled_vmids.into_iter();
+    let scheduled_identifiers = scheduled_targets
+        .iter()
+        .map(|target| {
+            let stage = target.translation_stage();
+            let asid = if stage.uses_asid() {
+                asid_iter
+                    .next()
+                    .expect("validated ASID denominator covers every relevant active target")
+            } else {
+                0
+            };
+            let vmid = if stage.uses_vmid() {
+                vmid_iter
+                    .next()
+                    .expect("validated VMID denominator covers every relevant active target")
+            } else {
+                0
+            };
+            (asid, vmid)
+        })
+        .collect::<Vec<_>>();
     let operand_target_count = scheduled_targets
         .iter()
         .filter(|target| target.has_scope_operands())
@@ -4654,21 +4731,25 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
     } else {
         8_u64 << 60
     };
-    let satp_asid = if capabilities.xlen == XLen::X32 {
-        1_u64 << 22
+    let identifier_shift = if capabilities.xlen == XLen::X32 {
+        22
     } else {
-        1_u64 << 44
+        44
     };
     const PAGE_BYTES: u32 = 4096;
 
     let mut candidate = program.clone();
     for (
         pair_index,
-        (((target, scenario), pte_globality), (mut invalidator_hart, mut writer_hart)),
+        (
+            (((target, scenario), pte_globality), (asid, vmid)),
+            (mut invalidator_hart, mut writer_hart),
+        ),
     ) in scheduled_targets
         .into_iter()
         .zip(scheduled_scenarios)
         .zip(scheduled_pte_globalities)
+        .zip(scheduled_identifiers)
         .zip(scheduled_edges)
         .enumerate()
     {
@@ -4717,6 +4798,13 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             )
         });
         let target_is_g_stage = translation_stage.is_g_stage_target();
+        let asid_bits = u64::from(asid) << identifier_shift;
+        let vmid_bits = u64::from(vmid) << identifier_shift;
+        let primary_identifier_bits = if target_is_g_stage {
+            vmid_bits
+        } else {
+            asid_bits
+        };
         let two_stage_translation = translation_stage.uses_two_stage_translation();
         let root_page_table_bytes = if target_is_g_stage {
             4 * PAGE_BYTES
@@ -5311,7 +5399,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             ))?,
             protocol_li(
                 invalidator_scratch.loaded,
-                satp_mode | satp_asid,
+                satp_mode | primary_identifier_bits,
                 LoadImmediatePurpose::CsrValue,
                 capabilities.xlen,
             )?,
@@ -5422,7 +5510,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     ))?,
                     protocol_li(
                         invalidator_scratch.loaded,
-                        satp_mode | satp_asid,
+                        satp_mode | vmid_bits,
                         LoadImmediatePurpose::CsrValue,
                         capabilities.xlen,
                     )?,
@@ -5476,7 +5564,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     ))?,
                     protocol_li(
                         invalidator_scratch.loaded,
-                        satp_mode | satp_asid,
+                        satp_mode | asid_bits,
                         LoadImmediatePurpose::CsrValue,
                         capabilities.xlen,
                     )?,
@@ -5554,7 +5642,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         if identifier_register.is_some() {
             invalidator_pre.push(protocol_li(
                 invalidator_scratch.identifier,
-                1,
+                u64::from(if target_is_g_stage { vmid } else { asid }),
                 LoadImmediatePurpose::Generic,
                 capabilities.xlen,
             )?);
@@ -6186,12 +6274,18 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 two_stage_translation,
                 vs_stage_translation_mode,
                 g_stage_translation_mode,
-                asid: if translation_stage == CrossHartActiveTranslationStage::GStage {
-                    0
-                } else {
-                    1
-                },
-                vmid: u16::from(g_root_page_table_label.is_some()),
+                asid,
+                vmid,
+                asid_width_bits,
+                vmid_width_bits,
+                target_identifier_value: identifier_register
+                    .map(|_| if target_is_g_stage { vmid } else { asid }),
+                target_identifier_zero_value_uses_nonzero_register: identifier_register.is_some()
+                    && if target_is_g_stage {
+                        vmid == 0
+                    } else {
+                        asid == 0
+                    },
                 virtual_alias_offset_bytes: active_config.virtual_alias_offset_bytes,
                 old_page_label,
                 new_page_label,
@@ -11509,6 +11603,8 @@ mod tests {
                 writable_shared_page_tables: true,
                 identity_mapped_program_region: true,
                 pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
+                asid_values: vec![1],
+                vmid_values: vec![1],
                 remote_shootdown_ipi: None,
                 virtual_alias_offset_bytes,
             }),
@@ -11797,6 +11893,10 @@ mod tests {
                 XLen::X32 => IsaProfile::rv32(),
                 XLen::X64 => IsaProfile::rv64(),
             };
+            let asid_values = match xlen {
+                XLen::X32 => vec![0, 0x01ff],
+                XLen::X64 => vec![0, u16::MAX],
+            };
             let config = MultihartSequenceConfig {
                 interaction_slot_ratio: 0.0,
                 correlated_register_slot_ratio: 0.0,
@@ -11811,6 +11911,8 @@ mod tests {
                     writable_shared_page_tables: true,
                     identity_mapped_program_region: true,
                     pte_globalities: CrossHartActivePteGlobality::ALL.to_vec(),
+                    asid_values: asid_values.clone(),
+                    vmid_values: vec![1],
                     remote_shootdown_ipi: Some(remote_ipi.clone()),
                     virtual_alias_offset_bytes: alias_offset,
                 }),
@@ -11836,6 +11938,15 @@ mod tests {
             );
             assert_eq!(globality_counts.len(), 2);
             assert!(globality_counts.values().all(|count| *count == 2));
+            let asid_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.asid).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(asid_counts.len(), asid_values.len());
+            assert!(asid_counts.values().all(|count| *count == 2));
             for record in &program.plan.cross_hart_active_satp_protocols {
                 assert!(record.remote_shootdown);
                 assert!(!record.local_invalidation_only);
@@ -11853,6 +11964,30 @@ mod tests {
                 );
                 assert_eq!(record.original_typed_invalidation_opcode, "sfence.vma");
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                assert!(asid_values.contains(&record.asid));
+                assert_eq!(record.vmid, 0);
+                assert_eq!(
+                    record.asid_width_bits,
+                    if xlen == XLen::X32 { 9 } else { 16 }
+                );
+                assert_eq!(
+                    record.vmid_width_bits,
+                    if xlen == XLen::X32 { 7 } else { 14 }
+                );
+                assert_eq!(
+                    record.target_identifier_value,
+                    record
+                        .operand_scope
+                        .is_some_and(CrossHartTranslationFenceScope::uses_identifier_operand)
+                        .then_some(record.asid)
+                );
+                assert_eq!(
+                    record.target_identifier_zero_value_uses_nonzero_register,
+                    record.asid == 0
+                        && record
+                            .operand_scope
+                            .is_some_and(CrossHartTranslationFenceScope::uses_identifier_operand)
+                );
                 assert!(record.generator_waits_are_bounded);
                 let expected_leaf_flags = 0xc7 | record.pte_globality.pte_flag_bits();
                 assert_eq!(record.initial_leaf_pte_flag_bits, expected_leaf_flags);
@@ -11986,6 +12121,8 @@ mod tests {
                 writable_shared_page_tables: true,
                 identity_mapped_program_region: true,
                 pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
+                asid_values: vec![1],
+                vmid_values: vec![1],
                 remote_shootdown_ipi: Some(CrossHartRemoteShootdownIpiConfig {
                     machine_software_interrupt_mmio_base_address: 0x1_0000_0000,
                     ..remote_ipi
@@ -12110,6 +12247,10 @@ mod tests {
                 XLen::X32 => IsaProfile::rv32(),
                 XLen::X64 => IsaProfile::rv64(),
             };
+            let (asid_values, vmid_values) = match xlen {
+                XLen::X32 => (vec![0, 1, 0x01ff], vec![0, 1, 0x007f]),
+                XLen::X64 => (vec![0, 1, u16::MAX], vec![0, 1, 0x3fff]),
+            };
             let active_targets = match translation_stage {
                 CrossHartActiveTranslationStage::VsStage => {
                     CrossHartActiveSatpTarget::VS_STAGE_ALL.to_vec()
@@ -12130,7 +12271,7 @@ mod tests {
                 correlated_register_slot_ratio: 0.0,
                 poll_budget_range: (64, 64),
                 cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
-                    pair_count: 8,
+                    pair_count: 12,
                     scenarios: vec![
                         CrossHartActiveSatpScenario::ValidToInvalid,
                         CrossHartActiveSatpScenario::InvalidToValid,
@@ -12142,6 +12283,8 @@ mod tests {
                     writable_shared_page_tables: true,
                     identity_mapped_program_region: true,
                     pte_globalities: CrossHartActivePteGlobality::ALL.to_vec(),
+                    asid_values: asid_values.clone(),
+                    vmid_values: vmid_values.clone(),
                     remote_shootdown_ipi: None,
                     virtual_alias_offset_bytes: alias_offset,
                 }),
@@ -12157,7 +12300,7 @@ mod tests {
             )
             .expect("complete active virtual-translation fault-transition matrix");
 
-            assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 8);
+            assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 12);
             let target_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
                 HashMap::new(),
                 |mut counts, record| {
@@ -12166,7 +12309,7 @@ mod tests {
                 },
             );
             assert_eq!(target_counts.len(), 2);
-            assert!(target_counts.values().all(|count| *count == 4));
+            assert!(target_counts.values().all(|count| *count == 6));
             let scenario_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
                 HashMap::new(),
                 |mut counts, record| {
@@ -12175,7 +12318,7 @@ mod tests {
                 },
             );
             assert_eq!(scenario_counts.len(), 2);
-            assert!(scenario_counts.values().all(|count| *count == 4));
+            assert!(scenario_counts.values().all(|count| *count == 6));
             let globality_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
                 HashMap::new(),
                 |mut counts, record| {
@@ -12184,7 +12327,7 @@ mod tests {
                 },
             );
             assert_eq!(globality_counts.len(), 2);
-            assert!(globality_counts.values().all(|count| *count == 4));
+            assert!(globality_counts.values().all(|count| *count == 6));
             let scope_counts = program
                 .plan
                 .cross_hart_active_satp_protocols
@@ -12195,7 +12338,34 @@ mod tests {
                     counts
                 });
             assert_eq!(scope_counts.len(), 4);
-            assert!(scope_counts.values().all(|count| *count == 2));
+            assert!(scope_counts.values().all(|count| *count == 3));
+
+            let asid_counts = program
+                .plan
+                .cross_hart_active_satp_protocols
+                .iter()
+                .filter(|_| translation_stage.uses_asid())
+                .fold(HashMap::new(), |mut counts, record| {
+                    *counts.entry(record.asid).or_insert(0usize) += 1;
+                    counts
+                });
+            if translation_stage.uses_asid() {
+                assert_eq!(asid_counts.len(), asid_values.len());
+                assert!(asid_counts.values().all(|count| *count == 4));
+            }
+            let vmid_counts = program
+                .plan
+                .cross_hart_active_satp_protocols
+                .iter()
+                .filter(|_| translation_stage.uses_vmid())
+                .fold(HashMap::new(), |mut counts, record| {
+                    *counts.entry(record.vmid).or_insert(0usize) += 1;
+                    counts
+                });
+            if translation_stage.uses_vmid() {
+                assert_eq!(vmid_counts.len(), vmid_values.len());
+                assert!(vmid_counts.values().all(|count| *count == 4));
+            }
 
             for record in &program.plan.cross_hart_active_satp_protocols {
                 assert_eq!(record.translation_stage, translation_stage);
@@ -12229,31 +12399,37 @@ mod tests {
                         4 * 1024
                     }
                 );
+                if translation_stage.uses_asid() {
+                    assert!(asid_values.contains(&record.asid));
+                } else {
+                    assert_eq!(record.asid, 0);
+                }
+                if translation_stage.uses_vmid() {
+                    assert!(vmid_values.contains(&record.vmid));
+                } else {
+                    assert_eq!(record.vmid, 0);
+                }
                 assert_eq!(
-                    record.asid,
-                    if matches!(
-                        translation_stage,
-                        CrossHartActiveTranslationStage::VsStage
-                            | CrossHartActiveTranslationStage::TwoStageVsStage
-                            | CrossHartActiveTranslationStage::TwoStageGStage
-                    ) {
-                        1
-                    } else {
-                        0
-                    }
+                    record.asid_width_bits,
+                    if xlen == XLen::X32 { 9 } else { 16 }
                 );
                 assert_eq!(
-                    record.vmid,
-                    if matches!(
-                        translation_stage,
-                        CrossHartActiveTranslationStage::GStage
-                            | CrossHartActiveTranslationStage::TwoStageVsStage
-                            | CrossHartActiveTranslationStage::TwoStageGStage
-                    ) {
-                        1
-                    } else {
-                        0
-                    }
+                    record.vmid_width_bits,
+                    if xlen == XLen::X32 { 7 } else { 14 }
+                );
+                let expected_identifier = record.operand_scope.and_then(|scope| {
+                    scope.uses_identifier_operand().then_some(
+                        if translation_stage.is_g_stage_target() {
+                            record.vmid
+                        } else {
+                            record.asid
+                        },
+                    )
+                });
+                assert_eq!(record.target_identifier_value, expected_identifier);
+                assert_eq!(
+                    record.target_identifier_zero_value_uses_nonzero_register,
+                    expected_identifier == Some(0)
                 );
                 assert_eq!(
                     record.guest_physical_address_operand_shift,
@@ -12271,7 +12447,7 @@ mod tests {
                 };
                 assert_eq!(
                     record.vs_stage_translation_mode.as_deref(),
-                    if record.asid == 1 {
+                    if translation_stage.uses_asid() {
                         Some(expected_scalar_mode)
                     } else {
                         None
@@ -12279,7 +12455,7 @@ mod tests {
                 );
                 assert_eq!(
                     record.g_stage_translation_mode.as_deref(),
-                    if record.vmid == 1 {
+                    if translation_stage.uses_vmid() {
                         Some(expected_g_mode)
                     } else {
                         None
@@ -12287,14 +12463,28 @@ mod tests {
                 );
                 assert_eq!(
                     record.vs_root_page_table_bytes,
-                    if record.asid == 1 { 4 * 1024 } else { 0 }
+                    if translation_stage.uses_asid() {
+                        4 * 1024
+                    } else {
+                        0
+                    }
                 );
                 assert_eq!(
                     record.g_root_page_table_bytes,
-                    if record.vmid == 1 { 16 * 1024 } else { 0 }
+                    if translation_stage.uses_vmid() {
+                        16 * 1024
+                    } else {
+                        0
+                    }
                 );
-                assert_eq!(record.vs_root_page_table_label.is_some(), record.asid == 1);
-                assert_eq!(record.g_root_page_table_label.is_some(), record.vmid == 1);
+                assert_eq!(
+                    record.vs_root_page_table_label.is_some(),
+                    translation_stage.uses_asid()
+                );
+                assert_eq!(
+                    record.g_root_page_table_label.is_some(),
+                    translation_stage.uses_vmid()
+                );
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
                 let expected_valid_leaf_flags = (if translation_stage.is_g_stage_target() {
                     0xd7
@@ -12493,6 +12683,58 @@ mod tests {
             .expect_err("active virtual-translation matrix requires exact H");
             assert!(error.to_string().contains("exact H capability"));
             assert_eq!(rejected, original);
+        }
+
+        for (xlen, asid_values, vmid_values, expected) in [
+            (XLen::X32, vec![0x0200], vec![1], "ASID value 512"),
+            (XLen::X32, vec![1], vec![0x0080], "VMID value 128"),
+            (XLen::X64, vec![1], vec![0x4000], "VMID value 16384"),
+        ] {
+            let mut random = RandomConfig::default();
+            random.isa_profile = match xlen {
+                XLen::X32 => IsaProfile::rv32(),
+                XLen::X64 => IsaProfile::rv64(),
+            };
+            let config = MultihartSequenceConfig {
+                interaction_slot_ratio: 0.0,
+                correlated_register_slot_ratio: 0.0,
+                poll_budget_range: (64, 64),
+                cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                    pair_count: CrossHartTranslationFenceScope::ALL.len(),
+                    scenarios: vec![CrossHartActiveSatpScenario::ValidToValidRemap],
+                    targets: vec![CrossHartActiveSatpTarget::TwoStageHfenceVvma],
+                    scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                    machine_mode_csr_access: true,
+                    supervisor_mode_execution: true,
+                    writable_shared_page_tables: true,
+                    identity_mapped_program_region: true,
+                    pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
+                    asid_values,
+                    vmid_values,
+                    remote_shootdown_ipi: None,
+                    virtual_alias_offset_bytes: match xlen {
+                        XLen::X32 => 4 * 1024 * 1024,
+                        XLen::X64 => 1024 * 1024 * 1024,
+                    },
+                }),
+                ..MultihartSequenceConfig::default()
+            };
+            let mut rejected = empty_program();
+            let original = rejected.clone();
+            let error = append_bounded_cross_hart_active_satp_protocols_with_rng(
+                &mut rejected,
+                &random,
+                &config,
+                capabilities(xlen),
+                &mut StdRng::seed_from_u64(0x4153_4944_564d_4944 ^ u64::from(xlen.bits())),
+            )
+            .expect_err("out-of-width active translation identifiers must be rejected");
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(error.to_string().contains("will not clamp"), "{error}");
+            assert_eq!(
+                rejected, original,
+                "identifier rejection must leave the program transactionally unchanged"
+            );
         }
     }
 

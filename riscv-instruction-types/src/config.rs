@@ -1110,6 +1110,17 @@ impl CrossHartActiveTranslationStage {
     pub const fn uses_two_stage_translation(self) -> bool {
         matches!(self, Self::TwoStageVsStage | Self::TwoStageGStage)
     }
+
+    pub const fn uses_asid(self) -> bool {
+        !matches!(self, Self::GStage)
+    }
+
+    pub const fn uses_vmid(self) -> bool {
+        matches!(
+            self,
+            Self::GStage | Self::TwoStageVsStage | Self::TwoStageGStage
+        )
+    }
 }
 
 /// Ordered active-translation update domains.  The initial family changes a
@@ -1151,6 +1162,14 @@ impl CrossHartActivePteGlobality {
 
 fn default_cross_hart_active_pte_globalities() -> Vec<CrossHartActivePteGlobality> {
     vec![CrossHartActivePteGlobality::NonGlobal]
+}
+
+fn default_cross_hart_active_asid_values() -> Vec<u16> {
+    vec![1]
+}
+
+fn default_cross_hart_active_vmid_values() -> Vec<u16> {
+    vec![1]
 }
 
 /// Explicit platform contract for delivering a machine software interrupt to
@@ -1248,6 +1267,16 @@ pub struct CrossHartActiveSatpConfig {
     pub identity_mapped_program_region: bool,
     #[serde(default = "default_cross_hart_active_pte_globalities")]
     pub pte_globalities: Vec<CrossHartActivePteGlobality>,
+    /// Explicit ASID values used by every configured host/VS translation
+    /// stage.  RV32 accepts 9 bits and RV64 accepts 16 bits; the generator
+    /// rejects out-of-width values instead of truncating them.
+    #[serde(default = "default_cross_hart_active_asid_values")]
+    pub asid_values: Vec<u16>,
+    /// Explicit VMID values used by every configured G translation stage.
+    /// RV32 accepts 7 bits and RV64 accepts 14 bits; the generator rejects
+    /// out-of-width values instead of truncating them.
+    #[serde(default = "default_cross_hart_active_vmid_values")]
+    pub vmid_values: Vec<u16>,
     #[serde(default)]
     pub remote_shootdown_ipi: Option<CrossHartRemoteShootdownIpiConfig>,
     /// RV32 requires exactly 4 MiB and RV64 exactly 1 GiB so the synthetic
@@ -1269,6 +1298,16 @@ impl CrossHartActiveSatpConfig {
             "CrossHartActiveSatpConfig",
             "pte_globalities",
             &self.pte_globalities,
+        )?;
+        validate_unique_nonempty_domain(
+            "CrossHartActiveSatpConfig",
+            "asid_values",
+            &self.asid_values,
+        )?;
+        validate_unique_nonempty_domain(
+            "CrossHartActiveSatpConfig",
+            "vmid_values",
+            &self.vmid_values,
         )?;
         if let Some(remote_ipi) = &self.remote_shootdown_ipi {
             remote_ipi.validate()?;
@@ -1312,6 +1351,34 @@ impl CrossHartActiveSatpConfig {
                     self.scopes.len()
                 ),
             ));
+        }
+        for (field, relevant_targets, values) in [
+            (
+                "asid_values",
+                self.targets
+                    .iter()
+                    .filter(|target| target.translation_stage().uses_asid())
+                    .count(),
+                self.asid_values.len(),
+            ),
+            (
+                "vmid_values",
+                self.targets
+                    .iter()
+                    .filter(|target| target.translation_stage().uses_vmid())
+                    .count(),
+                self.vmid_values.len(),
+            ),
+        ] {
+            let relevant_pair_count = self.pair_count / self.targets.len() * relevant_targets;
+            if relevant_pair_count != 0 && relevant_pair_count % values != 0 {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    format!(
+                        "the configured pair/target domain yields {relevant_pair_count} active translations using {field}, which must be an exact multiple of value count {values}; no identifier value may be silently omitted"
+                    ),
+                ));
+            }
         }
         for (field, enabled) in [
             ("machine_mode_csr_access", self.machine_mode_csr_access),
