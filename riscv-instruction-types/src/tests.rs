@@ -1358,6 +1358,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
         supervisor_mode_execution: true,
         writable_shared_page_tables: true,
         identity_mapped_program_region: true,
+        remote_shootdown_ipi: None,
         virtual_alias_offset_bytes: 1024 * 1024 * 1024,
     };
     MultihartSequenceConfig {
@@ -1366,6 +1367,70 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     }
     .validate()
     .expect("the active SATP target/scope matrix has exact denominators and platform opt-ins");
+    let remote_ipi = CrossHartRemoteShootdownIpiConfig {
+        machine_software_interrupt_mmio_base_address: 0x0200_0000,
+        machine_software_interrupt_hart_stride_bytes: 4,
+        machine_software_interrupt_value: 1,
+        writable_machine_software_interrupt_mmio: true,
+        machine_software_interrupt_initially_disabled: true,
+    };
+    MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+            remote_shootdown_ipi: Some(remote_ipi.clone()),
+            ..active_satp.clone()
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("remote shootdown requires an explicit writable MSIP platform contract");
+    for (invalid, expected) in [
+        (
+            CrossHartRemoteShootdownIpiConfig {
+                machine_software_interrupt_hart_stride_bytes: 0,
+                ..remote_ipi.clone()
+            },
+            "stride_bytes",
+        ),
+        (
+            CrossHartRemoteShootdownIpiConfig {
+                machine_software_interrupt_hart_stride_bytes: 6,
+                ..remote_ipi.clone()
+            },
+            "stride_bytes",
+        ),
+        (
+            CrossHartRemoteShootdownIpiConfig {
+                machine_software_interrupt_value: 2,
+                ..remote_ipi.clone()
+            },
+            "exactly one",
+        ),
+        (
+            CrossHartRemoteShootdownIpiConfig {
+                writable_machine_software_interrupt_mmio: false,
+                ..remote_ipi.clone()
+            },
+            "writable_machine_software_interrupt_mmio",
+        ),
+        (
+            CrossHartRemoteShootdownIpiConfig {
+                machine_software_interrupt_initially_disabled: false,
+                ..remote_ipi.clone()
+            },
+            "initially_disabled",
+        ),
+    ] {
+        let error = MultihartSequenceConfig {
+            cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                remote_shootdown_ipi: Some(invalid),
+                ..active_satp.clone()
+            }),
+            ..valid.clone()
+        }
+        .validate()
+        .expect_err("invalid remote IPI contracts must be rejected without substitution");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
     MultihartSequenceConfig {
         cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
             scenarios: vec![

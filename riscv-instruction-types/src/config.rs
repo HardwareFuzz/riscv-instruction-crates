@@ -1118,6 +1118,55 @@ pub enum CrossHartActiveSatpScenario {
     InvalidToValid,
 }
 
+/// Explicit platform contract for delivering a machine software interrupt to
+/// the hart that owns an active translation context.  The generator never
+/// guesses a CLINT/ACLINT layout: callers must provide the writable MMIO base
+/// and per-hart stride, and must guarantee that MSIE starts disabled so the
+/// bounded capsule can restore that bit without another saved CSR register.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartRemoteShootdownIpiConfig {
+    pub machine_software_interrupt_mmio_base_address: u64,
+    pub machine_software_interrupt_hart_stride_bytes: u32,
+    pub machine_software_interrupt_value: u32,
+    pub writable_machine_software_interrupt_mmio: bool,
+    pub machine_software_interrupt_initially_disabled: bool,
+}
+
+impl CrossHartRemoteShootdownIpiConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.machine_software_interrupt_hart_stride_bytes < 4
+            || !self
+                .machine_software_interrupt_hart_stride_bytes
+                .is_multiple_of(4)
+        {
+            return Err(RandomGenerationError::new(
+                "CrossHartRemoteShootdownIpiConfig",
+                "machine_software_interrupt_hart_stride_bytes must be a nonzero multiple of four",
+            ));
+        }
+        if self.machine_software_interrupt_value != 1 {
+            return Err(RandomGenerationError::new(
+                "CrossHartRemoteShootdownIpiConfig",
+                "machine_software_interrupt_value must be exactly one; the generator will not substitute a platform-specific assertion value",
+            ));
+        }
+        if !self.writable_machine_software_interrupt_mmio {
+            return Err(RandomGenerationError::new(
+                "CrossHartRemoteShootdownIpiConfig",
+                "writable_machine_software_interrupt_mmio must be explicitly true",
+            ));
+        }
+        if !self.machine_software_interrupt_initially_disabled {
+            return Err(RandomGenerationError::new(
+                "CrossHartRemoteShootdownIpiConfig",
+                "machine_software_interrupt_initially_disabled must be explicitly true so MSIE restoration is exact",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl CrossHartActiveSatpScenario {
     pub const ALL: [Self; 3] = [
         Self::ValidToValidRemap,
@@ -1162,6 +1211,8 @@ pub struct CrossHartActiveSatpConfig {
     pub supervisor_mode_execution: bool,
     pub writable_shared_page_tables: bool,
     pub identity_mapped_program_region: bool,
+    #[serde(default)]
+    pub remote_shootdown_ipi: Option<CrossHartRemoteShootdownIpiConfig>,
     /// RV32 requires exactly 4 MiB and RV64 exactly 1 GiB so the synthetic
     /// alias uses another root-table entry while preserving its page offset.
     pub virtual_alias_offset_bytes: u64,
@@ -1177,6 +1228,9 @@ impl CrossHartActiveSatpConfig {
         }
         validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "scenarios", &self.scenarios)?;
         validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "targets", &self.targets)?;
+        if let Some(remote_ipi) = &self.remote_shootdown_ipi {
+            remote_ipi.validate()?;
+        }
         let scoped_targets_per_cycle = self
             .targets
             .iter()

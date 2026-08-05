@@ -4742,6 +4742,38 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let invalidator_ack_poll_budget =
             rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
         let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(8).min(8_192);
+        let remote_ipi = active_config.remote_shootdown_ipi.as_ref();
+        let remote_ipi_mmio_address = remote_ipi
+            .map(|ipi| {
+                ipi.machine_software_interrupt_mmio_base_address
+                    .checked_add(
+                        (invalidator_hart as u64)
+                            .checked_mul(u64::from(
+                                ipi.machine_software_interrupt_hart_stride_bytes,
+                            ))
+                            .ok_or_else(|| {
+                                RandomGenerationError::new(
+                                    "cross-hart active SATP protocol",
+                                    "remote IPI per-hart MMIO offset overflowed u64",
+                                )
+                            })?,
+                    )
+                    .ok_or_else(|| {
+                        RandomGenerationError::new(
+                            "cross-hart active SATP protocol",
+                            "remote IPI MMIO address overflowed u64",
+                        )
+                    })
+            })
+            .transpose()?;
+        if capabilities.xlen == XLen::X32
+            && remote_ipi_mmio_address.is_some_and(|address| address > u64::from(u32::MAX))
+        {
+            return Err(RandomGenerationError::new(
+                "cross-hart active SATP protocol",
+                "remote IPI MMIO address exceeds RV32 address width",
+            ));
+        }
         let prefix = format!(".Lriscv_cross_hart_active_satp_{pair_index}");
         let old_page_label = format!("{prefix}_old_page");
         let new_page_label = format!("{prefix}_new_page");
@@ -4766,8 +4798,31 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let machine_resume_label = format!("{prefix}_machine_resume");
         let writer_wait_label = format!("{prefix}_writer_wait_request");
         let writer_go_label = format!("{prefix}_writer_go");
+        let writer_send_ipi_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_writer_send_ipi"));
+        let writer_after_ipi_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_writer_after_ipi"));
         let invalidator_wait_label = format!("{prefix}_invalidator_wait_ack");
         let invalidator_go_label = format!("{prefix}_invalidator_go");
+        let remote_ipi_handler_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_remote_ipi_handler"));
+        let remote_target_acknowledge_label =
+            remote_ipi.is_some().then(|| acknowledge_label.clone());
+        let remote_wait_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_remote_wait"));
+        let remote_wait_loop_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_remote_wait_loop"));
+        let remote_execute_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_remote_execute"));
+        let remote_target_done_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_remote_target_done"));
         let old_page_value = match capabilities.xlen {
             XLen::X32 => 0x1357_0000 | pair_index as u64,
             XLen::X64 => 0x1357_9bdf_0000_0000 | pair_index as u64,
@@ -5453,38 +5508,6 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
             decode("mret")?,
             label(&machine_after_first_label),
-            lla(invalidator_scratch.handshake_base, &request_label)?,
-            protocol_li(
-                invalidator_scratch.signal,
-                1,
-                LoadImmediatePurpose::Generic,
-                capabilities.xlen,
-            )?,
-            decode(&format!(
-                "sw x{}, 0(x{})",
-                invalidator_scratch.signal, invalidator_scratch.handshake_base
-            ))?,
-            decode("fence rw, rw")?,
-            lla(invalidator_scratch.handshake_base, &acknowledge_label)?,
-            protocol_li(
-                invalidator_scratch.counter,
-                u64::from(invalidator_ack_poll_budget),
-                LoadImmediatePurpose::Generic,
-                capabilities.xlen,
-            )?,
-            label(&invalidator_wait_label),
-            decode(&format!(
-                "lw x{}, 0(x{})",
-                invalidator_scratch.loaded, invalidator_scratch.handshake_base
-            ))?,
-            bnez(invalidator_scratch.loaded, &invalidator_go_label)?,
-            decode(&format!(
-                "addi x{}, x{}, -1",
-                invalidator_scratch.counter, invalidator_scratch.counter
-            ))?,
-            bnez(invalidator_scratch.counter, &invalidator_wait_label)?,
-            label(&invalidator_go_label),
-            decode("fence rw, rw")?,
         ]);
         if address_register.is_some() {
             invalidator_pre.push(if target_is_g_stage {
@@ -5507,21 +5530,155 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 capabilities.xlen,
             )?);
         }
-        invalidator_pre.extend([
-            lla(invalidator_scratch.data, &target_trap_label)?,
-            decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
-            jump(&target_execute_label),
-            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
-            label(&target_trap_label),
-            decode(&format!("csrrs x{}, mepc, x0", invalidator_scratch.data))?,
-            decode(&format!(
-                "addi x{}, x{}, 4",
-                invalidator_scratch.data, invalidator_scratch.data
-            ))?,
-            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
-            decode("mret")?,
-            label(&target_execute_label),
-        ]);
+        if let (Some(remote_handler), Some(remote_wait), Some(remote_mmio_address)) = (
+            remote_ipi_handler_label.as_deref(),
+            remote_wait_label.as_deref(),
+            remote_ipi_mmio_address,
+        ) {
+            // Clear a stale platform request before enabling MSIE, install the
+            // interrupt entry, publish the peer request, then jump over the
+            // handler into a bounded wait.  The interrupt handler only records
+            // delivery and returns: the original invalidation target runs in
+            // the normal M-mode continuation, so a target illegal-instruction
+            // trap cannot overwrite the outer interrupt's mepc/mstatus state.
+            // Both delivery and timeout converge on one target label.
+            invalidator_pre.extend([
+                protocol_li(
+                    invalidator_scratch.handshake_base,
+                    remote_mmio_address,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                protocol_li(
+                    invalidator_scratch.signal,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    invalidator_scratch.counter,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                lla(invalidator_scratch.data, remote_handler)?,
+                decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+                protocol_li(
+                    invalidator_scratch.data,
+                    8,
+                    LoadImmediatePurpose::CsrValue,
+                    capabilities.xlen,
+                )?,
+                decode(&format!("csrrs x0, mie, x{}", invalidator_scratch.data))?,
+                decode(&format!("csrrs x0, mstatus, x{}", invalidator_scratch.data))?,
+                lla(invalidator_scratch.handshake_base, &request_label)?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                decode("fence rw, rw")?,
+                jump(remote_wait),
+                RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                label(remote_handler),
+                protocol_li(
+                    invalidator_scratch.handshake_base,
+                    remote_mmio_address,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                protocol_li(
+                    invalidator_scratch.signal,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode("mret")?,
+                RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                label(&target_trap_label),
+                decode(&format!("csrrs x{}, mepc, x0", invalidator_scratch.data))?,
+                decode(&format!(
+                    "addi x{}, x{}, 4",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                decode("mret")?,
+                label(&target_execute_label),
+            ]);
+        } else {
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, &request_label)?,
+                protocol_li(
+                    invalidator_scratch.signal,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.signal, invalidator_scratch.handshake_base
+                ))?,
+                decode("fence rw, rw")?,
+                lla(invalidator_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    invalidator_scratch.counter,
+                    u64::from(invalidator_ack_poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(&invalidator_wait_label),
+                decode(&format!(
+                    "lw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                bnez(invalidator_scratch.loaded, &invalidator_go_label)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    invalidator_scratch.counter, invalidator_scratch.counter
+                ))?,
+                bnez(invalidator_scratch.counter, &invalidator_wait_label)?,
+                label(&invalidator_go_label),
+                decode("fence rw, rw")?,
+                lla(invalidator_scratch.data, &target_trap_label)?,
+                decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+                jump(&target_execute_label),
+                RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                label(&target_trap_label),
+                decode(&format!("csrrs x{}, mepc, x0", invalidator_scratch.data))?,
+                decode(&format!(
+                    "addi x{}, x{}, 4",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                decode("mret")?,
+                label(&target_execute_label),
+            ]);
+        }
 
         let mut invalidator_post = Vec::new();
         let svinval_sequence_bracketed = append_svinval_bracket(
@@ -5530,6 +5687,112 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             &mut invalidator_pre,
             &mut invalidator_post,
         )?;
+        if let (
+            Some(remote_wait),
+            Some(remote_wait_loop),
+            Some(remote_execute),
+            Some(remote_target_done),
+            Some(remote_mmio_address),
+        ) = (
+            remote_wait_label.as_deref(),
+            remote_wait_loop_label.as_deref(),
+            remote_execute_label.as_deref(),
+            remote_target_done_label.as_deref(),
+            remote_ipi_mmio_address,
+        ) {
+            invalidator_post.extend([
+                bnez(invalidator_scratch.counter, remote_target_done)?,
+                label(remote_wait),
+                protocol_li(
+                    invalidator_scratch.counter,
+                    u64::from(writer_request_poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(remote_wait_loop),
+                bnez(invalidator_scratch.signal, remote_execute)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    invalidator_scratch.counter, invalidator_scratch.counter
+                ))?,
+                bnez(invalidator_scratch.counter, remote_wait_loop)?,
+                label(remote_execute),
+                protocol_li(
+                    invalidator_scratch.data,
+                    8,
+                    LoadImmediatePurpose::CsrValue,
+                    capabilities.xlen,
+                )?,
+                decode(&format!("csrrc x0, mie, x{}", invalidator_scratch.data))?,
+                decode(&format!("csrrc x0, mstatus, x{}", invalidator_scratch.data))?,
+                protocol_li(
+                    invalidator_scratch.handshake_base,
+                    remote_mmio_address,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                protocol_li(
+                    invalidator_scratch.counter,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                lla(invalidator_scratch.data, &target_trap_label)?,
+                decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+                jump(&target_execute_label),
+                label(remote_target_done),
+            ]);
+        }
+        if let Some(remote_mmio_address) = remote_ipi_mmio_address {
+            invalidator_post.extend([
+                lla(invalidator_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                decode("fence rw, rw")?,
+                protocol_li(
+                    invalidator_scratch.data,
+                    8,
+                    LoadImmediatePurpose::CsrValue,
+                    capabilities.xlen,
+                )?,
+                decode(&format!("csrrc x0, mie, x{}", invalidator_scratch.data))?,
+                decode(&format!("csrrc x0, mstatus, x{}", invalidator_scratch.data))?,
+                protocol_li(
+                    invalidator_scratch.handshake_base,
+                    remote_mmio_address,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    invalidator_scratch.loaded,
+                    0,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+        }
         invalidator_post.extend([
             lla(invalidator_scratch.data, &second_trap_label)?,
             decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
@@ -5661,6 +5924,10 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             ))?,
             bnez(writer_scratch.counter, &writer_wait_label)?,
             label(&writer_go_label),
+            decode(&format!(
+                "addi x{}, x{}, 0",
+                writer_scratch.signal, writer_scratch.loaded
+            ))?,
             lla(writer_scratch.pte_base, &leaf_page_table_label)?,
             lla(writer_scratch.loaded, &old_page_label)?,
             protocol_li(
@@ -5710,14 +5977,37 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 ))?,
             ]);
         }
-        let writer = InstructionSequence {
-            pre_instructions: writer_pre,
-            instruction: decode(&format!(
-                "{entry_store} x{}, 0(x{})",
-                writer_scratch.data, writer_scratch.pte_base
-            ))?,
-            post_instructions: vec![
-                decode("fence rw, rw")?,
+        let mut writer_post = vec![decode("fence rw, rw")?];
+        if let (Some(remote_mmio_address), Some(send_ipi), Some(after_ipi), Some(ipi)) = (
+            remote_ipi_mmio_address,
+            writer_send_ipi_label.as_deref(),
+            writer_after_ipi_label.as_deref(),
+            remote_ipi,
+        ) {
+            writer_post.extend([
+                bnez(writer_scratch.signal, send_ipi)?,
+                jump(after_ipi),
+                label(send_ipi),
+                protocol_li(
+                    writer_scratch.handshake_base,
+                    remote_mmio_address,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                protocol_li(
+                    writer_scratch.data,
+                    u64::from(ipi.machine_software_interrupt_value),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.data, writer_scratch.handshake_base
+                ))?,
+                label(after_ipi),
+            ]);
+        } else {
+            writer_post.extend([
                 lla(writer_scratch.handshake_base, &acknowledge_label)?,
                 protocol_li(
                     writer_scratch.signal,
@@ -5729,7 +6019,15 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     "sw x{}, 0(x{})",
                     writer_scratch.signal, writer_scratch.handshake_base
                 ))?,
-            ],
+            ]);
+        }
+        let writer = InstructionSequence {
+            pre_instructions: writer_pre,
+            instruction: decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                writer_scratch.data, writer_scratch.pte_base
+            ))?,
+            post_instructions: writer_post,
         };
 
         let invalidator_slot = candidate.harts[invalidator_hart].len();
@@ -5880,8 +6178,14 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     == CrossHartActiveTranslationStage::VsStage,
                 vsatp_bare_during_observation: translation_stage
                     == CrossHartActiveTranslationStage::GStage,
-                local_invalidation_only: true,
-                remote_shootdown: false,
+                remote_ipi_mmio_address,
+                remote_ipi_value: remote_ipi.map(|ipi| ipi.machine_software_interrupt_value),
+                remote_ipi_handler_label,
+                remote_ipi_target_acknowledge_label: remote_target_acknowledge_label,
+                remote_ipi_poll_budget: remote_ipi.map(|_| writer_request_poll_budget),
+                remote_ipi_bounded_direct_fallback: remote_ipi.is_some(),
+                local_invalidation_only: remote_ipi.is_none(),
+                remote_shootdown: remote_ipi.is_some(),
                 active_supervisor_load_count: 2,
                 machine_csr_state_restored: true,
                 generator_waits_are_bounded: true,
@@ -9085,13 +9389,13 @@ mod tests {
         CrossHartActiveSatpTarget, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
         CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
-        CrossHartShadowStackConfig, CrossHartShadowStackScenario, CrossHartStackFrameConfig,
-        CrossHartStackFrameScenario, CrossHartTableJumpConfig, CrossHartTableJumpScenario,
-        CrossHartTranslationFenceConfig, CrossHartVectorMemoryConfig,
-        CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
-        IsaDecodeContext, IsaProfile, MemoryAccessConfig, MultihartAddressTopology,
-        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
-        XLenImmediate,
+        CrossHartRemoteShootdownIpiConfig, CrossHartShadowStackConfig,
+        CrossHartShadowStackScenario, CrossHartStackFrameConfig, CrossHartStackFrameScenario,
+        CrossHartTableJumpConfig, CrossHartTableJumpScenario, CrossHartTranslationFenceConfig,
+        CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
+        CrossHartZawrsScenario, IsaDecodeContext, IsaProfile, MemoryAccessConfig,
+        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
+        PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -11140,6 +11444,7 @@ mod tests {
                 supervisor_mode_execution: true,
                 writable_shared_page_tables: true,
                 identity_mapped_program_region: true,
+                remote_shootdown_ipi: None,
                 virtual_alias_offset_bytes,
             }),
             ..MultihartSequenceConfig::default()
@@ -11381,6 +11686,218 @@ mod tests {
     }
 
     #[test]
+    fn active_remote_shootdown_uses_ipi_and_one_bounded_target_path_on_both_xlens() {
+        let empty_program = || MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                interaction_graph: Some(MultihartInteractionGraph::Ring),
+                original_slot_counts: vec![0; 2],
+                final_slot_counts: vec![0; 2],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 2],
+                protected_sequence_indices: vec![BTreeSet::new(); 2],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let capabilities = |xlen| MultihartIsaCapabilities {
+            xlen,
+            zicsr: true,
+            zifencei: false,
+            zimop: false,
+            zicfiss: false,
+            supervisor_mode: true,
+            hypervisor_mode: false,
+            svinval: false,
+            zalrsc: false,
+            zaamo: false,
+            za64rs: false,
+            za128rs: false,
+            zawrs: false,
+        };
+        let remote_ipi = CrossHartRemoteShootdownIpiConfig {
+            machine_software_interrupt_mmio_base_address: 0x0200_0000,
+            machine_software_interrupt_hart_stride_bytes: 4,
+            machine_software_interrupt_value: 1,
+            writable_machine_software_interrupt_mmio: true,
+            machine_software_interrupt_initially_disabled: true,
+        };
+
+        for (xlen, alias_offset, writer_opcode, seed) in [
+            (XLen::X32, 4 * 1024 * 1024, "sw", 0x4950_495f_5256_3332),
+            (XLen::X64, 1024 * 1024 * 1024, "sd", 0x4950_495f_5256_3634),
+        ] {
+            let mut random = RandomConfig::default();
+            random.isa_profile = match xlen {
+                XLen::X32 => IsaProfile::rv32(),
+                XLen::X64 => IsaProfile::rv64(),
+            };
+            let config = MultihartSequenceConfig {
+                interaction_slot_ratio: 0.0,
+                correlated_register_slot_ratio: 0.0,
+                poll_budget_range: (64, 64),
+                cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                    pair_count: CrossHartTranslationFenceScope::ALL.len(),
+                    scenarios: vec![CrossHartActiveSatpScenario::ValidToValidRemap],
+                    targets: vec![CrossHartActiveSatpTarget::SfenceVma],
+                    scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                    machine_mode_csr_access: true,
+                    supervisor_mode_execution: true,
+                    writable_shared_page_tables: true,
+                    identity_mapped_program_region: true,
+                    remote_shootdown_ipi: Some(remote_ipi.clone()),
+                    virtual_alias_offset_bytes: alias_offset,
+                }),
+                ..MultihartSequenceConfig::default()
+            };
+            let mut program = empty_program();
+            append_bounded_cross_hart_active_satp_protocols_with_rng(
+                &mut program,
+                &random,
+                &config,
+                capabilities(xlen),
+                &mut StdRng::seed_from_u64(seed),
+            )
+            .expect("build bounded remote shootdown matrix");
+
+            assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 4);
+            for record in &program.plan.cross_hart_active_satp_protocols {
+                assert!(record.remote_shootdown);
+                assert!(!record.local_invalidation_only);
+                assert!(record.remote_ipi_bounded_direct_fallback);
+                assert_eq!(record.remote_ipi_value, Some(1));
+                assert_eq!(record.remote_ipi_poll_budget, Some(512));
+                assert_eq!(
+                    record.remote_ipi_mmio_address,
+                    Some(0x0200_0000 + u64::from(record.invalidator_hart_id) * 4)
+                );
+                assert_eq!(
+                    record.remote_ipi_target_acknowledge_label.as_deref(),
+                    Some(record.acknowledge_label.as_str())
+                );
+                assert_eq!(record.original_typed_invalidation_opcode, "sfence.vma");
+                assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                assert!(record.generator_waits_are_bounded);
+
+                let invalidator =
+                    &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
+                let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+                assert_eq!(
+                    invalidator.instruction.sequence_catalog_instruction_name(),
+                    Some("sfence.vma")
+                );
+                assert_eq!(
+                    writer.instruction.sequence_catalog_instruction_name(),
+                    Some(writer_opcode)
+                );
+                let pre = invalidator
+                    .pre_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                let post = invalidator
+                    .post_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                let writer_post = writer
+                    .post_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                let handler = record
+                    .remote_ipi_handler_label
+                    .as_deref()
+                    .expect("typed remote handler label");
+                let signal = record.invalidator_helper_registers[4];
+                let counter = record.invalidator_helper_registers[5];
+                assert!(pre.iter().any(|line| line == &format!("{handler}:")));
+                assert!(pre.iter().any(|line| {
+                    line == &format!("csrrs x0, mie, x{}", record.invalidator_helper_registers[2])
+                }));
+                assert!(pre.iter().any(|line| line == "mret"));
+                assert!(post.iter().any(|line| {
+                    line == &format!(
+                        "bnez x{signal}, .Lriscv_cross_hart_active_satp_{}_remote_execute",
+                        record.pair_index
+                    )
+                }));
+                assert!(
+                    post.iter()
+                        .any(|line| { line == &format!("addi x{counter}, x{counter}, -1") })
+                );
+                assert!(post.iter().any(|line| {
+                    line == &format!(
+                        "bnez x{counter}, .Lriscv_cross_hart_active_satp_{}_remote_target_done",
+                        record.pair_index
+                    )
+                }));
+                assert!(writer_post.iter().any(|line| {
+                    line == &format!(
+                        ".Lriscv_cross_hart_active_satp_{}_writer_send_ipi:",
+                        record.pair_index
+                    )
+                }));
+                assert!(writer_post.iter().any(|line| line.starts_with("sw x")));
+
+                let expected_mmio = record.remote_ipi_mmio_address.expect("typed MSIP address");
+                assert!(
+                    invalidator
+                        .pre_instructions
+                        .iter()
+                        .chain(invalidator.post_instructions.iter())
+                        .chain(writer.post_instructions.iter())
+                        .any(|instruction| matches!(
+                            instruction,
+                            RiscvInstruction::Pseudo(PseudoInstruction::LoadImmediate {
+                                immediate,
+                                purpose: LoadImmediatePurpose::Generic,
+                                ..
+                            }) if immediate.as_i64() as u64 == expected_mmio
+                        ))
+                );
+            }
+            assert!(program.plan.generator_loops_are_bounded);
+        }
+
+        let mut rv32 = RandomConfig::default();
+        rv32.isa_profile = IsaProfile::rv32();
+        let invalid_address_config = MultihartSequenceConfig {
+            interaction_slot_ratio: 0.0,
+            correlated_register_slot_ratio: 0.0,
+            poll_budget_range: (64, 64),
+            cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                pair_count: 4,
+                scenarios: vec![CrossHartActiveSatpScenario::ValidToValidRemap],
+                targets: vec![CrossHartActiveSatpTarget::SfenceVma],
+                scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                machine_mode_csr_access: true,
+                supervisor_mode_execution: true,
+                writable_shared_page_tables: true,
+                identity_mapped_program_region: true,
+                remote_shootdown_ipi: Some(CrossHartRemoteShootdownIpiConfig {
+                    machine_software_interrupt_mmio_base_address: 0x1_0000_0000,
+                    ..remote_ipi
+                }),
+                virtual_alias_offset_bytes: 4 * 1024 * 1024,
+            }),
+            ..MultihartSequenceConfig::default()
+        };
+        let mut rejected = empty_program();
+        let original = rejected.clone();
+        let error = append_bounded_cross_hart_active_satp_protocols_with_rng(
+            &mut rejected,
+            &rv32,
+            &invalid_address_config,
+            capabilities(XLen::X32),
+            &mut StdRng::seed_from_u64(0x4950_495f_4f56_4552),
+        )
+        .expect_err("RV32 must reject an out-of-width MSIP address");
+        assert!(error.to_string().contains("exceeds RV32 address width"));
+        assert_eq!(rejected, original);
+    }
+
+    #[test]
     fn active_virtual_translation_family_keeps_vs_and_g_stage_contracts_typed() {
         let empty_program = || MultihartInstructionProgram {
             harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
@@ -11513,6 +12030,7 @@ mod tests {
                     supervisor_mode_execution: true,
                     writable_shared_page_tables: true,
                     identity_mapped_program_region: true,
+                    remote_shootdown_ipi: None,
                     virtual_alias_offset_bytes: alias_offset,
                 }),
                 ..MultihartSequenceConfig::default()

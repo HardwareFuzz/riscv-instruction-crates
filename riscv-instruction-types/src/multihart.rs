@@ -520,6 +520,18 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub hgatp_bare_during_observation: bool,
     #[serde(default)]
     pub vsatp_bare_during_observation: bool,
+    #[serde(default)]
+    pub remote_ipi_mmio_address: Option<u64>,
+    #[serde(default)]
+    pub remote_ipi_value: Option<u32>,
+    #[serde(default)]
+    pub remote_ipi_handler_label: Option<String>,
+    #[serde(default)]
+    pub remote_ipi_target_acknowledge_label: Option<String>,
+    #[serde(default)]
+    pub remote_ipi_poll_budget: Option<u32>,
+    #[serde(default)]
+    pub remote_ipi_bounded_direct_fallback: bool,
     pub local_invalidation_only: bool,
     pub remote_shootdown: bool,
     pub active_supervisor_load_count: u8,
