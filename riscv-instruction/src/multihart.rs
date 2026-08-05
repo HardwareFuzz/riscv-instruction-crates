@@ -5102,7 +5102,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
                     protocol_li(
                         invalidator_scratch.data,
-                        0x800,
+                        0x900,
                         LoadImmediatePurpose::CsrValue,
                         capabilities.xlen,
                     )?,
@@ -5243,7 +5243,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
                     protocol_li(
                         invalidator_scratch.data,
-                        0x800,
+                        0x900,
                         LoadImmediatePurpose::CsrValue,
                         capabilities.xlen,
                     )?,
