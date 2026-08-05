@@ -424,6 +424,7 @@ pub struct CrossHartTranslationFenceProtocolRecord {
 pub enum ActiveSatpLoadExpectation {
     RetireWithMappedValue,
     LoadPageFaultAndResume,
+    LoadGuestPageFaultAndResume,
 }
 
 impl Default for ActiveSatpLoadExpectation {
@@ -458,10 +459,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub original_typed_writer_opcode: String,
     pub translation_mode: String,
     pub asid: u16,
+    #[serde(default)]
+    pub vmid: u16,
     pub virtual_alias_offset_bytes: u64,
     pub old_page_label: String,
     pub new_page_label: String,
     pub root_page_table_label: String,
+    #[serde(default)]
+    pub root_page_table_bytes: u32,
     pub intermediate_page_table_label: Option<String>,
     pub leaf_page_table_label: String,
     pub leaf_pte_entry_offset_bytes: Option<u32>,
@@ -485,6 +490,8 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub writer_request_poll_budget: u32,
     pub address_register: Option<u8>,
     pub identifier_register: Option<u8>,
+    #[serde(default)]
+    pub guest_physical_address_operand_shift: u8,
     pub old_result_register: u8,
     pub new_result_register: u8,
     #[serde(default)]
@@ -497,6 +504,8 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub virtualized_execution: bool,
     #[serde(default)]
     pub hgatp_bare_during_observation: bool,
+    #[serde(default)]
+    pub vsatp_bare_during_observation: bool,
     pub local_invalidation_only: bool,
     pub remote_shootdown: bool,
     pub active_supervisor_load_count: u8,

@@ -955,6 +955,8 @@ pub enum CrossHartActiveSatpTarget {
     SfenceInvalIr,
     HfenceVvma,
     HinvalVvma,
+    HfenceGvma,
+    HinvalGvma,
 }
 
 impl CrossHartActiveSatpTarget {
@@ -971,29 +973,46 @@ impl CrossHartActiveSatpTarget {
     /// the generator never substitutes a host-stage invalidation.
     pub const VS_STAGE_ALL: [Self; 2] = [Self::HfenceVvma, Self::HinvalVvma];
 
+    /// Active G-stage targets using an Sv32x4/Sv39x4 HGATP context.
+    pub const G_STAGE_ALL: [Self; 2] = [Self::HfenceGvma, Self::HinvalGvma];
+
     pub const fn has_scope_operands(self) -> bool {
         matches!(
             self,
-            Self::SfenceVma | Self::SinvalVma | Self::HfenceVvma | Self::HinvalVvma
+            Self::SfenceVma
+                | Self::SinvalVma
+                | Self::HfenceVvma
+                | Self::HinvalVvma
+                | Self::HfenceGvma
+                | Self::HinvalGvma
         )
     }
 
     pub const fn requires_svinval(self) -> bool {
         matches!(
             self,
-            Self::SinvalVma | Self::SfenceWInval | Self::SfenceInvalIr | Self::HinvalVvma
+            Self::SinvalVma
+                | Self::SfenceWInval
+                | Self::SfenceInvalIr
+                | Self::HinvalVvma
+                | Self::HinvalGvma
         )
     }
 
     pub const fn requires_hypervisor(self) -> bool {
-        matches!(self, Self::HfenceVvma | Self::HinvalVvma)
+        matches!(
+            self,
+            Self::HfenceVvma | Self::HinvalVvma | Self::HfenceGvma | Self::HinvalGvma
+        )
     }
 
     pub const fn translation_stage(self) -> CrossHartActiveTranslationStage {
-        if self.requires_hypervisor() {
-            CrossHartActiveTranslationStage::VsStage
-        } else {
-            CrossHartActiveTranslationStage::HostSatp
+        match self {
+            Self::HfenceVvma | Self::HinvalVvma => CrossHartActiveTranslationStage::VsStage,
+            Self::HfenceGvma | Self::HinvalGvma => CrossHartActiveTranslationStage::GStage,
+            Self::SfenceVma | Self::SinvalVma | Self::SfenceWInval | Self::SfenceInvalIr => {
+                CrossHartActiveTranslationStage::HostSatp
+            }
         }
     }
 
@@ -1005,13 +1024,14 @@ impl CrossHartActiveSatpTarget {
             Self::SfenceInvalIr => CrossHartTranslationFenceTarget::SfenceInvalIr,
             Self::HfenceVvma => CrossHartTranslationFenceTarget::HfenceVvma,
             Self::HinvalVvma => CrossHartTranslationFenceTarget::HinvalVvma,
+            Self::HfenceGvma => CrossHartTranslationFenceTarget::HfenceGvma,
+            Self::HinvalGvma => CrossHartTranslationFenceTarget::HinvalGvma,
         }
     }
 }
 
 /// Translation context activated by a cross-hart page-table update capsule.
-/// G-stage translation has a different x4 page-table shape and therefore is
-/// deliberately not folded into this enum until its dedicated adapter exists.
+/// Each stage retains its own target domain and serialized page-table contract.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -1019,6 +1039,7 @@ pub enum CrossHartActiveTranslationStage {
     #[default]
     HostSatp,
     VsStage,
+    GStage,
 }
 
 /// Ordered active-translation update domains.  The initial family changes a
