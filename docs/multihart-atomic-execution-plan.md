@@ -212,6 +212,17 @@ writer-completion-wait label、delivery/completion 两个 poll budget、`remote_
 initial-state 合同同样不做 clamp 或替换。typed 回归已覆盖 RV32/RV64 的四种 scope、唯一 target、handler、
 finite countdown、conditional writer IPI 和事务性失败。
 
+active leaf 的 PTE.G 现在也是独立的 typed 轴：`pte_globalities` 必须是非空、无重复且能整除 pair count 的
+显式 domain，旧配置经 serde只得到 `[NonGlobal]`，不会因为升级自动混入 global mapping。
+`CrossHartActivePteGlobality::{NonGlobal,Global}` 分别给 leaf flags增加 `0` 或 `0x20`；host/VS leaf 因而是
+`0xc7/0xe7`，G-stage leaf是 `0xd7/0xf7`，invalid PTE保持 0。record分别保存初始/替换 leaf是否 global、
+invalidation scope是否带 nonzero ASID/VMID，以及第二次 load是否允许沿用 stale global translation。
+按照 SFENCE/HFENCE/SINVAL 的 scope合同，identifier-specific target不处理 global mapping；因此
+global valid→invalid 与 `Identifier/AddressAndIdentifier` 配对时，第二次 load的 typed policy是“旧 mapping
+正常退役或发生相应 load/guest-page fault并恢复”，而不是强行要求 fault。所有其他 fault transition继续使用
+严格 policy。该 allowed-outcome只扩大观测结果，不会删除 target、改变 scope或跳过 marker；typed 回归已在
+RV32/RV64 host、VS、G和 two-stage path覆盖 G bit、两种 globality计数及 identifier-exclusion metadata。
+
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
 reservation；`ReservationAlreadyInvalidated` 用一次 SC.W 明确消费 reservation；
