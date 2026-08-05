@@ -4548,7 +4548,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
     {
         return Err(RandomGenerationError::new(
             "cross-hart active SATP protocol",
-            "active VS-stage capsules require the exact H capability",
+            "active virtual-translation capsules require the exact H capability",
         ));
     }
     if active_config
@@ -4672,11 +4672,10 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let invalidator_scratch = choose_translation_fence_scratch(random_config, rng)?;
         let writer_scratch = choose_translation_fence_scratch(random_config, rng)?;
         let translation_stage = target.translation_stage();
-        let state_helper_count = match translation_stage {
-            CrossHartActiveTranslationStage::HostSatp => 7,
-            CrossHartActiveTranslationStage::VsStage | CrossHartActiveTranslationStage::GStage => {
-                13
-            }
+        let state_helper_count = if translation_stage.uses_virtualized_execution() {
+            13
+        } else {
+            7
         };
         let (state_helpers, observation_result) = choose_active_satp_state_helpers(
             random_config,
@@ -4696,25 +4695,24 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         else {
             unreachable!("active translation state helper selection keeps seven base helpers")
         };
-        let saved_virtual_state = (translation_stage != CrossHartActiveTranslationStage::HostSatp)
-            .then(|| {
-                (
-                    state_helpers[7],
-                    state_helpers[8],
-                    state_helpers[9],
-                    state_helpers[10],
-                    state_helpers[11],
-                    state_helpers[12],
-                )
-            });
-        let root_page_table_bytes = if translation_stage == CrossHartActiveTranslationStage::GStage
-        {
+        let saved_virtual_state = translation_stage.uses_virtualized_execution().then(|| {
+            (
+                state_helpers[7],
+                state_helpers[8],
+                state_helpers[9],
+                state_helpers[10],
+                state_helpers[11],
+                state_helpers[12],
+            )
+        });
+        let target_is_g_stage = translation_stage.is_g_stage_target();
+        let two_stage_translation = translation_stage.uses_two_stage_translation();
+        let root_page_table_bytes = if target_is_g_stage {
             4 * PAGE_BYTES
         } else {
             PAGE_BYTES
         };
-        let root_entry_index_mask = if translation_stage == CrossHartActiveTranslationStage::GStage
-        {
+        let root_entry_index_mask = if target_is_g_stage {
             if capabilities.xlen == XLen::X32 {
                 // The synthetic GPA is XLEN-wide, so Sv32x4's two extra GPA
                 // bits are zero and the reachable root index remains 10 bits.
@@ -4725,6 +4723,22 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         } else {
             leaf_entry_index_mask
         };
+        let secondary_root_page_table_bytes = if two_stage_translation {
+            if target_is_g_stage {
+                PAGE_BYTES
+            } else {
+                4 * PAGE_BYTES
+            }
+        } else {
+            0
+        };
+        let secondary_root_entry_index_mask = if target_is_g_stage {
+            leaf_entry_index_mask
+        } else if capabilities.xlen == XLen::X32 {
+            1023
+        } else {
+            2047
+        };
         let invalidator_ack_poll_budget =
             rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
         let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(8).min(8_192);
@@ -4732,6 +4746,8 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let old_page_label = format!("{prefix}_old_page");
         let new_page_label = format!("{prefix}_new_page");
         let root_page_table_label = format!("{prefix}_root_pt");
+        let secondary_root_page_table_label =
+            two_stage_translation.then(|| format!("{prefix}_secondary_root_pt"));
         let intermediate_page_table_label =
             (capabilities.xlen == XLen::X64).then(|| format!("{prefix}_middle_pt"));
         let leaf_page_table_label = format!("{prefix}_leaf_pt");
@@ -4765,19 +4781,14 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         // executable identity superpage) must carry PTE.U; leaving the host /
         // VS-stage 0xc7 flags unchanged would turn the intended load fault
         // capsule into an instruction guest-page fault before its target.
-        let valid_leaf_pte_flag_bits =
-            if translation_stage == CrossHartActiveTranslationStage::GStage {
-                0xd7
-            } else {
-                0xc7
-            };
+        let valid_leaf_pte_flag_bits = if target_is_g_stage { 0xd7 } else { 0xc7 };
         let initial_leaf_pte_flag_bits = (scenario.initial_leaf_pte_flag_bits() != 0)
             .then_some(valid_leaf_pte_flag_bits)
             .unwrap_or(0);
         let replacement_leaf_pte_flag_bits = (scenario.replacement_leaf_pte_flag_bits() != 0)
             .then_some(valid_leaf_pte_flag_bits)
             .unwrap_or(0);
-        let fault_expectation = if translation_stage == CrossHartActiveTranslationStage::GStage {
+        let fault_expectation = if target_is_g_stage {
             ActiveSatpLoadExpectation::LoadGuestPageFaultAndResume
         } else {
             ActiveSatpLoadExpectation::LoadPageFaultAndResume
@@ -4858,6 +4869,17 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 bytes: root_page_table_bytes,
             }),
         ];
+        if let Some(secondary_root) = &secondary_root_page_table_label {
+            invalidator_pre.extend([
+                RiscvInstruction::Pseudo(PseudoInstruction::Align {
+                    bytes: secondary_root_page_table_bytes,
+                }),
+                label(secondary_root),
+                RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill {
+                    bytes: secondary_root_page_table_bytes,
+                }),
+            ]);
+        }
         if let Some(intermediate) = &intermediate_page_table_label {
             invalidator_pre.extend([
                 label(intermediate),
@@ -4957,17 +4979,60 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 "ori x{}, x{}, {}",
                 invalidator_scratch.data,
                 invalidator_scratch.data,
-                if translation_stage == CrossHartActiveTranslationStage::GStage {
-                    0xdf
-                } else {
-                    0xcf
-                }
+                if target_is_g_stage { 0xdf } else { 0xcf }
             ))?,
             decode(&format!(
                 "{entry_store} x{}, 0(x{})",
                 invalidator_scratch.data, invalidator_scratch.handshake_base
             ))?,
         ]);
+        if let Some(secondary_root) = &secondary_root_page_table_label {
+            // The non-targeted stage remains active and must translate the
+            // guest executable capsule.  It receives its own correctly sized
+            // and aligned root rather than sharing the primary-stage root.
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, secondary_root)?,
+                lla(invalidator_scratch.loaded, &supervisor_before_label)?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.data, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, {secondary_root_entry_index_mask}",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {entry_shift}",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.data, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {}",
+                    invalidator_scratch.data,
+                    invalidator_scratch.data,
+                    root_shift - 2
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, {}",
+                    invalidator_scratch.data,
+                    invalidator_scratch.data,
+                    if target_is_g_stage { 0xcf } else { 0xdf }
+                ))?,
+                decode(&format!(
+                    "{entry_store} x{}, 0(x{})",
+                    invalidator_scratch.data, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+        }
 
         // Construct an alias root path and valid leaf PTE for the old page.
         invalidator_pre.extend([
@@ -5099,11 +5164,59 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 ))?,
             ]);
         }
+        invalidator_pre.push(decode(&format!(
+            "{entry_store} x{}, 0(x{})",
+            invalidator_scratch.data, invalidator_scratch.handshake_base
+        ))?);
+        if translation_stage == CrossHartActiveTranslationStage::TwoStageGStage {
+            // VSATP is Bare only in the single-stage G family.  With both
+            // stages active, map the guest virtual alias to the same GPA via
+            // a VS-stage identity superpage; the primary G-stage leaf remains
+            // the only peer-modified PTE.
+            let secondary_root = secondary_root_page_table_label
+                .as_deref()
+                .expect("two-stage G target has a VS-stage root");
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, secondary_root)?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.loaded, invalidator_scratch.pte_base
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, {secondary_root_entry_index_mask}",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {entry_shift}",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.data, invalidator_scratch.pte_base
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {}",
+                    invalidator_scratch.data,
+                    invalidator_scratch.data,
+                    root_shift - 2
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, 207",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "{entry_store} x{}, 0(x{})",
+                    invalidator_scratch.data, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+        }
         invalidator_pre.extend([
-            decode(&format!(
-                "{entry_store} x{}, 0(x{})",
-                invalidator_scratch.data, invalidator_scratch.handshake_base
-            ))?,
             lla(invalidator_scratch.data, &first_trap_label)?,
             decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
             decode("csrrw x0, medeleg, x0")?,
@@ -5209,6 +5322,114 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     decode("ebreak")?,
                 ]);
             }
+            CrossHartActiveTranslationStage::TwoStageVsStage => {
+                let secondary_root = secondary_root_page_table_label
+                    .as_deref()
+                    .expect("two-stage VS target has a G-stage root");
+                invalidator_pre.extend([
+                    decode("csrrw x0, satp, x0")?,
+                    decode("sfence.vma x0, x0")?,
+                    decode(&format!("csrrw x0, vsatp, x{}", invalidator_scratch.data))?,
+                    decode("hfence.vvma x0, x0")?,
+                    lla(invalidator_scratch.data, secondary_root)?,
+                    decode(&format!(
+                        "srli x{}, x{}, 12",
+                        invalidator_scratch.data, invalidator_scratch.data
+                    ))?,
+                    protocol_li(
+                        invalidator_scratch.loaded,
+                        satp_mode | satp_asid,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!(
+                        "or x{}, x{}, x{}",
+                        invalidator_scratch.data,
+                        invalidator_scratch.data,
+                        invalidator_scratch.loaded
+                    ))?,
+                    decode(&format!("csrrw x0, hgatp, x{}", invalidator_scratch.data))?,
+                    decode("hfence.gvma x0, x0")?,
+                    lla(invalidator_scratch.data, &hypervisor_before_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x900,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                    RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                    label(&hypervisor_before_label),
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x180,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, hstatus, x{}", invalidator_scratch.data))?,
+                    lla(invalidator_scratch.data, &supervisor_before_label)?,
+                    decode(&format!("csrrw x0, sepc, x{}", invalidator_scratch.data))?,
+                    decode("sret")?,
+                    decode("ebreak")?,
+                ]);
+            }
+            CrossHartActiveTranslationStage::TwoStageGStage => {
+                let secondary_root = secondary_root_page_table_label
+                    .as_deref()
+                    .expect("two-stage G target has a VS-stage root");
+                invalidator_pre.extend([
+                    decode("csrrw x0, satp, x0")?,
+                    decode("sfence.vma x0, x0")?,
+                    decode(&format!("csrrw x0, hgatp, x{}", invalidator_scratch.data))?,
+                    decode("hfence.gvma x0, x0")?,
+                    lla(invalidator_scratch.data, secondary_root)?,
+                    decode(&format!(
+                        "srli x{}, x{}, 12",
+                        invalidator_scratch.data, invalidator_scratch.data
+                    ))?,
+                    protocol_li(
+                        invalidator_scratch.loaded,
+                        satp_mode | satp_asid,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!(
+                        "or x{}, x{}, x{}",
+                        invalidator_scratch.data,
+                        invalidator_scratch.data,
+                        invalidator_scratch.loaded
+                    ))?,
+                    decode(&format!("csrrw x0, vsatp, x{}", invalidator_scratch.data))?,
+                    decode("hfence.vvma x0, x0")?,
+                    lla(invalidator_scratch.data, &hypervisor_before_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x900,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                    RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                    label(&hypervisor_before_label),
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x180,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, hstatus, x{}", invalidator_scratch.data))?,
+                    lla(invalidator_scratch.data, &supervisor_before_label)?,
+                    decode(&format!("csrrw x0, sepc, x{}", invalidator_scratch.data))?,
+                    decode("sret")?,
+                    decode("ebreak")?,
+                ]);
+            }
         }
         invalidator_pre.extend([
             RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
@@ -5266,19 +5487,17 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             decode("fence rw, rw")?,
         ]);
         if address_register.is_some() {
-            invalidator_pre.push(
-                if translation_stage == CrossHartActiveTranslationStage::GStage {
-                    decode(&format!(
-                        "srli x{}, x{}, 2",
-                        invalidator_scratch.address, invalidator_scratch.pte_base
-                    ))?
-                } else {
-                    decode(&format!(
-                        "addi x{}, x{}, 0",
-                        invalidator_scratch.address, invalidator_scratch.pte_base
-                    ))?
-                },
-            );
+            invalidator_pre.push(if target_is_g_stage {
+                decode(&format!(
+                    "srli x{}, x{}, 2",
+                    invalidator_scratch.address, invalidator_scratch.pte_base
+                ))?
+            } else {
+                decode(&format!(
+                    "addi x{}, x{}, 0",
+                    invalidator_scratch.address, invalidator_scratch.pte_base
+                ))?
+            });
         }
         if identifier_register.is_some() {
             invalidator_pre.push(protocol_li(
@@ -5331,7 +5550,10 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     decode("ebreak")?,
                 ]);
             }
-            CrossHartActiveTranslationStage::VsStage | CrossHartActiveTranslationStage::GStage => {
+            CrossHartActiveTranslationStage::VsStage
+            | CrossHartActiveTranslationStage::GStage
+            | CrossHartActiveTranslationStage::TwoStageVsStage
+            | CrossHartActiveTranslationStage::TwoStageGStage => {
                 invalidator_post.extend([
                     lla(invalidator_scratch.data, &hypervisor_after_label)?,
                     decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
@@ -5529,6 +5751,60 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             register_numbers_correlated: false,
             memory_addresses_related: true,
         });
+        let scalar_translation_mode = if capabilities.xlen == XLen::X32 {
+            "Sv32"
+        } else {
+            "Sv39"
+        };
+        let g_translation_mode = if capabilities.xlen == XLen::X32 {
+            "Sv32x4"
+        } else {
+            "Sv39x4"
+        };
+        let vs_stage_translation_mode = match translation_stage {
+            CrossHartActiveTranslationStage::VsStage
+            | CrossHartActiveTranslationStage::TwoStageVsStage
+            | CrossHartActiveTranslationStage::TwoStageGStage => {
+                Some(scalar_translation_mode.to_string())
+            }
+            CrossHartActiveTranslationStage::HostSatp | CrossHartActiveTranslationStage::GStage => {
+                None
+            }
+        };
+        let g_stage_translation_mode = match translation_stage {
+            CrossHartActiveTranslationStage::GStage
+            | CrossHartActiveTranslationStage::TwoStageVsStage
+            | CrossHartActiveTranslationStage::TwoStageGStage => {
+                Some(g_translation_mode.to_string())
+            }
+            CrossHartActiveTranslationStage::HostSatp
+            | CrossHartActiveTranslationStage::VsStage => None,
+        };
+        let (vs_root_page_table_label, vs_root_page_table_bytes) = match translation_stage {
+            CrossHartActiveTranslationStage::VsStage
+            | CrossHartActiveTranslationStage::TwoStageVsStage => {
+                (Some(root_page_table_label.clone()), PAGE_BYTES)
+            }
+            CrossHartActiveTranslationStage::TwoStageGStage => (
+                secondary_root_page_table_label.clone(),
+                secondary_root_page_table_bytes,
+            ),
+            CrossHartActiveTranslationStage::HostSatp | CrossHartActiveTranslationStage::GStage => {
+                (None, 0)
+            }
+        };
+        let (g_root_page_table_label, g_root_page_table_bytes) = match translation_stage {
+            CrossHartActiveTranslationStage::GStage
+            | CrossHartActiveTranslationStage::TwoStageGStage => {
+                (Some(root_page_table_label.clone()), 4 * PAGE_BYTES)
+            }
+            CrossHartActiveTranslationStage::TwoStageVsStage => (
+                secondary_root_page_table_label.clone(),
+                secondary_root_page_table_bytes,
+            ),
+            CrossHartActiveTranslationStage::HostSatp
+            | CrossHartActiveTranslationStage::VsStage => (None, 0),
+        };
         candidate
             .plan
             .cross_hart_active_satp_protocols
@@ -5549,27 +5825,25 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 writer_hart_id: writer_hart as u32,
                 writer_slot,
                 original_typed_writer_opcode: entry_store.to_string(),
-                translation_mode: match (translation_stage, capabilities.xlen) {
-                    (CrossHartActiveTranslationStage::GStage, XLen::X32) => "Sv32x4".to_string(),
-                    (CrossHartActiveTranslationStage::GStage, XLen::X64) => "Sv39x4".to_string(),
-                    (_, XLen::X32) => "Sv32".to_string(),
-                    (_, XLen::X64) => "Sv39".to_string(),
-                },
-                asid: if translation_stage == CrossHartActiveTranslationStage::GStage {
-                    0
+                translation_mode: if target_is_g_stage {
+                    g_translation_mode.to_string()
                 } else {
-                    1
+                    scalar_translation_mode.to_string()
                 },
-                vmid: if translation_stage == CrossHartActiveTranslationStage::GStage {
-                    1
-                } else {
-                    0
-                },
+                two_stage_translation,
+                vs_stage_translation_mode,
+                g_stage_translation_mode,
+                asid: u16::from(vs_root_page_table_label.is_some()),
+                vmid: u16::from(g_root_page_table_label.is_some()),
                 virtual_alias_offset_bytes: active_config.virtual_alias_offset_bytes,
                 old_page_label,
                 new_page_label,
                 root_page_table_label,
                 root_page_table_bytes,
+                vs_root_page_table_label,
+                vs_root_page_table_bytes,
+                g_root_page_table_label,
+                g_root_page_table_bytes,
                 intermediate_page_table_label,
                 leaf_page_table_label,
                 leaf_pte_entry_offset_bytes: None,
@@ -5589,13 +5863,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 writer_request_poll_budget,
                 address_register,
                 identifier_register,
-                guest_physical_address_operand_shift: if translation_stage
-                    == CrossHartActiveTranslationStage::GStage
-                {
-                    2
-                } else {
-                    0
-                },
+                guest_physical_address_operand_shift: if target_is_g_stage { 2 } else { 0 },
                 old_result_register: observation_result,
                 new_result_register: observation_result,
                 observation_results_are_record_only: true,
@@ -5603,8 +5871,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 first_load_precedes_peer_request: true,
                 peer_store_requested_before_target: true,
                 active_translation_mapping: true,
-                virtualized_execution: translation_stage
-                    != CrossHartActiveTranslationStage::HostSatp,
+                virtualized_execution: translation_stage.uses_virtualized_execution(),
                 hgatp_bare_during_observation: translation_stage
                     == CrossHartActiveTranslationStage::VsStage,
                 vsatp_bare_during_observation: translation_stage
@@ -11173,6 +11440,38 @@ mod tests {
                 "ld",
                 0x4741_5450_505f_3339,
             ),
+            (
+                CrossHartActiveTranslationStage::TwoStageVsStage,
+                XLen::X32,
+                4 * 1024 * 1024,
+                "sw",
+                "lw",
+                0x3256_5354_505f_3332,
+            ),
+            (
+                CrossHartActiveTranslationStage::TwoStageVsStage,
+                XLen::X64,
+                1024 * 1024 * 1024,
+                "sd",
+                "ld",
+                0x3256_5354_505f_3339,
+            ),
+            (
+                CrossHartActiveTranslationStage::TwoStageGStage,
+                XLen::X32,
+                4 * 1024 * 1024,
+                "sw",
+                "lw",
+                0x3247_5354_505f_3332,
+            ),
+            (
+                CrossHartActiveTranslationStage::TwoStageGStage,
+                XLen::X64,
+                1024 * 1024 * 1024,
+                "sd",
+                "ld",
+                0x3247_5354_505f_3339,
+            ),
         ] {
             let mut random = RandomConfig::default();
             random.isa_profile = match xlen {
@@ -11185,6 +11484,12 @@ mod tests {
                 }
                 CrossHartActiveTranslationStage::GStage => {
                     CrossHartActiveSatpTarget::G_STAGE_ALL.to_vec()
+                }
+                CrossHartActiveTranslationStage::TwoStageVsStage => {
+                    CrossHartActiveSatpTarget::TWO_STAGE_VS_ALL.to_vec()
+                }
+                CrossHartActiveTranslationStage::TwoStageGStage => {
+                    CrossHartActiveSatpTarget::TWO_STAGE_G_ALL.to_vec()
                 }
                 CrossHartActiveTranslationStage::HostSatp => unreachable!(),
             };
@@ -11253,6 +11558,10 @@ mod tests {
                 assert_eq!(record.translation_stage, translation_stage);
                 assert!(record.virtualized_execution);
                 assert_eq!(
+                    record.two_stage_translation,
+                    translation_stage.uses_two_stage_translation()
+                );
+                assert_eq!(
                     record.hgatp_bare_during_observation,
                     translation_stage == CrossHartActiveTranslationStage::VsStage
                 );
@@ -11262,17 +11571,16 @@ mod tests {
                 );
                 assert_eq!(
                     record.translation_mode,
-                    match (translation_stage, xlen) {
-                        (CrossHartActiveTranslationStage::VsStage, XLen::X32) => "Sv32",
-                        (CrossHartActiveTranslationStage::VsStage, XLen::X64) => "Sv39",
-                        (CrossHartActiveTranslationStage::GStage, XLen::X32) => "Sv32x4",
-                        (CrossHartActiveTranslationStage::GStage, XLen::X64) => "Sv39x4",
-                        (CrossHartActiveTranslationStage::HostSatp, _) => unreachable!(),
+                    match (translation_stage.is_g_stage_target(), xlen) {
+                        (false, XLen::X32) => "Sv32",
+                        (false, XLen::X64) => "Sv39",
+                        (true, XLen::X32) => "Sv32x4",
+                        (true, XLen::X64) => "Sv39x4",
                     }
                 );
                 assert_eq!(
                     record.root_page_table_bytes,
-                    if translation_stage == CrossHartActiveTranslationStage::GStage {
+                    if translation_stage.is_g_stage_target() {
                         16 * 1024
                     } else {
                         4 * 1024
@@ -11280,7 +11588,12 @@ mod tests {
                 );
                 assert_eq!(
                     record.asid,
-                    if translation_stage == CrossHartActiveTranslationStage::VsStage {
+                    if matches!(
+                        translation_stage,
+                        CrossHartActiveTranslationStage::VsStage
+                            | CrossHartActiveTranslationStage::TwoStageVsStage
+                            | CrossHartActiveTranslationStage::TwoStageGStage
+                    ) {
                         1
                     } else {
                         0
@@ -11288,7 +11601,12 @@ mod tests {
                 );
                 assert_eq!(
                     record.vmid,
-                    if translation_stage == CrossHartActiveTranslationStage::GStage {
+                    if matches!(
+                        translation_stage,
+                        CrossHartActiveTranslationStage::GStage
+                            | CrossHartActiveTranslationStage::TwoStageVsStage
+                            | CrossHartActiveTranslationStage::TwoStageGStage
+                    ) {
                         1
                     } else {
                         0
@@ -11296,19 +11614,50 @@ mod tests {
                 );
                 assert_eq!(
                     record.guest_physical_address_operand_shift,
-                    if translation_stage == CrossHartActiveTranslationStage::GStage {
+                    if translation_stage.is_g_stage_target() {
                         2
                     } else {
                         0
                     }
                 );
-                assert_eq!(record.original_typed_writer_opcode, writer_opcode);
-                let expected_valid_leaf_flags =
-                    if translation_stage == CrossHartActiveTranslationStage::GStage {
-                        0xd7
+                let expected_scalar_mode = if xlen == XLen::X32 { "Sv32" } else { "Sv39" };
+                let expected_g_mode = if xlen == XLen::X32 {
+                    "Sv32x4"
+                } else {
+                    "Sv39x4"
+                };
+                assert_eq!(
+                    record.vs_stage_translation_mode.as_deref(),
+                    if record.asid == 1 {
+                        Some(expected_scalar_mode)
                     } else {
-                        0xc7
-                    };
+                        None
+                    }
+                );
+                assert_eq!(
+                    record.g_stage_translation_mode.as_deref(),
+                    if record.vmid == 1 {
+                        Some(expected_g_mode)
+                    } else {
+                        None
+                    }
+                );
+                assert_eq!(
+                    record.vs_root_page_table_bytes,
+                    if record.asid == 1 { 4 * 1024 } else { 0 }
+                );
+                assert_eq!(
+                    record.g_root_page_table_bytes,
+                    if record.vmid == 1 { 16 * 1024 } else { 0 }
+                );
+                assert_eq!(record.vs_root_page_table_label.is_some(), record.asid == 1);
+                assert_eq!(record.g_root_page_table_label.is_some(), record.vmid == 1);
+                assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                let expected_valid_leaf_flags = if translation_stage.is_g_stage_target() {
+                    0xd7
+                } else {
+                    0xc7
+                };
                 match record.scenario {
                     CrossHartActiveSatpScenario::ValidToInvalid => {
                         assert_eq!(record.initial_leaf_pte_flag_bits, expected_valid_leaf_flags);
@@ -11333,14 +11682,15 @@ mod tests {
                         record.target_kind,
                         CrossHartActiveSatpTarget::HinvalVvma
                             | CrossHartActiveSatpTarget::HinvalGvma
+                            | CrossHartActiveSatpTarget::TwoStageHinvalVvma
+                            | CrossHartActiveSatpTarget::TwoStageHinvalGvma
                     )
                 );
-                let fault_expectation =
-                    if translation_stage == CrossHartActiveTranslationStage::GStage {
-                        ActiveSatpLoadExpectation::LoadGuestPageFaultAndResume
-                    } else {
-                        ActiveSatpLoadExpectation::LoadPageFaultAndResume
-                    };
+                let fault_expectation = if translation_stage.is_g_stage_target() {
+                    ActiveSatpLoadExpectation::LoadGuestPageFaultAndResume
+                } else {
+                    ActiveSatpLoadExpectation::LoadPageFaultAndResume
+                };
                 match record.scenario {
                     CrossHartActiveSatpScenario::ValidToInvalid => {
                         assert_eq!(
@@ -11384,39 +11734,51 @@ mod tests {
                 ] {
                     assert!(pre.iter().any(|line| line == instruction));
                 }
-                let active_csr = if translation_stage == CrossHartActiveTranslationStage::GStage {
+                let active_csr = if translation_stage.is_g_stage_target() {
                     "hgatp"
                 } else {
                     "vsatp"
                 };
-                let bare_csr = if translation_stage == CrossHartActiveTranslationStage::GStage {
+                let bare_csr = if translation_stage.is_g_stage_target() {
                     "vsatp"
                 } else {
                     "hgatp"
                 };
-                assert!(
-                    pre.iter()
-                        .any(|line| line == &format!("csrrw x0, {bare_csr}, x0"))
-                );
+                if translation_stage.uses_two_stage_translation() {
+                    for csr in ["vsatp", "hgatp"] {
+                        assert!(pre.iter().any(|line| {
+                            line.starts_with(&format!("csrrw x0, {csr}, x"))
+                                && line != &format!("csrrw x0, {csr}, x0")
+                        }));
+                    }
+                    assert!(
+                        !pre.iter()
+                            .any(|line| line == &format!("csrrw x0, {bare_csr}, x0"))
+                    );
+                } else {
+                    assert!(
+                        pre.iter()
+                            .any(|line| line == &format!("csrrw x0, {bare_csr}, x0"))
+                    );
+                }
                 assert!(pre.iter().any(|line| {
                     line.starts_with(&format!("csrrw x0, {active_csr}, x"))
                         && line != &format!("csrrw x0, {active_csr}, x0")
                 }));
                 if record.address_register.is_some() {
-                    let address_setup =
-                        if translation_stage == CrossHartActiveTranslationStage::GStage {
-                            format!(
-                                "srli x{}, x{}, 2",
-                                record.invalidator_helper_registers[6],
-                                record.invalidator_helper_registers[0]
-                            )
-                        } else {
-                            format!(
-                                "addi x{}, x{}, 0",
-                                record.invalidator_helper_registers[6],
-                                record.invalidator_helper_registers[0]
-                            )
-                        };
+                    let address_setup = if translation_stage.is_g_stage_target() {
+                        format!(
+                            "srli x{}, x{}, 2",
+                            record.invalidator_helper_registers[6],
+                            record.invalidator_helper_registers[0]
+                        )
+                    } else {
+                        format!(
+                            "addi x{}, x{}, 0",
+                            record.invalidator_helper_registers[6],
+                            record.invalidator_helper_registers[0]
+                        )
+                    };
                     assert!(pre.iter().any(|line| line == &address_setup));
                 }
                 assert!(pre.iter().any(|line| {

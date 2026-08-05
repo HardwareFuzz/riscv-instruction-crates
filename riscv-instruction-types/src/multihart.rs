@@ -458,6 +458,12 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub writer_slot: usize,
     pub original_typed_writer_opcode: String,
     pub translation_mode: String,
+    #[serde(default)]
+    pub two_stage_translation: bool,
+    #[serde(default)]
+    pub vs_stage_translation_mode: Option<String>,
+    #[serde(default)]
+    pub g_stage_translation_mode: Option<String>,
     pub asid: u16,
     #[serde(default)]
     pub vmid: u16,
@@ -467,6 +473,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub root_page_table_label: String,
     #[serde(default)]
     pub root_page_table_bytes: u32,
+    #[serde(default)]
+    pub vs_root_page_table_label: Option<String>,
+    #[serde(default)]
+    pub vs_root_page_table_bytes: u32,
+    #[serde(default)]
+    pub g_root_page_table_label: Option<String>,
+    #[serde(default)]
+    pub g_root_page_table_bytes: u32,
     pub intermediate_page_table_label: Option<String>,
     pub leaf_page_table_label: String,
     pub leaf_pte_entry_offset_bytes: Option<u32>,

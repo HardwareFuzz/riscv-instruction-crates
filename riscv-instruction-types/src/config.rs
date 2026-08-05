@@ -957,6 +957,10 @@ pub enum CrossHartActiveSatpTarget {
     HinvalVvma,
     HfenceGvma,
     HinvalGvma,
+    TwoStageHfenceVvma,
+    TwoStageHinvalVvma,
+    TwoStageHfenceGvma,
+    TwoStageHinvalGvma,
 }
 
 impl CrossHartActiveSatpTarget {
@@ -976,6 +980,15 @@ impl CrossHartActiveSatpTarget {
     /// Active G-stage targets using an Sv32x4/Sv39x4 HGATP context.
     pub const G_STAGE_ALL: [Self; 2] = [Self::HfenceGvma, Self::HinvalGvma];
 
+    /// Two-stage targets that update the VS-stage leaf while both VSATP and
+    /// HGATP are active.  Separate enum values keep this execution contract
+    /// explicit without changing existing single-stage denominators.
+    pub const TWO_STAGE_VS_ALL: [Self; 2] = [Self::TwoStageHfenceVvma, Self::TwoStageHinvalVvma];
+
+    /// Two-stage targets that update the G-stage leaf while both VSATP and
+    /// HGATP are active.
+    pub const TWO_STAGE_G_ALL: [Self; 2] = [Self::TwoStageHfenceGvma, Self::TwoStageHinvalGvma];
+
     pub const fn has_scope_operands(self) -> bool {
         matches!(
             self,
@@ -985,6 +998,10 @@ impl CrossHartActiveSatpTarget {
                 | Self::HinvalVvma
                 | Self::HfenceGvma
                 | Self::HinvalGvma
+                | Self::TwoStageHfenceVvma
+                | Self::TwoStageHinvalVvma
+                | Self::TwoStageHfenceGvma
+                | Self::TwoStageHinvalGvma
         )
     }
 
@@ -996,13 +1013,22 @@ impl CrossHartActiveSatpTarget {
                 | Self::SfenceInvalIr
                 | Self::HinvalVvma
                 | Self::HinvalGvma
+                | Self::TwoStageHinvalVvma
+                | Self::TwoStageHinvalGvma
         )
     }
 
     pub const fn requires_hypervisor(self) -> bool {
         matches!(
             self,
-            Self::HfenceVvma | Self::HinvalVvma | Self::HfenceGvma | Self::HinvalGvma
+            Self::HfenceVvma
+                | Self::HinvalVvma
+                | Self::HfenceGvma
+                | Self::HinvalGvma
+                | Self::TwoStageHfenceVvma
+                | Self::TwoStageHinvalVvma
+                | Self::TwoStageHfenceGvma
+                | Self::TwoStageHinvalGvma
         )
     }
 
@@ -1010,6 +1036,12 @@ impl CrossHartActiveSatpTarget {
         match self {
             Self::HfenceVvma | Self::HinvalVvma => CrossHartActiveTranslationStage::VsStage,
             Self::HfenceGvma | Self::HinvalGvma => CrossHartActiveTranslationStage::GStage,
+            Self::TwoStageHfenceVvma | Self::TwoStageHinvalVvma => {
+                CrossHartActiveTranslationStage::TwoStageVsStage
+            }
+            Self::TwoStageHfenceGvma | Self::TwoStageHinvalGvma => {
+                CrossHartActiveTranslationStage::TwoStageGStage
+            }
             Self::SfenceVma | Self::SinvalVma | Self::SfenceWInval | Self::SfenceInvalIr => {
                 CrossHartActiveTranslationStage::HostSatp
             }
@@ -1026,7 +1058,21 @@ impl CrossHartActiveSatpTarget {
             Self::HinvalVvma => CrossHartTranslationFenceTarget::HinvalVvma,
             Self::HfenceGvma => CrossHartTranslationFenceTarget::HfenceGvma,
             Self::HinvalGvma => CrossHartTranslationFenceTarget::HinvalGvma,
+            Self::TwoStageHfenceVvma => CrossHartTranslationFenceTarget::HfenceVvma,
+            Self::TwoStageHinvalVvma => CrossHartTranslationFenceTarget::HinvalVvma,
+            Self::TwoStageHfenceGvma => CrossHartTranslationFenceTarget::HfenceGvma,
+            Self::TwoStageHinvalGvma => CrossHartTranslationFenceTarget::HinvalGvma,
         }
+    }
+
+    pub const fn uses_two_stage_translation(self) -> bool {
+        matches!(
+            self,
+            Self::TwoStageHfenceVvma
+                | Self::TwoStageHinvalVvma
+                | Self::TwoStageHfenceGvma
+                | Self::TwoStageHinvalGvma
+        )
     }
 }
 
@@ -1040,6 +1086,26 @@ pub enum CrossHartActiveTranslationStage {
     HostSatp,
     VsStage,
     GStage,
+    TwoStageVsStage,
+    TwoStageGStage,
+}
+
+impl CrossHartActiveTranslationStage {
+    pub const fn is_vs_stage_target(self) -> bool {
+        matches!(self, Self::VsStage | Self::TwoStageVsStage)
+    }
+
+    pub const fn is_g_stage_target(self) -> bool {
+        matches!(self, Self::GStage | Self::TwoStageGStage)
+    }
+
+    pub const fn uses_virtualized_execution(self) -> bool {
+        !matches!(self, Self::HostSatp)
+    }
+
+    pub const fn uses_two_stage_translation(self) -> bool {
+        matches!(self, Self::TwoStageVsStage | Self::TwoStageGStage)
+    }
 }
 
 /// Ordered active-translation update domains.  The initial family changes a
