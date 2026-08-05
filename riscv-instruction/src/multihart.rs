@@ -12,11 +12,11 @@ use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
-    CrossHartActiveSatpProtocolRecord, CrossHartCmoProtocolRecord, CrossHartFenceProtocolRecord,
-    CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
-    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
-    CrossHartShadowStackProtocolRecord, CrossHartShadowStackScenario,
-    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
+    CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
+    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
+    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
+    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
@@ -3174,7 +3174,6 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             "active shadow-stack protocols require exact Supervisor-mode capability",
         ));
     }
-
     let xlen_word_bytes = random_config.xlen_bits() / 8;
     let expected_alias_offset = if random_config.is_rv32() {
         1_u64 << 22
@@ -4007,6 +4006,7 @@ fn choose_translation_fence_scratch<R: rand::Rng>(
 fn choose_active_satp_state_helpers<R: rand::Rng>(
     config: &RandomConfig,
     scratch: TranslationFenceScratch,
+    required: usize,
     rng: &mut R,
 ) -> Result<(Vec<u8>, u8), RandomGenerationError> {
     let reserved = scratch.registers().into_iter().collect::<HashSet<_>>();
@@ -4022,17 +4022,16 @@ fn choose_active_satp_state_helpers<R: rand::Rng>(
         .filter(|register| !reserved.contains(register))
         .collect::<Vec<_>>();
     available.shuffle(rng);
-    const REQUIRED: usize = 7;
-    if available.len() < REQUIRED {
+    if available.len() < required {
         return Err(RandomGenerationError::new(
             "cross-hart active SATP protocol",
             format!(
-                "requires {REQUIRED} comparable saved-state helpers outside the eight translation helpers, found {}",
+                "requires {required} comparable saved-state helpers outside the eight translation helpers, found {}",
                 available.len()
             ),
         ));
     }
-    available.truncate(REQUIRED);
+    available.truncate(required);
     let mut record_only = (config
         .register_operand_config
         .record_only_integer_register_number_range
@@ -4544,6 +4543,17 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
     if active_config
         .targets
         .iter()
+        .any(|target| target.requires_hypervisor())
+        && !capabilities.hypervisor_mode
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "active VS-stage capsules require the exact H capability",
+        ));
+    }
+    if active_config
+        .targets
+        .iter()
         .any(|target| target.requires_svinval())
         && !capabilities.svinval
     {
@@ -4661,8 +4671,17 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         });
         let invalidator_scratch = choose_translation_fence_scratch(random_config, rng)?;
         let writer_scratch = choose_translation_fence_scratch(random_config, rng)?;
-        let (state_helpers, observation_result) =
-            choose_active_satp_state_helpers(random_config, invalidator_scratch, rng)?;
+        let translation_stage = target.translation_stage();
+        let state_helper_count = match translation_stage {
+            CrossHartActiveTranslationStage::HostSatp => 7,
+            CrossHartActiveTranslationStage::VsStage => 13,
+        };
+        let (state_helpers, observation_result) = choose_active_satp_state_helpers(
+            random_config,
+            invalidator_scratch,
+            state_helper_count,
+            rng,
+        )?;
         let [
             saved_mstatus,
             saved_mtvec,
@@ -4671,10 +4690,21 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             saved_mcause,
             saved_mtval,
             saved_satp,
-        ] = state_helpers.as_slice()
+        ] = &state_helpers[..7]
         else {
-            unreachable!("active SATP state helper selection has a fixed size")
+            unreachable!("active translation state helper selection keeps seven base helpers")
         };
+        let saved_virtual_state = (translation_stage == CrossHartActiveTranslationStage::VsStage)
+            .then(|| {
+                (
+                    state_helpers[7],
+                    state_helpers[8],
+                    state_helpers[9],
+                    state_helpers[10],
+                    state_helpers[11],
+                    state_helpers[12],
+                )
+            });
         let invalidator_ack_poll_budget =
             rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
         let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(8).min(8_192);
@@ -4689,11 +4719,13 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let acknowledge_label = format!("{prefix}_acknowledge");
         let after_data_label = format!("{prefix}_after_data");
         let supervisor_before_label = format!("{prefix}_supervisor_before");
+        let hypervisor_before_label = format!("{prefix}_hypervisor_before");
         let machine_after_first_label = format!("{prefix}_machine_after_first");
         let first_trap_label = format!("{prefix}_first_trap");
         let target_trap_label = format!("{prefix}_target_trap");
         let target_execute_label = format!("{prefix}_target_execute");
         let supervisor_after_label = format!("{prefix}_supervisor_after");
+        let hypervisor_after_label = format!("{prefix}_hypervisor_after");
         let second_trap_label = format!("{prefix}_second_trap");
         let machine_resume_label = format!("{prefix}_machine_resume");
         let writer_wait_label = format!("{prefix}_writer_wait_request");
@@ -4825,6 +4857,24 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 invalidator_scratch.loaded, invalidator_scratch.handshake_base
             ))?,
         ]);
+        if let Some((
+            saved_hstatus,
+            saved_vsatp,
+            saved_hgatp,
+            saved_sepc,
+            saved_mtval2,
+            saved_mtinst,
+        )) = saved_virtual_state
+        {
+            invalidator_pre.extend([
+                decode(&format!("csrrs x{saved_hstatus}, hstatus, x0"))?,
+                decode(&format!("csrrs x{saved_vsatp}, vsatp, x0"))?,
+                decode(&format!("csrrs x{saved_hgatp}, hgatp, x0"))?,
+                decode(&format!("csrrs x{saved_sepc}, sepc, x0"))?,
+                decode(&format!("csrrs x{saved_mtval2}, mtval2, x0"))?,
+                decode(&format!("csrrs x{saved_mtinst}, mtinst, x0"))?,
+            ]);
+        }
 
         // Identity-map the root region containing the executable capsule.
         invalidator_pre.extend([
@@ -5021,19 +5071,61 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 "or x{}, x{}, x{}",
                 invalidator_scratch.data, invalidator_scratch.data, invalidator_scratch.loaded
             ))?,
-            decode(&format!("csrrw x0, satp, x{}", invalidator_scratch.data))?,
-            decode("sfence.vma x0, x0")?,
-            lla(invalidator_scratch.data, &supervisor_before_label)?,
-            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
-            protocol_li(
-                invalidator_scratch.data,
-                0x800,
-                LoadImmediatePurpose::CsrValue,
-                capabilities.xlen,
-            )?,
-            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
-            decode("mret")?,
-            decode("ebreak")?,
+        ]);
+        match translation_stage {
+            CrossHartActiveTranslationStage::HostSatp => {
+                invalidator_pre.extend([
+                    decode(&format!("csrrw x0, satp, x{}", invalidator_scratch.data))?,
+                    decode("sfence.vma x0, x0")?,
+                    lla(invalidator_scratch.data, &supervisor_before_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x800,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                ]);
+            }
+            CrossHartActiveTranslationStage::VsStage => {
+                invalidator_pre.extend([
+                    decode("csrrw x0, satp, x0")?,
+                    decode("sfence.vma x0, x0")?,
+                    decode("csrrw x0, hgatp, x0")?,
+                    decode("hfence.gvma x0, x0")?,
+                    decode(&format!("csrrw x0, vsatp, x{}", invalidator_scratch.data))?,
+                    decode("hfence.vvma x0, x0")?,
+                    lla(invalidator_scratch.data, &hypervisor_before_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x800,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                    RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                    label(&hypervisor_before_label),
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x180,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, hstatus, x{}", invalidator_scratch.data))?,
+                    lla(invalidator_scratch.data, &supervisor_before_label)?,
+                    decode(&format!("csrrw x0, sepc, x{}", invalidator_scratch.data))?,
+                    decode("sret")?,
+                    decode("ebreak")?,
+                ]);
+            }
+        }
+        invalidator_pre.extend([
             RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
             label(&supervisor_before_label),
             decode(&format!(
@@ -5128,17 +5220,53 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         invalidator_post.extend([
             lla(invalidator_scratch.data, &second_trap_label)?,
             decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
-            lla(invalidator_scratch.data, &supervisor_after_label)?,
-            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
-            protocol_li(
-                invalidator_scratch.data,
-                0x800,
-                LoadImmediatePurpose::CsrValue,
-                capabilities.xlen,
-            )?,
-            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
-            decode("mret")?,
-            decode("ebreak")?,
+        ]);
+        match translation_stage {
+            CrossHartActiveTranslationStage::HostSatp => {
+                invalidator_post.extend([
+                    lla(invalidator_scratch.data, &supervisor_after_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x800,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                ]);
+            }
+            CrossHartActiveTranslationStage::VsStage => {
+                invalidator_post.extend([
+                    lla(invalidator_scratch.data, &hypervisor_after_label)?,
+                    decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x800,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+                    decode("mret")?,
+                    decode("ebreak")?,
+                    RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+                    label(&hypervisor_after_label),
+                    protocol_li(
+                        invalidator_scratch.data,
+                        0x180,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!("csrrw x0, hstatus, x{}", invalidator_scratch.data))?,
+                    lla(invalidator_scratch.data, &supervisor_after_label)?,
+                    decode(&format!("csrrw x0, sepc, x{}", invalidator_scratch.data))?,
+                    decode("sret")?,
+                    decode("ebreak")?,
+                ]);
+            }
+        }
+        invalidator_post.extend([
             RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
             label(&supervisor_after_label),
             decode(&format!(
@@ -5160,6 +5288,28 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
             decode("mret")?,
             label(&machine_resume_label),
+        ]);
+        if let Some((
+            saved_hstatus,
+            saved_vsatp,
+            saved_hgatp,
+            saved_sepc,
+            saved_mtval2,
+            saved_mtinst,
+        )) = saved_virtual_state
+        {
+            invalidator_post.extend([
+                decode(&format!("csrrw x0, vsatp, x{saved_vsatp}"))?,
+                decode("hfence.vvma x0, x0")?,
+                decode(&format!("csrrw x0, hgatp, x{saved_hgatp}"))?,
+                decode("hfence.gvma x0, x0")?,
+                decode(&format!("csrrw x0, mtinst, x{saved_mtinst}"))?,
+                decode(&format!("csrrw x0, mtval2, x{saved_mtval2}"))?,
+                decode(&format!("csrrw x0, sepc, x{saved_sepc}"))?,
+                decode(&format!("csrrw x0, hstatus, x{saved_hstatus}"))?,
+            ]);
+        }
+        invalidator_post.extend([
             decode(&format!("csrrw x0, satp, x{saved_satp}"))?,
             decode("sfence.vma x0, x0")?,
             decode(&format!("csrrw x0, mtval, x{saved_mtval}"))?,
@@ -5292,6 +5442,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 pair_index,
                 scenario,
                 target_kind: target,
+                translation_stage,
                 operand_scope: scope,
                 xlen: capabilities.xlen,
                 invalidator_hart_id: invalidator_hart as u32,
@@ -5340,6 +5491,10 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 first_load_precedes_peer_request: true,
                 peer_store_requested_before_target: true,
                 active_translation_mapping: true,
+                virtualized_execution: translation_stage
+                    == CrossHartActiveTranslationStage::VsStage,
+                hgatp_bare_during_observation: translation_stage
+                    == CrossHartActiveTranslationStage::VsStage,
                 local_invalidation_only: true,
                 remote_shootdown: false,
                 active_supervisor_load_count: 2,
@@ -10645,6 +10800,12 @@ mod tests {
         assert!(scope_counts.values().all(|count| *count == 1));
         for record in &program.plan.cross_hart_active_satp_protocols {
             assert_eq!(record.xlen, XLen::X64);
+            assert_eq!(
+                record.translation_stage,
+                CrossHartActiveTranslationStage::HostSatp
+            );
+            assert!(!record.virtualized_execution);
+            assert!(!record.hgatp_bare_during_observation);
             assert_eq!(record.translation_mode, "Sv39");
             assert_eq!(record.asid, 1);
             assert_eq!(record.virtual_alias_offset_bytes, 1024 * 1024 * 1024);
@@ -10831,6 +10992,200 @@ mod tests {
                     panic!("fault transition matrix must not add valid-to-valid")
                 }
             }
+        }
+    }
+
+    #[test]
+    fn active_vsatp_family_keeps_h_targets_virtual_entry_state_and_fault_policies_typed() {
+        let empty_program = || MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 4,
+                interaction_graph: Some(MultihartInteractionGraph::AllPairs),
+                original_slot_counts: vec![0; 4],
+                final_slot_counts: vec![0; 4],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                protected_sequence_indices: vec![BTreeSet::new(); 4],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let capabilities = |xlen| MultihartIsaCapabilities {
+            xlen,
+            zicsr: true,
+            zifencei: false,
+            zimop: false,
+            zicfiss: false,
+            supervisor_mode: true,
+            hypervisor_mode: true,
+            svinval: true,
+            zalrsc: false,
+            zaamo: false,
+            za64rs: false,
+            za128rs: false,
+            zawrs: false,
+        };
+
+        for (xlen, alias_offset, writer_opcode, load_opcode, seed) in [
+            (
+                XLen::X32,
+                4 * 1024 * 1024,
+                "sw",
+                "lw",
+                0x5653_4154_505f_3332,
+            ),
+            (
+                XLen::X64,
+                1024 * 1024 * 1024,
+                "sd",
+                "ld",
+                0x5653_4154_505f_3339,
+            ),
+        ] {
+            let mut random = RandomConfig::default();
+            random.isa_profile = match xlen {
+                XLen::X32 => IsaProfile::rv32(),
+                XLen::X64 => IsaProfile::rv64(),
+            };
+            let config = MultihartSequenceConfig {
+                interaction_slot_ratio: 0.0,
+                correlated_register_slot_ratio: 0.0,
+                poll_budget_range: (64, 64),
+                cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                    pair_count: 8,
+                    scenarios: vec![
+                        CrossHartActiveSatpScenario::ValidToInvalid,
+                        CrossHartActiveSatpScenario::InvalidToValid,
+                    ],
+                    targets: CrossHartActiveSatpTarget::VS_STAGE_ALL.to_vec(),
+                    scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                    machine_mode_csr_access: true,
+                    supervisor_mode_execution: true,
+                    writable_shared_page_tables: true,
+                    identity_mapped_program_region: true,
+                    virtual_alias_offset_bytes: alias_offset,
+                }),
+                ..MultihartSequenceConfig::default()
+            };
+            let mut program = empty_program();
+            append_bounded_cross_hart_active_satp_protocols_with_rng(
+                &mut program,
+                &random,
+                &config,
+                capabilities(xlen),
+                &mut StdRng::seed_from_u64(seed),
+            )
+            .expect("complete active VS-stage fault-transition matrix");
+
+            assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 8);
+            let target_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.target_kind).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(target_counts.len(), 2);
+            assert!(target_counts.values().all(|count| *count == 4));
+            let scenario_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.scenario).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(scenario_counts.len(), 2);
+            assert!(scenario_counts.values().all(|count| *count == 4));
+            let scope_counts = program
+                .plan
+                .cross_hart_active_satp_protocols
+                .iter()
+                .filter_map(|record| record.operand_scope)
+                .fold(HashMap::new(), |mut counts, scope| {
+                    *counts.entry(scope).or_insert(0usize) += 1;
+                    counts
+                });
+            assert_eq!(scope_counts.len(), 4);
+            assert!(scope_counts.values().all(|count| *count == 2));
+
+            for record in &program.plan.cross_hart_active_satp_protocols {
+                assert_eq!(
+                    record.translation_stage,
+                    CrossHartActiveTranslationStage::VsStage
+                );
+                assert!(record.virtualized_execution);
+                assert!(record.hgatp_bare_during_observation);
+                assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                assert_eq!(record.invalidator_state_helper_registers.len(), 13);
+                assert!(record.active_translation_mapping);
+                assert!(record.local_invalidation_only);
+                assert!(!record.remote_shootdown);
+                assert_eq!(
+                    record.svinval_sequence_bracketed,
+                    record.target_kind == CrossHartActiveSatpTarget::HinvalVvma
+                );
+                let invalidator =
+                    &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
+                assert_eq!(
+                    invalidator.instruction.sequence_catalog_instruction_name(),
+                    Some(record.original_typed_invalidation_opcode.as_str())
+                );
+                let pre = invalidator
+                    .pre_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                for csr in ["hstatus", "vsatp", "hgatp", "sepc", "mtval2", "mtinst"] {
+                    assert!(
+                        pre.iter()
+                            .any(|line| line.starts_with("csrrs ") && line.contains(csr)),
+                        "missing saved {csr}: {pre:?}"
+                    );
+                }
+                for instruction in [
+                    "csrrw x0, satp, x0",
+                    "csrrw x0, hgatp, x0",
+                    "hfence.gvma x0, x0",
+                    "hfence.vvma x0, x0",
+                    "sret",
+                ] {
+                    assert!(pre.iter().any(|line| line == instruction));
+                }
+                assert!(pre.iter().any(|line| {
+                    line == &format!(
+                        "{load_opcode} x{}, 0(x{})",
+                        record.old_result_register, record.invalidator_helper_registers[0]
+                    )
+                }));
+                let post = invalidator
+                    .post_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                assert!(post.iter().any(|line| line == "sret"));
+                for csr in ["vsatp", "hgatp", "mtinst", "mtval2", "sepc", "hstatus"] {
+                    assert!(
+                        post.iter()
+                            .any(|line| line.starts_with("csrrw x0, ") && line.contains(csr)),
+                        "missing restore {csr}: {post:?}"
+                    );
+                }
+            }
+
+            let mut rejected = empty_program();
+            let original = rejected.clone();
+            let mut missing_h = capabilities(xlen);
+            missing_h.hypervisor_mode = false;
+            let error = append_bounded_cross_hart_active_satp_protocols_with_rng(
+                &mut rejected,
+                &random,
+                &config,
+                missing_h,
+                &mut StdRng::seed_from_u64(seed ^ 0x4e4f_5f48),
+            )
+            .expect_err("active VS-stage matrix requires exact H");
+            assert!(error.to_string().contains("exact H capability"));
+            assert_eq!(rejected, original);
         }
     }
 

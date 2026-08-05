@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartActiveSatpScenario, CrossHartActiveSatpTarget, CrossHartCmoScenario,
-    CrossHartFenceScenario, CrossHartInstructionFetchScenario, CrossHartLrScScenario,
-    CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario, CrossHartStackFrameScenario,
-    CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
+    CrossHartActiveSatpScenario, CrossHartActiveSatpTarget, CrossHartActiveTranslationStage,
+    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
+    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario,
+    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceScenario, CrossHartTranslationFenceScope,
     CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
     InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
@@ -446,6 +446,8 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub pair_index: usize,
     pub scenario: CrossHartActiveSatpScenario,
     pub target_kind: CrossHartActiveSatpTarget,
+    #[serde(default)]
+    pub translation_stage: CrossHartActiveTranslationStage,
     pub operand_scope: Option<CrossHartTranslationFenceScope>,
     pub xlen: XLen,
     pub invalidator_hart_id: u32,
@@ -491,6 +493,10 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub first_load_precedes_peer_request: bool,
     pub peer_store_requested_before_target: bool,
     pub active_translation_mapping: bool,
+    #[serde(default)]
+    pub virtualized_execution: bool,
+    #[serde(default)]
+    pub hgatp_bare_during_observation: bool,
     pub local_invalidation_only: bool,
     pub remote_shootdown: bool,
     pub active_supervisor_load_count: u8,
