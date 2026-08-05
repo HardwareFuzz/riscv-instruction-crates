@@ -146,7 +146,7 @@ scenario denominator 必须整除 pair count，任何项都不能被随机遗漏
 混写。它均匀覆盖 `sfence.vma`、`sinval.vma`、`sfence.w.inval`、`sfence.inval.ir` 四种原始 typed
 target；两个 operand-bearing target 进一步覆盖 global、VA-only、ASID-only、VA+ASID scope。invalidator
 保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/satp`，构造 root identity leaf 与另一条 alias leaf path，
-以 ASID=1 安装 active Sv32/Sv39 SATP，先在 S-mode 通过 alias 读取 old physical page，再回到 M-mode
+以配置域中的 ASID 安装 active Sv32/Sv39 SATP，先在 S-mode 通过 alias 读取 old physical page，再回到 M-mode
 发布 request。typed scenario 现在包括 `ValidToValidRemap`、`ValidToInvalid`、`InvalidToValid`：peer 用
 带本地 countdown 的原始 RV32 `sw`/RV64 `sd` 写入新的 leaf PTE、执行 `fence rw,rw` 并发布 acknowledge；
 invalidator 也只有限轮询，随后执行原 invalidation target，再次进入 S-mode 读取 alias，最后恢复全部 CSR
@@ -177,7 +177,7 @@ scope、Svinval bracket 和有限 continuation 与 host-stage adapter 共用。p
 
 显式 `G_STAGE_ALL = [HfenceGvma, HinvalGvma]` 进一步建立 active Sv32x4/Sv39x4 HGATP。该 adapter 使用
 16 KiB 对齐的 x4 root table，VSATP 保持 Bare，经相同 HS→VS entry 让 guest load 真正通过 G-stage；
-HFENCE/HINVAL.GVMA 的地址 operand按规范保存为 `GPA >> 2`，VMID=1 与四种 zero/nonzero scope 进入 plan。
+HFENCE/HINVAL.GVMA 的地址 operand按规范保存为 `GPA >> 2`，配置域中的 VMID 与四种 zero/nonzero scope 进入 plan。
 valid↔invalid 的 fault policy 是独立的 `LoadGuestPageFaultAndResume`，不与普通 load page fault 混淆。
 record 还保存 `root_page_table_bytes=16384`、`guest_physical_address_operand_shift=2`、Sv32x4/Sv39x4、VMID、
 `vsatp_bare_during_observation=true`；RV32 synthetic GPA 的额外两位固定为零，但 x4 root alignment 和布局不
@@ -187,12 +187,23 @@ two-stage translation 由两个不会混入单级 denominator 的显式 target d
 `TWO_STAGE_VS_ALL` 更新 VS-stage leaf 并执行原始 HFENCE/HINVAL.VVMA，`TWO_STAGE_G_ALL` 更新 G-stage
 leaf 并执行原始 HFENCE/HINVAL.GVMA。两者都同时安装 active Sv32/Sv39 VSATP 与 active Sv32x4/Sv39x4
 HGATP。每条 record 保存 primary target stage、`two_stage_translation=true`、两级 mode、两份 root label/
-size、ASID=1、VMID=1 以及两级均非 Bare 的状态。two-stage VS target 让 G-stage identity superpage覆盖
+size、实际 ASID/VMID 以及两级均非 Bare 的状态。two-stage VS target 让 G-stage identity superpage覆盖
 guest code、VS page-table walk 和 leaf 输出 GPA；two-stage G target另外让 VS-stage identity superpage把
 alias VA 映射到同一 GPA。G-stage executable/data PTE 始终设置 PTE.U，G target address仍严格使用
 `GPA >> 2`。peer 只更新被 target invalidation 的 primary leaf，另一 stage保持稳定；因此普通 page fault
 与 guest-page fault 的 typed policy仍按故障发生阶段分开。所有 wait 保持本地 countdown，target、trap
 continuation、CSR restore、record-only observation 和 local-only/no-remote-shootdown 边界不变。
+
+ASID 与 VMID 现在分别由 `asid_values`、`vmid_values` 提供非空、无重复的显式 domain；旧持久化配置仍经
+serde得到 `[1]`，不会因升级自动改变测试分母。只有实际使用对应 translation stage 的 target才参与该
+domain denominator：host/VS使用 ASID，G-stage使用 VMID，two-stage同时使用两者。RV32严格接受 9-bit
+ASID与 7-bit VMID，RV64严格接受 16-bit ASID与 14-bit VMID；超范围值在修改 program前结构化失败，不做
+clamp、modulo或替换。生成器将实际 identifier写进 SATP/VSATP/HGATP和原始 typed invalidation target的
+operand helper，并在 record中保存 width、实际 ASID/VMID及 target identifier。identifier-specific scope
+仍使用 nonzero GPR；当显式 identifier值为 0 时，这与使用 `x0` operand不同，record用
+`target_identifier_zero_value_uses_nonzero_register=true` 保留该边界。typed回归在 RV32/RV64覆盖
+zero、one、maximum三类边界，并验证每个相关 value均匀出现、无关 stage不伪造 identifier，以及越界失败
+保持 program transactionally unchanged。
 
 `CrossHartActiveSatpConfig::remote_shootdown_ipi` 为同一个 active-translation family 增加真正的
 machine-software-interrupt 通知路径。生成器不猜 CLINT/ACLINT：调用者必须明确给出 MSIP MMIO base、每 hart
@@ -216,7 +227,8 @@ active leaf 的 PTE.G 现在也是独立的 typed 轴：`pte_globalities` 必须
 显式 domain，旧配置经 serde只得到 `[NonGlobal]`，不会因为升级自动混入 global mapping。
 `CrossHartActivePteGlobality::{NonGlobal,Global}` 分别给 leaf flags增加 `0` 或 `0x20`；host/VS leaf 因而是
 `0xc7/0xe7`，G-stage leaf是 `0xd7/0xf7`，invalid PTE保持 0。record分别保存初始/替换 leaf是否 global、
-invalidation scope是否带 nonzero ASID/VMID，以及第二次 load是否允许沿用 stale global translation。
+invalidation scope是否带 identifier operand（operand GPR非零但其值可以为零），以及第二次 load是否允许沿用
+stale global translation。
 按照 SFENCE/HFENCE/SINVAL 的 scope合同，identifier-specific target不处理 global mapping；因此
 global valid→invalid 与 `Identifier/AddressAndIdentifier` 配对时，第二次 load的 typed policy是“旧 mapping
 正常退役或发生相应 load/guest-page fault并恢复”，而不是强行要求 fault。所有其他 fault transition继续使用
