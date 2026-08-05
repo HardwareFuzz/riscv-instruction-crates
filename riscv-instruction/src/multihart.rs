@@ -4663,7 +4663,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         };
         let invalidator_ack_poll_budget =
             rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
-        let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(64).min(65_536);
+        let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(8).min(8_192);
         let prefix = format!(".Lriscv_cross_hart_active_satp_{pair_index}");
         let old_page_label = format!("{prefix}_old_page");
         let new_page_label = format!("{prefix}_new_page");
@@ -10594,7 +10594,7 @@ mod tests {
             assert_eq!(record.leaf_pte_entry_offset_bytes, None);
             assert!(record.leaf_pte_index_derived_from_virtual_alias_at_runtime);
             assert_eq!(record.invalidator_ack_poll_budget, 64);
-            assert_eq!(record.writer_request_poll_budget, 4096);
+            assert_eq!(record.writer_request_poll_budget, 512);
             assert!(record.first_load_precedes_peer_request);
             assert!(record.peer_store_requested_before_target);
             assert!(record.active_translation_mapping);
