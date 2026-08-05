@@ -242,6 +242,7 @@ pub enum WritableCsr {
     Mhpmcounterh(u8),
     Menvcfg,
     Menvcfgh,
+    Mtinst,
     Mtval2,
     Pmpcfg0,
     Pmpcfg1,
@@ -343,6 +344,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Minstretcfgh,
     WritableCsr::Menvcfg,
     WritableCsr::Menvcfgh,
+    WritableCsr::Mtinst,
     WritableCsr::Mtval2,
     WritableCsr::Pmpcfg0,
     WritableCsr::Pmpcfg1,
@@ -471,6 +473,7 @@ impl WritableCsr {
             | Self::Mhpmcounterh(_)
             | Self::Menvcfg
             | Self::Menvcfgh
+            | Self::Mtinst
             | Self::Mtval2
             | Self::Medeleg
             | Self::Mideleg => CsrDomain::Machine,
@@ -617,6 +620,7 @@ impl WritableCsr {
             self,
             Self::Mscratch
                 | Self::Mtval
+                | Self::Mtinst
                 | Self::Mtval2
                 | Self::Mcycle
                 | Self::Mcycleh
@@ -889,7 +893,7 @@ impl WritableCsr {
             | Self::Mhpmcounterh(_) => rng.random::<u64>() & xlen_mask(config),
             Self::Menvcfg => random_menvcfg(rng, config),
             Self::Menvcfgh => random_envcfg_high_half(rng),
-            Self::Mtval2 => rng.random::<u64>(),
+            Self::Mtinst | Self::Mtval2 => rng.random::<u64>(),
             Self::Pmpcfg0 | Self::Pmpcfg1 | Self::Pmpcfg2 | Self::Pmpcfg3 => {
                 random_pmpcfg(rng, config)
             }
@@ -1225,6 +1229,7 @@ pub enum ReadableCsr {
     Mhpmcounterh(u8),
     Menvcfg,
     Menvcfgh,
+    Mtinst,
     Mtval2,
     Pmpcfg0,
     Pmpcfg1,
@@ -1336,6 +1341,7 @@ const READABLE_CSRS: &[ReadableCsr] = &[
     ReadableCsr::Minstretcfgh,
     ReadableCsr::Menvcfg,
     ReadableCsr::Menvcfgh,
+    ReadableCsr::Mtinst,
     ReadableCsr::Mtval2,
     ReadableCsr::Pmpcfg0,
     ReadableCsr::Pmpcfg1,
@@ -1537,6 +1543,7 @@ impl ReadableCsr {
             | Self::Mhpmcounterh(_)
             | Self::Menvcfg
             | Self::Menvcfgh
+            | Self::Mtinst
             | Self::Mtval2
             | Self::Medeleg
             | Self::Mideleg

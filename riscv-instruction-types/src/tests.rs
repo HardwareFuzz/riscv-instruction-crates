@@ -1468,6 +1468,15 @@ fn asm_operand_parsers_roundtrip_special_operands() {
     assert_eq!(writable_csr.encode_asm(), "frm");
 
     assert_eq!(
+        WritableCsr::decode_asm("mtinst").expect("H mtinst is a writable trap-state CSR"),
+        WritableCsr::Mtinst
+    );
+    assert_eq!(
+        ReadableCsr::decode_asm("mtinst").expect("H mtinst is readable"),
+        ReadableCsr::Mtinst
+    );
+
+    assert_eq!(
         WritableCsr::decode_asm("jvt").expect("expected JVT to parse"),
         WritableCsr::Jvt
     );
@@ -1769,16 +1778,16 @@ fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
         .iter()
         .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
         .count();
-    // 83 original fixed catalog names, the explicitly modeled Zicfiss `ssp`,
+    // 84 fixed catalog names (including H `mtinst`), the explicitly modeled Zicfiss `ssp`,
     // 58 low/high entries from the
     // `mhpmcounter3..31` family, four Smcntrpmf counter-filter CSRs, and
     // the standard Smctr `mctrctl` control register.
-    assert_eq!(typed_catalog_entries, 147);
+    assert_eq!(typed_catalog_entries, 148);
 
     // The remaining catalog write addresses must retain their numeric read
     // coverage instead of disappearing merely because their value semantics
     // require a future HPM/PMP/stateen/Debug/translation capsule.
-    assert_eq!(writable.len() - typed_catalog_entries, 176);
+    assert_eq!(writable.len() - typed_catalog_entries, 175);
 }
 
 #[test]
