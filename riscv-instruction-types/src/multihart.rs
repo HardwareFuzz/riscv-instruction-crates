@@ -420,6 +420,22 @@ pub struct CrossHartTranslationFenceProtocolRecord {
     pub writer_helper_registers: [u8; 8],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActiveSatpLoadExpectation {
+    RetireWithMappedValue,
+    LoadPageFaultAndResume,
+}
+
+impl Default for ActiveSatpLoadExpectation {
+    fn default() -> Self {
+        Self::RetireWithMappedValue
+    }
+}
+
+const fn default_active_leaf_pte_flag_bits() -> u16 {
+    0xc7
+}
+
 /// One active Sv32/Sv39 valid-to-valid remap.  The observing hart performs an
 /// S-mode load through the old mapping, requests an original typed peer PTE
 /// store, executes its original local invalidation target, then performs a
@@ -453,6 +469,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub old_leaf_pte_value: Option<u64>,
     pub new_leaf_pte_value: Option<u64>,
     pub leaf_pte_flag_bits: u16,
+    #[serde(default = "default_active_leaf_pte_flag_bits")]
+    pub initial_leaf_pte_flag_bits: u16,
+    #[serde(default = "default_active_leaf_pte_flag_bits")]
+    pub replacement_leaf_pte_flag_bits: u16,
+    #[serde(default)]
+    pub first_load_expectation: ActiveSatpLoadExpectation,
+    #[serde(default)]
+    pub second_load_expectation: ActiveSatpLoadExpectation,
     pub request_label: String,
     pub acknowledge_label: String,
     pub invalidator_ack_poll_budget: u32,
@@ -461,6 +485,7 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub identifier_register: Option<u8>,
     pub old_result_register: u8,
     pub new_result_register: u8,
+    #[serde(default)]
     pub observation_results_are_record_only: bool,
     pub svinval_sequence_bracketed: bool,
     pub first_load_precedes_peer_request: bool,

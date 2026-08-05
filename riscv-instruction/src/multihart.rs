@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
+    ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
     CrossHartActiveSatpProtocolRecord, CrossHartCmoProtocolRecord, CrossHartFenceProtocolRecord,
     CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
     CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
@@ -4642,7 +4642,6 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         1_u64 << 44
     };
     const PAGE_BYTES: u32 = 4096;
-    const LEAF_PTE_FLAGS: u64 = 0xc7;
 
     let mut candidate = program.clone();
     for (pair_index, ((target, scenario), (mut invalidator_hart, mut writer_hart))) in
@@ -4708,6 +4707,18 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let new_page_value = match capabilities.xlen {
             XLen::X32 => 0xeca8_0000 | pair_index as u64,
             XLen::X64 => 0xeca8_6420_ffff_0000 | pair_index as u64,
+        };
+        let initial_leaf_pte_flag_bits = scenario.initial_leaf_pte_flag_bits();
+        let replacement_leaf_pte_flag_bits = scenario.replacement_leaf_pte_flag_bits();
+        let first_load_expectation = if scenario.first_load_expects_page_fault() {
+            ActiveSatpLoadExpectation::LoadPageFaultAndResume
+        } else {
+            ActiveSatpLoadExpectation::RetireWithMappedValue
+        };
+        let second_load_expectation = if scenario.second_load_expects_page_fault() {
+            ActiveSatpLoadExpectation::LoadPageFaultAndResume
+        } else {
+            ActiveSatpLoadExpectation::RetireWithMappedValue
         };
 
         let register = |number: u8| {
@@ -4966,15 +4977,28 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 invalidator_scratch.handshake_base,
                 invalidator_scratch.loaded
             ))?,
-            lla(invalidator_scratch.data, &old_page_label)?,
-            decode(&format!(
-                "srli x{}, x{}, 2",
-                invalidator_scratch.data, invalidator_scratch.data
-            ))?,
-            decode(&format!(
-                "ori x{}, x{}, {LEAF_PTE_FLAGS}",
-                invalidator_scratch.data, invalidator_scratch.data
-            ))?,
+        ]);
+        if initial_leaf_pte_flag_bits == 0 {
+            invalidator_pre.push(protocol_li(
+                invalidator_scratch.data,
+                0,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?);
+        } else {
+            invalidator_pre.extend([
+                lla(invalidator_scratch.data, &old_page_label)?,
+                decode(&format!(
+                    "srli x{}, x{}, 2",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, {initial_leaf_pte_flag_bits}",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+            ]);
+        }
+        invalidator_pre.extend([
             decode(&format!(
                 "{entry_store} x{}, 0(x{})",
                 invalidator_scratch.data, invalidator_scratch.handshake_base
@@ -5151,65 +5175,77 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             post_instructions: invalidator_post,
         };
 
-        let writer = InstructionSequence {
-            pre_instructions: vec![
-                lla(writer_scratch.handshake_base, &request_label)?,
-                protocol_li(
-                    writer_scratch.counter,
-                    u64::from(writer_request_poll_budget),
-                    LoadImmediatePurpose::Generic,
-                    capabilities.xlen,
-                )?,
-                label(&writer_wait_label),
-                decode(&format!(
-                    "lw x{}, 0(x{})",
-                    writer_scratch.loaded, writer_scratch.handshake_base
-                ))?,
-                bnez(writer_scratch.loaded, &writer_go_label)?,
-                decode(&format!(
-                    "addi x{}, x{}, -1",
-                    writer_scratch.counter, writer_scratch.counter
-                ))?,
-                bnez(writer_scratch.counter, &writer_wait_label)?,
-                label(&writer_go_label),
-                lla(writer_scratch.pte_base, &leaf_page_table_label)?,
-                lla(writer_scratch.loaded, &old_page_label)?,
-                protocol_li(
-                    writer_scratch.data,
-                    active_config.virtual_alias_offset_bytes,
-                    LoadImmediatePurpose::Generic,
-                    capabilities.xlen,
-                )?,
-                decode(&format!(
-                    "add x{}, x{}, x{}",
-                    writer_scratch.loaded, writer_scratch.loaded, writer_scratch.data
-                ))?,
-                decode(&format!(
-                    "srli x{}, x{}, 12",
-                    writer_scratch.loaded, writer_scratch.loaded
-                ))?,
-                decode(&format!(
-                    "andi x{}, x{}, {entry_index_mask}",
-                    writer_scratch.loaded, writer_scratch.loaded
-                ))?,
-                decode(&format!(
-                    "slli x{}, x{}, {entry_shift}",
-                    writer_scratch.loaded, writer_scratch.loaded
-                ))?,
-                decode(&format!(
-                    "add x{}, x{}, x{}",
-                    writer_scratch.pte_base, writer_scratch.pte_base, writer_scratch.loaded
-                ))?,
+        let mut writer_pre = vec![
+            lla(writer_scratch.handshake_base, &request_label)?,
+            protocol_li(
+                writer_scratch.counter,
+                u64::from(writer_request_poll_budget),
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            label(&writer_wait_label),
+            decode(&format!(
+                "lw x{}, 0(x{})",
+                writer_scratch.loaded, writer_scratch.handshake_base
+            ))?,
+            bnez(writer_scratch.loaded, &writer_go_label)?,
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                writer_scratch.counter, writer_scratch.counter
+            ))?,
+            bnez(writer_scratch.counter, &writer_wait_label)?,
+            label(&writer_go_label),
+            lla(writer_scratch.pte_base, &leaf_page_table_label)?,
+            lla(writer_scratch.loaded, &old_page_label)?,
+            protocol_li(
+                writer_scratch.data,
+                active_config.virtual_alias_offset_bytes,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                writer_scratch.loaded, writer_scratch.loaded, writer_scratch.data
+            ))?,
+            decode(&format!(
+                "srli x{}, x{}, 12",
+                writer_scratch.loaded, writer_scratch.loaded
+            ))?,
+            decode(&format!(
+                "andi x{}, x{}, {entry_index_mask}",
+                writer_scratch.loaded, writer_scratch.loaded
+            ))?,
+            decode(&format!(
+                "slli x{}, x{}, {entry_shift}",
+                writer_scratch.loaded, writer_scratch.loaded
+            ))?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                writer_scratch.pte_base, writer_scratch.pte_base, writer_scratch.loaded
+            ))?,
+        ];
+        if replacement_leaf_pte_flag_bits == 0 {
+            writer_pre.push(protocol_li(
+                writer_scratch.data,
+                0,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?);
+        } else {
+            writer_pre.extend([
                 lla(writer_scratch.data, &new_page_label)?,
                 decode(&format!(
                     "srli x{}, x{}, 2",
                     writer_scratch.data, writer_scratch.data
                 ))?,
                 decode(&format!(
-                    "ori x{}, x{}, {LEAF_PTE_FLAGS}",
+                    "ori x{}, x{}, {replacement_leaf_pte_flag_bits}",
                     writer_scratch.data, writer_scratch.data
                 ))?,
-            ],
+            ]);
+        }
+        let writer = InstructionSequence {
+            pre_instructions: writer_pre,
             instruction: decode(&format!(
                 "{entry_store} x{}, 0(x{})",
                 writer_scratch.data, writer_scratch.pte_base
@@ -5286,7 +5322,11 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 new_page_value,
                 old_leaf_pte_value: None,
                 new_leaf_pte_value: None,
-                leaf_pte_flag_bits: LEAF_PTE_FLAGS as u16,
+                leaf_pte_flag_bits: replacement_leaf_pte_flag_bits,
+                initial_leaf_pte_flag_bits,
+                replacement_leaf_pte_flag_bits,
+                first_load_expectation,
+                second_load_expectation,
                 request_label,
                 acknowledge_label,
                 invalidator_ack_poll_budget,
@@ -10547,13 +10587,13 @@ mod tests {
             za128rs: false,
             zawrs: false,
         };
-        let config_for_alias = |virtual_alias_offset_bytes| MultihartSequenceConfig {
+        let config_for_alias = |virtual_alias_offset_bytes, scenarios| MultihartSequenceConfig {
             interaction_slot_ratio: 0.0,
             correlated_register_slot_ratio: 0.0,
             poll_budget_range: (64, 64),
             cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
                 pair_count: 8,
-                scenarios: CrossHartActiveSatpScenario::ALL.to_vec(),
+                scenarios,
                 targets: CrossHartActiveSatpTarget::ALL.to_vec(),
                 scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
                 machine_mode_csr_access: true,
@@ -10566,7 +10606,10 @@ mod tests {
         };
 
         let random = RandomConfig::default();
-        let config = config_for_alias(1024 * 1024 * 1024);
+        let config = config_for_alias(
+            1024 * 1024 * 1024,
+            vec![CrossHartActiveSatpScenario::ValidToValidRemap],
+        );
         let mut program = empty_program();
         append_bounded_cross_hart_active_satp_protocols_with_rng(
             &mut program,
@@ -10607,6 +10650,16 @@ mod tests {
             assert_eq!(record.virtual_alias_offset_bytes, 1024 * 1024 * 1024);
             assert_eq!(record.original_typed_writer_opcode, "sd");
             assert_eq!(record.leaf_pte_flag_bits, 0xc7);
+            assert_eq!(record.initial_leaf_pte_flag_bits, 0xc7);
+            assert_eq!(record.replacement_leaf_pte_flag_bits, 0xc7);
+            assert_eq!(
+                record.first_load_expectation,
+                ActiveSatpLoadExpectation::RetireWithMappedValue
+            );
+            assert_eq!(
+                record.second_load_expectation,
+                ActiveSatpLoadExpectation::RetireWithMappedValue
+            );
             assert_eq!(record.leaf_pte_entry_offset_bytes, None);
             assert!(record.leaf_pte_index_derived_from_virtual_alias_at_runtime);
             assert_eq!(record.invalidator_ack_poll_budget, 64);
@@ -10700,7 +10753,10 @@ mod tests {
 
         let mut random_rv32 = RandomConfig::default();
         random_rv32.isa_profile = IsaProfile::rv32();
-        let rv32_config = config_for_alias(4 * 1024 * 1024);
+        let rv32_config = config_for_alias(
+            4 * 1024 * 1024,
+            vec![CrossHartActiveSatpScenario::ValidToValidRemap],
+        );
         let mut rv32 = empty_program();
         append_bounded_cross_hart_active_satp_protocols_with_rng(
             &mut rv32,
@@ -10718,6 +10774,64 @@ mod tests {
                     && record.original_typed_writer_opcode == "sw"
                     && record.intermediate_page_table_label.is_none())
         );
+
+        let fault_config = config_for_alias(
+            1024 * 1024 * 1024,
+            vec![
+                CrossHartActiveSatpScenario::ValidToInvalid,
+                CrossHartActiveSatpScenario::InvalidToValid,
+            ],
+        );
+        let mut fault_matrix = empty_program();
+        append_bounded_cross_hart_active_satp_protocols_with_rng(
+            &mut fault_matrix,
+            &random,
+            &fault_config,
+            capabilities(XLen::X64),
+            &mut StdRng::seed_from_u64(0x4143_5456_4641_554c),
+        )
+        .expect("complete active Sv39 valid/invalid transition matrix");
+        let scenario_counts = fault_matrix
+            .plan
+            .cross_hart_active_satp_protocols
+            .iter()
+            .fold(HashMap::new(), |mut counts, record| {
+                *counts.entry(record.scenario).or_insert(0usize) += 1;
+                counts
+            });
+        assert_eq!(scenario_counts.len(), 2);
+        assert!(scenario_counts.values().all(|count| *count == 4));
+        for record in &fault_matrix.plan.cross_hart_active_satp_protocols {
+            match record.scenario {
+                CrossHartActiveSatpScenario::ValidToInvalid => {
+                    assert_eq!(record.initial_leaf_pte_flag_bits, 0xc7);
+                    assert_eq!(record.replacement_leaf_pte_flag_bits, 0);
+                    assert_eq!(
+                        record.first_load_expectation,
+                        ActiveSatpLoadExpectation::RetireWithMappedValue
+                    );
+                    assert_eq!(
+                        record.second_load_expectation,
+                        ActiveSatpLoadExpectation::LoadPageFaultAndResume
+                    );
+                }
+                CrossHartActiveSatpScenario::InvalidToValid => {
+                    assert_eq!(record.initial_leaf_pte_flag_bits, 0);
+                    assert_eq!(record.replacement_leaf_pte_flag_bits, 0xc7);
+                    assert_eq!(
+                        record.first_load_expectation,
+                        ActiveSatpLoadExpectation::LoadPageFaultAndResume
+                    );
+                    assert_eq!(
+                        record.second_load_expectation,
+                        ActiveSatpLoadExpectation::RetireWithMappedValue
+                    );
+                }
+                CrossHartActiveSatpScenario::ValidToValidRemap => {
+                    panic!("fault transition matrix must not add valid-to-valid")
+                }
+            }
+        }
     }
 
     #[test]

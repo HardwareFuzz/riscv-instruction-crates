@@ -987,10 +987,38 @@ impl CrossHartActiveSatpTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartActiveSatpScenario {
     ValidToValidRemap,
+    ValidToInvalid,
+    InvalidToValid,
 }
 
 impl CrossHartActiveSatpScenario {
-    pub const ALL: [Self; 1] = [Self::ValidToValidRemap];
+    pub const ALL: [Self; 3] = [
+        Self::ValidToValidRemap,
+        Self::ValidToInvalid,
+        Self::InvalidToValid,
+    ];
+
+    pub const fn initial_leaf_pte_flag_bits(self) -> u16 {
+        match self {
+            Self::ValidToValidRemap | Self::ValidToInvalid => 0xc7,
+            Self::InvalidToValid => 0,
+        }
+    }
+
+    pub const fn replacement_leaf_pte_flag_bits(self) -> u16 {
+        match self {
+            Self::ValidToValidRemap | Self::InvalidToValid => 0xc7,
+            Self::ValidToInvalid => 0,
+        }
+    }
+
+    pub const fn first_load_expects_page_fault(self) -> bool {
+        matches!(self, Self::InvalidToValid)
+    }
+
+    pub const fn second_load_expects_page_fault(self) -> bool {
+        matches!(self, Self::ValidToInvalid)
+    }
 }
 
 /// Active Sv32/Sv39 peer-PTE-update protocols.  Every platform property is a

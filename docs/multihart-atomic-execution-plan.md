@@ -147,11 +147,14 @@ scenario denominator 必须整除 pair count，任何项都不能被随机遗漏
 target；两个 operand-bearing target 进一步覆盖 global、VA-only、ASID-only、VA+ASID scope。invalidator
 保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/satp`，构造 root identity leaf 与另一条 alias leaf path，
 以 ASID=1 安装 active Sv32/Sv39 SATP，先在 S-mode 通过 alias 读取 old physical page，再回到 M-mode
-发布 request。peer 用带本地 countdown 的原始 RV32 `sw`/RV64 `sd` 把 valid leaf PTE 改指向 new physical
-page、执行 `fence rw,rw` 并发布 acknowledge；invalidator 也只有限轮询，随后执行原 invalidation target，
-再次进入 S-mode 读取 alias，最后恢复全部 CSR state。Svinval companion 仍按规范 bracket 原 target；私有
+发布 request。typed scenario 现在包括 `ValidToValidRemap`、`ValidToInvalid`、`InvalidToValid`：peer 用
+带本地 countdown 的原始 RV32 `sw`/RV64 `sd` 写入新的 leaf PTE、执行 `fence rw,rw` 并发布 acknowledge；
+invalidator 也只有限轮询，随后执行原 invalidation target，再次进入 S-mode 读取 alias，最后恢复全部 CSR
+state。valid→invalid 的第二次 load、invalid→valid 的第一次 load 明确期望 load page fault 并由私有 trap
+回到同一有限 continuation；其他 load 明确期望退役。Svinval companion 仍按规范 bracket 原 target；私有
 M-mode trap 对 4-byte target/helper fault 做精确 `mepc+4`，因此不支持的 target 也不会形成重复陷阱死循环。
-plan 保存两个 slot/opcode、Sv32/Sv39/ASID、全部 page-table/page/handshake label、old/new data、PTE flags、
+plan 保存两个 slot/opcode、Sv32/Sv39/ASID、全部 page-table/page/handshake label、old/new data、初始/替换
+PTE flags、两次 load 的 typed retire/page-fault policy、
 record-only 观测寄存器、scope registers、两侧 poll budget/helper、Svinval bracket 与 restore policy。old/new
 load 复用同一个 record-only GPR，trace 分别记录两次写入；它不会进入普通跨实现相等比较。配置必须显式
 声明 M-CSR、S-mode、writable-shared-page-table、identity-mapped-program contracts，并使用 RV32 4 MiB

@@ -1351,7 +1351,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
 
     let active_satp = CrossHartActiveSatpConfig {
         pair_count: 8,
-        scenarios: CrossHartActiveSatpScenario::ALL.to_vec(),
+        scenarios: vec![CrossHartActiveSatpScenario::ValidToValidRemap],
         targets: CrossHartActiveSatpTarget::ALL.to_vec(),
         scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
         machine_mode_csr_access: true,
@@ -1366,6 +1366,18 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     }
     .validate()
     .expect("the active SATP target/scope matrix has exact denominators and platform opt-ins");
+    MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+            scenarios: vec![
+                CrossHartActiveSatpScenario::ValidToInvalid,
+                CrossHartActiveSatpScenario::InvalidToValid,
+            ],
+            ..active_satp.clone()
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("valid/invalid transition scenarios preserve exact target and scope denominators");
     let error = MultihartSequenceConfig {
         cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
             pair_count: 4,
