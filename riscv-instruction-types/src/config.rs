@@ -549,6 +549,51 @@ impl CrossHartInstructionFetchConfig {
     }
 }
 
+/// Cross-hart protocol in which one hart replaces the selected XLEN-wide JVT
+/// entry used by an original typed `cm.jt`/`cm.jalt` on another hart.  Both
+/// the initial and replacement entries name closed local trampolines, so
+/// either architecturally permitted observation reaches the same exact
+/// continuation and cannot turn the random stream into an unbounded jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartTableJumpScenario {
+    PeerRewritesSelectedEntry,
+}
+
+impl CrossHartTableJumpScenario {
+    pub const ALL: [Self; 1] = [Self::PeerRewritesSelectedEntry];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartTableJumpConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartTableJumpScenario>,
+    /// Explicit harness/platform contract for the inline, 64-byte-aligned JVT
+    /// object.  It is shared by all harts, writable by the peer's original
+    /// typed store, and readable through the executor's instruction-fetch
+    /// path.  The generator never assumes these text-mapping properties.
+    pub writable_shared_text: bool,
+}
+
+impl CrossHartTableJumpConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartTableJumpConfig",
+                "pair_count must be nonzero when cross_hart_table_jump_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartTableJumpConfig", "scenarios", &self.scenarios)?;
+        if !self.writable_shared_text {
+            return Err(RandomGenerationError::new(
+                "CrossHartTableJumpConfig",
+                "writable_shared_text must be explicitly true; the generator will not assume that an inline JVT object is shared and writable",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed memory fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartFenceScenario {
@@ -989,6 +1034,12 @@ pub struct MultihartSequenceConfig {
     /// writable/executable shared-text platform contract above.
     #[serde(default)]
     pub cross_hart_instruction_fetch_config: Option<CrossHartInstructionFetchConfig>,
+    /// Optional bounded peer-JVT-entry rewrite protocols.  The original typed
+    /// table jump and original typed XLEN-wide integer store are both retained.
+    /// The adapter additionally requires exact Zicsr and Zifencei helper
+    /// capabilities and the writable shared-text contract above.
+    #[serde(default)]
+    pub cross_hart_table_jump_config: Option<CrossHartTableJumpConfig>,
     /// Optional stateful protocols that preserve an original typed `fence` or
     /// `fence.tso` target between publisher stores and pair it with an original
     /// typed load on another hart.
@@ -1154,6 +1205,9 @@ impl MultihartSequenceConfig {
         if let Some(instruction_fetch) = &self.cross_hart_instruction_fetch_config {
             instruction_fetch.validate()?;
         }
+        if let Some(table_jump) = &self.cross_hart_table_jump_config {
+            table_jump.validate()?;
+        }
         if let Some(fence) = &self.cross_hart_fence_config {
             fence.validate()?;
         }
@@ -1279,6 +1333,7 @@ impl Default for MultihartSequenceConfig {
             hotspot_config: None,
             cross_hart_non_temporal_hint_config: None,
             cross_hart_instruction_fetch_config: None,
+            cross_hart_table_jump_config: None,
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,

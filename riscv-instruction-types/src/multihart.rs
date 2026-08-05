@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
     CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartStackFrameScenario,
-    CrossHartVectorMemoryScenario, CrossHartZawrsScenario, InstructionSequence,
-    LrScReservationSetStrategy, MultihartAddressTopology, MultihartHotspotScenario,
-    MultihartHotspotTopology, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartMemoryInteractionScenario, RegisterBank, RegisterDependencyPattern,
-    StackFrameSequenceOperation, VectorTypeImmediate, XLen,
+    CrossHartTableJumpScenario, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
+    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
+    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -66,6 +66,13 @@ pub struct HartRegisterDependencyPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartIsaCapabilities {
     pub xlen: XLen,
+    /// Exact Zicsr capability used by stateful helper capsules.  It is never
+    /// inferred from the presence of a target instruction.
+    #[serde(default)]
+    pub zicsr: bool,
+    /// Exact Zifencei capability used after a remote JVT-entry publication.
+    #[serde(default)]
+    pub zifencei: bool,
     pub zalrsc: bool,
     pub zaamo: bool,
     pub za64rs: bool,
@@ -224,6 +231,38 @@ pub struct CrossHartInstructionFetchProtocolRecord {
     pub continuation_label: String,
     pub writer_helper_registers: [u8; 4],
     pub executor_helper_registers: [u8; 4],
+}
+
+/// One bounded peer rewrite of the selected JVT entry used by an original
+/// typed table jump.  Every symbolic resource and typed operand needed for
+/// replay is persisted; consumers do not need to recover the relationship by
+/// parsing rendered assembly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartTableJumpProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartTableJumpScenario,
+    pub executor_hart_id: u32,
+    pub table_jump_slot: usize,
+    pub original_typed_table_jump_opcode: String,
+    pub table_index: u16,
+    pub link_register: u8,
+    pub writer_hart_id: u32,
+    pub writer_slot: usize,
+    pub original_typed_writer_opcode: String,
+    pub writer_access_width_bytes: u16,
+    pub writer_base_register: u8,
+    pub writer_data_register: u8,
+    pub writer_offset: i64,
+    pub entry_width_bytes: u16,
+    pub poll_budget: u32,
+    pub ready_label: String,
+    pub table_label: String,
+    pub table_entry_label: String,
+    pub initial_trampoline_label: String,
+    pub replacement_trampoline_label: String,
+    pub continuation_label: String,
+    pub executor_helper_registers: [u8; 4],
+    pub writer_helper_registers: [u8; 4],
 }
 
 /// Stateful publisher/observer protocol centered on an original typed fence.
@@ -385,6 +424,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_non_temporal_hint_protocols: Vec<CrossHartNonTemporalHintProtocolRecord>,
     #[serde(default)]
     pub cross_hart_instruction_fetch_protocols: Vec<CrossHartInstructionFetchProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_table_jump_protocols: Vec<CrossHartTableJumpProtocolRecord>,
     #[serde(default)]
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]

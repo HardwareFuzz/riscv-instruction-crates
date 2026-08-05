@@ -15,21 +15,21 @@ use riscv_instruction_types::{
     CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
     CrossHartNonTemporalHintScenario, CrossHartStackFrameProtocolRecord,
-    CrossHartStackFrameScenario, CrossHartVectorMemoryProtocolRecord,
-    CrossHartVectorMemoryScenario, CrossHartZawrsProtocolRecord, InstructionSequence,
-    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartCoupledSlot, MultihartHotspotGroupRecord,
-    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
-    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartMemoryAccessClass, MultihartMemoryInteractionScenario,
-    MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction, RandomConfig,
-    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
-    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
-    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
-    StackFrameSequenceSetup, ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation,
-    VectorTypeImmediate, XLen, XLenImmediate,
+    CrossHartStackFrameScenario, CrossHartTableJumpProtocolRecord,
+    CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
+    CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
+    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
+    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
+    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
+    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
+    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -2122,6 +2122,464 @@ pub fn append_bounded_cross_hart_non_temporal_hint_protocols_with_rng<R: rand::R
                 peer_helper_registers: peer_scratch.registers(),
             },
         );
+    }
+
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+fn table_jump_continuation_label(
+    sequence: &InstructionSequence<RiscvInstruction>,
+) -> Option<String> {
+    let target = sequence.pre_instructions.iter().find_map(|instruction| {
+        let RiscvInstruction::Pseudo(PseudoInstruction::SymbolAddress { symbol, .. }) = instruction
+        else {
+            return None;
+        };
+        symbol
+            .starts_with(".Lriscv_jvt_target_")
+            .then(|| symbol.clone())
+    })?;
+    sequence
+        .post_instructions
+        .iter()
+        .any(|instruction| {
+            matches!(
+                instruction,
+                RiscvInstruction::Pseudo(PseudoInstruction::Label { name }) if name == &target
+            )
+        })
+        .then_some(target)
+}
+
+fn table_jump_writer_operands(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    entry_width_bytes: u16,
+) -> Option<(u8, u8, i64)> {
+    if sequence_concurrency_class(sequence) != Some(MemoryConcurrencyClass::PlainStore) {
+        return None;
+    }
+    let memory_operands = sequence.instruction.memory_operands();
+    let [memory] = memory_operands.as_slice() else {
+        return None;
+    };
+    if memory.fixed_base.is_some()
+        || memory.access
+            != (RuntimeMemoryAccess::Fixed {
+                bytes: entry_width_bytes,
+            })
+    {
+        return None;
+    }
+    let base_register = memory.base_register.as_ref()?.register;
+    if base_register.bank != RegisterBank::Integer || base_register.physical_number == 0 {
+        return None;
+    }
+    let mut data_registers = sequence
+        .instruction
+        .register_operands()
+        .into_iter()
+        .filter(|operand| {
+            operand.usage == RuntimeOperandUsage::Source
+                && operand.register.bank == RegisterBank::Integer
+                && operand.register.physical_number != base_register.physical_number
+        })
+        .map(|operand| operand.register.physical_number)
+        .collect::<Vec<_>>();
+    data_registers.sort_unstable();
+    data_registers.dedup();
+    let [data_register] = data_registers.as_slice() else {
+        return None;
+    };
+    (*data_register != 0).then_some((
+        base_register.physical_number,
+        *data_register,
+        memory.offset_value.unwrap_or(0),
+    ))
+}
+
+/// Couple an original typed `cm.jt`/`cm.jalt` with an original typed
+/// XLEN-wide integer store on another hart.  The inline JVT initially points
+/// at one safe trampoline; the store may replace that entry with a second
+/// safe trampoline.  Both converge on the continuation already owned by the
+/// table-jump capsule.  Publication and the executor's local FENCE.I are
+/// finite, and timeout selects the initial entry instead of waiting forever.
+///
+/// The helper is deliberately strict: it requires exact Zicsr/Zifencei
+/// capabilities, a writable JVT contract, writable shared inline text, a
+/// naturally aligned XLEN-wide original store, and distinct existing base and
+/// data operands.  It never inserts an extension, changes an opcode, changes
+/// an encoded operand, or substitutes a narrower store.
+pub fn append_bounded_cross_hart_table_jump_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(table_jump_config) = &config.cross_hart_table_jump_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+    config.validate_hart_count(program.harts.len() as u32)?;
+    if capabilities.xlen != random_config.isa_profile.xlen {
+        return Err(RandomGenerationError::new(
+            "cross-hart table-jump protocol",
+            format!(
+                "capability XLEN {:?} does not match random-generation XLEN {:?}",
+                capabilities.xlen, random_config.isa_profile.xlen
+            ),
+        ));
+    }
+    if !capabilities.zicsr || !capabilities.zifencei {
+        return Err(RandomGenerationError::new(
+            "cross-hart table-jump protocol",
+            format!(
+                "PeerRewritesSelectedEntry requires exact Zicsr and Zifencei capabilities (zicsr={}, zifencei={})",
+                capabilities.zicsr, capabilities.zifencei
+            ),
+        ));
+    }
+    if !random_config.table_jump_config.jvt_writable {
+        return Err(RandomGenerationError::new(
+            "cross-hart table-jump protocol",
+            "table_jump_config.jvt_writable=true is required; a read-only or WARL-rejected JVT cannot be repaired by the generator",
+        ));
+    }
+
+    let entry_width_bytes = u16::from(random_config.xlen_bits() / 8);
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(table_jump_config.pair_count);
+    while scheduled.len() < table_jump_config.pair_count {
+        let mut cycle = table_jump_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = table_jump_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let mut executors = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                let reserved = &reserved;
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    if reserved[hart_id].contains(&slot) {
+                        return None;
+                    }
+                    let table_index = sequence.instruction.sequence_table_jump_index()?;
+                    let continuation = table_jump_continuation_label(sequence)?;
+                    Some((hart_id, slot, table_index, continuation))
+                })
+            })
+            .collect::<Vec<_>>();
+        executors.shuffle(rng);
+
+        let mut selection = None;
+        'executor: for (executor_hart, table_jump_slot, table_index, continuation) in executors {
+            let mut writers = candidate
+                .harts
+                .iter()
+                .enumerate()
+                .filter(|(hart_id, _)| *hart_id != executor_hart)
+                .flat_map(|(hart_id, hart)| {
+                    let reserved = &reserved;
+                    hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                        (!reserved[hart_id].contains(&slot))
+                            .then(|| {
+                                table_jump_writer_operands(sequence, entry_width_bytes)
+                                    .map(|operands| (hart_id, slot, operands))
+                            })
+                            .flatten()
+                    })
+                })
+                .collect::<Vec<_>>();
+            writers.shuffle(rng);
+            if let Some((writer_hart, writer_slot, (base, data, offset))) =
+                writers.into_iter().next()
+            {
+                selection = Some((
+                    executor_hart,
+                    table_jump_slot,
+                    table_index,
+                    continuation,
+                    writer_hart,
+                    writer_slot,
+                    base,
+                    data,
+                    offset,
+                ));
+                break 'executor;
+            }
+        }
+        let Some((
+            executor_hart,
+            table_jump_slot,
+            table_index,
+            continuation_label,
+            writer_hart,
+            writer_slot,
+            writer_base_register,
+            writer_data_register,
+            writer_offset,
+        )) = selection
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart table-jump protocol",
+                format!(
+                    "cannot realize JVT pair {}/{} with an unprotected original typed cm.jt/cm.jalt and an unprotected XLEN-wide integer plain store on a distinct hart; no target, width, operand, or opcode was substituted",
+                    pair_index + 1,
+                    table_jump_config.pair_count
+                ),
+            ));
+        };
+
+        let table_jump_opcode = candidate.harts[executor_hart][table_jump_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart table-jump protocol",
+                    "selected table jump has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let writer_opcode = candidate.harts[writer_hart][writer_slot]
+            .instruction
+            .sequence_catalog_instruction_name()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart table-jump protocol",
+                    "selected JVT writer has no original typed opcode",
+                )
+            })?
+            .to_string();
+        let executor_scratch = choose_rendezvous_scratch(
+            &candidate.harts[executor_hart][table_jump_slot],
+            random_config,
+            rng,
+        )?;
+        let writer_scratch = choose_rendezvous_scratch(
+            &candidate.harts[writer_hart][writer_slot],
+            random_config,
+            rng,
+        )?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let nonce = rng.random::<u64>();
+        let prefix = format!(".Lriscv_cross_jvt_{nonce:016x}_{pair_index}");
+        let ready_label = format!("{prefix}_ready");
+        let table_label = format!("{prefix}_table");
+        let table_entry_label = format!("{prefix}_entry_{table_index}");
+        let after_data_label = format!("{prefix}_after_data");
+        let wait_label = format!("{prefix}_wait");
+        let execute_label = format!("{prefix}_execute");
+        let initial_trampoline_label = format!("{prefix}_initial");
+        let replacement_trampoline_label = format!("{prefix}_replacement");
+        let after_trampolines_label = format!("{prefix}_after_trampolines");
+        let register = |number: u8| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    "cross-hart table-jump protocol",
+                    format!("invalid helper x{number}: {error}"),
+                )
+            })
+        };
+        let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+        let label = |name: &str| {
+            pseudo(PseudoInstruction::Label {
+                name: name.to_string(),
+            })
+        };
+        let jump = |name: &str| {
+            pseudo(PseudoInstruction::Jump {
+                label: name.to_string(),
+            })
+        };
+        let lla = |rd: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+                rd: register(rd)?,
+                label: name.to_string(),
+            }))
+        };
+        let bnez = |rs: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(pseudo(PseudoInstruction::BranchNotZero {
+                rs: register(rs)?,
+                label: name.to_string(),
+            }))
+        };
+        let zero_fill_bytes = u32::from(table_index)
+            .checked_mul(u32::from(entry_width_bytes))
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart table-jump protocol",
+                    "selected JVT entry offset overflowed",
+                )
+            })?;
+
+        let mut executor_prefix = vec![
+            jump(&after_data_label),
+            pseudo(PseudoInstruction::Align { bytes: 64 }),
+            label(&table_label),
+        ];
+        if zero_fill_bytes != 0 {
+            executor_prefix.push(pseudo(PseudoInstruction::ZeroFill {
+                bytes: zero_fill_bytes,
+            }));
+        }
+        executor_prefix.extend([
+            label(&table_entry_label),
+            pseudo(PseudoInstruction::SymbolAddress {
+                symbol: initial_trampoline_label.clone(),
+                xlen: random_config.isa_profile.xlen,
+            }),
+            pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&ready_label),
+            pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&after_data_label),
+            protocol_li(
+                executor_scratch.counter,
+                u64::from(poll_budget),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            label(&wait_label),
+            lla(executor_scratch.address, &ready_label)?,
+            protocol_decode(
+                &format!(
+                    "lw x{}, 0(x{})",
+                    executor_scratch.loaded, executor_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            bnez(executor_scratch.loaded, &execute_label)?,
+            protocol_decode(
+                &format!(
+                    "addi x{}, x{}, -1",
+                    executor_scratch.counter, executor_scratch.counter
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            bnez(executor_scratch.counter, &wait_label)?,
+            label(&execute_label),
+            protocol_decode(
+                "fence rw, rw",
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            protocol_decode(
+                "fence.i",
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            lla(executor_scratch.address, &table_label)?,
+            protocol_decode(
+                &format!("csrrw x0, jvt, x{}", executor_scratch.address),
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+        ]);
+
+        let writer_base_expression = if writer_offset == 0 {
+            table_entry_label.clone()
+        } else if writer_offset > 0 {
+            format!("{table_entry_label}-{writer_offset}")
+        } else {
+            format!("{table_entry_label}+{}", writer_offset.unsigned_abs())
+        };
+        let writer_prefix = vec![
+            lla(writer_data_register, &replacement_trampoline_label)?,
+            lla(writer_base_register, &writer_base_expression)?,
+        ];
+        let writer_suffix = vec![
+            protocol_decode(
+                "fence rw, rw",
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            lla(writer_scratch.address, &ready_label)?,
+            protocol_li(
+                writer_scratch.signal,
+                1,
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            protocol_decode(
+                &format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.signal, writer_scratch.address
+                ),
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+            protocol_decode(
+                "fence rw, rw",
+                random_config.isa_profile.xlen,
+                "cross-hart table-jump protocol",
+            )?,
+        ];
+        let executor_suffix = vec![
+            jump(&after_trampolines_label),
+            label(&initial_trampoline_label),
+            jump(&continuation_label),
+            label(&replacement_trampoline_label),
+            jump(&continuation_label),
+            label(&after_trampolines_label),
+        ];
+
+        let (executor_stream, writer_stream) =
+            two_mut(&mut candidate.harts, executor_hart, writer_hart);
+        executor_stream[table_jump_slot]
+            .pre_instructions
+            .extend(executor_prefix);
+        executor_stream[table_jump_slot]
+            .post_instructions
+            .extend(executor_suffix);
+        writer_stream[writer_slot]
+            .pre_instructions
+            .extend(writer_prefix);
+        writer_stream[writer_slot]
+            .post_instructions
+            .splice(0..0, writer_suffix);
+
+        reserved[executor_hart].insert(table_jump_slot);
+        reserved[writer_hart].insert(writer_slot);
+        candidate.plan.protected_sequence_indices[executor_hart].insert(table_jump_slot);
+        candidate.plan.protected_sequence_indices[writer_hart].insert(writer_slot);
+        candidate
+            .plan
+            .cross_hart_table_jump_protocols
+            .push(CrossHartTableJumpProtocolRecord {
+                pair_index,
+                scenario,
+                executor_hart_id: executor_hart as u32,
+                table_jump_slot,
+                original_typed_table_jump_opcode: table_jump_opcode.clone(),
+                table_index,
+                link_register: u8::from(table_jump_opcode == "cm.jalt"),
+                writer_hart_id: writer_hart as u32,
+                writer_slot,
+                original_typed_writer_opcode: writer_opcode,
+                writer_access_width_bytes: entry_width_bytes,
+                writer_base_register,
+                writer_data_register,
+                writer_offset,
+                entry_width_bytes,
+                poll_budget,
+                ready_label,
+                table_label,
+                table_entry_label,
+                initial_trampoline_label,
+                replacement_trampoline_label,
+                continuation_label,
+                executor_helper_registers: executor_scratch.registers(),
+                writer_helper_registers: writer_scratch.registers(),
+            });
     }
 
     candidate.plan.generator_loops_are_bounded = true;
@@ -4311,6 +4769,13 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_table_jump_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
     append_bounded_hotspot_rendezvous_with_rng(&mut program, random_config, multihart_config, rng)?;
     append_bounded_coupled_target_rendezvous_with_rng(
         &mut program,
@@ -4565,6 +5030,7 @@ where
         hotspot_rendezvous: Vec::new(),
         cross_hart_non_temporal_hint_protocols: Vec::new(),
         cross_hart_instruction_fetch_protocols: Vec::new(),
+        cross_hart_table_jump_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
@@ -5569,10 +6035,11 @@ mod tests {
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
         CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
-        CrossHartStackFrameConfig, CrossHartStackFrameScenario, CrossHartVectorMemoryConfig,
-        CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
-        IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
-        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
+        CrossHartStackFrameConfig, CrossHartStackFrameScenario, CrossHartTableJumpConfig,
+        CrossHartTableJumpScenario, CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario,
+        CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig,
+        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
+        PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -6770,6 +7237,226 @@ mod tests {
     }
 
     #[test]
+    fn cross_hart_table_jump_rewrites_exact_entries_with_two_safe_bounded_paths() {
+        let (mut random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        random.table_jump_config.jvt_writable = true;
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (11, 11);
+        multihart.cross_hart_table_jump_config = Some(CrossHartTableJumpConfig {
+            pair_count: 2,
+            scenarios: vec![CrossHartTableJumpScenario::PeerRewritesSelectedEntry],
+            writable_shared_text: true,
+        });
+        let mut sequence_rng = StdRng::seed_from_u64(0x4a56_545f_5345_5130);
+        let table_jump = |assembly: &str, rng: &mut StdRng| {
+            crate::build_instruction_sequence(
+                RiscvInstruction::decode_asm_with_context(assembly, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{assembly}`: {error}")),
+                rng,
+                &random,
+            )
+            .unwrap_or_else(|error| panic!("build `{assembly}` capsule: {error}"))
+        };
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![table_jump("cm.jt 31", &mut sequence_rng)],
+                vec![memory_sequence("sd x9, 0(x5)", 0x8080)],
+                vec![table_jump("cm.jalt 255", &mut sequence_rng)],
+                vec![memory_sequence("sd x11, 0(x6)", 0x8180)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4a56_545f_4241_5345),
+        )
+        .expect("base JVT/store streams");
+        append_bounded_cross_hart_table_jump_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: true,
+                zifencei: true,
+                zalrsc: false,
+                zaamo: false,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x4a56_545f_4150_504e),
+        )
+        .expect("two bounded cross-hart JVT protocols");
+
+        assert_eq!(program.plan.cross_hart_table_jump_protocols.len(), 2);
+        assert_eq!(
+            program
+                .plan
+                .cross_hart_table_jump_protocols
+                .iter()
+                .map(|record| record.original_typed_table_jump_opcode.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["cm.jt", "cm.jalt"])
+        );
+        for record in &program.plan.cross_hart_table_jump_protocols {
+            assert_eq!(
+                record.scenario,
+                CrossHartTableJumpScenario::PeerRewritesSelectedEntry
+            );
+            assert_eq!(record.entry_width_bytes, 8);
+            assert_eq!(record.writer_access_width_bytes, 8);
+            assert_eq!(record.poll_budget, 11);
+            assert_ne!(record.executor_hart_id, record.writer_hart_id);
+            assert_eq!(
+                (record.table_index, record.link_register),
+                if record.original_typed_table_jump_opcode == "cm.jt" {
+                    (31, 0)
+                } else {
+                    (255, 1)
+                }
+            );
+
+            let executor = &program.harts[record.executor_hart_id as usize][record.table_jump_slot];
+            let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+            assert_eq!(
+                executor.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_table_jump_opcode.as_str())
+            );
+            assert_eq!(
+                writer.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_writer_opcode.as_str())
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.executor_hart_id as usize]
+                    .contains(&record.table_jump_slot)
+            );
+            assert!(
+                program.plan.protected_sequence_indices[record.writer_hart_id as usize]
+                    .contains(&record.writer_slot)
+            );
+
+            let executor_lines = executor
+                .pre_instructions
+                .iter()
+                .chain(&executor.post_instructions)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let writer_lines = writer
+                .pre_instructions
+                .iter()
+                .chain(&writer.post_instructions)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(executor_lines.iter().any(|line| line == "fence.i"));
+            assert!(
+                executor_lines
+                    .iter()
+                    .any(|line| { line == &format!("{}:", record.table_entry_label) })
+            );
+            assert!(
+                executor_lines
+                    .iter()
+                    .any(|line| { line == &format!(".dword {}", record.initial_trampoline_label) })
+            );
+            assert!(
+                executor_lines
+                    .iter()
+                    .any(|line| { line == &format!("j {}", record.continuation_label) })
+            );
+            assert!(
+                executor_lines
+                    .iter()
+                    .any(|line| { line == &format!("{}:", record.replacement_trampoline_label) })
+            );
+            assert!(writer_lines.iter().any(|line| {
+                line == &format!(
+                    "lla x{}, {}",
+                    record.writer_data_register, record.replacement_trampoline_label
+                )
+            }));
+            assert!(writer_lines.iter().any(|line| {
+                line == &format!(
+                    "lla x{}, {}",
+                    record.writer_base_register, record.table_entry_label
+                )
+            }));
+            assert!(
+                !executor_lines
+                    .iter()
+                    .any(|line| line == &format!("j {}", record.ready_label)),
+                "the peer handoff may only be polled with a local countdown"
+            );
+            executor
+                .validate_for_profile(random.isa_profile)
+                .expect("executor capsule profile validation");
+            writer
+                .validate_for_profile(random.isa_profile)
+                .expect("writer capsule profile validation");
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn cross_hart_table_jump_contract_and_capability_failures_are_transactional() {
+        let (mut random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        random.table_jump_config.jvt_writable = true;
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.cross_hart_table_jump_config = Some(CrossHartTableJumpConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartTableJumpScenario::PeerRewritesSelectedEntry],
+            writable_shared_text: true,
+        });
+        let mut sequence_rng = StdRng::seed_from_u64(0x4a56_545f_5458_4e30);
+        let jump = crate::build_instruction_sequence(
+            RiscvInstruction::decode_asm_with_context("cm.jt 7", IsaDecodeContext::RV64)
+                .expect("decode cm.jt"),
+            &mut sequence_rng,
+            &random,
+        )
+        .expect("build cm.jt capsule");
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![vec![jump], vec![memory_sequence("sd x9, 0(x5)", 0x8080)]],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x4a56_545f_5458_4e31),
+        )
+        .expect("base JVT/store streams");
+        let original = program.clone();
+        let error = append_bounded_cross_hart_table_jump_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: true,
+                zifencei: false,
+                zalrsc: false,
+                zaamo: false,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x4a56_545f_5458_4e32),
+        )
+        .expect_err("missing exact Zifencei capability must reject the protocol");
+        assert!(error.to_string().contains("exact Zicsr and Zifencei"));
+        assert_eq!(
+            program, original,
+            "capability failure must be transactional"
+        );
+
+        multihart
+            .cross_hart_table_jump_config
+            .as_mut()
+            .expect("table-jump config")
+            .writable_shared_text = false;
+        let contract_error = multihart
+            .validate()
+            .expect_err("shared inline JVT mapping must be explicit");
+        assert!(contract_error.to_string().contains("writable_shared_text"));
+    }
+
+    #[test]
     fn cross_hart_fence_protocol_preserves_typed_targets_and_bounds_the_observer() {
         let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
         multihart.interaction_slot_ratio = 0.0;
@@ -6871,6 +7558,8 @@ mod tests {
             &multihart,
             MultihartIsaCapabilities {
                 xlen: XLen::X64,
+                zicsr: false,
+                zifencei: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -6892,6 +7581,8 @@ mod tests {
             &multihart,
             MultihartIsaCapabilities {
                 xlen: XLen::X64,
+                zicsr: false,
+                zifencei: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -7640,6 +8331,8 @@ mod tests {
             &config,
             MultihartIsaCapabilities {
                 xlen: XLen::X64,
+                zicsr: false,
+                zifencei: false,
                 zalrsc: true,
                 zaamo: true,
                 za64rs: false,

@@ -42,6 +42,15 @@
   continuation。helper registers 明确排除 x16，避免 patch 覆盖返回地址；任一 hart 缺席或延迟时也没有
   无界 peer wait。该 family 只有在配置显式声明 `writable_executable_shared_text=true` 时才能生成，不会
   猜测平台代码区权限，也不会把 Ziccid/Ziccif 自动加入 exact extension set。
+- 可选 `CrossHartTableJumpConfig` 从一个 hart 保留原始 typed `cm.jt`/`cm.jalt`，从另一 hart 保留原始
+  typed XLEN-wide integer plain store。生成器建立 64-byte aligned inline JVT，初始 entry 和 peer 改写后的
+  entry 分别指向两个安全 trampoline；两者都跳回原 table-jump capsule 已有的精确 continuation，因此
+  executor 看见旧值或新值都不会离开有限控制流。writer 以原 store 的原 base/data/offset operand 写 selected
+  entry，随后发布 ready；executor 只做带 countdown 的有限轮询，再执行本地 `fence.i`、安装 JVT 并执行原
+  table jump。plan 保存 table index、`cm.jalt` link register、entry width、两个 typed target/slot、原 operand、
+  所有 label、poll budget 和 helper registers。该 family 同时要求 `jvt_writable=true`、
+  `writable_shared_text=true` 以及 exact Zicsr/Zifencei capability；缺少任一项都结构化失败，不补扩展、不换
+  store width、不改 encoded operand，也不把一次实际跳到旧/新 entry 的结果当 cache/RVWMO oracle。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
   `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
   cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后
@@ -60,8 +69,8 @@
   hart 的原始 byte load/store 只重定位到实际被保存/恢复的一个 byte；两侧仍使用有界 rendezvous。plan
   保存初始 SP、stack adjustment、register count、XLEN word bytes、anchor、slot/opcode 和 helper/poll。
   CM.POPRET/POPZ 不进入这个 domain，因为让 peer 改写它们即将加载的 link address 会把退出性绑定到竞态；
-  CM.JT/JALT 的 JVT table 与隐式 shadow-stack 指令也需要独立的 writable-table/SSP 权限平台合同，当前不会
-  用普通 RAM byte pair 冒充。
+  CM.JT/JALT 已由上面的独立 writable-JVT adapter 处理；隐式 shadow-stack 指令仍需要独立 SSP bounds、
+  privilege/stateen 与 writable shadow-stack 平台合同，不能用普通 RAM byte pair 冒充。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
