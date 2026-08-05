@@ -180,7 +180,18 @@ HFENCE/HINVAL.GVMA 的地址 operand按规范保存为 `GPA >> 2`，VMID=1 与�
 valid↔invalid 的 fault policy 是独立的 `LoadGuestPageFaultAndResume`，不与普通 load page fault 混淆。
 record 还保存 `root_page_table_bytes=16384`、`guest_physical_address_operand_shift=2`、Sv32x4/Sv39x4、VMID、
 `vsatp_bare_during_observation=true`；RV32 synthetic GPA 的额外两位固定为零，但 x4 root alignment 和布局不
-降级成 Sv32。当前这一层仍不是 VSATP+HGATP 同时启用的 two-stage translation，后者需独立组合 contract。
+降级成 Sv32。
+
+two-stage translation 由两个不会混入单级 denominator 的显式 target domain 组成：
+`TWO_STAGE_VS_ALL` 更新 VS-stage leaf 并执行原始 HFENCE/HINVAL.VVMA，`TWO_STAGE_G_ALL` 更新 G-stage
+leaf 并执行原始 HFENCE/HINVAL.GVMA。两者都同时安装 active Sv32/Sv39 VSATP 与 active Sv32x4/Sv39x4
+HGATP。每条 record 保存 primary target stage、`two_stage_translation=true`、两级 mode、两份 root label/
+size、ASID=1、VMID=1 以及两级均非 Bare 的状态。two-stage VS target 让 G-stage identity superpage覆盖
+guest code、VS page-table walk 和 leaf 输出 GPA；two-stage G target另外让 VS-stage identity superpage把
+alias VA 映射到同一 GPA。G-stage executable/data PTE 始终设置 PTE.U，G target address仍严格使用
+`GPA >> 2`。peer 只更新被 target invalidation 的 primary leaf，另一 stage保持稳定；因此普通 page fault
+与 guest-page fault 的 typed policy仍按故障发生阶段分开。所有 wait 保持本地 countdown，target、trap
+continuation、CSR restore、record-only observation 和 local-only/no-remote-shootdown 边界不变。
 
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
