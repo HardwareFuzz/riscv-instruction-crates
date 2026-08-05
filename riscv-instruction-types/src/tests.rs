@@ -1313,6 +1313,42 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .expect_err("a present CMO family cannot silently request zero pairs");
     assert!(error.to_string().contains("pair_count"));
 
+    let translation = CrossHartTranslationFenceConfig {
+        pair_count: 16,
+        scenarios: CrossHartTranslationFenceScenario::ALL.to_vec(),
+        targets: CrossHartTranslationFenceTarget::ALL.to_vec(),
+        scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+        execution_context: CrossHartTranslationExecutionContext::MachineModeInactivePteMetadata,
+    };
+    MultihartSequenceConfig {
+        cross_hart_translation_fence_config: Some(translation.clone()),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("the complete translation target/scope matrix has exact denominators");
+    let error = MultihartSequenceConfig {
+        cross_hart_translation_fence_config: Some(CrossHartTranslationFenceConfig {
+            pair_count: 8,
+            ..translation.clone()
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("six operand targets cannot silently omit two of four scope occurrences");
+    assert!(error.to_string().contains("operand-bearing targets"));
+    MultihartSequenceConfig {
+        cross_hart_translation_fence_config: Some(CrossHartTranslationFenceConfig {
+            pair_count: 2,
+            scenarios: CrossHartTranslationFenceScenario::ALL.to_vec(),
+            targets: vec![CrossHartTranslationFenceTarget::SfenceWInval],
+            scopes: Vec::new(),
+            execution_context: CrossHartTranslationExecutionContext::MachineModeInactivePteMetadata,
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("operand-free translation targets need no fake scope domain");
+
     let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![

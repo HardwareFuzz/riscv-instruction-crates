@@ -16,11 +16,14 @@ use riscv_instruction_types::{
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
     CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
     CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
-    CrossHartTableJumpProtocolRecord, CrossHartVectorMemoryProtocolRecord,
-    CrossHartVectorMemoryScenario, CrossHartZawrsContinuationPolicy, CrossHartZawrsProtocolRecord,
-    CrossHartZawrsReservationState, InstructionSequence, InstructionSequenceHints,
-    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
-    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
+    CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
+    CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
+    CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
+    CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
+    CrossHartZawrsContinuationPolicy, CrossHartZawrsProtocolRecord, CrossHartZawrsReservationState,
+    InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
+    InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
+    LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
     MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
     MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
     MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
@@ -29,8 +32,9 @@ use riscv_instruction_types::{
     MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
     RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
     RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
-    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
+    StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
+    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
+    XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -336,6 +340,33 @@ impl ProtocolScratch {
             self.wait_value,
             self.signal_value,
             self.counter,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TranslationFenceScratch {
+    pte_base: u8,
+    handshake_base: u8,
+    data: u8,
+    loaded: u8,
+    signal: u8,
+    counter: u8,
+    address: u8,
+    identifier: u8,
+}
+
+impl TranslationFenceScratch {
+    const fn registers(self) -> [u8; 8] {
+        [
+            self.pte_base,
+            self.handshake_base,
+            self.data,
+            self.loaded,
+            self.signal,
+            self.counter,
+            self.address,
+            self.identifier,
         ]
     }
 }
@@ -3915,6 +3946,514 @@ pub fn append_bounded_cross_hart_fence_protocols_with_rng<R: rand::Rng>(
     Ok(())
 }
 
+fn choose_translation_fence_scratch<R: rand::Rng>(
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<TranslationFenceScratch, RandomGenerationError> {
+    let mut bases = (config
+        .memory_access_config
+        .memory_base_register_number_range
+        .0
+        ..=config
+            .memory_access_config
+            .memory_base_register_number_range
+            .1)
+        .filter(|register| *register != 0)
+        .collect::<Vec<_>>();
+    bases.shuffle(rng);
+    if bases.len() < 2 {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            format!(
+                "requires two configured nonzero memory-base registers, found {}",
+                bases.len()
+            ),
+        ));
+    }
+    let mut ordinary = (config
+        .register_operand_config
+        .integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .integer_register_number_range
+            .1)
+        .filter(|register| *register != 0 && config.integer_register_is_comparable(*register))
+        .filter(|register| !bases[..2].contains(register))
+        .collect::<Vec<_>>();
+    ordinary.shuffle(rng);
+    if ordinary.len() < 6 {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            format!(
+                "requires six comparable helpers distinct from two base registers, found {}",
+                ordinary.len()
+            ),
+        ));
+    }
+    Ok(TranslationFenceScratch {
+        pte_base: bases[0],
+        handshake_base: bases[1],
+        data: ordinary[0],
+        loaded: ordinary[1],
+        signal: ordinary[2],
+        counter: ordinary[3],
+        address: ordinary[4],
+        identifier: ordinary[5],
+    })
+}
+
+fn translation_fence_opcode(
+    target: CrossHartTranslationFenceTarget,
+    scope: Option<CrossHartTranslationFenceScope>,
+    scratch: TranslationFenceScratch,
+) -> Result<(String, Option<u8>, Option<u8>), RandomGenerationError> {
+    if !target.has_scope_operands() {
+        let mnemonic = match target {
+            CrossHartTranslationFenceTarget::SfenceWInval => "sfence.w.inval",
+            CrossHartTranslationFenceTarget::SfenceInvalIr => "sfence.inval.ir",
+            _ => unreachable!("operand-bearing target handled below"),
+        };
+        return Ok((mnemonic.to_string(), None, None));
+    }
+    let scope = scope.ok_or_else(|| {
+        RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            format!("operand-bearing target {target:?} has no configured scope"),
+        )
+    })?;
+    let (address, identifier) = match scope {
+        CrossHartTranslationFenceScope::Global => (0, 0),
+        CrossHartTranslationFenceScope::Address => (scratch.address, 0),
+        CrossHartTranslationFenceScope::Identifier => (0, scratch.identifier),
+        CrossHartTranslationFenceScope::AddressAndIdentifier => {
+            (scratch.address, scratch.identifier)
+        }
+    };
+    let mnemonic = match target {
+        CrossHartTranslationFenceTarget::SfenceVma => "sfence.vma",
+        CrossHartTranslationFenceTarget::HfenceGvma => "hfence.gvma",
+        CrossHartTranslationFenceTarget::HfenceVvma => "hfence.vvma",
+        CrossHartTranslationFenceTarget::SinvalVma => "sinval.vma",
+        CrossHartTranslationFenceTarget::HinvalGvma => "hinval.gvma",
+        CrossHartTranslationFenceTarget::HinvalVvma => "hinval.vvma",
+        CrossHartTranslationFenceTarget::SfenceWInval
+        | CrossHartTranslationFenceTarget::SfenceInvalIr => {
+            unreachable!("operand-free target handled above")
+        }
+    };
+    Ok((
+        format!("{mnemonic} x{address}, x{identifier}"),
+        (address != 0).then_some(address),
+        (identifier != 0).then_some(identifier),
+    ))
+}
+
+fn translation_identifier_kind(
+    target: CrossHartTranslationFenceTarget,
+) -> TranslationFenceIdentifierKind {
+    match target {
+        CrossHartTranslationFenceTarget::HfenceGvma
+        | CrossHartTranslationFenceTarget::HinvalGvma => TranslationFenceIdentifierKind::Vmid,
+        CrossHartTranslationFenceTarget::SfenceVma
+        | CrossHartTranslationFenceTarget::HfenceVvma
+        | CrossHartTranslationFenceTarget::SinvalVma
+        | CrossHartTranslationFenceTarget::HinvalVvma => TranslationFenceIdentifierKind::Asid,
+        CrossHartTranslationFenceTarget::SfenceWInval
+        | CrossHartTranslationFenceTarget::SfenceInvalIr => TranslationFenceIdentifierKind::None,
+    }
+}
+
+fn append_svinval_bracket(
+    target: CrossHartTranslationFenceTarget,
+    xlen: XLen,
+    pre: &mut Vec<RiscvInstruction>,
+    post: &mut Vec<RiscvInstruction>,
+) -> Result<bool, RandomGenerationError> {
+    let decode =
+        |assembly| protocol_decode(assembly, xlen, "cross-hart translation-fence protocol");
+    match target {
+        CrossHartTranslationFenceTarget::SinvalVma
+        | CrossHartTranslationFenceTarget::HinvalGvma
+        | CrossHartTranslationFenceTarget::HinvalVvma => {
+            pre.push(decode("sfence.w.inval")?);
+            post.push(decode("sfence.inval.ir")?);
+            Ok(true)
+        }
+        CrossHartTranslationFenceTarget::SfenceWInval => {
+            post.extend([decode("sinval.vma x0, x0")?, decode("sfence.inval.ir")?]);
+            Ok(true)
+        }
+        CrossHartTranslationFenceTarget::SfenceInvalIr => {
+            pre.extend([decode("sfence.w.inval")?, decode("sinval.vma x0, x0")?]);
+            Ok(true)
+        }
+        CrossHartTranslationFenceTarget::SfenceVma
+        | CrossHartTranslationFenceTarget::HfenceGvma
+        | CrossHartTranslationFenceTarget::HfenceVvma => Ok(false),
+    }
+}
+
+/// Append a fully typed, bounded translation-invalidation matrix.  A peer
+/// performs one XLEN-wide store to page-aligned PTE-shaped metadata while the
+/// other hart executes its original SFENCE/HFENCE/SINVAL target.  The metadata
+/// is intentionally not installed into SATP/VSATP/HGATP in this first family,
+/// so the result proves execution/continuation only and cannot be mislabeled
+/// as a remote shootdown or active translation oracle.
+pub fn append_bounded_cross_hart_translation_fence_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(translation_config) = &config.cross_hart_translation_fence_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+    config.validate_hart_count(program.harts.len() as u32)?;
+    if !capabilities.supervisor_mode {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            "translation-fence targets require the exact S capability",
+        ));
+    }
+    if translation_config
+        .targets
+        .iter()
+        .any(|target| target.requires_hypervisor())
+        && !capabilities.hypervisor_mode
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            "HFENCE/HINVAL targets were configured without the exact H capability",
+        ));
+    }
+    if translation_config
+        .targets
+        .iter()
+        .any(|target| target.requires_svinval())
+        && !capabilities.svinval
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            "SINVAL/HINVAL split-invalidation targets were configured without exact Svinval",
+        ));
+    }
+    if translation_config.execution_context
+        != CrossHartTranslationExecutionContext::MachineModeInactivePteMetadata
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart translation-fence protocol",
+            "unsupported translation execution context; no fallback context is selected",
+        ));
+    }
+    let pte_width_bytes = match capabilities.xlen {
+        XLen::X32 => 4,
+        XLen::X64 => 8,
+    };
+
+    let mut scheduled_targets = Vec::with_capacity(translation_config.pair_count);
+    while scheduled_targets.len() < translation_config.pair_count {
+        let mut cycle = translation_config.targets.clone();
+        cycle.shuffle(rng);
+        scheduled_targets.extend(cycle);
+    }
+    scheduled_targets.truncate(translation_config.pair_count);
+    let mut scheduled_scenarios = Vec::with_capacity(translation_config.pair_count);
+    while scheduled_scenarios.len() < translation_config.pair_count {
+        let mut cycle = translation_config.scenarios.clone();
+        cycle.shuffle(rng);
+        scheduled_scenarios.extend(cycle);
+    }
+    scheduled_scenarios.truncate(translation_config.pair_count);
+    let operand_target_count = scheduled_targets
+        .iter()
+        .filter(|target| target.has_scope_operands())
+        .count();
+    let mut scheduled_scopes = Vec::with_capacity(operand_target_count);
+    while scheduled_scopes.len() < operand_target_count {
+        let mut cycle = translation_config.scopes.clone();
+        cycle.shuffle(rng);
+        scheduled_scopes.extend(cycle);
+    }
+    scheduled_scopes.truncate(operand_target_count);
+    let mut scope_iter = scheduled_scopes.into_iter();
+
+    let graph = program
+        .plan
+        .interaction_graph
+        .unwrap_or(MultihartInteractionGraph::Ring);
+    let mut edges = interaction_graph_edges(program.harts.len(), graph, rng);
+    let mut scheduled_edges = Vec::with_capacity(translation_config.pair_count);
+    while scheduled_edges.len() < translation_config.pair_count {
+        edges.shuffle(rng);
+        scheduled_edges.extend(edges.iter().copied());
+    }
+    scheduled_edges.truncate(translation_config.pair_count);
+
+    let mut candidate = program.clone();
+    for (pair_index, ((target, scenario), (mut invalidator_hart, mut writer_hart))) in
+        scheduled_targets
+            .into_iter()
+            .zip(scheduled_scenarios)
+            .zip(scheduled_edges)
+            .enumerate()
+    {
+        if rng.random::<bool>() {
+            std::mem::swap(&mut invalidator_hart, &mut writer_hart);
+        }
+        let scope = target.has_scope_operands().then(|| {
+            scope_iter
+                .next()
+                .expect("validated scope denominator covers every operand target")
+        });
+        let invalidator_scratch = choose_translation_fence_scratch(random_config, rng)?;
+        let writer_scratch = choose_translation_fence_scratch(random_config, rng)?;
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let prefix = format!(".Lriscv_cross_hart_translation_{pair_index}");
+        let pte_label = format!("{prefix}_pte_metadata");
+        let request_label = format!("{prefix}_request");
+        let acknowledge_label = format!("{prefix}_acknowledge");
+        let after_data_label = format!("{prefix}_after_data");
+        let writer_wait_label = format!("{prefix}_writer_wait_request");
+        let writer_go_label = format!("{prefix}_writer_go");
+        let invalidator_wait_label = format!("{prefix}_invalidator_wait_ack");
+        let invalidator_go_label = format!("{prefix}_invalidator_go");
+        let label = |name: &str| {
+            RiscvInstruction::Pseudo(PseudoInstruction::Label {
+                name: name.to_string(),
+            })
+        };
+        let jump = |name: &str| {
+            RiscvInstruction::Pseudo(PseudoInstruction::Jump {
+                label: name.to_string(),
+            })
+        };
+        let lla = |register: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(RiscvInstruction::Pseudo(
+                PseudoInstruction::LoadLabelAddress {
+                    rd: IntegerRegister::new(register).map_err(|error| {
+                        RandomGenerationError::new(
+                            "cross-hart translation-fence protocol",
+                            format!("invalid address helper x{register}: {error}"),
+                        )
+                    })?,
+                    label: name.to_string(),
+                },
+            ))
+        };
+        let bnez = |register: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                rs: IntegerRegister::new(register).map_err(|error| {
+                    RandomGenerationError::new(
+                        "cross-hart translation-fence protocol",
+                        format!("invalid branch helper x{register}: {error}"),
+                    )
+                })?,
+                label: name.to_string(),
+            }))
+        };
+        let decode = |assembly: &str| -> Result<RiscvInstruction, RandomGenerationError> {
+            protocol_decode(
+                assembly,
+                capabilities.xlen,
+                "cross-hart translation-fence protocol",
+            )
+        };
+        let (target_assembly, address_register, identifier_register) =
+            translation_fence_opcode(target, scope, invalidator_scratch)?;
+        let mut invalidator_pre = vec![
+            jump(&after_data_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4096 }),
+            label(&pte_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill {
+                bytes: u32::from(pte_width_bytes),
+            }),
+            label(&request_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&acknowledge_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&after_data_label),
+            lla(invalidator_scratch.handshake_base, &request_label)?,
+            protocol_li(
+                invalidator_scratch.signal,
+                1,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "sw x{}, 0(x{})",
+                invalidator_scratch.signal, invalidator_scratch.handshake_base
+            ))?,
+            decode("fence rw, rw")?,
+        ];
+        if scenario == CrossHartTranslationFenceScenario::RemotePteWriteBeforeInvalidation {
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    invalidator_scratch.counter,
+                    u64::from(poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(&invalidator_wait_label),
+                decode(&format!(
+                    "lw x{}, 0(x{})",
+                    invalidator_scratch.loaded, invalidator_scratch.handshake_base
+                ))?,
+                bnez(invalidator_scratch.loaded, &invalidator_go_label)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    invalidator_scratch.counter, invalidator_scratch.counter
+                ))?,
+                bnez(invalidator_scratch.counter, &invalidator_wait_label)?,
+                label(&invalidator_go_label),
+                decode("fence rw, rw")?,
+            ]);
+        }
+        if address_register.is_some() {
+            invalidator_pre.push(lla(invalidator_scratch.address, &pte_label)?);
+        }
+        if identifier_register.is_some() {
+            invalidator_pre.push(protocol_li(
+                invalidator_scratch.identifier,
+                1,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?);
+        }
+        let mut invalidator_post = Vec::new();
+        let svinval_sequence_bracketed = append_svinval_bracket(
+            target,
+            capabilities.xlen,
+            &mut invalidator_pre,
+            &mut invalidator_post,
+        )?;
+        let invalidator = InstructionSequence {
+            pre_instructions: invalidator_pre,
+            instruction: decode(&target_assembly)?,
+            post_instructions: invalidator_post,
+        };
+
+        let pte_value = 0xc7u64 | (((pair_index as u64 + 1) & 0x003f_ffff) << 10);
+        let store_mnemonic = match capabilities.xlen {
+            XLen::X32 => "sw",
+            XLen::X64 => "sd",
+        };
+        let writer = InstructionSequence {
+            pre_instructions: vec![
+                lla(writer_scratch.pte_base, &pte_label)?,
+                protocol_li(
+                    writer_scratch.data,
+                    pte_value,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                lla(writer_scratch.handshake_base, &request_label)?,
+                protocol_li(
+                    writer_scratch.counter,
+                    u64::from(poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(&writer_wait_label),
+                decode(&format!(
+                    "lw x{}, 0(x{})",
+                    writer_scratch.loaded, writer_scratch.handshake_base
+                ))?,
+                bnez(writer_scratch.loaded, &writer_go_label)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    writer_scratch.counter, writer_scratch.counter
+                ))?,
+                bnez(writer_scratch.counter, &writer_wait_label)?,
+                label(&writer_go_label),
+            ],
+            instruction: decode(&format!(
+                "{store_mnemonic} x{}, 0(x{})",
+                writer_scratch.data, writer_scratch.pte_base
+            ))?,
+            post_instructions: vec![
+                decode("fence rw, rw")?,
+                lla(writer_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    writer_scratch.signal,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.signal, writer_scratch.handshake_base
+                ))?,
+            ],
+        };
+
+        let invalidator_slot = candidate.harts[invalidator_hart].len();
+        let writer_slot = candidate.harts[writer_hart].len();
+        candidate.harts[invalidator_hart].push(invalidator);
+        candidate.harts[writer_hart].push(writer);
+        candidate.plan.protected_sequence_indices[invalidator_hart].insert(invalidator_slot);
+        candidate.plan.protected_sequence_indices[writer_hart].insert(writer_slot);
+        candidate.plan.coupled_slots.push(MultihartCoupledSlot {
+            hart_a_id: invalidator_hart as u32,
+            hart_a_slot: invalidator_slot,
+            hart_b_id: writer_hart as u32,
+            hart_b_slot: writer_slot,
+            interaction_kind: MultihartInteractionKind::TranslationInvalidation,
+            address_topology: None,
+            memory_scenario: None,
+            hart_a_memory_class: None,
+            hart_b_memory_class: Some(MultihartMemoryAccessClass::PlainStore),
+            register_numbers_correlated: false,
+            memory_addresses_related: true,
+        });
+        candidate.plan.cross_hart_translation_fence_protocols.push(
+            CrossHartTranslationFenceProtocolRecord {
+                pair_index,
+                scenario,
+                target_kind: target,
+                operand_scope: scope,
+                execution_context: translation_config.execution_context,
+                invalidator_hart_id: invalidator_hart as u32,
+                invalidator_slot,
+                original_typed_invalidation_opcode: target_assembly
+                    .split_whitespace()
+                    .next()
+                    .expect("target assembly has a mnemonic")
+                    .to_string(),
+                writer_hart_id: writer_hart as u32,
+                writer_slot,
+                original_typed_writer_opcode: store_mnemonic.to_string(),
+                pte_metadata_label: pte_label,
+                pte_metadata_address_alignment: 4096,
+                pte_width_bytes,
+                pte_value,
+                request_label,
+                acknowledge_label,
+                poll_budget,
+                address_register,
+                identifier_register,
+                identifier_kind: translation_identifier_kind(target),
+                identifier_value: identifier_register.map(|_| 1),
+                svinval_sequence_bracketed,
+                peer_write_must_precede_target: scenario
+                    == CrossHartTranslationFenceScenario::RemotePteWriteBeforeInvalidation,
+                local_invalidation_only: true,
+                active_translation_mapping: false,
+                invalidator_helper_registers: invalidator_scratch.registers(),
+                writer_helper_registers: writer_scratch.registers(),
+            },
+        );
+    }
+    candidate.plan.final_slot_counts = candidate.harts.iter().map(Vec::len).collect();
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
 fn relocate_sequence_to_effective_address(
     sequence: &InstructionSequence<RiscvInstruction>,
     effective_address: u64,
@@ -5858,6 +6397,13 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_translation_fence_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
     append_bounded_cross_hart_zawrs_protocols_with_rng(
         &mut program,
         random_config,
@@ -6084,6 +6630,7 @@ where
         cross_hart_table_jump_protocols: Vec::new(),
         cross_hart_shadow_stack_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
+        cross_hart_translation_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
         cross_hart_vector_memory_protocols: Vec::new(),
@@ -7089,10 +7636,10 @@ mod tests {
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
         CrossHartShadowStackConfig, CrossHartShadowStackScenario, CrossHartStackFrameConfig,
         CrossHartStackFrameScenario, CrossHartTableJumpConfig, CrossHartTableJumpScenario,
-        CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
-        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
-        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
-        XLenImmediate,
+        CrossHartTranslationFenceConfig, CrossHartVectorMemoryConfig,
+        CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
+        IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
+        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -8334,6 +8881,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: false,
                 zaamo: false,
                 za64rs: false,
@@ -8489,6 +9038,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: false,
                 zaamo: false,
                 za64rs: false,
@@ -8563,6 +9114,8 @@ mod tests {
                 zimop: true,
                 zicfiss: true,
                 supervisor_mode: true,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: false,
                 zaamo: true,
                 za64rs: false,
@@ -8717,6 +9270,8 @@ mod tests {
                 zimop: true,
                 zicfiss: true,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: false,
                 zaamo: true,
                 za64rs: false,
@@ -8854,6 +9409,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -8880,6 +9437,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -8914,6 +9473,176 @@ mod tests {
         assert!(writer_prefix.iter().any(|line| line.ends_with(", 7")));
         assert!(writer_prefix.iter().any(|line| line.starts_with("bnez ")));
         assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn translation_fence_family_covers_every_target_scope_and_bounded_peer_store() {
+        let random = RandomConfig::default();
+        let config = MultihartSequenceConfig {
+            interaction_slot_ratio: 0.0,
+            correlated_register_slot_ratio: 0.0,
+            poll_budget_range: (7, 7),
+            cross_hart_translation_fence_config: Some(CrossHartTranslationFenceConfig {
+                pair_count: 16,
+                scenarios: CrossHartTranslationFenceScenario::ALL.to_vec(),
+                targets: CrossHartTranslationFenceTarget::ALL.to_vec(),
+                scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                execution_context:
+                    CrossHartTranslationExecutionContext::MachineModeInactivePteMetadata,
+            }),
+            ..MultihartSequenceConfig::default()
+        };
+        let empty_program = || MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 4,
+                interaction_graph: Some(MultihartInteractionGraph::AllPairs),
+                original_slot_counts: vec![0; 4],
+                final_slot_counts: vec![0; 4],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                protected_sequence_indices: vec![BTreeSet::new(); 4],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let capabilities = |xlen| MultihartIsaCapabilities {
+            xlen,
+            zicsr: false,
+            zifencei: false,
+            zimop: false,
+            zicfiss: false,
+            supervisor_mode: true,
+            hypervisor_mode: true,
+            svinval: true,
+            zalrsc: false,
+            zaamo: false,
+            za64rs: false,
+            za128rs: false,
+            zawrs: false,
+        };
+
+        let mut program = empty_program();
+        append_bounded_cross_hart_translation_fence_protocols_with_rng(
+            &mut program,
+            &random,
+            &config,
+            capabilities(XLen::X64),
+            &mut StdRng::seed_from_u64(0x5452_414e_534c_3634),
+        )
+        .expect("complete RV64 translation target matrix");
+        assert_eq!(
+            program.plan.cross_hart_translation_fence_protocols.len(),
+            16
+        );
+        let target_counts = program
+            .plan
+            .cross_hart_translation_fence_protocols
+            .iter()
+            .fold(HashMap::new(), |mut counts, record| {
+                *counts.entry(record.target_kind).or_insert(0usize) += 1;
+                counts
+            });
+        assert_eq!(
+            target_counts.len(),
+            CrossHartTranslationFenceTarget::ALL.len()
+        );
+        assert!(target_counts.values().all(|count| *count == 2));
+        let scenario_counts = program
+            .plan
+            .cross_hart_translation_fence_protocols
+            .iter()
+            .fold(HashMap::new(), |mut counts, record| {
+                *counts.entry(record.scenario).or_insert(0usize) += 1;
+                counts
+            });
+        assert!(scenario_counts.values().all(|count| *count == 8));
+        let scope_counts = program
+            .plan
+            .cross_hart_translation_fence_protocols
+            .iter()
+            .filter_map(|record| record.operand_scope)
+            .fold(HashMap::new(), |mut counts, scope| {
+                *counts.entry(scope).or_insert(0usize) += 1;
+                counts
+            });
+        assert_eq!(
+            scope_counts.len(),
+            CrossHartTranslationFenceScope::ALL.len()
+        );
+        assert!(scope_counts.values().all(|count| *count == 3));
+        for record in &program.plan.cross_hart_translation_fence_protocols {
+            assert_eq!(record.pte_width_bytes, 8);
+            assert_eq!(record.pte_metadata_address_alignment, 4096);
+            assert_eq!(record.poll_budget, 7);
+            assert!(record.local_invalidation_only);
+            assert!(!record.active_translation_mapping);
+            assert_eq!(record.original_typed_writer_opcode, "sd");
+            assert_eq!(record.pte_value & 0xc7, 0xc7);
+            assert_eq!(record.invalidator_helper_registers.len(), 8);
+            assert_eq!(record.writer_helper_registers.len(), 8);
+            assert_eq!(
+                record.svinval_sequence_bracketed,
+                record.target_kind.requires_svinval()
+            );
+            let invalidator =
+                &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
+            let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+            assert_eq!(
+                invalidator.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_invalidation_opcode.as_str())
+            );
+            assert_eq!(
+                writer.instruction.sequence_catalog_instruction_name(),
+                Some("sd")
+            );
+            assert!(
+                writer
+                    .pre_instructions
+                    .iter()
+                    .any(|instruction| instruction.to_string().starts_with("bnez "))
+            );
+            if record.peer_write_must_precede_target {
+                assert!(
+                    invalidator
+                        .pre_instructions
+                        .iter()
+                        .any(|instruction| instruction.to_string().starts_with("bnez "))
+                );
+            }
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+
+        let mut rejected = empty_program();
+        let original = rejected.clone();
+        let mut missing_h = capabilities(XLen::X64);
+        missing_h.hypervisor_mode = false;
+        let error = append_bounded_cross_hart_translation_fence_protocols_with_rng(
+            &mut rejected,
+            &random,
+            &config,
+            missing_h,
+            &mut StdRng::seed_from_u64(0x5452_414e_534e_4f48),
+        )
+        .expect_err("configured HFENCE/HINVAL targets require exact H");
+        assert!(error.to_string().contains("exact H capability"));
+        assert_eq!(rejected, original);
+
+        let mut rv32 = empty_program();
+        append_bounded_cross_hart_translation_fence_protocols_with_rng(
+            &mut rv32,
+            &random,
+            &config,
+            capabilities(XLen::X32),
+            &mut StdRng::seed_from_u64(0x5452_414e_534c_3332),
+        )
+        .expect("complete RV32 translation target matrix");
+        assert!(
+            rv32.plan
+                .cross_hart_translation_fence_protocols
+                .iter()
+                .all(|record| record.pte_width_bytes == 4
+                    && record.original_typed_writer_opcode == "sw")
+        );
     }
 
     #[test]
@@ -8956,6 +9685,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -9752,6 +10483,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: true,
                 za64rs: false,
@@ -9845,6 +10578,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: true,
                 za64rs: false,
@@ -9940,6 +10675,8 @@ mod tests {
                 zimop: false,
                 zicfiss: false,
                 supervisor_mode: false,
+                hypervisor_mode: false,
+                svinval: false,
                 zalrsc: true,
                 zaamo: true,
                 za64rs: false,

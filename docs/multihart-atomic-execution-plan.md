@@ -129,6 +129,19 @@ data/flag store；另一个 hart 保留原始 typed word load，并在它之前�
 plan 记录两个原始 opcode、两个 slot、data/flag 地址、helper registers 和 poll budget。observer 即使
 永远看不到 flag 也会在预算耗尽后执行原 load，不会卡住程序。
 
+可选 `CrossHartTranslationFenceConfig` 以一个 family 覆盖 `sfence.vma`、两个 `hfence.*`、
+`sinval.vma`、两个 `hinval.*`、`sfence.w.inval` 和 `sfence.inval.ir` 八种 typed target。每个 target
+与另一 hart 的 typed XLEN-wide store 配对；store 写入 page-aligned、PTE-shaped metadata，双方 request/
+ack poll 都有本地 countdown。operand-bearing target 自动覆盖 global、address-only、ASID/VMID-only 和
+address+identifier 四种 scope，x0/nonzero register 编码与具体 helper/value 全部写入 plan。
+SINVAL/HINVAL target 会被 `sfence.w.inval ... sfence.inval.ir` 正确包围；当其中任一 ordering instruction
+本身是原 target 时，另外两条只作为 companion 出现在其 pre/post capsule，不替换 target。
+当前唯一允许的 execution context 明确名为 `MachineModeInactivePteMetadata`：metadata 不安装进
+SATP/VSATP/HGATP，所以这层只证明八种 target 在 peer PTE-shaped write 压力下可执行、可 continuation、可
+退出，绝不冒充 active translation、remote TLB shootdown 或旧/新 mapping 结果 oracle。配置 target/scope/
+scenario denominator 必须整除 pair count，任何项都不能被随机遗漏；exact S/H/Svinval capability 缺失时
+结构化失败，不降级成 `sfence.vma`。
+
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
 reservation；`ReservationAlreadyInvalidated` 用一次 SC.W 明确消费 reservation；
@@ -200,6 +213,12 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
 - vector memory 的实际访问集合取决于 VL、VTYPE、vstart、mask、segment field、stride/index 和 VLEN。
   因此专用 adapter 只在自己能构造一个明确 active anchor 时建立跨 hart 关系；它不把整个可能地址包络
   都假称为实际访问，也不改原 target 的 vm 位来绕过 masked execution。
+- SFENCE.VMA 只排序并失效当前 hart 的 translation state；修改页表后，真正的远端 shootdown 还需要
+  writer data fence、通知远端 hart、远端本地 invalidation 和 completion acknowledgement。Svinval 将写
+  ordering、一个或多个 invalidation、后续隐式读 ordering 拆成 `sfence.w.inval` / `sinval|hinval` /
+  `sfence.inval.ir`，因此不能把三者当成彼此独立且等价的 flush。当前 inactive-metadata family 有意不声称
+  覆盖通知机制或 active page-table observation；后续 active mapping 必须另带 SATP/VSATP/HGATP、ASID/VMID、
+  privilege、PMP/PBMT 和 fault-attribution 平台合同。
 
 对应官方章节：
 

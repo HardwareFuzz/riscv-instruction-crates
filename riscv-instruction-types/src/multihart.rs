@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
     CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario,
-    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartVectorMemoryScenario,
-    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
-    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
-    XLen,
+    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
+    CrossHartTranslationFenceScenario, CrossHartTranslationFenceScope,
+    CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
+    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
+    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -82,6 +83,12 @@ pub struct MultihartIsaCapabilities {
     /// active SSPUSH/SSPOPCHK/SSRDP capsules.
     #[serde(default)]
     pub supervisor_mode: bool,
+    /// Exact H capability for HFENCE/HINVAL targets.
+    #[serde(default)]
+    pub hypervisor_mode: bool,
+    /// Exact Svinval capability for fine-grained invalidation sequences.
+    #[serde(default)]
+    pub svinval: bool,
     pub zalrsc: bool,
     pub zaamo: bool,
     pub za64rs: bool,
@@ -368,6 +375,50 @@ pub struct CrossHartFenceProtocolRecord {
     pub observer_helper_registers: [u8; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TranslationFenceIdentifierKind {
+    None,
+    Asid,
+    Vmid,
+}
+
+/// One local translation invalidation target paired with a peer's original
+/// typed XLEN-wide store to a page-aligned, PTE-shaped metadata object.  The
+/// context field makes it explicit that the first execution family does not
+/// install this object into SATP/VSATP/HGATP and therefore is not a remote TLB
+/// shootdown oracle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartTranslationFenceProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartTranslationFenceScenario,
+    pub target_kind: CrossHartTranslationFenceTarget,
+    pub operand_scope: Option<CrossHartTranslationFenceScope>,
+    pub execution_context: CrossHartTranslationExecutionContext,
+    pub invalidator_hart_id: u32,
+    pub invalidator_slot: usize,
+    pub original_typed_invalidation_opcode: String,
+    pub writer_hart_id: u32,
+    pub writer_slot: usize,
+    pub original_typed_writer_opcode: String,
+    pub pte_metadata_label: String,
+    pub pte_metadata_address_alignment: u32,
+    pub pte_width_bytes: u8,
+    pub pte_value: u64,
+    pub request_label: String,
+    pub acknowledge_label: String,
+    pub poll_budget: u32,
+    pub address_register: Option<u8>,
+    pub identifier_register: Option<u8>,
+    pub identifier_kind: TranslationFenceIdentifierKind,
+    pub identifier_value: Option<u64>,
+    pub svinval_sequence_bracketed: bool,
+    pub peer_write_must_precede_target: bool,
+    pub local_invalidation_only: bool,
+    pub active_translation_mapping: bool,
+    pub invalidator_helper_registers: [u8; 8],
+    pub writer_helper_registers: [u8; 8],
+}
+
 /// Bounded cross-hart reservation-wait protocol using an original WRS.STO and
 /// an original typed plain-store writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,6 +597,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_shadow_stack_protocols: Vec<CrossHartShadowStackProtocolRecord>,
     #[serde(default)]
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_translation_fence_protocols: Vec<CrossHartTranslationFenceProtocolRecord>,
     #[serde(default)]
     pub cross_hart_zawrs_protocols: Vec<CrossHartZawrsProtocolRecord>,
     #[serde(default)]

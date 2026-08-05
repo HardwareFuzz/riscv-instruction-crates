@@ -774,6 +774,175 @@ impl CrossHartFenceConfig {
     }
 }
 
+/// One architectural translation-fence/invalidation opcode family.  Keeping
+/// this typed prevents a planner from replacing an unavailable H/Svinval
+/// target with the easier `sfence.vma` instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartTranslationFenceTarget {
+    SfenceVma,
+    HfenceGvma,
+    HfenceVvma,
+    SinvalVma,
+    HinvalGvma,
+    HinvalVvma,
+    SfenceWInval,
+    SfenceInvalIr,
+}
+
+impl CrossHartTranslationFenceTarget {
+    pub const ALL: [Self; 8] = [
+        Self::SfenceVma,
+        Self::HfenceGvma,
+        Self::HfenceVvma,
+        Self::SinvalVma,
+        Self::HinvalGvma,
+        Self::HinvalVvma,
+        Self::SfenceWInval,
+        Self::SfenceInvalIr,
+    ];
+
+    pub const fn has_scope_operands(self) -> bool {
+        !matches!(self, Self::SfenceWInval | Self::SfenceInvalIr)
+    }
+
+    pub const fn requires_hypervisor(self) -> bool {
+        matches!(
+            self,
+            Self::HfenceGvma | Self::HfenceVvma | Self::HinvalGvma | Self::HinvalVvma
+        )
+    }
+
+    pub const fn requires_svinval(self) -> bool {
+        matches!(
+            self,
+            Self::SinvalVma
+                | Self::HinvalGvma
+                | Self::HinvalVvma
+                | Self::SfenceWInval
+                | Self::SfenceInvalIr
+        )
+    }
+}
+
+/// Which translation-cache scope is encoded by the two source-register
+/// operands.  `AddressAndIdentifier` uses distinct nonzero registers; the
+/// register numbers and exact values remain in the generated plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartTranslationFenceScope {
+    Global,
+    Address,
+    Identifier,
+    AddressAndIdentifier,
+}
+
+impl CrossHartTranslationFenceScope {
+    pub const ALL: [Self; 4] = [
+        Self::Global,
+        Self::Address,
+        Self::Identifier,
+        Self::AddressAndIdentifier,
+    ];
+}
+
+/// Temporal relationship between a peer's typed XLEN-wide PTE-shaped store
+/// and the local translation target.  Both paths have finite fallthroughs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartTranslationFenceScenario {
+    RemotePteWriteBeforeInvalidation,
+    ConcurrentRemotePteWrite,
+}
+
+impl CrossHartTranslationFenceScenario {
+    pub const ALL: [Self; 2] = [
+        Self::RemotePteWriteBeforeInvalidation,
+        Self::ConcurrentRemotePteWrite,
+    ];
+}
+
+/// The first implementation deliberately does not install the synthetic PTE
+/// into SATP/VSATP/HGATP.  It executes all original typed targets and stresses
+/// the peer-store ordering/continuation path without claiming a remote TLB
+/// shootdown or translation-result oracle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrossHartTranslationExecutionContext {
+    MachineModeInactivePteMetadata,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartTranslationFenceConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartTranslationFenceScenario>,
+    pub targets: Vec<CrossHartTranslationFenceTarget>,
+    pub scopes: Vec<CrossHartTranslationFenceScope>,
+    pub execution_context: CrossHartTranslationExecutionContext,
+}
+
+impl CrossHartTranslationFenceConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartTranslationFenceConfig",
+                "pair_count must be nonzero when cross_hart_translation_fence_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain(
+            "CrossHartTranslationFenceConfig",
+            "scenarios",
+            &self.scenarios,
+        )?;
+        validate_unique_nonempty_domain(
+            "CrossHartTranslationFenceConfig",
+            "targets",
+            &self.targets,
+        )?;
+        let scoped_targets_per_cycle = self
+            .targets
+            .iter()
+            .filter(|target| target.has_scope_operands())
+            .count();
+        if scoped_targets_per_cycle == 0 {
+            if !self.scopes.is_empty() {
+                return Err(RandomGenerationError::new(
+                    "CrossHartTranslationFenceConfig",
+                    "scopes must be empty when every configured target is operand-free",
+                ));
+            }
+        } else {
+            validate_unique_nonempty_domain(
+                "CrossHartTranslationFenceConfig",
+                "scopes",
+                &self.scopes,
+            )?;
+        }
+        for (field, denominator) in [
+            ("scenarios", self.scenarios.len()),
+            ("targets", self.targets.len()),
+        ] {
+            if self.pair_count % denominator != 0 {
+                return Err(RandomGenerationError::new(
+                    "CrossHartTranslationFenceConfig",
+                    format!(
+                        "pair_count {} must be an exact multiple of {field} count {denominator}; the generator will not omit or unevenly weight a configured domain",
+                        self.pair_count
+                    ),
+                ));
+            }
+        }
+        let scoped_target_count = self.pair_count / self.targets.len() * scoped_targets_per_cycle;
+        if scoped_target_count != 0 && scoped_target_count % self.scopes.len() != 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartTranslationFenceConfig",
+                format!(
+                    "the configured pair/target domain yields {scoped_target_count} operand-bearing targets, which must be an exact multiple of scope count {}; no scope may be silently omitted",
+                    self.scopes.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed Zawrs target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartZawrsScenario {
@@ -1100,6 +1269,7 @@ pub enum MultihartInteractionKind {
     AtomicWithPlainMemory,
     ReservationInvalidation,
     ReservationWait,
+    TranslationInvalidation,
     CorrelatedHartLocalRegisters,
 }
 
@@ -1228,6 +1398,11 @@ pub struct MultihartSequenceConfig {
     /// typed load on another hart.
     #[serde(default)]
     pub cross_hart_fence_config: Option<CrossHartFenceConfig>,
+    /// Optional bounded peer-PTE-write protocols covering every configured
+    /// SFENCE/HFENCE/SINVAL target and operand scope.  The current execution
+    /// context is explicitly inactive metadata, not an active shootdown.
+    #[serde(default)]
+    pub cross_hart_translation_fence_config: Option<CrossHartTranslationFenceConfig>,
     /// Optional bounded WRS.STO protocols.  The family additionally requires
     /// explicit Zawrs and Zalrsc capabilities; neither extension is inferred.
     #[serde(default)]
@@ -1397,6 +1572,9 @@ impl MultihartSequenceConfig {
         if let Some(fence) = &self.cross_hart_fence_config {
             fence.validate()?;
         }
+        if let Some(translation_fence) = &self.cross_hart_translation_fence_config {
+            translation_fence.validate()?;
+        }
         if let Some(zawrs) = &self.cross_hart_zawrs_config {
             zawrs.validate()?;
         }
@@ -1522,6 +1700,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_table_jump_config: None,
             cross_hart_shadow_stack_config: None,
             cross_hart_fence_config: None,
+            cross_hart_translation_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,
             cross_hart_vector_memory_config: None,
