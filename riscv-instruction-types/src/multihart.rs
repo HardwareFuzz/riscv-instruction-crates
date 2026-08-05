@@ -461,6 +461,7 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub identifier_register: Option<u8>,
     pub old_result_register: u8,
     pub new_result_register: u8,
+    pub observation_results_are_record_only: bool,
     pub svinval_sequence_bracketed: bool,
     pub first_load_precedes_peer_request: bool,
     pub peer_store_requested_before_target: bool,

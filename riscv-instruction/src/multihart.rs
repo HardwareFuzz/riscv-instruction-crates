@@ -4008,7 +4008,7 @@ fn choose_active_satp_state_helpers<R: rand::Rng>(
     config: &RandomConfig,
     scratch: TranslationFenceScratch,
     rng: &mut R,
-) -> Result<Vec<u8>, RandomGenerationError> {
+) -> Result<(Vec<u8>, u8), RandomGenerationError> {
     let reserved = scratch.registers().into_iter().collect::<HashSet<_>>();
     let mut available = (config
         .register_operand_config
@@ -4022,18 +4022,35 @@ fn choose_active_satp_state_helpers<R: rand::Rng>(
         .filter(|register| !reserved.contains(register))
         .collect::<Vec<_>>();
     available.shuffle(rng);
-    const REQUIRED: usize = 9;
+    const REQUIRED: usize = 7;
     if available.len() < REQUIRED {
         return Err(RandomGenerationError::new(
             "cross-hart active SATP protocol",
             format!(
-                "requires {REQUIRED} comparable state/result helpers outside the eight translation helpers, found {}",
+                "requires {REQUIRED} comparable saved-state helpers outside the eight translation helpers, found {}",
                 available.len()
             ),
         ));
     }
     available.truncate(REQUIRED);
-    Ok(available)
+    let mut record_only = (config
+        .register_operand_config
+        .record_only_integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .record_only_integer_register_number_range
+            .1)
+        .filter(|register| *register != 0 && !reserved.contains(register))
+        .collect::<Vec<_>>();
+    record_only.shuffle(rng);
+    let result_register = record_only.into_iter().next().ok_or_else(|| {
+        RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "requires one configured nonzero record-only integer register for schedule-dependent old/new translation observations",
+        )
+    })?;
+    Ok((available, result_register))
 }
 
 fn translation_fence_opcode(
@@ -4645,7 +4662,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         });
         let invalidator_scratch = choose_translation_fence_scratch(random_config, rng)?;
         let writer_scratch = choose_translation_fence_scratch(random_config, rng)?;
-        let state_helpers =
+        let (state_helpers, observation_result) =
             choose_active_satp_state_helpers(random_config, invalidator_scratch, rng)?;
         let [
             saved_mstatus,
@@ -4655,8 +4672,6 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             saved_mcause,
             saved_mtval,
             saved_satp,
-            old_result,
-            new_result,
         ] = state_helpers.as_slice()
         else {
             unreachable!("active SATP state helper selection has a fixed size")
@@ -4998,7 +5013,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
             label(&supervisor_before_label),
             decode(&format!(
-                "{observation_load} x{old_result}, 0(x{})",
+                "{observation_load} x{observation_result}, 0(x{})",
                 invalidator_scratch.pte_base
             ))?,
             decode("ecall")?,
@@ -5103,7 +5118,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
             label(&supervisor_after_label),
             decode(&format!(
-                "{observation_load} x{new_result}, 0(x{})",
+                "{observation_load} x{observation_result}, 0(x{})",
                 invalidator_scratch.pte_base
             ))?,
             decode("ecall")?,
@@ -5278,8 +5293,9 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 writer_request_poll_budget,
                 address_register,
                 identifier_register,
-                old_result_register: *old_result,
-                new_result_register: *new_result,
+                old_result_register: observation_result,
+                new_result_register: observation_result,
+                observation_results_are_record_only: true,
                 svinval_sequence_bracketed,
                 first_load_precedes_peer_request: true,
                 peer_store_requested_before_target: true,
@@ -10603,8 +10619,14 @@ mod tests {
             assert_eq!(record.active_supervisor_load_count, 2);
             assert!(record.machine_csr_state_restored);
             assert!(record.generator_waits_are_bounded);
-            assert_eq!(record.invalidator_state_helper_registers.len(), 9);
-            assert_ne!(record.old_result_register, record.new_result_register);
+            assert_eq!(record.invalidator_state_helper_registers.len(), 7);
+            assert_eq!(record.old_result_register, record.new_result_register);
+            assert!(record.observation_results_are_record_only);
+            assert!(
+                random
+                    .register_operand_config
+                    .integer_register_is_record_only(record.old_result_register)
+            );
             assert_eq!(
                 record.svinval_sequence_bracketed,
                 record.target_kind.requires_svinval()

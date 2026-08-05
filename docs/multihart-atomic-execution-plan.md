@@ -152,7 +152,8 @@ page、执行 `fence rw,rw` 并发布 acknowledge；invalidator 也只有限轮�
 再次进入 S-mode 读取 alias，最后恢复全部 CSR state。Svinval companion 仍按规范 bracket 原 target；私有
 M-mode trap 对 4-byte target/helper fault 做精确 `mepc+4`，因此不支持的 target 也不会形成重复陷阱死循环。
 plan 保存两个 slot/opcode、Sv32/Sv39/ASID、全部 page-table/page/handshake label、old/new data、PTE flags、
-结果寄存器、scope registers、两侧 poll budget/helper、Svinval bracket 与 restore policy。配置必须显式
+record-only 观测寄存器、scope registers、两侧 poll budget/helper、Svinval bracket 与 restore policy。old/new
+load 复用同一个 record-only GPR，trace 分别记录两次写入；它不会进入普通跨实现相等比较。配置必须显式
 声明 M-CSR、S-mode、writable-shared-page-table、identity-mapped-program contracts，并使用 RV32 4 MiB
 或 RV64 1 GiB root-index alias；缺少 exact Zicsr/S/Svinval 或地址合同会结构化失败，不自动补能力或改变
 布局。这个 family 已经使用 active translation，但 invalidation 指令仍由发生观测的本 hart 执行，所以
