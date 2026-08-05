@@ -3,16 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartActiveSatpScenario, CrossHartActiveSatpTarget, CrossHartActiveTranslationStage,
-    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
-    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario,
-    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
-    CrossHartTranslationFenceScenario, CrossHartTranslationFenceScope,
-    CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
-    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
-    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
+    CrossHartActivePteGlobality, CrossHartActiveSatpScenario, CrossHartActiveSatpTarget,
+    CrossHartActiveTranslationStage, CrossHartCmoScenario, CrossHartFenceScenario,
+    CrossHartInstructionFetchScenario, CrossHartLrScScenario, CrossHartNonTemporalHintScenario,
+    CrossHartShadowStackScenario, CrossHartStackFrameScenario, CrossHartTableJumpScenario,
+    CrossHartTranslationExecutionContext, CrossHartTranslationFenceScenario,
+    CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario,
+    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
+    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
+    XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -425,6 +426,8 @@ pub enum ActiveSatpLoadExpectation {
     RetireWithMappedValue,
     LoadPageFaultAndResume,
     LoadGuestPageFaultAndResume,
+    RetireWithMappedValueOrLoadPageFaultAndResume,
+    RetireWithMappedValueOrLoadGuestPageFaultAndResume,
 }
 
 impl Default for ActiveSatpLoadExpectation {
@@ -446,6 +449,8 @@ const fn default_active_leaf_pte_flag_bits() -> u16 {
 pub struct CrossHartActiveSatpProtocolRecord {
     pub pair_index: usize,
     pub scenario: CrossHartActiveSatpScenario,
+    #[serde(default)]
+    pub pte_globality: CrossHartActivePteGlobality,
     pub target_kind: CrossHartActiveSatpTarget,
     #[serde(default)]
     pub translation_stage: CrossHartActiveTranslationStage,
@@ -494,6 +499,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     pub initial_leaf_pte_flag_bits: u16,
     #[serde(default = "default_active_leaf_pte_flag_bits")]
     pub replacement_leaf_pte_flag_bits: u16,
+    #[serde(default)]
+    pub initial_leaf_pte_global: bool,
+    #[serde(default)]
+    pub replacement_leaf_pte_global: bool,
+    #[serde(default)]
+    pub identifier_scoped_invalidation_excludes_global_mappings: bool,
+    #[serde(default)]
+    pub second_load_allows_stale_global_translation: bool,
     #[serde(default)]
     pub first_load_expectation: ActiveSatpLoadExpectation,
     #[serde(default)]

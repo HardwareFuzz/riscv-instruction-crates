@@ -12,11 +12,12 @@ use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
-    CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
-    CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
-    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
-    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
-    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    CrossHartActiveSatpProtocolRecord, CrossHartActiveSatpScenario,
+    CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord, CrossHartFenceProtocolRecord,
+    CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
+    CrossHartShadowStackProtocolRecord, CrossHartShadowStackScenario,
+    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
@@ -4595,6 +4596,13 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         scheduled_scenarios.extend(cycle);
     }
     scheduled_scenarios.truncate(active_config.pair_count);
+    let mut scheduled_pte_globalities = Vec::with_capacity(active_config.pair_count);
+    while scheduled_pte_globalities.len() < active_config.pair_count {
+        let mut cycle = active_config.pte_globalities.clone();
+        cycle.shuffle(rng);
+        scheduled_pte_globalities.extend(cycle);
+    }
+    scheduled_pte_globalities.truncate(active_config.pair_count);
     let operand_target_count = scheduled_targets
         .iter()
         .filter(|target| target.has_scope_operands())
@@ -4654,12 +4662,15 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
     const PAGE_BYTES: u32 = 4096;
 
     let mut candidate = program.clone();
-    for (pair_index, ((target, scenario), (mut invalidator_hart, mut writer_hart))) in
-        scheduled_targets
-            .into_iter()
-            .zip(scheduled_scenarios)
-            .zip(scheduled_edges)
-            .enumerate()
+    for (
+        pair_index,
+        (((target, scenario), pte_globality), (mut invalidator_hart, mut writer_hart)),
+    ) in scheduled_targets
+        .into_iter()
+        .zip(scheduled_scenarios)
+        .zip(scheduled_pte_globalities)
+        .zip(scheduled_edges)
+        .enumerate()
     {
         if rng.random::<bool>() {
             std::mem::swap(&mut invalidator_hart, &mut writer_hart);
@@ -4839,7 +4850,8 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         // executable identity superpage) must carry PTE.U; leaving the host /
         // VS-stage 0xc7 flags unchanged would turn the intended load fault
         // capsule into an instruction guest-page fault before its target.
-        let valid_leaf_pte_flag_bits = if target_is_g_stage { 0xd7 } else { 0xc7 };
+        let valid_leaf_pte_flag_bits =
+            (if target_is_g_stage { 0xd7 } else { 0xc7 }) | pte_globality.pte_flag_bits();
         let initial_leaf_pte_flag_bits = (scenario.initial_leaf_pte_flag_bits() != 0)
             .then_some(valid_leaf_pte_flag_bits)
             .unwrap_or(0);
@@ -4851,13 +4863,27 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         } else {
             ActiveSatpLoadExpectation::LoadPageFaultAndResume
         };
+        let relaxed_global_fault_expectation = if target_is_g_stage {
+            ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadGuestPageFaultAndResume
+        } else {
+            ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadPageFaultAndResume
+        };
+        let identifier_scoped_invalidation_excludes_global_mappings = pte_globality.is_global()
+            && scope.is_some_and(CrossHartTranslationFenceScope::uses_identifier_operand);
+        let second_load_allows_stale_global_translation = scenario
+            == CrossHartActiveSatpScenario::ValidToInvalid
+            && identifier_scoped_invalidation_excludes_global_mappings;
         let first_load_expectation = if scenario.first_load_expects_page_fault() {
             fault_expectation
         } else {
             ActiveSatpLoadExpectation::RetireWithMappedValue
         };
         let second_load_expectation = if scenario.second_load_expects_page_fault() {
-            fault_expectation
+            if second_load_allows_stale_global_translation {
+                relaxed_global_fault_expectation
+            } else {
+                fault_expectation
+            }
         } else {
             ActiveSatpLoadExpectation::RetireWithMappedValue
         };
@@ -6137,6 +6163,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             .push(CrossHartActiveSatpProtocolRecord {
                 pair_index,
                 scenario,
+                pte_globality,
                 target_kind: target,
                 translation_stage,
                 operand_scope: scope,
@@ -6185,6 +6212,12 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 leaf_pte_flag_bits: replacement_leaf_pte_flag_bits,
                 initial_leaf_pte_flag_bits,
                 replacement_leaf_pte_flag_bits,
+                initial_leaf_pte_global: scenario.initial_leaf_pte_flag_bits() != 0
+                    && pte_globality.is_global(),
+                replacement_leaf_pte_global: scenario.replacement_leaf_pte_flag_bits() != 0
+                    && pte_globality.is_global(),
+                identifier_scoped_invalidation_excludes_global_mappings,
+                second_load_allows_stale_global_translation,
                 first_load_expectation,
                 second_load_expectation,
                 request_label,
@@ -9415,9 +9448,10 @@ where
 mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, CrossHartActiveSatpConfig, CrossHartActiveSatpScenario,
-        CrossHartActiveSatpTarget, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
-        CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
+        AsmDecodeWithContext, CrossHartActivePteGlobality, CrossHartActiveSatpConfig,
+        CrossHartActiveSatpScenario, CrossHartActiveSatpTarget, CrossHartCmoConfig,
+        CrossHartCmoScenario, CrossHartFenceConfig, CrossHartFenceScenario,
+        CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
         CrossHartRemoteShootdownIpiConfig, CrossHartShadowStackConfig,
         CrossHartShadowStackScenario, CrossHartStackFrameConfig, CrossHartStackFrameScenario,
@@ -11474,6 +11508,7 @@ mod tests {
                 supervisor_mode_execution: true,
                 writable_shared_page_tables: true,
                 identity_mapped_program_region: true,
+                pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
                 remote_shootdown_ipi: None,
                 virtual_alias_offset_bytes,
             }),
@@ -11775,6 +11810,7 @@ mod tests {
                     supervisor_mode_execution: true,
                     writable_shared_page_tables: true,
                     identity_mapped_program_region: true,
+                    pte_globalities: CrossHartActivePteGlobality::ALL.to_vec(),
                     remote_shootdown_ipi: Some(remote_ipi.clone()),
                     virtual_alias_offset_bytes: alias_offset,
                 }),
@@ -11791,6 +11827,15 @@ mod tests {
             .expect("build bounded remote shootdown matrix");
 
             assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 4);
+            let globality_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.pte_globality).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(globality_counts.len(), 2);
+            assert!(globality_counts.values().all(|count| *count == 2));
             for record in &program.plan.cross_hart_active_satp_protocols {
                 assert!(record.remote_shootdown);
                 assert!(!record.local_invalidation_only);
@@ -11809,6 +11854,25 @@ mod tests {
                 assert_eq!(record.original_typed_invalidation_opcode, "sfence.vma");
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
                 assert!(record.generator_waits_are_bounded);
+                let expected_leaf_flags = 0xc7 | record.pte_globality.pte_flag_bits();
+                assert_eq!(record.initial_leaf_pte_flag_bits, expected_leaf_flags);
+                assert_eq!(record.replacement_leaf_pte_flag_bits, expected_leaf_flags);
+                assert_eq!(
+                    record.initial_leaf_pte_global,
+                    record.pte_globality.is_global()
+                );
+                assert_eq!(
+                    record.replacement_leaf_pte_global,
+                    record.pte_globality.is_global()
+                );
+                assert_eq!(
+                    record.identifier_scoped_invalidation_excludes_global_mappings,
+                    record.pte_globality.is_global()
+                        && record
+                            .operand_scope
+                            .is_some_and(CrossHartTranslationFenceScope::uses_identifier_operand)
+                );
+                assert!(!record.second_load_allows_stale_global_translation);
 
                 let invalidator =
                     &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
@@ -11921,6 +11985,7 @@ mod tests {
                 supervisor_mode_execution: true,
                 writable_shared_page_tables: true,
                 identity_mapped_program_region: true,
+                pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
                 remote_shootdown_ipi: Some(CrossHartRemoteShootdownIpiConfig {
                     machine_software_interrupt_mmio_base_address: 0x1_0000_0000,
                     ..remote_ipi
@@ -12076,6 +12141,7 @@ mod tests {
                     supervisor_mode_execution: true,
                     writable_shared_page_tables: true,
                     identity_mapped_program_region: true,
+                    pte_globalities: CrossHartActivePteGlobality::ALL.to_vec(),
                     remote_shootdown_ipi: None,
                     virtual_alias_offset_bytes: alias_offset,
                 }),
@@ -12110,6 +12176,15 @@ mod tests {
             );
             assert_eq!(scenario_counts.len(), 2);
             assert!(scenario_counts.values().all(|count| *count == 4));
+            let globality_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.pte_globality).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(globality_counts.len(), 2);
+            assert!(globality_counts.values().all(|count| *count == 4));
             let scope_counts = program
                 .plan
                 .cross_hart_active_satp_protocols
@@ -12221,21 +12296,31 @@ mod tests {
                 assert_eq!(record.vs_root_page_table_label.is_some(), record.asid == 1);
                 assert_eq!(record.g_root_page_table_label.is_some(), record.vmid == 1);
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
-                let expected_valid_leaf_flags = if translation_stage.is_g_stage_target() {
+                let expected_valid_leaf_flags = (if translation_stage.is_g_stage_target() {
                     0xd7
                 } else {
                     0xc7
-                };
+                }) | record.pte_globality.pte_flag_bits();
                 match record.scenario {
                     CrossHartActiveSatpScenario::ValidToInvalid => {
                         assert_eq!(record.initial_leaf_pte_flag_bits, expected_valid_leaf_flags);
                         assert_eq!(record.replacement_leaf_pte_flag_bits, 0);
+                        assert_eq!(
+                            record.initial_leaf_pte_global,
+                            record.pte_globality.is_global()
+                        );
+                        assert!(!record.replacement_leaf_pte_global);
                     }
                     CrossHartActiveSatpScenario::InvalidToValid => {
                         assert_eq!(record.initial_leaf_pte_flag_bits, 0);
                         assert_eq!(
                             record.replacement_leaf_pte_flag_bits,
                             expected_valid_leaf_flags
+                        );
+                        assert!(!record.initial_leaf_pte_global);
+                        assert_eq!(
+                            record.replacement_leaf_pte_global,
+                            record.pte_globality.is_global()
                         );
                     }
                     CrossHartActiveSatpScenario::ValidToValidRemap => unreachable!(),
@@ -12259,13 +12344,36 @@ mod tests {
                 } else {
                     ActiveSatpLoadExpectation::LoadPageFaultAndResume
                 };
+                let relaxed_global_fault_expectation = if translation_stage.is_g_stage_target() {
+                    ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadGuestPageFaultAndResume
+                } else {
+                    ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadPageFaultAndResume
+                };
+                assert_eq!(
+                    record.identifier_scoped_invalidation_excludes_global_mappings,
+                    record.pte_globality.is_global()
+                        && record
+                            .operand_scope
+                            .is_some_and(CrossHartTranslationFenceScope::uses_identifier_operand)
+                );
                 match record.scenario {
                     CrossHartActiveSatpScenario::ValidToInvalid => {
                         assert_eq!(
                             record.first_load_expectation,
                             ActiveSatpLoadExpectation::RetireWithMappedValue
                         );
-                        assert_eq!(record.second_load_expectation, fault_expectation);
+                        assert_eq!(
+                            record.second_load_expectation,
+                            if record.second_load_allows_stale_global_translation {
+                                relaxed_global_fault_expectation
+                            } else {
+                                fault_expectation
+                            }
+                        );
+                        assert_eq!(
+                            record.second_load_allows_stale_global_translation,
+                            record.identifier_scoped_invalidation_excludes_global_mappings
+                        );
                     }
                     CrossHartActiveSatpScenario::InvalidToValid => {
                         assert_eq!(record.first_load_expectation, fault_expectation);
@@ -12273,6 +12381,7 @@ mod tests {
                             record.second_load_expectation,
                             ActiveSatpLoadExpectation::RetireWithMappedValue
                         );
+                        assert!(!record.second_load_allows_stale_global_translation);
                     }
                     CrossHartActiveSatpScenario::ValidToValidRemap => unreachable!(),
                 }

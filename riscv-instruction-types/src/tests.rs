@@ -1358,6 +1358,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
         supervisor_mode_execution: true,
         writable_shared_page_tables: true,
         identity_mapped_program_region: true,
+        pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
         remote_shootdown_ipi: None,
         virtual_alias_offset_bytes: 1024 * 1024 * 1024,
     };
@@ -1367,6 +1368,33 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     }
     .validate()
     .expect("the active SATP target/scope matrix has exact denominators and platform opt-ins");
+    MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+            pte_globalities: CrossHartActivePteGlobality::ALL.to_vec(),
+            ..active_satp.clone()
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("global and non-global PTEs are an explicit balanced active-translation axis");
+    for pte_globalities in [
+        Vec::new(),
+        vec![
+            CrossHartActivePteGlobality::Global,
+            CrossHartActivePteGlobality::Global,
+        ],
+    ] {
+        let error = MultihartSequenceConfig {
+            cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                pte_globalities,
+                ..active_satp.clone()
+            }),
+            ..valid.clone()
+        }
+        .validate()
+        .expect_err("empty or duplicate PTE-globality domains must not be sampled around");
+        assert!(error.to_string().contains("pte_globalities"), "{error}");
+    }
     let remote_ipi = CrossHartRemoteShootdownIpiConfig {
         machine_software_interrupt_mmio_base_address: 0x0200_0000,
         machine_software_interrupt_hart_stride_bytes: 4,

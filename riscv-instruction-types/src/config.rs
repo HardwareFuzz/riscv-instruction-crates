@@ -842,6 +842,10 @@ impl CrossHartTranslationFenceScope {
         Self::Identifier,
         Self::AddressAndIdentifier,
     ];
+
+    pub const fn uses_identifier_operand(self) -> bool {
+        matches!(self, Self::Identifier | Self::AddressAndIdentifier)
+    }
 }
 
 /// Temporal relationship between a peer's typed XLEN-wide PTE-shaped store
@@ -1118,6 +1122,37 @@ pub enum CrossHartActiveSatpScenario {
     InvalidToValid,
 }
 
+/// Whether the active leaf mapping carries PTE.G.  This is a separate axis
+/// from the invalidation instruction's operand scope: an identifier-specific
+/// fence deliberately excludes an already-cached global mapping.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum CrossHartActivePteGlobality {
+    #[default]
+    NonGlobal,
+    Global,
+}
+
+impl CrossHartActivePteGlobality {
+    pub const ALL: [Self; 2] = [Self::NonGlobal, Self::Global];
+
+    pub const fn pte_flag_bits(self) -> u16 {
+        match self {
+            Self::NonGlobal => 0,
+            Self::Global => 1 << 5,
+        }
+    }
+
+    pub const fn is_global(self) -> bool {
+        matches!(self, Self::Global)
+    }
+}
+
+fn default_cross_hart_active_pte_globalities() -> Vec<CrossHartActivePteGlobality> {
+    vec![CrossHartActivePteGlobality::NonGlobal]
+}
+
 /// Explicit platform contract for delivering a machine software interrupt to
 /// the hart that owns an active translation context.  The generator never
 /// guesses a CLINT/ACLINT layout: callers must provide the writable MMIO base
@@ -1211,6 +1246,8 @@ pub struct CrossHartActiveSatpConfig {
     pub supervisor_mode_execution: bool,
     pub writable_shared_page_tables: bool,
     pub identity_mapped_program_region: bool,
+    #[serde(default = "default_cross_hart_active_pte_globalities")]
+    pub pte_globalities: Vec<CrossHartActivePteGlobality>,
     #[serde(default)]
     pub remote_shootdown_ipi: Option<CrossHartRemoteShootdownIpiConfig>,
     /// RV32 requires exactly 4 MiB and RV64 exactly 1 GiB so the synthetic
@@ -1228,6 +1265,11 @@ impl CrossHartActiveSatpConfig {
         }
         validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "scenarios", &self.scenarios)?;
         validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "targets", &self.targets)?;
+        validate_unique_nonempty_domain(
+            "CrossHartActiveSatpConfig",
+            "pte_globalities",
+            &self.pte_globalities,
+        )?;
         if let Some(remote_ipi) = &self.remote_shootdown_ipi {
             remote_ipi.validate()?;
         }
@@ -1249,6 +1291,7 @@ impl CrossHartActiveSatpConfig {
         for (field, denominator) in [
             ("scenarios", self.scenarios.len()),
             ("targets", self.targets.len()),
+            ("pte_globalities", self.pte_globalities.len()),
         ] {
             if self.pair_count % denominator != 0 {
                 return Err(RandomGenerationError::new(
