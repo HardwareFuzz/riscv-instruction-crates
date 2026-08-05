@@ -531,6 +531,10 @@ pub struct CrossHartActiveSatpProtocolRecord {
     #[serde(default)]
     pub remote_ipi_poll_budget: Option<u32>,
     #[serde(default)]
+    pub remote_ipi_writer_completion_wait_label: Option<String>,
+    #[serde(default)]
+    pub remote_ipi_completion_poll_budget: Option<u32>,
+    #[serde(default)]
     pub remote_ipi_bounded_direct_fallback: bool,
     pub local_invalidation_only: bool,
     pub remote_shootdown: bool,

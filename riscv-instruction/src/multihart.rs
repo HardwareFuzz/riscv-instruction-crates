@@ -4804,6 +4804,9 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let writer_after_ipi_label = remote_ipi
             .is_some()
             .then(|| format!("{prefix}_writer_after_ipi"));
+        let writer_wait_completion_label = remote_ipi
+            .is_some()
+            .then(|| format!("{prefix}_writer_wait_completion"));
         let invalidator_wait_label = format!("{prefix}_invalidator_wait_ack");
         let invalidator_go_label = format!("{prefix}_invalidator_go");
         let remote_ipi_handler_label = remote_ipi
@@ -5978,9 +5981,16 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             ]);
         }
         let mut writer_post = vec![decode("fence rw, rw")?];
-        if let (Some(remote_mmio_address), Some(send_ipi), Some(after_ipi), Some(ipi)) = (
+        if let (
+            Some(remote_mmio_address),
+            Some(send_ipi),
+            Some(wait_completion),
+            Some(after_ipi),
+            Some(ipi),
+        ) = (
             remote_ipi_mmio_address,
             writer_send_ipi_label.as_deref(),
+            writer_wait_completion_label.as_deref(),
             writer_after_ipi_label.as_deref(),
             remote_ipi,
         ) {
@@ -6004,6 +6014,24 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                     "sw x{}, 0(x{})",
                     writer_scratch.data, writer_scratch.handshake_base
                 ))?,
+                lla(writer_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    writer_scratch.counter,
+                    u64::from(invalidator_ack_poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(wait_completion),
+                decode(&format!(
+                    "lw x{}, 0(x{})",
+                    writer_scratch.loaded, writer_scratch.handshake_base
+                ))?,
+                bnez(writer_scratch.loaded, after_ipi)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    writer_scratch.counter, writer_scratch.counter
+                ))?,
+                bnez(writer_scratch.counter, wait_completion)?,
                 label(after_ipi),
             ]);
         } else {
@@ -6183,6 +6211,8 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 remote_ipi_handler_label,
                 remote_ipi_target_acknowledge_label: remote_target_acknowledge_label,
                 remote_ipi_poll_budget: remote_ipi.map(|_| writer_request_poll_budget),
+                remote_ipi_writer_completion_wait_label: writer_wait_completion_label,
+                remote_ipi_completion_poll_budget: remote_ipi.map(|_| invalidator_ack_poll_budget),
                 remote_ipi_bounded_direct_fallback: remote_ipi.is_some(),
                 local_invalidation_only: remote_ipi.is_none(),
                 remote_shootdown: remote_ipi.is_some(),
@@ -11767,6 +11797,7 @@ mod tests {
                 assert!(record.remote_ipi_bounded_direct_fallback);
                 assert_eq!(record.remote_ipi_value, Some(1));
                 assert_eq!(record.remote_ipi_poll_budget, Some(512));
+                assert_eq!(record.remote_ipi_completion_poll_budget, Some(64));
                 assert_eq!(
                     record.remote_ipi_mmio_address,
                     Some(0x0200_0000 + u64::from(record.invalidator_hart_id) * 4)
@@ -11836,6 +11867,21 @@ mod tests {
                     line == &format!(
                         ".Lriscv_cross_hart_active_satp_{}_writer_send_ipi:",
                         record.pair_index
+                    )
+                }));
+                let completion_wait = record
+                    .remote_ipi_writer_completion_wait_label
+                    .as_deref()
+                    .expect("typed bounded completion wait label");
+                assert!(
+                    writer_post
+                        .iter()
+                        .any(|line| line == &format!("{completion_wait}:"))
+                );
+                assert!(writer_post.iter().any(|line| {
+                    line == &format!(
+                        "addi x{}, x{}, -1",
+                        record.writer_helper_registers[5], record.writer_helper_registers[5]
                     )
                 }));
                 assert!(writer_post.iter().any(|line| line.starts_with("sw x")));
