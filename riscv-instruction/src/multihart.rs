@@ -5833,7 +5833,11 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 two_stage_translation,
                 vs_stage_translation_mode,
                 g_stage_translation_mode,
-                asid: u16::from(vs_root_page_table_label.is_some()),
+                asid: if translation_stage == CrossHartActiveTranslationStage::GStage {
+                    0
+                } else {
+                    1
+                },
                 vmid: u16::from(g_root_page_table_label.is_some()),
                 virtual_alias_offset_bytes: active_config.virtual_alias_offset_bytes,
                 old_page_label,
