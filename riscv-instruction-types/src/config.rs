@@ -594,6 +594,100 @@ impl CrossHartTableJumpConfig {
     }
 }
 
+/// Multi-hart shadow-stack state scenarios.  These intentionally model `ssp`
+/// and the backing shadow-stack object as hart-private state; they do not
+/// manufacture a shared-memory race where the architecture defines none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartShadowStackScenario {
+    /// Each participating hart executes one original typed SSPUSH/SSPOPCHK
+    /// against a distinct one-entry shadow stack and restores its own `ssp`.
+    PrivatePushPopIsolation,
+    /// Each hart executes an original typed SSRDP after installing a distinct
+    /// nonzero private `ssp` value.
+    PrivateSspReadIsolation,
+    /// Each hart executes an original typed SSAMOSWAP.W/D against a distinct,
+    /// naturally aligned private shadow-stack location.
+    PrivateAtomicSwapIsolation,
+}
+
+impl CrossHartShadowStackScenario {
+    pub const ALL: [Self; 3] = [
+        Self::PrivatePushPopIsolation,
+        Self::PrivateSspReadIsolation,
+        Self::PrivateAtomicSwapIsolation,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartShadowStackConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartShadowStackScenario>,
+    /// The harness starts in M-mode and permits temporary direct-mode trap,
+    /// `mstatus`, `menvcfg`, `mepc`, and `ssp` CSR programming.  Every value is
+    /// restored before the random stream continues.
+    pub machine_mode_csr_access: bool,
+    /// The platform permits a finite MRET-to-S-mode capsule and an S-mode ECALL
+    /// back to the capsule's private M-mode trap continuation.
+    pub supervisor_mode_execution: bool,
+    /// `menvcfg.SSE` is writable and effective for S-mode on the selected
+    /// execution target.
+    pub supervisor_sse_writable: bool,
+    /// The inline, naturally aligned per-hart objects are writable through
+    /// shadow-stack accesses and are never aliased by another generated hart.
+    pub writable_private_shadow_stack: bool,
+    /// S-mode shadow-stack accesses to the generated objects are supported in
+    /// the harness's bare-address-translation execution environment.
+    pub bare_supervisor_shadow_stack_access: bool,
+}
+
+impl CrossHartShadowStackConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartShadowStackConfig",
+                "pair_count must be nonzero when cross_hart_shadow_stack_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain(
+            "CrossHartShadowStackConfig",
+            "scenarios",
+            &self.scenarios,
+        )?;
+        if !self.writable_private_shadow_stack {
+            return Err(RandomGenerationError::new(
+                "CrossHartShadowStackConfig",
+                "writable_private_shadow_stack must be explicitly true; the generator will not infer a writable shadow-stack memory contract",
+            ));
+        }
+        let needs_active_supervisor = self.scenarios.iter().any(|scenario| {
+            !matches!(
+                scenario,
+                CrossHartShadowStackScenario::PrivateAtomicSwapIsolation
+            )
+        });
+        for (field, enabled) in [
+            ("machine_mode_csr_access", self.machine_mode_csr_access),
+            ("supervisor_mode_execution", self.supervisor_mode_execution),
+            ("supervisor_sse_writable", self.supervisor_sse_writable),
+            (
+                "bare_supervisor_shadow_stack_access",
+                self.bare_supervisor_shadow_stack_access,
+            ),
+        ] {
+            if needs_active_supervisor && !enabled {
+                return Err(RandomGenerationError::new(
+                    "CrossHartShadowStackConfig",
+                    format!(
+                        "{field} must be explicitly true; the generator will not infer a shadow-stack privilege or memory contract"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed memory fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartFenceScenario {
@@ -1040,6 +1134,11 @@ pub struct MultihartSequenceConfig {
     /// capabilities and the writable shared-text contract above.
     #[serde(default)]
     pub cross_hart_table_jump_config: Option<CrossHartTableJumpConfig>,
+    /// Optional hart-private shadow-stack state isolation protocols.  Every
+    /// original typed target is retained; helper push/pop operations only
+    /// close its finite execution capsule and are serialized separately.
+    #[serde(default)]
+    pub cross_hart_shadow_stack_config: Option<CrossHartShadowStackConfig>,
     /// Optional stateful protocols that preserve an original typed `fence` or
     /// `fence.tso` target between publisher stores and pair it with an original
     /// typed load on another hart.
@@ -1208,6 +1307,9 @@ impl MultihartSequenceConfig {
         if let Some(table_jump) = &self.cross_hart_table_jump_config {
             table_jump.validate()?;
         }
+        if let Some(shadow_stack) = &self.cross_hart_shadow_stack_config {
+            shadow_stack.validate()?;
+        }
         if let Some(fence) = &self.cross_hart_fence_config {
             fence.validate()?;
         }
@@ -1334,6 +1436,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_non_temporal_hint_config: None,
             cross_hart_instruction_fetch_config: None,
             cross_hart_table_jump_config: None,
+            cross_hart_shadow_stack_config: None,
             cross_hart_fence_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,

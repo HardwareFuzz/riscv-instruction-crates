@@ -1683,15 +1683,16 @@ fn frozen_catalog_writable_csr_audit_keeps_typed_write_coverage_explicit() {
         .iter()
         .filter(|entry| WritableCsr::from_name(&entry.name).is_some())
         .count();
-    // 83 original fixed catalog names, 58 low/high entries from the
+    // 83 original fixed catalog names, the explicitly modeled Zicfiss `ssp`,
+    // 58 low/high entries from the
     // `mhpmcounter3..31` family, four Smcntrpmf counter-filter CSRs, and
     // the standard Smctr `mctrctl` control register.
-    assert_eq!(typed_catalog_entries, 146);
+    assert_eq!(typed_catalog_entries, 147);
 
     // The remaining catalog write addresses must retain their numeric read
     // coverage instead of disappearing merely because their value semantics
     // require a future HPM/PMP/stateen/Debug/translation capsule.
-    assert_eq!(writable.len() - typed_catalog_entries, 177);
+    assert_eq!(writable.len() - typed_catalog_entries, 176);
 }
 
 #[test]

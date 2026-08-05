@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
-    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartStackFrameScenario,
-    CrossHartTableJumpScenario, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
-    InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
-    MultihartInteractionKind, MultihartMemoryInteractionScenario, RegisterBank,
-    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
+    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario,
+    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartVectorMemoryScenario,
+    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
+    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
+    XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -73,6 +74,14 @@ pub struct MultihartIsaCapabilities {
     /// Exact Zifencei capability used after a remote JVT-entry publication.
     #[serde(default)]
     pub zifencei: bool,
+    #[serde(default)]
+    pub zimop: bool,
+    #[serde(default)]
+    pub zicfiss: bool,
+    /// Exact presence of the standard Supervisor privilege mode used by
+    /// active SSPUSH/SSPOPCHK/SSRDP capsules.
+    #[serde(default)]
+    pub supervisor_mode: bool,
     pub zalrsc: bool,
     pub zaamo: bool,
     pub za64rs: bool,
@@ -265,6 +274,36 @@ pub struct CrossHartTableJumpProtocolRecord {
     pub writer_helper_registers: [u8; 4],
 }
 
+/// One pair of original typed shadow-stack targets executing concurrently
+/// against two distinct hart-private state objects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartShadowStackProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartShadowStackScenario,
+    pub hart_a_id: u32,
+    pub hart_a_slot: usize,
+    pub hart_a_original_typed_opcode: String,
+    pub hart_b_id: u32,
+    pub hart_b_slot: usize,
+    pub hart_b_original_typed_opcode: String,
+    pub xlen_word_bytes: u8,
+    pub hart_a_access_width_bytes: u16,
+    pub hart_b_access_width_bytes: u16,
+    pub poll_budget: u32,
+    pub hart_a_stack_slot_label: String,
+    pub hart_a_stack_top_label: String,
+    pub hart_b_stack_slot_label: String,
+    pub hart_b_stack_top_label: String,
+    pub hart_a_companion_opcode: Option<String>,
+    pub hart_b_companion_opcode: Option<String>,
+    pub hart_a_rendezvous_helper_registers: [u8; 4],
+    pub hart_b_rendezvous_helper_registers: [u8; 4],
+    pub hart_a_state_helper_registers: Vec<u8>,
+    pub hart_b_state_helper_registers: Vec<u8>,
+    pub active_supervisor_mode: bool,
+    pub target_exceptions_resume_to_m_mode: bool,
+}
+
 /// Stateful publisher/observer protocol centered on an original typed fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossHartFenceProtocolRecord {
@@ -426,6 +465,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_instruction_fetch_protocols: Vec<CrossHartInstructionFetchProtocolRecord>,
     #[serde(default)]
     pub cross_hart_table_jump_protocols: Vec<CrossHartTableJumpProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_shadow_stack_protocols: Vec<CrossHartShadowStackProtocolRecord>,
     #[serde(default)]
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]

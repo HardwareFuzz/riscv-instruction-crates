@@ -51,6 +51,18 @@
   所有 label、poll budget 和 helper registers。该 family 同时要求 `jvt_writable=true`、
   `writable_shared_text=true` 以及 exact Zicsr/Zifencei capability；缺少任一项都结构化失败，不补扩展、不换
   store width、不改 encoded operand，也不把一次实际跳到旧/新 entry 的结果当 cache/RVWMO oracle。
+- 可选 `CrossHartShadowStackConfig` 将 Zicfiss 的 hart-local state 与共享内存场景明确分开。每个 pair 的
+  两个原始 typed target 来自不同 hart，并获得不同的 aligned slot/top label；plan 保存两边 opcode/slot、
+  implicit access width、companion、private labels、poll budget、rendezvous/state helpers 和 privilege policy。
+  SSPUSH/SSPOPCHK/SSRDP 会在保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/menvcfg/ssp/satp` 后，显式打开
+  `menvcfg.SSE`、以 MRET 进入 S-mode，执行原 target，再通过私有 direct-mode M trap 返回并恢复全部状态。
+  SSPUSH 后的 helper SSPOPCHK、SSPOPCHK 前的 helper SSPUSH 只用于闭合一个有限 one-entry stack capsule，
+  原 target 身份不变；target 或 helper fault 也回到同一 M-mode continuation。SSAMOSWAP.W/D 保留原 aq/rl、
+  register operands 与 width，只把 base setup 指向各 hart 不同的自然对齐私有对象。两边进入 target 前仍有
+  countdown rendezvous，peer 缺席不阻塞。该 family 要求 exact Zicfiss/Zicsr/Zimop/Zaamo，active SSP state
+  还要求 exact S-mode，以及显式 M-CSR、SSE、bare-S-mode shadow access、writable-private-stack 平台合同。
+  `ssp` 同时进入 typed writable CSR 表，但被标为 `ShadowStack` execution risk，通用 CSR 随机写仍禁止；只有
+  这个会保存、恢复并控制 privilege 的专用 capsule 可以写它。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
   `cbo.zero` target，从另一个 hart 保留原始 typed 32-bit load，并把二者安排到调用者明确声明的同一个
   cache block。两侧在 target 前使用有界双向 rendezvous；任一 hart 缺席时仍会在本地 countdown 耗尽后
@@ -69,8 +81,8 @@
   hart 的原始 byte load/store 只重定位到实际被保存/恢复的一个 byte；两侧仍使用有界 rendezvous。plan
   保存初始 SP、stack adjustment、register count、XLEN word bytes、anchor、slot/opcode 和 helper/poll。
   CM.POPRET/POPZ 不进入这个 domain，因为让 peer 改写它们即将加载的 link address 会把退出性绑定到竞态；
-  CM.JT/JALT 已由上面的独立 writable-JVT adapter 处理；隐式 shadow-stack 指令仍需要独立 SSP bounds、
-  privilege/stateen 与 writable shadow-stack 平台合同，不能用普通 RAM byte pair 冒充。
+  CM.JT/JALT 与 shadow-stack 已分别由上面的独立 stateful adapter 处理；后续真实分页 shadow-stack guard、
+  PTE `R=0/W=1/X=0`、mismatch/fault matrix 仍是单独 platform-property 轴，不能由 bare private object 冒充。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用

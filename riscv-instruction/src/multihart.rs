@@ -14,22 +14,23 @@ use riscv_instruction_types::{
     AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
     CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
-    CrossHartNonTemporalHintScenario, CrossHartStackFrameProtocolRecord,
-    CrossHartStackFrameScenario, CrossHartTableJumpProtocolRecord,
-    CrossHartVectorMemoryProtocolRecord, CrossHartVectorMemoryScenario,
-    CrossHartZawrsProtocolRecord, InstructionSequence, InstructionSequenceHints,
-    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
-    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
-    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
-    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
-    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
+    CrossHartNonTemporalHintScenario, CrossHartShadowStackProtocolRecord,
+    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    CrossHartTableJumpProtocolRecord, CrossHartVectorMemoryProtocolRecord,
+    CrossHartVectorMemoryScenario, CrossHartZawrsProtocolRecord, InstructionSequence,
+    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
+    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
+    MultihartAddressTopology, MultihartCoupledSlot, MultihartHotspotGroupRecord,
+    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
+    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartIsaCapabilities, MultihartMemoryAccessClass, MultihartMemoryInteractionScenario,
+    MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction, RandomConfig,
+    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
+    StackFrameSequenceSetup, ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation,
+    VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -2587,6 +2588,567 @@ pub fn append_bounded_cross_hart_table_jump_protocols_with_rng<R: rand::Rng>(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct PreparedShadowStackTarget {
+    sequence: InstructionSequence<RiscvInstruction>,
+    stack_slot_label: String,
+    stack_top_label: String,
+    companion_opcode: Option<String>,
+    state_helper_registers: Vec<u8>,
+    access_width_bytes: u16,
+    active_supervisor_mode: bool,
+}
+
+fn shadow_stack_target_info(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    xlen_word_bytes: u8,
+) -> Option<(CrossHartShadowStackScenario, u16, Option<u8>)> {
+    let opcode = sequence.instruction.sequence_catalog_instruction_name()?;
+    match opcode {
+        "sspush.x1" | "sspopchk.x1" => Some((
+            CrossHartShadowStackScenario::PrivatePushPopIsolation,
+            u16::from(xlen_word_bytes),
+            Some(1),
+        )),
+        "sspush.x5" | "sspopchk.x5" => Some((
+            CrossHartShadowStackScenario::PrivatePushPopIsolation,
+            u16::from(xlen_word_bytes),
+            Some(5),
+        )),
+        "ssrdp" => Some((
+            CrossHartShadowStackScenario::PrivateSspReadIsolation,
+            0,
+            None,
+        )),
+        "ssamoswap.w" | "ssamoswap.d" => {
+            let memory = sequence.instruction.memory_operands().into_iter().next()?;
+            let RuntimeMemoryAccess::Fixed { bytes } = memory.access else {
+                return None;
+            };
+            Some((
+                CrossHartShadowStackScenario::PrivateAtomicSwapIsolation,
+                bytes,
+                None,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn choose_shadow_stack_state_helpers<R: rand::Rng>(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    additionally_excluded: &[u8],
+    count: usize,
+    config: &RandomConfig,
+    rng: &mut R,
+) -> Result<Vec<u8>, RandomGenerationError> {
+    let mut used = sequence_registers(sequence)
+        .into_iter()
+        .filter(|register| register.bank == RegisterBank::Integer)
+        .map(|register| register.physical_number)
+        .collect::<HashSet<_>>();
+    used.extend(additionally_excluded.iter().copied());
+    let mut available = (config
+        .register_operand_config
+        .integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .integer_register_number_range
+            .1)
+        .filter(|register| {
+            *register != 0
+                && config.integer_register_is_comparable(*register)
+                && !used.contains(register)
+        })
+        .collect::<Vec<_>>();
+    available.shuffle(rng);
+    if available.len() < count {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            format!(
+                "active shadow-stack capsule needs {count} comparable state helpers outside the complete target/rendezvous footprint, found {}",
+                available.len()
+            ),
+        ));
+    }
+    available.truncate(count);
+    Ok(available)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_private_shadow_stack_target(
+    mut sequence: InstructionSequence<RiscvInstruction>,
+    scenario: CrossHartShadowStackScenario,
+    access_width_bytes: u16,
+    fixed_link_register: Option<u8>,
+    state_helper_registers: Vec<u8>,
+    random_config: &RandomConfig,
+    pair_index: usize,
+    hart_id: usize,
+    nonce: u64,
+) -> Result<PreparedShadowStackTarget, RandomGenerationError> {
+    let opcode = sequence
+        .instruction
+        .sequence_catalog_instruction_name()
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                "selected shadow-stack target has no original typed opcode",
+            )
+        })?
+        .to_string();
+    let xlen_word_bytes = random_config.xlen_bits() / 8;
+    let object_width = if access_width_bytes == 0 {
+        u16::from(xlen_word_bytes)
+    } else {
+        access_width_bytes
+    };
+    let prefix = format!(".Lriscv_shadow_{nonce:016x}_{pair_index}_h{hart_id}");
+    let stack_slot_label = format!("{prefix}_slot");
+    let stack_top_label = format!("{prefix}_top");
+    let after_data_label = format!("{prefix}_after_data");
+    let supervisor_label = format!("{prefix}_supervisor");
+    let trap_label = format!("{prefix}_trap");
+    let resume_label = format!("{prefix}_resume");
+    let register = |number: u8| {
+        IntegerRegister::new(number).map_err(|error| {
+            RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                format!("invalid helper x{number}: {error}"),
+            )
+        })
+    };
+    let pseudo = |instruction| RiscvInstruction::Pseudo(instruction);
+    let label = |name: &str| {
+        pseudo(PseudoInstruction::Label {
+            name: name.to_string(),
+        })
+    };
+    let jump = |name: &str| {
+        pseudo(PseudoInstruction::Jump {
+            label: name.to_string(),
+        })
+    };
+    let lla = |rd: u8, name: &str| -> Result<_, RandomGenerationError> {
+        Ok(pseudo(PseudoInstruction::LoadLabelAddress {
+            rd: register(rd)?,
+            label: name.to_string(),
+        }))
+    };
+
+    sequence.pre_instructions.extend([
+        jump(&after_data_label),
+        pseudo(PseudoInstruction::Align {
+            bytes: u32::from(object_width.next_power_of_two()),
+        }),
+        label(&stack_slot_label),
+        pseudo(PseudoInstruction::ZeroFill {
+            bytes: u32::from(object_width),
+        }),
+        label(&stack_top_label),
+        label(&after_data_label),
+    ]);
+
+    if scenario == CrossHartShadowStackScenario::PrivateAtomicSwapIsolation {
+        let memory = sequence
+            .instruction
+            .memory_operands()
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart shadow-stack protocol",
+                    "SSAMOSWAP target exposes no typed memory operand",
+                )
+            })?;
+        let base = memory.base_register.as_ref().ok_or_else(|| {
+            RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                "SSAMOSWAP target exposes no writable base register",
+            )
+        })?;
+        if base.register.bank != RegisterBank::Integer || base.register.physical_number == 0 {
+            return Err(RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                "SSAMOSWAP target requires a nonzero integer base register",
+            ));
+        }
+        let offset = memory.offset_value.unwrap_or(0);
+        let base_expression = if offset == 0 {
+            stack_slot_label.clone()
+        } else if offset > 0 {
+            format!("{stack_slot_label}-{offset}")
+        } else {
+            format!("{stack_slot_label}+{}", offset.unsigned_abs())
+        };
+        sequence
+            .pre_instructions
+            .push(lla(base.register.physical_number, &base_expression)?);
+        return Ok(PreparedShadowStackTarget {
+            sequence,
+            stack_slot_label,
+            stack_top_label,
+            companion_opcode: None,
+            state_helper_registers,
+            access_width_bytes,
+            active_supervisor_mode: false,
+        });
+    }
+
+    let [
+        saved_mstatus,
+        saved_mtvec,
+        saved_medeleg,
+        saved_mepc,
+        saved_mcause,
+        saved_mtval,
+        saved_menvcfg,
+        saved_ssp,
+        saved_satp,
+        temporary,
+    ] = state_helper_registers.as_slice()
+    else {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            format!(
+                "active {opcode} capsule requires exactly ten state helper registers, got {}",
+                state_helper_registers.len()
+            ),
+        ));
+    };
+    let decode = |assembly: &str| {
+        protocol_decode(
+            assembly,
+            random_config.isa_profile.xlen,
+            "cross-hart shadow-stack protocol",
+        )
+    };
+    sequence.pre_instructions.extend([
+        decode(&format!("csrrci x{saved_mstatus}, mstatus, 8"))?,
+        decode(&format!("csrrs x{saved_mtvec}, mtvec, x0"))?,
+        decode(&format!("csrrs x{saved_medeleg}, medeleg, x0"))?,
+        decode(&format!("csrrs x{saved_mepc}, mepc, x0"))?,
+        decode(&format!("csrrs x{saved_mcause}, mcause, x0"))?,
+        decode(&format!("csrrs x{saved_mtval}, mtval, x0"))?,
+        decode(&format!("csrrs x{saved_satp}, satp, x0"))?,
+        protocol_li(
+            *temporary,
+            8,
+            LoadImmediatePurpose::CsrValue,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("csrrs x{saved_menvcfg}, menvcfg, x{temporary}"))?,
+        lla(*temporary, &stack_top_label)?,
+        decode(&format!("csrrw x{saved_ssp}, ssp, x{temporary}"))?,
+        lla(*temporary, &trap_label)?,
+        decode(&format!("csrrw x0, mtvec, x{temporary}"))?,
+        decode("csrrw x0, medeleg, x0")?,
+        decode("csrrw x0, satp, x0")?,
+        decode("sfence.vma x0, x0")?,
+        lla(*temporary, &supervisor_label)?,
+        decode(&format!("csrrw x0, mepc, x{temporary}"))?,
+        protocol_li(
+            *temporary,
+            0x800,
+            LoadImmediatePurpose::CsrValue,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("csrrw x0, mstatus, x{temporary}"))?,
+        decode("mret")?,
+        decode("ebreak")?,
+        pseudo(PseudoInstruction::Align { bytes: 4 }),
+        label(&supervisor_label),
+    ]);
+
+    let companion_opcode = if opcode.starts_with("sspopchk.") {
+        let link = fixed_link_register.ok_or_else(|| {
+            RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                "SSPOPCHK target has no fixed link-register metadata",
+            )
+        })?;
+        let companion = format!("sspush x{link}");
+        sequence.pre_instructions.push(decode(&companion)?);
+        Some(companion)
+    } else if opcode.starts_with("sspush.") {
+        fixed_link_register.map(|link| format!("sspopchk x{link}"))
+    } else {
+        None
+    };
+
+    let mut capsule_post = Vec::new();
+    if opcode.starts_with("sspush.") {
+        capsule_post.push(decode(companion_opcode.as_deref().ok_or_else(|| {
+            RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                "SSPUSH target has no matching pop-check companion",
+            )
+        })?)?);
+    }
+    capsule_post.extend([
+        decode("ecall")?,
+        decode("ebreak")?,
+        pseudo(PseudoInstruction::Align { bytes: 4 }),
+        label(&trap_label),
+        lla(*temporary, &resume_label)?,
+        decode(&format!("csrrw x0, mepc, x{temporary}"))?,
+        protocol_li(
+            *temporary,
+            0x1800,
+            LoadImmediatePurpose::CsrValue,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("csrrw x0, mstatus, x{temporary}"))?,
+        decode("mret")?,
+        label(&resume_label),
+        decode(&format!("csrrw x0, satp, x{saved_satp}"))?,
+        decode("sfence.vma x0, x0")?,
+        decode(&format!("csrrw x0, ssp, x{saved_ssp}"))?,
+        decode(&format!("csrrw x0, menvcfg, x{saved_menvcfg}"))?,
+        decode(&format!("csrrw x0, mtval, x{saved_mtval}"))?,
+        decode(&format!("csrrw x0, mcause, x{saved_mcause}"))?,
+        decode(&format!("csrrw x0, mepc, x{saved_mepc}"))?,
+        decode(&format!("csrrw x0, medeleg, x{saved_medeleg}"))?,
+        decode(&format!("csrrw x0, mtvec, x{saved_mtvec}"))?,
+        decode(&format!("csrrw x0, mstatus, x{saved_mstatus}"))?,
+    ]);
+    sequence.post_instructions.splice(0..0, capsule_post);
+
+    Ok(PreparedShadowStackTarget {
+        sequence,
+        stack_slot_label,
+        stack_top_label,
+        companion_opcode,
+        state_helper_registers,
+        access_width_bytes,
+        active_supervisor_mode: true,
+    })
+}
+
+/// Attach finite two-hart launch rendezvous to pairs of original typed
+/// shadow-stack instructions while giving each hart a distinct private `ssp`
+/// and backing object.  SSPUSH/SSPOPCHK/SSRDP run in an explicit temporary
+/// S-mode+SSE capsule and return through a private direct-mode M trap;
+/// SSAMOSWAP runs against a distinct naturally aligned M-mode object.  No
+/// generated loop is peer-dependent after its local countdown expires.
+pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(shadow_config) = &config.cross_hart_shadow_stack_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+    config.validate_hart_count(program.harts.len() as u32)?;
+    if capabilities.xlen != random_config.isa_profile.xlen {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            "capability XLEN does not match the random-generation profile",
+        ));
+    }
+    if !(capabilities.zicfiss && capabilities.zicsr && capabilities.zimop && capabilities.zaamo) {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            format!(
+                "shadow-stack protocols require exact Zicfiss+Zicsr+Zimop+Zaamo capabilities (zicfiss={}, zicsr={}, zimop={}, zaamo={})",
+                capabilities.zicfiss, capabilities.zicsr, capabilities.zimop, capabilities.zaamo
+            ),
+        ));
+    }
+    if shadow_config.scenarios.iter().any(|scenario| {
+        !matches!(
+            scenario,
+            CrossHartShadowStackScenario::PrivateAtomicSwapIsolation
+        )
+    }) && !capabilities.supervisor_mode
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            "active SSPUSH/SSPOPCHK/SSRDP protocols require exact Supervisor-mode capability",
+        ));
+    }
+
+    let xlen_word_bytes = random_config.xlen_bits() / 8;
+    let mut candidate = program.clone();
+    let mut reserved = candidate.plan.protected_sequence_indices.clone();
+    let mut scheduled = Vec::with_capacity(shadow_config.pair_count);
+    while scheduled.len() < shadow_config.pair_count {
+        let mut cycle = shadow_config.scenarios.clone();
+        cycle.shuffle(rng);
+        let remaining = shadow_config.pair_count - scheduled.len();
+        scheduled.extend(cycle.into_iter().take(remaining));
+    }
+
+    for (pair_index, scenario) in scheduled.into_iter().enumerate() {
+        let mut targets = candidate
+            .harts
+            .iter()
+            .enumerate()
+            .flat_map(|(hart_id, hart)| {
+                let reserved = &reserved;
+                hart.iter().enumerate().filter_map(move |(slot, sequence)| {
+                    if reserved[hart_id].contains(&slot) {
+                        return None;
+                    }
+                    let (observed, width, fixed_link) =
+                        shadow_stack_target_info(sequence, xlen_word_bytes)?;
+                    (observed == scenario).then_some((hart_id, slot, width, fixed_link))
+                })
+            })
+            .collect::<Vec<_>>();
+        targets.shuffle(rng);
+        let selection = targets.iter().find_map(|left| {
+            targets
+                .iter()
+                .find(|right| left.0 != right.0)
+                .map(|right| (*left, *right))
+        });
+        let Some(((hart_a, slot_a, width_a, fixed_a), (hart_b, slot_b, width_b, fixed_b))) =
+            selection
+        else {
+            return Err(RandomGenerationError::new(
+                "cross-hart shadow-stack protocol",
+                format!(
+                    "cannot realize shadow-stack pair {}/{} for {scenario:?} from two distinct harts without reusing a protected target or substituting another family",
+                    pair_index + 1,
+                    shadow_config.pair_count
+                ),
+            ));
+        };
+
+        let sequence_a = &candidate.harts[hart_a][slot_a];
+        let sequence_b = &candidate.harts[hart_b][slot_b];
+        let fixed_excluded_a = fixed_a.into_iter().collect::<Vec<_>>();
+        let fixed_excluded_b = fixed_b.into_iter().collect::<Vec<_>>();
+        let rendezvous_a = choose_rendezvous_scratch_for_sequences_excluding(
+            &[sequence_a],
+            &fixed_excluded_a,
+            random_config,
+            rng,
+        )?;
+        let rendezvous_b = choose_rendezvous_scratch_for_sequences_excluding(
+            &[sequence_b],
+            &fixed_excluded_b,
+            random_config,
+            rng,
+        )?;
+        let active_supervisor =
+            scenario != CrossHartShadowStackScenario::PrivateAtomicSwapIsolation;
+        let mut excluded_a = fixed_excluded_a;
+        excluded_a.extend(rendezvous_a.registers());
+        let mut excluded_b = fixed_excluded_b;
+        excluded_b.extend(rendezvous_b.registers());
+        let state_a = choose_shadow_stack_state_helpers(
+            sequence_a,
+            &excluded_a,
+            if active_supervisor { 10 } else { 0 },
+            random_config,
+            rng,
+        )?;
+        let state_b = choose_shadow_stack_state_helpers(
+            sequence_b,
+            &excluded_b,
+            if active_supervisor { 10 } else { 0 },
+            random_config,
+            rng,
+        )?;
+        let opcode_a = sequence_a
+            .instruction
+            .sequence_catalog_instruction_name()
+            .expect("shadow-stack target was classified by typed opcode")
+            .to_string();
+        let opcode_b = sequence_b
+            .instruction
+            .sequence_catalog_instruction_name()
+            .expect("shadow-stack target was classified by typed opcode")
+            .to_string();
+        let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let nonce = rng.random::<u64>();
+        let (launch_a, launch_b) = build_bounded_target_rendezvous_prefixes(
+            pair_index,
+            nonce,
+            poll_budget,
+            hart_a as u32,
+            rendezvous_a,
+            hart_b as u32,
+            rendezvous_b,
+            random_config.isa_profile.xlen,
+        )?;
+        let mut prepared_a = prepare_private_shadow_stack_target(
+            sequence_a.clone(),
+            scenario,
+            width_a,
+            fixed_a,
+            state_a,
+            random_config,
+            pair_index,
+            hart_a,
+            nonce ^ 0xa5a5_a5a5_a5a5_a5a5,
+        )?;
+        let mut prepared_b = prepare_private_shadow_stack_target(
+            sequence_b.clone(),
+            scenario,
+            width_b,
+            fixed_b,
+            state_b,
+            random_config,
+            pair_index,
+            hart_b,
+            nonce ^ 0x5a5a_5a5a_5a5a_5a5a,
+        )?;
+        prepared_a.sequence.pre_instructions.splice(0..0, launch_a);
+        prepared_b.sequence.pre_instructions.splice(0..0, launch_b);
+
+        let record = CrossHartShadowStackProtocolRecord {
+            pair_index,
+            scenario,
+            hart_a_id: hart_a as u32,
+            hart_a_slot: slot_a,
+            hart_a_original_typed_opcode: opcode_a,
+            hart_b_id: hart_b as u32,
+            hart_b_slot: slot_b,
+            hart_b_original_typed_opcode: opcode_b,
+            xlen_word_bytes,
+            hart_a_access_width_bytes: prepared_a.access_width_bytes,
+            hart_b_access_width_bytes: prepared_b.access_width_bytes,
+            poll_budget,
+            hart_a_stack_slot_label: prepared_a.stack_slot_label.clone(),
+            hart_a_stack_top_label: prepared_a.stack_top_label.clone(),
+            hart_b_stack_slot_label: prepared_b.stack_slot_label.clone(),
+            hart_b_stack_top_label: prepared_b.stack_top_label.clone(),
+            hart_a_companion_opcode: prepared_a.companion_opcode.clone(),
+            hart_b_companion_opcode: prepared_b.companion_opcode.clone(),
+            hart_a_rendezvous_helper_registers: rendezvous_a.registers(),
+            hart_b_rendezvous_helper_registers: rendezvous_b.registers(),
+            hart_a_state_helper_registers: prepared_a.state_helper_registers.clone(),
+            hart_b_state_helper_registers: prepared_b.state_helper_registers.clone(),
+            active_supervisor_mode: prepared_a.active_supervisor_mode
+                && prepared_b.active_supervisor_mode,
+            target_exceptions_resume_to_m_mode: active_supervisor,
+        };
+        let (stream_a, stream_b) = two_mut(&mut candidate.harts, hart_a, hart_b);
+        stream_a[slot_a] = prepared_a.sequence;
+        stream_b[slot_b] = prepared_b.sequence;
+        reserved[hart_a].insert(slot_a);
+        reserved[hart_b].insert(slot_b);
+        candidate.plan.protected_sequence_indices[hart_a].insert(slot_a);
+        candidate.plan.protected_sequence_indices[hart_b].insert(slot_b);
+        candidate
+            .plan
+            .cross_hart_shadow_stack_protocols
+            .push(record);
+    }
+
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
 const REMOTE_FENCE_I_PATCHED_RESULT_REGISTER: u8 = 16;
 const REMOTE_FENCE_I_PATCHED_RESULT_VALUE: u64 = 77;
 const REMOTE_FENCE_I_PATCHED_ENCODING: u32 = 0x04d0_0813; // addi x16, x0, 77
@@ -4801,6 +5363,13 @@ where
         multihart_config,
         rng,
     )?;
+    append_bounded_cross_hart_shadow_stack_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
     append_bounded_cross_hart_fence_protocols_with_rng(
         &mut program,
         random_config,
@@ -5031,6 +5600,7 @@ where
         cross_hart_non_temporal_hint_protocols: Vec::new(),
         cross_hart_instruction_fetch_protocols: Vec::new(),
         cross_hart_table_jump_protocols: Vec::new(),
+        cross_hart_shadow_stack_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
@@ -6035,11 +6605,12 @@ mod tests {
         AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
         CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
-        CrossHartStackFrameConfig, CrossHartStackFrameScenario, CrossHartTableJumpConfig,
-        CrossHartTableJumpScenario, CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario,
-        CrossHartZawrsConfig, CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig,
-        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
-        PseudoInstruction, RandomConfig, XLenImmediate,
+        CrossHartShadowStackConfig, CrossHartShadowStackScenario, CrossHartStackFrameConfig,
+        CrossHartStackFrameScenario, CrossHartTableJumpConfig, CrossHartTableJumpScenario,
+        CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
+        CrossHartZawrsScenario, IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology,
+        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
+        XLenImmediate,
     };
 
     use super::*;
@@ -7278,6 +7849,9 @@ mod tests {
                 xlen: XLen::X64,
                 zicsr: true,
                 zifencei: true,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
                 zalrsc: false,
                 zaamo: false,
                 za64rs: false,
@@ -7430,6 +8004,9 @@ mod tests {
                 xlen: XLen::X64,
                 zicsr: true,
                 zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
                 zalrsc: false,
                 zaamo: false,
                 za64rs: false,
@@ -7454,6 +8031,235 @@ mod tests {
             .validate()
             .expect_err("shared inline JVT mapping must be explicit");
         assert!(contract_error.to_string().contains("writable_shared_text"));
+    }
+
+    #[test]
+    fn cross_hart_shadow_stack_protocols_keep_ssp_and_backing_objects_private() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (9, 9);
+        multihart.cross_hart_shadow_stack_config = Some(CrossHartShadowStackConfig {
+            pair_count: 3,
+            scenarios: CrossHartShadowStackScenario::ALL.to_vec(),
+            machine_mode_csr_access: true,
+            supervisor_mode_execution: true,
+            supervisor_sse_writable: true,
+            writable_private_shadow_stack: true,
+            bare_supervisor_shadow_stack_access: true,
+        });
+        let decode = |assembly: &str| {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context(assembly, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{assembly}`: {error}")),
+            )
+        };
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![decode("sspush x1")],
+                vec![decode("sspopchk x5")],
+                vec![decode("ssrdp x8")],
+                vec![decode("ssrdp x9")],
+                vec![memory_sequence("ssamoswap.d x10, x11, 0(x5)", 0x8080)],
+                vec![memory_sequence("ssamoswap.w x12, x13, 0(x6)", 0x8180)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5353_5441_434b_4241),
+        )
+        .expect("base shadow-stack streams");
+        append_bounded_cross_hart_shadow_stack_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: true,
+                zifencei: false,
+                zimop: true,
+                zicfiss: true,
+                supervisor_mode: true,
+                zalrsc: false,
+                zaamo: true,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x5353_5441_434b_4150),
+        )
+        .expect("three bounded private shadow-stack protocols");
+
+        assert_eq!(program.plan.cross_hart_shadow_stack_protocols.len(), 3);
+        assert_eq!(
+            program
+                .plan
+                .cross_hart_shadow_stack_protocols
+                .iter()
+                .map(|record| record.scenario)
+                .collect::<HashSet<_>>(),
+            CrossHartShadowStackScenario::ALL.into_iter().collect()
+        );
+        let mut labels = HashSet::new();
+        for record in &program.plan.cross_hart_shadow_stack_protocols {
+            assert_eq!(record.poll_budget, 9);
+            assert_eq!(record.xlen_word_bytes, 8);
+            assert_ne!(record.hart_a_id, record.hart_b_id);
+            for label in [
+                &record.hart_a_stack_slot_label,
+                &record.hart_a_stack_top_label,
+                &record.hart_b_stack_slot_label,
+                &record.hart_b_stack_top_label,
+            ] {
+                assert!(
+                    labels.insert(label.clone()),
+                    "duplicate private label {label}"
+                );
+            }
+            for (hart_id, slot, opcode, rendezvous, state) in [
+                (
+                    record.hart_a_id,
+                    record.hart_a_slot,
+                    record.hart_a_original_typed_opcode.as_str(),
+                    record.hart_a_rendezvous_helper_registers,
+                    record.hart_a_state_helper_registers.as_slice(),
+                ),
+                (
+                    record.hart_b_id,
+                    record.hart_b_slot,
+                    record.hart_b_original_typed_opcode.as_str(),
+                    record.hart_b_rendezvous_helper_registers,
+                    record.hart_b_state_helper_registers.as_slice(),
+                ),
+            ] {
+                let sequence = &program.harts[hart_id as usize][slot];
+                assert_eq!(
+                    sequence.instruction.sequence_catalog_instruction_name(),
+                    Some(opcode)
+                );
+                assert!(program.plan.protected_sequence_indices[hart_id as usize].contains(&slot));
+                assert!(
+                    rendezvous.iter().all(|helper| !state.contains(helper)),
+                    "rendezvous and persistent CSR state helpers must be disjoint"
+                );
+                let lines = sequence
+                    .pre_instructions
+                    .iter()
+                    .chain(&sequence.post_instructions)
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                assert!(
+                    !lines.iter().any(|line| {
+                        line.starts_with("j .Lriscv_coupled_launch_") && line.contains("wait")
+                    }),
+                    "the launch rendezvous may not contain an unconditional wait loop"
+                );
+                if record.active_supervisor_mode {
+                    assert_eq!(state.len(), 10);
+                    for required in ["menvcfg", "ssp", "sfence.vma", "mret", "ecall"] {
+                        assert!(
+                            lines.iter().any(|line| line.contains(required)),
+                            "missing active shadow-stack helper `{required}` in {lines:#?}"
+                        );
+                    }
+                } else {
+                    assert!(state.is_empty());
+                    assert!(opcode.starts_with("ssamoswap."));
+                }
+            }
+            match record.scenario {
+                CrossHartShadowStackScenario::PrivatePushPopIsolation => {
+                    assert!(record.active_supervisor_mode);
+                    assert!(record.hart_a_companion_opcode.is_some());
+                    assert!(record.hart_b_companion_opcode.is_some());
+                    assert_eq!(record.hart_a_access_width_bytes, 8);
+                    assert_eq!(record.hart_b_access_width_bytes, 8);
+                }
+                CrossHartShadowStackScenario::PrivateSspReadIsolation => {
+                    assert!(record.active_supervisor_mode);
+                    assert_eq!(record.hart_a_access_width_bytes, 0);
+                    assert_eq!(record.hart_b_access_width_bytes, 0);
+                }
+                CrossHartShadowStackScenario::PrivateAtomicSwapIsolation => {
+                    assert!(!record.active_supervisor_mode);
+                    assert_eq!(
+                        HashSet::from([
+                            record.hart_a_access_width_bytes,
+                            record.hart_b_access_width_bytes,
+                        ]),
+                        HashSet::from([4, 8])
+                    );
+                }
+            }
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn cross_hart_shadow_stack_rejects_missing_privilege_contract_transactionally() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.cross_hart_shadow_stack_config = Some(CrossHartShadowStackConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartShadowStackScenario::PrivatePushPopIsolation],
+            machine_mode_csr_access: true,
+            supervisor_mode_execution: true,
+            supervisor_sse_writable: true,
+            writable_private_shadow_stack: true,
+            bare_supervisor_shadow_stack_access: true,
+        });
+        let decode = |assembly: &str| {
+            InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context(assembly, IsaDecodeContext::RV64)
+                    .unwrap_or_else(|error| panic!("decode `{assembly}`: {error}")),
+            )
+        };
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![vec![decode("sspush x1")], vec![decode("sspopchk x5")]],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5353_5458_4e42_4153),
+        )
+        .expect("base shadow-stack streams");
+        let original = program.clone();
+        let error = append_bounded_cross_hart_shadow_stack_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: true,
+                zifencei: false,
+                zimop: true,
+                zicfiss: true,
+                supervisor_mode: false,
+                zalrsc: false,
+                zaamo: true,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x5353_5458_4e43_4150),
+        )
+        .expect_err("missing Supervisor capability must reject active SSP state");
+        assert!(error.to_string().contains("Supervisor-mode capability"));
+        assert_eq!(
+            program, original,
+            "capability failure must be transactional"
+        );
+
+        multihart
+            .cross_hart_shadow_stack_config
+            .as_mut()
+            .expect("shadow-stack config")
+            .supervisor_sse_writable = false;
+        let contract_error = multihart
+            .validate()
+            .expect_err("SSE behavior must be an explicit platform contract");
+        assert!(
+            contract_error
+                .to_string()
+                .contains("supervisor_sse_writable")
+        );
     }
 
     #[test]
@@ -7560,6 +8366,9 @@ mod tests {
                 xlen: XLen::X64,
                 zicsr: false,
                 zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -7583,6 +8392,9 @@ mod tests {
                 xlen: XLen::X64,
                 zicsr: false,
                 zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
                 zalrsc: true,
                 zaamo: false,
                 za64rs: false,
@@ -8333,6 +9145,9 @@ mod tests {
                 xlen: XLen::X64,
                 zicsr: false,
                 zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
                 zalrsc: true,
                 zaamo: true,
                 za64rs: false,

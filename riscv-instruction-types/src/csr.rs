@@ -77,6 +77,7 @@ pub enum CsrExecutionRisk {
     FloatingState,
     VectorState,
     TableJump,
+    ShadowStack,
 }
 
 /// Architectural field behavior relevant to generated writes and readback.
@@ -314,6 +315,7 @@ pub enum WritableCsr {
     Mnepc,
     Mncause,
     Jvt,
+    Ssp,
 }
 
 const WRITABLE_CSRS: &[WritableCsr] = &[
@@ -414,6 +416,7 @@ const WRITABLE_CSRS: &[WritableCsr] = &[
     WritableCsr::Mnepc,
     WritableCsr::Mncause,
     WritableCsr::Jvt,
+    WritableCsr::Ssp,
 ];
 
 const HPM_COUNTER_INDICES: std::ops::RangeInclusive<u8> = 3..=31;
@@ -500,7 +503,8 @@ impl WritableCsr {
             | Self::Sepc
             | Self::Scause
             | Self::Stval
-            | Self::Satp => CsrDomain::Supervisor,
+            | Self::Satp
+            | Self::Ssp => CsrDomain::Supervisor,
             Self::Siselect => CsrDomain::Indirect,
             Self::Hstatus
             | Self::Hedeleg
@@ -598,6 +602,7 @@ impl WritableCsr {
             Self::Fflags | Self::Frm | Self::Fcsr => CsrExecutionRisk::FloatingState,
             Self::Vstart | Self::Vxrm | Self::Vxsat | Self::Vcsr => CsrExecutionRisk::VectorState,
             Self::Jvt => CsrExecutionRisk::TableJump,
+            Self::Ssp => CsrExecutionRisk::ShadowStack,
             _ => CsrExecutionRisk::Passive,
         }
     }
@@ -669,6 +674,7 @@ impl WritableCsr {
                 | CsrExecutionRisk::Debug
                 | CsrExecutionRisk::Rnmi
                 | CsrExecutionRisk::TableJump
+                | CsrExecutionRisk::ShadowStack
         )
     }
 
@@ -953,6 +959,7 @@ impl WritableCsr {
             Self::Mnepc => random_epc(rng),
             Self::Mncause => random_cause(rng, config),
             Self::Jvt => rng.random::<u64>() & !0x3f,
+            Self::Ssp => rng.random::<u64>() & if config.is_rv32() { !0x3 } else { !0x7 },
         }
     }
 
