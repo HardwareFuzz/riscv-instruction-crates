@@ -943,6 +943,155 @@ impl CrossHartTranslationFenceConfig {
     }
 }
 
+/// Translation targets that can invalidate an active SATP context without
+/// requiring a VS-stage or G-stage platform.  Hypervisor targets remain a
+/// separate future family so an unavailable H context is never replaced by
+/// the easier supervisor target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartActiveSatpTarget {
+    SfenceVma,
+    SinvalVma,
+    SfenceWInval,
+    SfenceInvalIr,
+}
+
+impl CrossHartActiveSatpTarget {
+    pub const ALL: [Self; 4] = [
+        Self::SfenceVma,
+        Self::SinvalVma,
+        Self::SfenceWInval,
+        Self::SfenceInvalIr,
+    ];
+
+    pub const fn has_scope_operands(self) -> bool {
+        matches!(self, Self::SfenceVma | Self::SinvalVma)
+    }
+
+    pub const fn requires_svinval(self) -> bool {
+        !matches!(self, Self::SfenceVma)
+    }
+
+    pub const fn as_translation_fence_target(self) -> CrossHartTranslationFenceTarget {
+        match self {
+            Self::SfenceVma => CrossHartTranslationFenceTarget::SfenceVma,
+            Self::SinvalVma => CrossHartTranslationFenceTarget::SinvalVma,
+            Self::SfenceWInval => CrossHartTranslationFenceTarget::SfenceWInval,
+            Self::SfenceInvalIr => CrossHartTranslationFenceTarget::SfenceInvalIr,
+        }
+    }
+}
+
+/// Ordered active-translation update domains.  The initial family changes a
+/// valid leaf PTE to a different valid leaf PTE; invalid/permission/A/D
+/// transitions require their own explicit exception and platform contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CrossHartActiveSatpScenario {
+    ValidToValidRemap,
+}
+
+impl CrossHartActiveSatpScenario {
+    pub const ALL: [Self; 1] = [Self::ValidToValidRemap];
+}
+
+/// Active Sv32/Sv39 peer-PTE-update protocols.  Every platform property is a
+/// required opt-in: the instruction generator never assumes writable shared
+/// page tables, M-mode CSR access, or an identity-mapped executable region.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossHartActiveSatpConfig {
+    pub pair_count: usize,
+    pub scenarios: Vec<CrossHartActiveSatpScenario>,
+    pub targets: Vec<CrossHartActiveSatpTarget>,
+    pub scopes: Vec<CrossHartTranslationFenceScope>,
+    pub machine_mode_csr_access: bool,
+    pub supervisor_mode_execution: bool,
+    pub writable_shared_page_tables: bool,
+    pub identity_mapped_program_region: bool,
+    /// RV32 requires exactly 4 MiB and RV64 exactly 1 GiB so the synthetic
+    /// alias uses another root-table entry while preserving its page offset.
+    pub virtual_alias_offset_bytes: u64,
+}
+
+impl CrossHartActiveSatpConfig {
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        if self.pair_count == 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartActiveSatpConfig",
+                "pair_count must be nonzero when cross_hart_active_satp_config is present",
+            ));
+        }
+        validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "scenarios", &self.scenarios)?;
+        validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "targets", &self.targets)?;
+        let scoped_targets_per_cycle = self
+            .targets
+            .iter()
+            .filter(|target| target.has_scope_operands())
+            .count();
+        if scoped_targets_per_cycle == 0 {
+            if !self.scopes.is_empty() {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "scopes must be empty when every configured active target is operand-free",
+                ));
+            }
+        } else {
+            validate_unique_nonempty_domain("CrossHartActiveSatpConfig", "scopes", &self.scopes)?;
+        }
+        for (field, denominator) in [
+            ("scenarios", self.scenarios.len()),
+            ("targets", self.targets.len()),
+        ] {
+            if self.pair_count % denominator != 0 {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    format!(
+                        "pair_count {} must be an exact multiple of {field} count {denominator}; no active translation domain may be omitted or unevenly weighted",
+                        self.pair_count
+                    ),
+                ));
+            }
+        }
+        let scoped_target_count = self.pair_count / self.targets.len() * scoped_targets_per_cycle;
+        if scoped_target_count != 0 && scoped_target_count % self.scopes.len() != 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartActiveSatpConfig",
+                format!(
+                    "the configured pair/target domain yields {scoped_target_count} operand-bearing active targets, which must be an exact multiple of scope count {}; no scope may be silently omitted",
+                    self.scopes.len()
+                ),
+            ));
+        }
+        for (field, enabled) in [
+            ("machine_mode_csr_access", self.machine_mode_csr_access),
+            ("supervisor_mode_execution", self.supervisor_mode_execution),
+            (
+                "writable_shared_page_tables",
+                self.writable_shared_page_tables,
+            ),
+            (
+                "identity_mapped_program_region",
+                self.identity_mapped_program_region,
+            ),
+        ] {
+            if !enabled {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    format!(
+                        "{field} must be explicitly true; the generator will not infer an active translation platform contract"
+                    ),
+                ));
+            }
+        }
+        if self.virtual_alias_offset_bytes == 0 || self.virtual_alias_offset_bytes % 4096 != 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartActiveSatpConfig",
+                "virtual_alias_offset_bytes must be a nonzero 4096-byte multiple",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Stateful cross-hart protocol centered on an original typed Zawrs target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartZawrsScenario {
@@ -1403,6 +1552,11 @@ pub struct MultihartSequenceConfig {
     /// context is explicitly inactive metadata, not an active shootdown.
     #[serde(default)]
     pub cross_hart_translation_fence_config: Option<CrossHartTranslationFenceConfig>,
+    /// Optional active Sv32/Sv39 remap protocols.  This is separate from the
+    /// inactive-PTE metadata matrix because it temporarily installs SATP and
+    /// executes two supervisor-mode observations around a peer PTE store.
+    #[serde(default)]
+    pub cross_hart_active_satp_config: Option<CrossHartActiveSatpConfig>,
     /// Optional bounded WRS.STO protocols.  The family additionally requires
     /// explicit Zawrs and Zalrsc capabilities; neither extension is inferred.
     #[serde(default)]
@@ -1575,6 +1729,9 @@ impl MultihartSequenceConfig {
         if let Some(translation_fence) = &self.cross_hart_translation_fence_config {
             translation_fence.validate()?;
         }
+        if let Some(active_satp) = &self.cross_hart_active_satp_config {
+            active_satp.validate()?;
+        }
         if let Some(zawrs) = &self.cross_hart_zawrs_config {
             zawrs.validate()?;
         }
@@ -1701,6 +1858,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_shadow_stack_config: None,
             cross_hart_fence_config: None,
             cross_hart_translation_fence_config: None,
+            cross_hart_active_satp_config: None,
             cross_hart_zawrs_config: None,
             cross_hart_cmo_config: None,
             cross_hart_vector_memory_config: None,

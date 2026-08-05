@@ -1349,6 +1349,44 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .validate()
     .expect("operand-free translation targets need no fake scope domain");
 
+    let active_satp = CrossHartActiveSatpConfig {
+        pair_count: 8,
+        scenarios: CrossHartActiveSatpScenario::ALL.to_vec(),
+        targets: CrossHartActiveSatpTarget::ALL.to_vec(),
+        scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+        machine_mode_csr_access: true,
+        supervisor_mode_execution: true,
+        writable_shared_page_tables: true,
+        identity_mapped_program_region: true,
+        virtual_alias_offset_bytes: 1024 * 1024 * 1024,
+    };
+    MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(active_satp.clone()),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("the active SATP target/scope matrix has exact denominators and platform opt-ins");
+    let error = MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+            pair_count: 4,
+            ..active_satp.clone()
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("two active operand targets cannot silently omit half the scope domain");
+    assert!(error.to_string().contains("operand-bearing active targets"));
+    let error = MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+            writable_shared_page_tables: false,
+            ..active_satp
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("active page tables require an explicit writable-shared contract");
+    assert!(error.to_string().contains("writable_shared_page_tables"));
+
     let error = MultihartSequenceConfig {
         cross_hart_lr_sc_pair_count: 1,
         cross_hart_lr_sc_scenarios: vec![

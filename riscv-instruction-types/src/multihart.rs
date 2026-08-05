@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartCmoScenario, CrossHartFenceScenario, CrossHartInstructionFetchScenario,
-    CrossHartLrScScenario, CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario,
-    CrossHartStackFrameScenario, CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
+    CrossHartActiveSatpScenario, CrossHartActiveSatpTarget, CrossHartCmoScenario,
+    CrossHartFenceScenario, CrossHartInstructionFetchScenario, CrossHartLrScScenario,
+    CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario, CrossHartStackFrameScenario,
+    CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceScenario, CrossHartTranslationFenceScope,
     CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
     InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
@@ -419,6 +420,61 @@ pub struct CrossHartTranslationFenceProtocolRecord {
     pub writer_helper_registers: [u8; 8],
 }
 
+/// One active Sv32/Sv39 valid-to-valid remap.  The observing hart performs an
+/// S-mode load through the old mapping, requests an original typed peer PTE
+/// store, executes its original local invalidation target, then performs a
+/// second S-mode load.  Polling remains finite, so the observation fields are
+/// replay evidence rather than an assumption that the peer met a deadline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossHartActiveSatpProtocolRecord {
+    pub pair_index: usize,
+    pub scenario: CrossHartActiveSatpScenario,
+    pub target_kind: CrossHartActiveSatpTarget,
+    pub operand_scope: Option<CrossHartTranslationFenceScope>,
+    pub xlen: XLen,
+    pub invalidator_hart_id: u32,
+    pub invalidator_slot: usize,
+    pub original_typed_invalidation_opcode: String,
+    pub writer_hart_id: u32,
+    pub writer_slot: usize,
+    pub original_typed_writer_opcode: String,
+    pub translation_mode: String,
+    pub asid: u16,
+    pub virtual_alias_offset_bytes: u64,
+    pub old_page_label: String,
+    pub new_page_label: String,
+    pub root_page_table_label: String,
+    pub intermediate_page_table_label: Option<String>,
+    pub leaf_page_table_label: String,
+    pub leaf_pte_entry_offset_bytes: Option<u32>,
+    pub leaf_pte_index_derived_from_virtual_alias_at_runtime: bool,
+    pub old_page_value: u64,
+    pub new_page_value: u64,
+    pub old_leaf_pte_value: Option<u64>,
+    pub new_leaf_pte_value: Option<u64>,
+    pub leaf_pte_flag_bits: u16,
+    pub request_label: String,
+    pub acknowledge_label: String,
+    pub invalidator_ack_poll_budget: u32,
+    pub writer_request_poll_budget: u32,
+    pub address_register: Option<u8>,
+    pub identifier_register: Option<u8>,
+    pub old_result_register: u8,
+    pub new_result_register: u8,
+    pub svinval_sequence_bracketed: bool,
+    pub first_load_precedes_peer_request: bool,
+    pub peer_store_requested_before_target: bool,
+    pub active_translation_mapping: bool,
+    pub local_invalidation_only: bool,
+    pub remote_shootdown: bool,
+    pub active_supervisor_load_count: u8,
+    pub machine_csr_state_restored: bool,
+    pub generator_waits_are_bounded: bool,
+    pub invalidator_helper_registers: [u8; 8],
+    pub writer_helper_registers: [u8; 8],
+    pub invalidator_state_helper_registers: Vec<u8>,
+}
+
 /// Bounded cross-hart reservation-wait protocol using an original WRS.STO and
 /// an original typed plain-store writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +655,8 @@ pub struct MultihartSequencePlan {
     pub cross_hart_fence_protocols: Vec<CrossHartFenceProtocolRecord>,
     #[serde(default)]
     pub cross_hart_translation_fence_protocols: Vec<CrossHartTranslationFenceProtocolRecord>,
+    #[serde(default)]
+    pub cross_hart_active_satp_protocols: Vec<CrossHartActiveSatpProtocolRecord>,
     #[serde(default)]
     pub cross_hart_zawrs_protocols: Vec<CrossHartZawrsProtocolRecord>,
     #[serde(default)]

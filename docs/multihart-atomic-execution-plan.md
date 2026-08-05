@@ -1,6 +1,6 @@
 # 多 hart、原子与内存顺序自动验证计划
 
-## 2026-08-04：生成职责与当前实现
+## 2026-08-05：生成职责与当前实现
 
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
@@ -141,6 +141,23 @@ SATP/VSATP/HGATP，所以这层只证明八种 target 在 peer PTE-shaped write 
 退出，绝不冒充 active translation、remote TLB shootdown 或旧/新 mapping 结果 oracle。配置 target/scope/
 scenario denominator 必须整除 pair count，任何项都不能被随机遗漏；exact S/H/Svinval capability 缺失时
 结构化失败，不降级成 `sfence.vma`。
+
+可选 `CrossHartActiveSatpConfig` 是独立的 active Sv32/Sv39 层，不能与上面的 inactive metadata 结果
+混写。它均匀覆盖 `sfence.vma`、`sinval.vma`、`sfence.w.inval`、`sfence.inval.ir` 四种原始 typed
+target；两个 operand-bearing target 进一步覆盖 global、VA-only、ASID-only、VA+ASID scope。invalidator
+保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/satp`，构造 root identity leaf 与另一条 alias leaf path，
+以 ASID=1 安装 active Sv32/Sv39 SATP，先在 S-mode 通过 alias 读取 old physical page，再回到 M-mode
+发布 request。peer 用带本地 countdown 的原始 RV32 `sw`/RV64 `sd` 把 valid leaf PTE 改指向 new physical
+page、执行 `fence rw,rw` 并发布 acknowledge；invalidator 也只有限轮询，随后执行原 invalidation target，
+再次进入 S-mode 读取 alias，最后恢复全部 CSR state。Svinval companion 仍按规范 bracket 原 target；私有
+M-mode trap 对 4-byte target/helper fault 做精确 `mepc+4`，因此不支持的 target 也不会形成重复陷阱死循环。
+plan 保存两个 slot/opcode、Sv32/Sv39/ASID、全部 page-table/page/handshake label、old/new data、PTE flags、
+结果寄存器、scope registers、两侧 poll budget/helper、Svinval bracket 与 restore policy。配置必须显式
+声明 M-CSR、S-mode、writable-shared-page-table、identity-mapped-program contracts，并使用 RV32 4 MiB
+或 RV64 1 GiB root-index alias；缺少 exact Zicsr/S/Svinval 或地址合同会结构化失败，不自动补能力或改变
+布局。这个 family 已经使用 active translation，但 invalidation 指令仍由发生观测的本 hart 执行，所以
+它明确记录 `local_invalidation_only=true`、`remote_shootdown=false`；真正 IPI 驱动的远端 shootdown 和
+VS/G-stage HINVAL 仍属于下一层 platform capsule。
 
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立

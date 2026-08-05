@@ -11,11 +11,12 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rand::seq::SliceRandom as _;
 use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
-    AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
-    CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
-    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
-    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
-    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
+    CrossHartActiveSatpProtocolRecord, CrossHartCmoProtocolRecord, CrossHartFenceProtocolRecord,
+    CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
+    CrossHartShadowStackProtocolRecord, CrossHartShadowStackScenario,
+    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
@@ -4003,6 +4004,38 @@ fn choose_translation_fence_scratch<R: rand::Rng>(
     })
 }
 
+fn choose_active_satp_state_helpers<R: rand::Rng>(
+    config: &RandomConfig,
+    scratch: TranslationFenceScratch,
+    rng: &mut R,
+) -> Result<Vec<u8>, RandomGenerationError> {
+    let reserved = scratch.registers().into_iter().collect::<HashSet<_>>();
+    let mut available = (config
+        .register_operand_config
+        .integer_register_number_range
+        .0
+        ..=config
+            .register_operand_config
+            .integer_register_number_range
+            .1)
+        .filter(|register| *register != 0 && config.integer_register_is_comparable(*register))
+        .filter(|register| !reserved.contains(register))
+        .collect::<Vec<_>>();
+    available.shuffle(rng);
+    const REQUIRED: usize = 9;
+    if available.len() < REQUIRED {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            format!(
+                "requires {REQUIRED} comparable state/result helpers outside the eight translation helpers, found {}",
+                available.len()
+            ),
+        ));
+    }
+    available.truncate(REQUIRED);
+    Ok(available)
+}
+
 fn translation_fence_opcode(
     target: CrossHartTranslationFenceTarget,
     scope: Option<CrossHartTranslationFenceScope>,
@@ -4447,6 +4480,819 @@ pub fn append_bounded_cross_hart_translation_fence_protocols_with_rng<R: rand::R
                 writer_helper_registers: writer_scratch.registers(),
             },
         );
+    }
+    candidate.plan.final_slot_counts = candidate.harts.iter().map(Vec::len).collect();
+    candidate.plan.generator_loops_are_bounded = true;
+    *program = candidate;
+    Ok(())
+}
+
+/// Append active Sv32/Sv39 valid-to-valid remap protocols.  The invalidating
+/// hart first loads through a synthetic supervisor virtual alias, requests a
+/// peer's original typed XLEN-wide leaf-PTE store, executes its original local
+/// invalidation target, and loads the alias again.  Every poll has a local
+/// countdown.  This is active translation evidence, but it remains explicitly
+/// local invalidation rather than a remote-shootdown claim.
+pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+    random_config: &RandomConfig,
+    config: &MultihartSequenceConfig,
+    capabilities: MultihartIsaCapabilities,
+    rng: &mut R,
+) -> Result<(), RandomGenerationError> {
+    let Some(active_config) = &config.cross_hart_active_satp_config else {
+        return Ok(());
+    };
+    config.validate()?;
+    random_config.validate()?;
+    config.validate_hart_count(program.harts.len() as u32)?;
+    if capabilities.xlen != random_config.isa_profile.xlen {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "capability XLEN does not match the random-generation profile",
+        ));
+    }
+    if !capabilities.zicsr {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "active SATP capsules require the exact Zicsr capability",
+        ));
+    }
+    if !capabilities.supervisor_mode {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "active SATP capsules require the exact S capability",
+        ));
+    }
+    if active_config
+        .targets
+        .iter()
+        .any(|target| target.requires_svinval())
+        && !capabilities.svinval
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            "configured split-invalidation targets require exact Svinval",
+        ));
+    }
+    let expected_alias_offset = match capabilities.xlen {
+        XLen::X32 => 4 * 1024 * 1024,
+        XLen::X64 => 1024 * 1024 * 1024,
+    };
+    if active_config.virtual_alias_offset_bytes != expected_alias_offset {
+        return Err(RandomGenerationError::new(
+            "cross-hart active SATP protocol",
+            format!(
+                "{} requires virtual_alias_offset_bytes={expected_alias_offset}, got {}; the generator will not substitute another address-space layout",
+                if capabilities.xlen == XLen::X32 {
+                    "Sv32"
+                } else {
+                    "Sv39"
+                },
+                active_config.virtual_alias_offset_bytes
+            ),
+        ));
+    }
+
+    let mut scheduled_targets = Vec::with_capacity(active_config.pair_count);
+    while scheduled_targets.len() < active_config.pair_count {
+        let mut cycle = active_config.targets.clone();
+        cycle.shuffle(rng);
+        scheduled_targets.extend(cycle);
+    }
+    scheduled_targets.truncate(active_config.pair_count);
+    let mut scheduled_scenarios = Vec::with_capacity(active_config.pair_count);
+    while scheduled_scenarios.len() < active_config.pair_count {
+        let mut cycle = active_config.scenarios.clone();
+        cycle.shuffle(rng);
+        scheduled_scenarios.extend(cycle);
+    }
+    scheduled_scenarios.truncate(active_config.pair_count);
+    let operand_target_count = scheduled_targets
+        .iter()
+        .filter(|target| target.has_scope_operands())
+        .count();
+    let mut scheduled_scopes = Vec::with_capacity(operand_target_count);
+    while scheduled_scopes.len() < operand_target_count {
+        let mut cycle = active_config.scopes.clone();
+        cycle.shuffle(rng);
+        scheduled_scopes.extend(cycle);
+    }
+    scheduled_scopes.truncate(operand_target_count);
+    let mut scope_iter = scheduled_scopes.into_iter();
+
+    let graph = program
+        .plan
+        .interaction_graph
+        .unwrap_or(MultihartInteractionGraph::Ring);
+    let mut edges = interaction_graph_edges(program.harts.len(), graph, rng);
+    let mut scheduled_edges = Vec::with_capacity(active_config.pair_count);
+    while scheduled_edges.len() < active_config.pair_count {
+        edges.shuffle(rng);
+        scheduled_edges.extend(edges.iter().copied());
+    }
+    scheduled_edges.truncate(active_config.pair_count);
+
+    let entry_store = if capabilities.xlen == XLen::X32 {
+        "sw"
+    } else {
+        "sd"
+    };
+    let observation_load = if capabilities.xlen == XLen::X32 {
+        "lw"
+    } else {
+        "ld"
+    };
+    let entry_shift = if capabilities.xlen == XLen::X32 { 2 } else { 3 };
+    let entry_index_mask = if capabilities.xlen == XLen::X32 {
+        1023
+    } else {
+        511
+    };
+    let root_shift = if capabilities.xlen == XLen::X32 {
+        22
+    } else {
+        30
+    };
+    let satp_mode = if capabilities.xlen == XLen::X32 {
+        1_u64 << 31
+    } else {
+        8_u64 << 60
+    };
+    let satp_asid = if capabilities.xlen == XLen::X32 {
+        1_u64 << 22
+    } else {
+        1_u64 << 44
+    };
+    const PAGE_BYTES: u32 = 4096;
+    const LEAF_PTE_FLAGS: u64 = 0xc7;
+
+    let mut candidate = program.clone();
+    for (pair_index, ((target, scenario), (mut invalidator_hart, mut writer_hart))) in
+        scheduled_targets
+            .into_iter()
+            .zip(scheduled_scenarios)
+            .zip(scheduled_edges)
+            .enumerate()
+    {
+        if rng.random::<bool>() {
+            std::mem::swap(&mut invalidator_hart, &mut writer_hart);
+        }
+        let scope = target.has_scope_operands().then(|| {
+            scope_iter
+                .next()
+                .expect("validated active scope denominator covers every operand target")
+        });
+        let invalidator_scratch = choose_translation_fence_scratch(random_config, rng)?;
+        let writer_scratch = choose_translation_fence_scratch(random_config, rng)?;
+        let state_helpers =
+            choose_active_satp_state_helpers(random_config, invalidator_scratch, rng)?;
+        let [
+            saved_mstatus,
+            saved_mtvec,
+            saved_medeleg,
+            saved_mepc,
+            saved_mcause,
+            saved_mtval,
+            saved_satp,
+            old_result,
+            new_result,
+        ] = state_helpers.as_slice()
+        else {
+            unreachable!("active SATP state helper selection has a fixed size")
+        };
+        let invalidator_ack_poll_budget =
+            rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let writer_request_poll_budget = invalidator_ack_poll_budget.saturating_mul(64).min(65_536);
+        let prefix = format!(".Lriscv_cross_hart_active_satp_{pair_index}");
+        let old_page_label = format!("{prefix}_old_page");
+        let new_page_label = format!("{prefix}_new_page");
+        let root_page_table_label = format!("{prefix}_root_pt");
+        let intermediate_page_table_label =
+            (capabilities.xlen == XLen::X64).then(|| format!("{prefix}_middle_pt"));
+        let leaf_page_table_label = format!("{prefix}_leaf_pt");
+        let request_label = format!("{prefix}_request");
+        let acknowledge_label = format!("{prefix}_acknowledge");
+        let after_data_label = format!("{prefix}_after_data");
+        let supervisor_before_label = format!("{prefix}_supervisor_before");
+        let machine_after_first_label = format!("{prefix}_machine_after_first");
+        let first_trap_label = format!("{prefix}_first_trap");
+        let target_trap_label = format!("{prefix}_target_trap");
+        let target_execute_label = format!("{prefix}_target_execute");
+        let supervisor_after_label = format!("{prefix}_supervisor_after");
+        let second_trap_label = format!("{prefix}_second_trap");
+        let machine_resume_label = format!("{prefix}_machine_resume");
+        let writer_wait_label = format!("{prefix}_writer_wait_request");
+        let writer_go_label = format!("{prefix}_writer_go");
+        let invalidator_wait_label = format!("{prefix}_invalidator_wait_ack");
+        let invalidator_go_label = format!("{prefix}_invalidator_go");
+        let old_page_value = match capabilities.xlen {
+            XLen::X32 => 0x1357_0000 | pair_index as u64,
+            XLen::X64 => 0x1357_9bdf_0000_0000 | pair_index as u64,
+        };
+        let new_page_value = match capabilities.xlen {
+            XLen::X32 => 0xeca8_0000 | pair_index as u64,
+            XLen::X64 => 0xeca8_6420_ffff_0000 | pair_index as u64,
+        };
+
+        let register = |number: u8| {
+            IntegerRegister::new(number).map_err(|error| {
+                RandomGenerationError::new(
+                    "cross-hart active SATP protocol",
+                    format!("invalid helper x{number}: {error}"),
+                )
+            })
+        };
+        let label = |name: &str| {
+            RiscvInstruction::Pseudo(PseudoInstruction::Label {
+                name: name.to_string(),
+            })
+        };
+        let jump = |name: &str| {
+            RiscvInstruction::Pseudo(PseudoInstruction::Jump {
+                label: name.to_string(),
+            })
+        };
+        let lla = |rd: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(RiscvInstruction::Pseudo(
+                PseudoInstruction::LoadLabelAddress {
+                    rd: register(rd)?,
+                    label: name.to_string(),
+                },
+            ))
+        };
+        let decode = |assembly: &str| -> Result<_, RandomGenerationError> {
+            protocol_decode(
+                assembly,
+                capabilities.xlen,
+                "cross-hart active SATP protocol",
+            )
+        };
+        let bnez = |register: u8, name: &str| -> Result<_, RandomGenerationError> {
+            Ok(RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
+                rs: IntegerRegister::new(register).map_err(|error| {
+                    RandomGenerationError::new(
+                        "cross-hart active SATP protocol",
+                        format!("invalid branch helper x{register}: {error}"),
+                    )
+                })?,
+                label: name.to_string(),
+            }))
+        };
+        let (target_assembly, address_register, identifier_register) = translation_fence_opcode(
+            target.as_translation_fence_target(),
+            scope,
+            invalidator_scratch,
+        )?;
+
+        let mut invalidator_pre = vec![
+            jump(&after_data_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: PAGE_BYTES }),
+            label(&old_page_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            label(&new_page_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            label(&root_page_table_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+        ];
+        if let Some(intermediate) = &intermediate_page_table_label {
+            invalidator_pre.extend([
+                label(intermediate),
+                RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            ]);
+        }
+        invalidator_pre.extend([
+            label(&leaf_page_table_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            label(&request_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&acknowledge_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
+            label(&after_data_label),
+            decode(&format!("csrrci x{saved_mstatus}, mstatus, 8"))?,
+            decode(&format!("csrrs x{saved_mtvec}, mtvec, x0"))?,
+            decode(&format!("csrrs x{saved_medeleg}, medeleg, x0"))?,
+            decode(&format!("csrrs x{saved_mepc}, mepc, x0"))?,
+            decode(&format!("csrrs x{saved_mcause}, mcause, x0"))?,
+            decode(&format!("csrrs x{saved_mtval}, mtval, x0"))?,
+            decode(&format!("csrrs x{saved_satp}, satp, x0"))?,
+            lla(invalidator_scratch.handshake_base, &old_page_label)?,
+            protocol_li(
+                invalidator_scratch.loaded,
+                old_page_value,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                invalidator_scratch.loaded, invalidator_scratch.handshake_base
+            ))?,
+            lla(invalidator_scratch.handshake_base, &new_page_label)?,
+            protocol_li(
+                invalidator_scratch.loaded,
+                new_page_value,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                invalidator_scratch.loaded, invalidator_scratch.handshake_base
+            ))?,
+        ]);
+
+        // Identity-map the root region containing the executable capsule.
+        invalidator_pre.extend([
+            lla(invalidator_scratch.handshake_base, &root_page_table_label)?,
+            lla(invalidator_scratch.loaded, &supervisor_before_label)?,
+            decode(&format!(
+                "srli x{}, x{}, {root_shift}",
+                invalidator_scratch.data, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "andi x{}, x{}, {entry_index_mask}",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "slli x{}, x{}, {entry_shift}",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "srli x{}, x{}, {root_shift}",
+                invalidator_scratch.data, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "slli x{}, x{}, {}",
+                invalidator_scratch.data,
+                invalidator_scratch.data,
+                root_shift - 2
+            ))?,
+            decode(&format!(
+                "ori x{}, x{}, 207",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                invalidator_scratch.data, invalidator_scratch.handshake_base
+            ))?,
+        ]);
+
+        // Construct an alias root path and valid leaf PTE for the old page.
+        invalidator_pre.extend([
+            lla(invalidator_scratch.pte_base, &old_page_label)?,
+            protocol_li(
+                invalidator_scratch.data,
+                active_config.virtual_alias_offset_bytes,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                invalidator_scratch.pte_base,
+                invalidator_scratch.pte_base,
+                invalidator_scratch.data
+            ))?,
+            lla(invalidator_scratch.handshake_base, &root_page_table_label)?,
+            decode(&format!(
+                "srli x{}, x{}, {root_shift}",
+                invalidator_scratch.loaded, invalidator_scratch.pte_base
+            ))?,
+            decode(&format!(
+                "andi x{}, x{}, {entry_index_mask}",
+                invalidator_scratch.loaded, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "slli x{}, x{}, {entry_shift}",
+                invalidator_scratch.loaded, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.loaded
+            ))?,
+            lla(
+                invalidator_scratch.data,
+                intermediate_page_table_label
+                    .as_deref()
+                    .unwrap_or(&leaf_page_table_label),
+            )?,
+            decode(&format!(
+                "srli x{}, x{}, 2",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "ori x{}, x{}, 1",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                invalidator_scratch.data, invalidator_scratch.handshake_base
+            ))?,
+        ]);
+        if let Some(intermediate) = &intermediate_page_table_label {
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, intermediate)?,
+                decode(&format!(
+                    "srli x{}, x{}, 21",
+                    invalidator_scratch.loaded, invalidator_scratch.pte_base
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, 511",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, 3",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.loaded
+                ))?,
+                lla(invalidator_scratch.data, &leaf_page_table_label)?,
+                decode(&format!(
+                    "srli x{}, x{}, 2",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, 1",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "sd x{}, 0(x{})",
+                    invalidator_scratch.data, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+        }
+        invalidator_pre.extend([
+            lla(invalidator_scratch.handshake_base, &leaf_page_table_label)?,
+            decode(&format!(
+                "srli x{}, x{}, 12",
+                invalidator_scratch.loaded, invalidator_scratch.pte_base
+            ))?,
+            decode(&format!(
+                "andi x{}, x{}, {entry_index_mask}",
+                invalidator_scratch.loaded, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "slli x{}, x{}, {entry_shift}",
+                invalidator_scratch.loaded, invalidator_scratch.loaded
+            ))?,
+            decode(&format!(
+                "add x{}, x{}, x{}",
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.handshake_base,
+                invalidator_scratch.loaded
+            ))?,
+            lla(invalidator_scratch.data, &old_page_label)?,
+            decode(&format!(
+                "srli x{}, x{}, 2",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "ori x{}, x{}, {LEAF_PTE_FLAGS}",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                invalidator_scratch.data, invalidator_scratch.handshake_base
+            ))?,
+            lla(invalidator_scratch.data, &first_trap_label)?,
+            decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+            decode("csrrw x0, medeleg, x0")?,
+            lla(invalidator_scratch.data, &root_page_table_label)?,
+            decode(&format!(
+                "srli x{}, x{}, 12",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            protocol_li(
+                invalidator_scratch.loaded,
+                satp_mode | satp_asid,
+                LoadImmediatePurpose::CsrValue,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "or x{}, x{}, x{}",
+                invalidator_scratch.data, invalidator_scratch.data, invalidator_scratch.loaded
+            ))?,
+            decode(&format!("csrrw x0, satp, x{}", invalidator_scratch.data))?,
+            decode("sfence.vma x0, x0")?,
+            lla(invalidator_scratch.data, &supervisor_before_label)?,
+            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+            protocol_li(
+                invalidator_scratch.data,
+                0x800,
+                LoadImmediatePurpose::CsrValue,
+                capabilities.xlen,
+            )?,
+            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+            decode("mret")?,
+            decode("ebreak")?,
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&supervisor_before_label),
+            decode(&format!(
+                "{observation_load} x{old_result}, 0(x{})",
+                invalidator_scratch.pte_base
+            ))?,
+            decode("ecall")?,
+            decode("ebreak")?,
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&first_trap_label),
+            lla(invalidator_scratch.data, &machine_after_first_label)?,
+            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+            protocol_li(
+                invalidator_scratch.data,
+                0x1800,
+                LoadImmediatePurpose::CsrValue,
+                capabilities.xlen,
+            )?,
+            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+            decode("mret")?,
+            label(&machine_after_first_label),
+            lla(invalidator_scratch.handshake_base, &request_label)?,
+            protocol_li(
+                invalidator_scratch.signal,
+                1,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            decode(&format!(
+                "sw x{}, 0(x{})",
+                invalidator_scratch.signal, invalidator_scratch.handshake_base
+            ))?,
+            decode("fence rw, rw")?,
+            lla(invalidator_scratch.handshake_base, &acknowledge_label)?,
+            protocol_li(
+                invalidator_scratch.counter,
+                u64::from(invalidator_ack_poll_budget),
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?,
+            label(&invalidator_wait_label),
+            decode(&format!(
+                "lw x{}, 0(x{})",
+                invalidator_scratch.loaded, invalidator_scratch.handshake_base
+            ))?,
+            bnez(invalidator_scratch.loaded, &invalidator_go_label)?,
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                invalidator_scratch.counter, invalidator_scratch.counter
+            ))?,
+            bnez(invalidator_scratch.counter, &invalidator_wait_label)?,
+            label(&invalidator_go_label),
+            decode("fence rw, rw")?,
+        ]);
+        if address_register.is_some() {
+            invalidator_pre.push(decode(&format!(
+                "addi x{}, x{}, 0",
+                invalidator_scratch.address, invalidator_scratch.pte_base
+            ))?);
+        }
+        if identifier_register.is_some() {
+            invalidator_pre.push(protocol_li(
+                invalidator_scratch.identifier,
+                1,
+                LoadImmediatePurpose::Generic,
+                capabilities.xlen,
+            )?);
+        }
+        invalidator_pre.extend([
+            lla(invalidator_scratch.data, &target_trap_label)?,
+            decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+            jump(&target_execute_label),
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&target_trap_label),
+            decode(&format!("csrrs x{}, mepc, x0", invalidator_scratch.data))?,
+            decode(&format!(
+                "addi x{}, x{}, 4",
+                invalidator_scratch.data, invalidator_scratch.data
+            ))?,
+            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+            decode("mret")?,
+            label(&target_execute_label),
+        ]);
+
+        let mut invalidator_post = Vec::new();
+        let svinval_sequence_bracketed = append_svinval_bracket(
+            target.as_translation_fence_target(),
+            capabilities.xlen,
+            &mut invalidator_pre,
+            &mut invalidator_post,
+        )?;
+        invalidator_post.extend([
+            lla(invalidator_scratch.data, &second_trap_label)?,
+            decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
+            lla(invalidator_scratch.data, &supervisor_after_label)?,
+            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+            protocol_li(
+                invalidator_scratch.data,
+                0x800,
+                LoadImmediatePurpose::CsrValue,
+                capabilities.xlen,
+            )?,
+            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+            decode("mret")?,
+            decode("ebreak")?,
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&supervisor_after_label),
+            decode(&format!(
+                "{observation_load} x{new_result}, 0(x{})",
+                invalidator_scratch.pte_base
+            ))?,
+            decode("ecall")?,
+            decode("ebreak")?,
+            RiscvInstruction::Pseudo(PseudoInstruction::Align { bytes: 4 }),
+            label(&second_trap_label),
+            lla(invalidator_scratch.data, &machine_resume_label)?,
+            decode(&format!("csrrw x0, mepc, x{}", invalidator_scratch.data))?,
+            protocol_li(
+                invalidator_scratch.data,
+                0x1800,
+                LoadImmediatePurpose::CsrValue,
+                capabilities.xlen,
+            )?,
+            decode(&format!("csrrw x0, mstatus, x{}", invalidator_scratch.data))?,
+            decode("mret")?,
+            label(&machine_resume_label),
+            decode(&format!("csrrw x0, satp, x{saved_satp}"))?,
+            decode("sfence.vma x0, x0")?,
+            decode(&format!("csrrw x0, mtval, x{saved_mtval}"))?,
+            decode(&format!("csrrw x0, mcause, x{saved_mcause}"))?,
+            decode(&format!("csrrw x0, mepc, x{saved_mepc}"))?,
+            decode(&format!("csrrw x0, medeleg, x{saved_medeleg}"))?,
+            decode(&format!("csrrw x0, mtvec, x{saved_mtvec}"))?,
+            decode(&format!("csrrw x0, mstatus, x{saved_mstatus}"))?,
+        ]);
+        let invalidator = InstructionSequence {
+            pre_instructions: invalidator_pre,
+            instruction: decode(&target_assembly)?,
+            post_instructions: invalidator_post,
+        };
+
+        let writer = InstructionSequence {
+            pre_instructions: vec![
+                lla(writer_scratch.handshake_base, &request_label)?,
+                protocol_li(
+                    writer_scratch.counter,
+                    u64::from(writer_request_poll_budget),
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                label(&writer_wait_label),
+                decode(&format!(
+                    "lw x{}, 0(x{})",
+                    writer_scratch.loaded, writer_scratch.handshake_base
+                ))?,
+                bnez(writer_scratch.loaded, &writer_go_label)?,
+                decode(&format!(
+                    "addi x{}, x{}, -1",
+                    writer_scratch.counter, writer_scratch.counter
+                ))?,
+                bnez(writer_scratch.counter, &writer_wait_label)?,
+                label(&writer_go_label),
+                lla(writer_scratch.pte_base, &leaf_page_table_label)?,
+                lla(writer_scratch.loaded, &old_page_label)?,
+                protocol_li(
+                    writer_scratch.data,
+                    active_config.virtual_alias_offset_bytes,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    writer_scratch.loaded, writer_scratch.loaded, writer_scratch.data
+                ))?,
+                decode(&format!(
+                    "srli x{}, x{}, 12",
+                    writer_scratch.loaded, writer_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, {entry_index_mask}",
+                    writer_scratch.loaded, writer_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {entry_shift}",
+                    writer_scratch.loaded, writer_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    writer_scratch.pte_base, writer_scratch.pte_base, writer_scratch.loaded
+                ))?,
+                lla(writer_scratch.data, &new_page_label)?,
+                decode(&format!(
+                    "srli x{}, x{}, 2",
+                    writer_scratch.data, writer_scratch.data
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, {LEAF_PTE_FLAGS}",
+                    writer_scratch.data, writer_scratch.data
+                ))?,
+            ],
+            instruction: decode(&format!(
+                "{entry_store} x{}, 0(x{})",
+                writer_scratch.data, writer_scratch.pte_base
+            ))?,
+            post_instructions: vec![
+                decode("fence rw, rw")?,
+                lla(writer_scratch.handshake_base, &acknowledge_label)?,
+                protocol_li(
+                    writer_scratch.signal,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    capabilities.xlen,
+                )?,
+                decode(&format!(
+                    "sw x{}, 0(x{})",
+                    writer_scratch.signal, writer_scratch.handshake_base
+                ))?,
+            ],
+        };
+
+        let invalidator_slot = candidate.harts[invalidator_hart].len();
+        let writer_slot = candidate.harts[writer_hart].len();
+        candidate.harts[invalidator_hart].push(invalidator);
+        candidate.harts[writer_hart].push(writer);
+        candidate.plan.protected_sequence_indices[invalidator_hart].insert(invalidator_slot);
+        candidate.plan.protected_sequence_indices[writer_hart].insert(writer_slot);
+        candidate.plan.coupled_slots.push(MultihartCoupledSlot {
+            hart_a_id: invalidator_hart as u32,
+            hart_a_slot: invalidator_slot,
+            hart_b_id: writer_hart as u32,
+            hart_b_slot: writer_slot,
+            interaction_kind: MultihartInteractionKind::TranslationInvalidation,
+            address_topology: None,
+            memory_scenario: None,
+            hart_a_memory_class: Some(MultihartMemoryAccessClass::PlainLoad),
+            hart_b_memory_class: Some(MultihartMemoryAccessClass::PlainStore),
+            register_numbers_correlated: false,
+            memory_addresses_related: true,
+        });
+        candidate
+            .plan
+            .cross_hart_active_satp_protocols
+            .push(CrossHartActiveSatpProtocolRecord {
+                pair_index,
+                scenario,
+                target_kind: target,
+                operand_scope: scope,
+                xlen: capabilities.xlen,
+                invalidator_hart_id: invalidator_hart as u32,
+                invalidator_slot,
+                original_typed_invalidation_opcode: target_assembly
+                    .split_whitespace()
+                    .next()
+                    .expect("active target assembly has a mnemonic")
+                    .to_string(),
+                writer_hart_id: writer_hart as u32,
+                writer_slot,
+                original_typed_writer_opcode: entry_store.to_string(),
+                translation_mode: if capabilities.xlen == XLen::X32 {
+                    "Sv32".to_string()
+                } else {
+                    "Sv39".to_string()
+                },
+                asid: 1,
+                virtual_alias_offset_bytes: active_config.virtual_alias_offset_bytes,
+                old_page_label,
+                new_page_label,
+                root_page_table_label,
+                intermediate_page_table_label,
+                leaf_page_table_label,
+                leaf_pte_entry_offset_bytes: None,
+                leaf_pte_index_derived_from_virtual_alias_at_runtime: true,
+                old_page_value,
+                new_page_value,
+                old_leaf_pte_value: None,
+                new_leaf_pte_value: None,
+                leaf_pte_flag_bits: LEAF_PTE_FLAGS as u16,
+                request_label,
+                acknowledge_label,
+                invalidator_ack_poll_budget,
+                writer_request_poll_budget,
+                address_register,
+                identifier_register,
+                old_result_register: *old_result,
+                new_result_register: *new_result,
+                svinval_sequence_bracketed,
+                first_load_precedes_peer_request: true,
+                peer_store_requested_before_target: true,
+                active_translation_mapping: true,
+                local_invalidation_only: true,
+                remote_shootdown: false,
+                active_supervisor_load_count: 2,
+                machine_csr_state_restored: true,
+                generator_waits_are_bounded: true,
+                invalidator_helper_registers: invalidator_scratch.registers(),
+                writer_helper_registers: writer_scratch.registers(),
+                invalidator_state_helper_registers: state_helpers,
+            });
     }
     candidate.plan.final_slot_counts = candidate.harts.iter().map(Vec::len).collect();
     candidate.plan.generator_loops_are_bounded = true;
@@ -6404,6 +7250,13 @@ where
         capabilities,
         rng,
     )?;
+    append_bounded_cross_hart_active_satp_protocols_with_rng(
+        &mut program,
+        random_config,
+        multihart_config,
+        capabilities,
+        rng,
+    )?;
     append_bounded_cross_hart_zawrs_protocols_with_rng(
         &mut program,
         random_config,
@@ -6631,6 +7484,7 @@ where
         cross_hart_shadow_stack_protocols: Vec::new(),
         cross_hart_fence_protocols: Vec::new(),
         cross_hart_translation_fence_protocols: Vec::new(),
+        cross_hart_active_satp_protocols: Vec::new(),
         cross_hart_zawrs_protocols: Vec::new(),
         cross_hart_cmo_protocols: Vec::new(),
         cross_hart_vector_memory_protocols: Vec::new(),
@@ -7631,15 +8485,17 @@ where
 mod tests {
     use rand::{SeedableRng as _, rngs::StdRng};
     use riscv_instruction_types::{
-        AsmDecodeWithContext, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
+        AsmDecodeWithContext, CrossHartActiveSatpConfig, CrossHartActiveSatpScenario,
+        CrossHartActiveSatpTarget, CrossHartCmoConfig, CrossHartCmoScenario, CrossHartFenceConfig,
         CrossHartFenceScenario, CrossHartInstructionFetchConfig, CrossHartInstructionFetchScenario,
         CrossHartNonTemporalHintConfig, CrossHartNonTemporalHintScenario,
         CrossHartShadowStackConfig, CrossHartShadowStackScenario, CrossHartStackFrameConfig,
         CrossHartStackFrameScenario, CrossHartTableJumpConfig, CrossHartTableJumpScenario,
         CrossHartTranslationFenceConfig, CrossHartVectorMemoryConfig,
         CrossHartVectorMemoryScenario, CrossHartZawrsConfig, CrossHartZawrsScenario,
-        IsaDecodeContext, MemoryAccessConfig, MultihartAddressTopology, MultihartHotspotConfig,
-        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
+        IsaDecodeContext, IsaProfile, MemoryAccessConfig, MultihartAddressTopology,
+        MultihartHotspotConfig, MultihartSequenceConfig, PseudoInstruction, RandomConfig,
+        XLenImmediate,
     };
 
     use super::*;
@@ -9642,6 +10498,203 @@ mod tests {
                 .iter()
                 .all(|record| record.pte_width_bytes == 4
                     && record.original_typed_writer_opcode == "sw")
+        );
+    }
+
+    #[test]
+    fn active_satp_family_covers_targets_scopes_state_restore_and_bounded_peer_remap() {
+        let empty_program = || MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 4,
+                interaction_graph: Some(MultihartInteractionGraph::AllPairs),
+                original_slot_counts: vec![0; 4],
+                final_slot_counts: vec![0; 4],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                protected_sequence_indices: vec![BTreeSet::new(); 4],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let capabilities = |xlen| MultihartIsaCapabilities {
+            xlen,
+            zicsr: true,
+            zifencei: false,
+            zimop: false,
+            zicfiss: false,
+            supervisor_mode: true,
+            hypervisor_mode: false,
+            svinval: true,
+            zalrsc: false,
+            zaamo: false,
+            za64rs: false,
+            za128rs: false,
+            zawrs: false,
+        };
+        let config_for_alias = |virtual_alias_offset_bytes| MultihartSequenceConfig {
+            interaction_slot_ratio: 0.0,
+            correlated_register_slot_ratio: 0.0,
+            poll_budget_range: (64, 64),
+            cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                pair_count: 8,
+                scenarios: CrossHartActiveSatpScenario::ALL.to_vec(),
+                targets: CrossHartActiveSatpTarget::ALL.to_vec(),
+                scopes: CrossHartTranslationFenceScope::ALL.to_vec(),
+                machine_mode_csr_access: true,
+                supervisor_mode_execution: true,
+                writable_shared_page_tables: true,
+                identity_mapped_program_region: true,
+                virtual_alias_offset_bytes,
+            }),
+            ..MultihartSequenceConfig::default()
+        };
+
+        let random = RandomConfig::default();
+        let config = config_for_alias(1024 * 1024 * 1024);
+        let mut program = empty_program();
+        append_bounded_cross_hart_active_satp_protocols_with_rng(
+            &mut program,
+            &random,
+            &config,
+            capabilities(XLen::X64),
+            &mut StdRng::seed_from_u64(0x4143_5456_5356_3339),
+        )
+        .expect("complete active Sv39 remap matrix");
+        assert_eq!(program.plan.cross_hart_active_satp_protocols.len(), 8);
+        let target_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+            HashMap::new(),
+            |mut counts, record| {
+                *counts.entry(record.target_kind).or_insert(0usize) += 1;
+                counts
+            },
+        );
+        assert_eq!(target_counts.len(), CrossHartActiveSatpTarget::ALL.len());
+        assert!(target_counts.values().all(|count| *count == 2));
+        let scope_counts = program
+            .plan
+            .cross_hart_active_satp_protocols
+            .iter()
+            .filter_map(|record| record.operand_scope)
+            .fold(HashMap::new(), |mut counts, scope| {
+                *counts.entry(scope).or_insert(0usize) += 1;
+                counts
+            });
+        assert_eq!(
+            scope_counts.len(),
+            CrossHartTranslationFenceScope::ALL.len()
+        );
+        assert!(scope_counts.values().all(|count| *count == 1));
+        for record in &program.plan.cross_hart_active_satp_protocols {
+            assert_eq!(record.xlen, XLen::X64);
+            assert_eq!(record.translation_mode, "Sv39");
+            assert_eq!(record.asid, 1);
+            assert_eq!(record.virtual_alias_offset_bytes, 1024 * 1024 * 1024);
+            assert_eq!(record.original_typed_writer_opcode, "sd");
+            assert_eq!(record.leaf_pte_flag_bits, 0xc7);
+            assert_eq!(record.leaf_pte_entry_offset_bytes, None);
+            assert!(record.leaf_pte_index_derived_from_virtual_alias_at_runtime);
+            assert_eq!(record.invalidator_ack_poll_budget, 64);
+            assert_eq!(record.writer_request_poll_budget, 4096);
+            assert!(record.first_load_precedes_peer_request);
+            assert!(record.peer_store_requested_before_target);
+            assert!(record.active_translation_mapping);
+            assert!(record.local_invalidation_only);
+            assert!(!record.remote_shootdown);
+            assert_eq!(record.active_supervisor_load_count, 2);
+            assert!(record.machine_csr_state_restored);
+            assert!(record.generator_waits_are_bounded);
+            assert_eq!(record.invalidator_state_helper_registers.len(), 9);
+            assert_ne!(record.old_result_register, record.new_result_register);
+            assert_eq!(
+                record.svinval_sequence_bracketed,
+                record.target_kind.requires_svinval()
+            );
+            let invalidator =
+                &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
+            let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+            assert_eq!(
+                invalidator.instruction.sequence_catalog_instruction_name(),
+                Some(record.original_typed_invalidation_opcode.as_str())
+            );
+            assert_eq!(
+                writer.instruction.sequence_catalog_instruction_name(),
+                Some("sd")
+            );
+            let invalidator_pre = invalidator
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let first_load = invalidator_pre
+                .iter()
+                .position(|line| {
+                    line == &format!(
+                        "ld x{}, 0(x{})",
+                        record.old_result_register, record.invalidator_helper_registers[0]
+                    )
+                })
+                .expect("active old-mapping load");
+            let request = invalidator_pre
+                .iter()
+                .position(|line| line.contains(&record.request_label) && line.starts_with("lla "))
+                .expect("request address setup");
+            assert!(first_load < request);
+            assert!(invalidator.post_instructions.iter().any(
+                |instruction| instruction.to_string()
+                    == format!(
+                        "ld x{}, 0(x{})",
+                        record.new_result_register, record.invalidator_helper_registers[0]
+                    )
+            ));
+            assert!(
+                invalidator
+                    .post_instructions
+                    .iter()
+                    .any(|instruction| instruction.to_string().starts_with("csrrw x0, satp, "))
+            );
+            assert!(
+                writer
+                    .pre_instructions
+                    .iter()
+                    .any(|instruction| instruction.to_string().starts_with("bnez "))
+            );
+        }
+        assert!(program.plan.generator_loops_are_bounded);
+
+        let mut rejected = empty_program();
+        let original = rejected.clone();
+        let mut missing_zicsr = capabilities(XLen::X64);
+        missing_zicsr.zicsr = false;
+        let error = append_bounded_cross_hart_active_satp_protocols_with_rng(
+            &mut rejected,
+            &random,
+            &config,
+            missing_zicsr,
+            &mut StdRng::seed_from_u64(0x4143_5456_4e4f_4353),
+        )
+        .expect_err("active SATP requires exact Zicsr");
+        assert!(error.to_string().contains("exact Zicsr capability"));
+        assert_eq!(rejected, original);
+
+        let mut random_rv32 = RandomConfig::default();
+        random_rv32.isa_profile = IsaProfile::rv32();
+        let rv32_config = config_for_alias(4 * 1024 * 1024);
+        let mut rv32 = empty_program();
+        append_bounded_cross_hart_active_satp_protocols_with_rng(
+            &mut rv32,
+            &random_rv32,
+            &rv32_config,
+            capabilities(XLen::X32),
+            &mut StdRng::seed_from_u64(0x4143_5456_5356_3332),
+        )
+        .expect("complete active Sv32 remap matrix");
+        assert!(
+            rv32.plan
+                .cross_hart_active_satp_protocols
+                .iter()
+                .all(|record| record.translation_mode == "Sv32"
+                    && record.original_typed_writer_opcode == "sw"
+                    && record.intermediate_page_table_label.is_none())
         );
     }
 
