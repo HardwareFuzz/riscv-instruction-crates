@@ -161,7 +161,7 @@ load 复用同一个 record-only GPR，trace 分别记录两次写入；它不�
 或 RV64 1 GiB root-index alias；缺少 exact Zicsr/S/Svinval 或地址合同会结构化失败，不自动补能力或改变
 布局。这个 family 已经使用 active translation，但 invalidation 指令仍由发生观测的本 hart 执行，所以
 它明确记录 `local_invalidation_only=true`、`remote_shootdown=false`；真正 IPI 驱动的远端 shootdown 和
-G-stage HINVAL 仍属于下一层 platform capsule。
+VS/G-stage target 都仍是本 hart local invalidation，不冒充远端 shootdown。
 
 同一个 typed active-translation family 现在还提供必须显式选择的
 `CrossHartActiveSatpTarget::VS_STAGE_ALL`，覆盖原始 `hfence.vvma` 与 `hinval.vvma`，不会改变兼容用的
@@ -173,6 +173,14 @@ scope、Svinval bracket 和有限 continuation 与 host-stage adapter 共用。p
 把 VS-stage observation 误写成 G-stage/two-stage 结果。exact H 缺失时整个请求结构化失败，不替换成
 `sfence.vma`。为了完整恢复 VS trap state，CSR typed model 也补入 Unified DB 已标为 writable 的
 `mtinst`；全 catalog 数字 read probe denominator 保持不变。
+
+显式 `G_STAGE_ALL = [HfenceGvma, HinvalGvma]` 进一步建立 active Sv32x4/Sv39x4 HGATP。该 adapter 使用
+16 KiB 对齐的 x4 root table，VSATP 保持 Bare，经相同 HS→VS entry 让 guest load 真正通过 G-stage；
+HFENCE/HINVAL.GVMA 的地址 operand按规范保存为 `GPA >> 2`，VMID=1 与四种 zero/nonzero scope 进入 plan。
+valid↔invalid 的 fault policy 是独立的 `LoadGuestPageFaultAndResume`，不与普通 load page fault 混淆。
+record 还保存 `root_page_table_bytes=16384`、`guest_physical_address_operand_shift=2`、Sv32x4/Sv39x4、VMID、
+`vsatp_bare_during_observation=true`；RV32 synthetic GPA 的额外两位固定为零，但 x4 root alignment 和布局不
+降级成 Sv32。当前这一层仍不是 VSATP+HGATP 同时启用的 two-stage translation，后者需独立组合 contract。
 
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
