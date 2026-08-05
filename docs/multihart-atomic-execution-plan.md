@@ -159,9 +159,10 @@ record-only 观测寄存器、scope registers、两侧 poll budget/helper、Svin
 load 复用同一个 record-only GPR，trace 分别记录两次写入；它不会进入普通跨实现相等比较。配置必须显式
 声明 M-CSR、S-mode、writable-shared-page-table、identity-mapped-program contracts，并使用 RV32 4 MiB
 或 RV64 1 GiB root-index alias；缺少 exact Zicsr/S/Svinval 或地址合同会结构化失败，不自动补能力或改变
-布局。这个 family 已经使用 active translation，但 invalidation 指令仍由发生观测的本 hart 执行，所以
-它明确记录 `local_invalidation_only=true`、`remote_shootdown=false`；真正 IPI 驱动的远端 shootdown 和
-VS/G-stage target 都仍是本 hart local invalidation，不冒充远端 shootdown。
+布局。默认 `remote_shootdown_ipi=None` 时，invalidation 指令仍由发生观测的本 hart 在有限 peer-ack poll
+后执行，所以 record 明确保存 `local_invalidation_only=true`、`remote_shootdown=false`。只有调用者另外
+提供下面的显式 IPI 平台合同，才切换到 remote-shootdown capsule；VS/G-stage target 也不会仅凭 target 名称
+被自动升级成远端 shootdown。
 
 同一个 typed active-translation family 现在还提供必须显式选择的
 `CrossHartActiveSatpTarget::VS_STAGE_ALL`，覆盖原始 `hfence.vvma` 与 `hinval.vvma`，不会改变兼容用的
@@ -192,6 +193,24 @@ alias VA 映射到同一 GPA。G-stage executable/data PTE 始终设置 PTE.U，
 `GPA >> 2`。peer 只更新被 target invalidation 的 primary leaf，另一 stage保持稳定；因此普通 page fault
 与 guest-page fault 的 typed policy仍按故障发生阶段分开。所有 wait 保持本地 countdown，target、trap
 continuation、CSR restore、record-only observation 和 local-only/no-remote-shootdown 边界不变。
+
+`CrossHartActiveSatpConfig::remote_shootdown_ipi` 为同一个 active-translation family 增加真正的
+machine-software-interrupt 通知路径。生成器不猜 CLINT/ACLINT：调用者必须明确给出 MSIP MMIO base、每 hart
+stride、assert value=1、MMIO 可写，以及进入 capsule 前 `mie.MSIE=0`。writer 仍先用带 countdown 的 request
+poll，保留唯一原始 typed `sw`/`sd` PTE store，执行 `fence rw,rw`，且只有实际看见 request 才写目标 hart 的
+MSIP。invalidator 先清 stale MSIP，安装 4-byte-aligned M-mode handler，打开 MSIE/MIE，再发布 request并做
+有限 delivery poll。handler 只清 MSIP、写一个私有 delivery flag，然后立即 `mret`；原始 invalidation
+target 会在 outer interrupt 已经返回后的普通 M-mode continuation 中执行，因此 target 自己若发生
+illegal-instruction trap，不会覆盖外层 interrupt 的 `mepc/mstatus` 返回状态。delivery path与 budget
+耗尽路径汇合到同一个 `target_execute` label，不复制 target；timeout 只触发 bounded direct fallback。
+target 后发布 completion acknowledge、再次关闭 MSIE/MIE并清 MSIP；writer 对 completion也只做有限
+countdown poll，随后双方各自继续，不把退出绑定在另一个 hart 必须应答。invalidator继续第二次 active load、
+trap resume、CSR restore 和后续 marker。record 保存实际 per-hart MMIO 地址、assert value、handler/ack/
+writer-completion-wait label、delivery/completion 两个 poll budget、`remote_shootdown=true`、
+`local_invalidation_only=false` 与 `remote_ipi_bounded_direct_fallback=true`。RV32 的
+最终 MMIO 地址若超出 32-bit address width会在修改 program 前结构化失败；无效 stride/value/writability/
+initial-state 合同同样不做 clamp 或替换。typed 回归已覆盖 RV32/RV64 的四种 scope、唯一 target、handler、
+finite countdown、conditional writer IPI 和事务性失败。
 
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
@@ -265,11 +284,13 @@ interaction graph 分配 pair，不再把大量纯 ALU 指令计入一个无法�
   因此专用 adapter 只在自己能构造一个明确 active anchor 时建立跨 hart 关系；它不把整个可能地址包络
   都假称为实际访问，也不改原 target 的 vm 位来绕过 masked execution。
 - SFENCE.VMA 只排序并失效当前 hart 的 translation state；修改页表后，真正的远端 shootdown 还需要
-  writer data fence、通知远端 hart、远端本地 invalidation 和 completion acknowledgement。Svinval 将写
+  writer data fence、通知远端 hart、远端本地 invalidation 和 completion acknowledgement。现在的显式
+  IPI capsule覆盖这一条有限控制流链，但只把 handler/target/marker/退出当作开发期执行证据，不把一次
+  Spike 调度下的 translation value宣称为规范正确性 oracle。Svinval 将写
   ordering、一个或多个 invalidation、后续隐式读 ordering 拆成 `sfence.w.inval` / `sinval|hinval` /
-  `sfence.inval.ir`，因此不能把三者当成彼此独立且等价的 flush。当前 inactive-metadata family 有意不声称
-  覆盖通知机制或 active page-table observation；后续 active mapping 必须另带 SATP/VSATP/HGATP、ASID/VMID、
-  privilege、PMP/PBMT 和 fault-attribution 平台合同。
+  `sfence.inval.ir`，因此不能把三者当成彼此独立且等价的 flush。inactive-metadata family 仍不声称覆盖
+  通知机制或 active page-table observation；active mapping和 IPI transport分别要求显式
+  SATP/VSATP/HGATP、ASID/VMID、privilege及 platform-MMIO 合同，PMP/PBMT和完整 fault attribution仍是后续轴。
 
 对应官方章节：
 
