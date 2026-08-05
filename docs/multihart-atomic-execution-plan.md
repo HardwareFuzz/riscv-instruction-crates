@@ -161,7 +161,18 @@ load 复用同一个 record-only GPR，trace 分别记录两次写入；它不�
 或 RV64 1 GiB root-index alias；缺少 exact Zicsr/S/Svinval 或地址合同会结构化失败，不自动补能力或改变
 布局。这个 family 已经使用 active translation，但 invalidation 指令仍由发生观测的本 hart 执行，所以
 它明确记录 `local_invalidation_only=true`、`remote_shootdown=false`；真正 IPI 驱动的远端 shootdown 和
-VS/G-stage HINVAL 仍属于下一层 platform capsule。
+G-stage HINVAL 仍属于下一层 platform capsule。
+
+同一个 typed active-translation family 现在还提供必须显式选择的
+`CrossHartActiveSatpTarget::VS_STAGE_ALL`，覆盖原始 `hfence.vvma` 与 `hinval.vvma`，不会改变兼容用的
+四项 `ALL` host-SATP denominator。VS-stage capsule 保存并恢复 host SATP 以及
+`hstatus/vsatp/hgatp/sepc/mtval2/mtinst`，让 host SATP 与 HGATP 临时处于 Bare，安装 active Sv32/Sv39
+VSATP，经 HS-mode `sret` 真正进入 VS-mode执行两次 alias load；peer PTE store、valid↔invalid policy、
+scope、Svinval bracket 和有限 continuation 与 host-stage adapter 共用。plan 另外保存
+`translation_stage=VsStage`、`virtualized_execution=true`、`hgatp_bare_during_observation=true`，所以不会
+把 VS-stage observation 误写成 G-stage/two-stage 结果。exact H 缺失时整个请求结构化失败，不替换成
+`sfence.vma`。为了完整恢复 VS trap state，CSR typed model 也补入 Unified DB 已标为 writable 的
+`mtinst`；全 catalog 数字 read probe denominator 保持不变。
 
 可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
 时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
