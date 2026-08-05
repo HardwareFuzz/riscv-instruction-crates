@@ -2593,6 +2593,9 @@ struct PreparedShadowStackTarget {
     sequence: InstructionSequence<RiscvInstruction>,
     stack_slot_label: String,
     stack_top_label: String,
+    root_page_table_label: String,
+    intermediate_page_table_label: Option<String>,
+    leaf_page_table_label: String,
     companion_opcode: Option<String>,
     state_helper_registers: Vec<u8>,
     access_width_bytes: u16,
@@ -2684,6 +2687,7 @@ fn prepare_private_shadow_stack_target(
     fixed_link_register: Option<u8>,
     state_helper_registers: Vec<u8>,
     random_config: &RandomConfig,
+    virtual_alias_offset_bytes: u64,
     pair_index: usize,
     hart_id: usize,
     nonce: u64,
@@ -2707,6 +2711,11 @@ fn prepare_private_shadow_stack_target(
     let prefix = format!(".Lriscv_shadow_{nonce:016x}_{pair_index}_h{hart_id}");
     let stack_slot_label = format!("{prefix}_slot");
     let stack_top_label = format!("{prefix}_top");
+    let root_page_table_label = format!("{prefix}_root_pt");
+    let intermediate_page_table_label = random_config
+        .is_rv64()
+        .then(|| format!("{prefix}_middle_pt"));
+    let leaf_page_table_label = format!("{prefix}_leaf_pt");
     let after_data_label = format!("{prefix}_after_data");
     let supervisor_label = format!("{prefix}_supervisor");
     let trap_label = format!("{prefix}_trap");
@@ -2737,17 +2746,190 @@ fn prepare_private_shadow_stack_target(
         }))
     };
 
+    const PAGE_BYTES: u32 = 4096;
     sequence.pre_instructions.extend([
         jump(&after_data_label),
-        pseudo(PseudoInstruction::Align {
-            bytes: u32::from(object_width.next_power_of_two()),
-        }),
+        pseudo(PseudoInstruction::Align { bytes: PAGE_BYTES }),
         label(&stack_slot_label),
         pseudo(PseudoInstruction::ZeroFill {
             bytes: u32::from(object_width),
         }),
         label(&stack_top_label),
+        pseudo(PseudoInstruction::ZeroFill {
+            bytes: PAGE_BYTES - u32::from(object_width),
+        }),
+        label(&root_page_table_label),
+        pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+    ]);
+    if let Some(intermediate) = &intermediate_page_table_label {
+        sequence.pre_instructions.extend([
+            label(intermediate),
+            pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+        ]);
+    }
+    sequence.pre_instructions.extend([
+        label(&leaf_page_table_label),
+        pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
         label(&after_data_label),
+    ]);
+
+    let [
+        saved_mstatus,
+        saved_mtvec,
+        saved_medeleg,
+        saved_mepc,
+        saved_mcause,
+        saved_mtval,
+        saved_menvcfg,
+        saved_ssp,
+        saved_satp,
+        temporary,
+        scratch_address,
+        scratch_value,
+    ] = state_helper_registers.as_slice()
+    else {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            format!(
+                "active {opcode} capsule requires exactly twelve state helper registers, got {}",
+                state_helper_registers.len()
+            ),
+        ));
+    };
+    let decode = |assembly: &str| {
+        protocol_decode(
+            assembly,
+            random_config.isa_profile.xlen,
+            "cross-hart shadow-stack protocol",
+        )
+    };
+    let entry_index_mask = if random_config.is_rv32() { 1023 } else { 511 };
+    let entry_shift = if random_config.is_rv32() { 2 } else { 3 };
+    let root_shift = if random_config.is_rv32() { 22 } else { 30 };
+    let leaf_shift = 12;
+    let entry_store = if random_config.is_rv32() { "sw" } else { "sd" };
+    let satp_mode = if random_config.is_rv32() {
+        1_u64 << 31
+    } else {
+        8_u64 << 60
+    };
+
+    let mut setup = vec![
+        decode(&format!("csrrci x{saved_mstatus}, mstatus, 8"))?,
+        decode(&format!("csrrs x{saved_mtvec}, mtvec, x0"))?,
+        decode(&format!("csrrs x{saved_medeleg}, medeleg, x0"))?,
+        decode(&format!("csrrs x{saved_mepc}, mepc, x0"))?,
+        decode(&format!("csrrs x{saved_mcause}, mcause, x0"))?,
+        decode(&format!("csrrs x{saved_mtval}, mtval, x0"))?,
+        decode(&format!("csrrs x{saved_satp}, satp, x0"))?,
+        protocol_li(
+            *temporary,
+            8,
+            LoadImmediatePurpose::CsrValue,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("csrrs x{saved_menvcfg}, menvcfg, x{temporary}"))?,
+    ];
+
+    // Map the program's root region as an identity leaf so the temporary
+    // S-mode capsule can continue fetching code after SATP is installed.
+    setup.extend([
+        lla(*temporary, &root_page_table_label)?,
+        lla(*scratch_address, &supervisor_label)?,
+        decode(&format!(
+            "srli x{scratch_value}, x{scratch_address}, {root_shift}"
+        ))?,
+        decode(&format!(
+            "andi x{scratch_value}, x{scratch_value}, {entry_index_mask}"
+        ))?,
+        decode(&format!(
+            "slli x{scratch_value}, x{scratch_value}, {entry_shift}"
+        ))?,
+        decode(&format!("add x{temporary}, x{temporary}, x{scratch_value}"))?,
+        decode(&format!(
+            "srli x{scratch_value}, x{scratch_address}, {root_shift}"
+        ))?,
+        decode(&format!(
+            "slli x{scratch_value}, x{scratch_value}, {}",
+            root_shift - 2
+        ))?,
+        decode(&format!("ori x{scratch_value}, x{scratch_value}, 207"))?,
+        decode(&format!("{entry_store} x{scratch_value}, 0(x{temporary})"))?,
+    ]);
+
+    // Build a second root-table path for a virtual alias of the private
+    // physical backing page.  Only that leaf has the shadow-stack PTE shape
+    // V=1,R=0,W=1,X=0,A=1,D=1 (0xc5).
+    setup.extend([
+        lla(*scratch_address, &stack_slot_label)?,
+        protocol_li(
+            *scratch_value,
+            virtual_alias_offset_bytes,
+            LoadImmediatePurpose::Generic,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!(
+            "add x{scratch_address}, x{scratch_address}, x{scratch_value}"
+        ))?,
+        lla(*temporary, &root_page_table_label)?,
+        decode(&format!(
+            "srli x{scratch_value}, x{scratch_address}, {root_shift}"
+        ))?,
+        decode(&format!(
+            "andi x{scratch_value}, x{scratch_value}, {entry_index_mask}"
+        ))?,
+        decode(&format!(
+            "slli x{scratch_value}, x{scratch_value}, {entry_shift}"
+        ))?,
+        decode(&format!("add x{temporary}, x{temporary}, x{scratch_value}"))?,
+        lla(
+            *scratch_value,
+            intermediate_page_table_label
+                .as_deref()
+                .unwrap_or(&leaf_page_table_label),
+        )?,
+        decode(&format!("srli x{scratch_value}, x{scratch_value}, 2"))?,
+        decode(&format!("ori x{scratch_value}, x{scratch_value}, 1"))?,
+        decode(&format!("{entry_store} x{scratch_value}, 0(x{temporary})"))?,
+    ]);
+    if let Some(intermediate) = &intermediate_page_table_label {
+        setup.extend([
+            lla(*temporary, intermediate)?,
+            decode(&format!("srli x{scratch_value}, x{scratch_address}, 21"))?,
+            decode(&format!("andi x{scratch_value}, x{scratch_value}, 511"))?,
+            decode(&format!("slli x{scratch_value}, x{scratch_value}, 3"))?,
+            decode(&format!("add x{temporary}, x{temporary}, x{scratch_value}"))?,
+            lla(*scratch_value, &leaf_page_table_label)?,
+            decode(&format!("srli x{scratch_value}, x{scratch_value}, 2"))?,
+            decode(&format!("ori x{scratch_value}, x{scratch_value}, 1"))?,
+            decode(&format!("sd x{scratch_value}, 0(x{temporary})"))?,
+        ]);
+    }
+    setup.extend([
+        lla(*temporary, &leaf_page_table_label)?,
+        decode(&format!(
+            "srli x{scratch_value}, x{scratch_address}, {leaf_shift}"
+        ))?,
+        decode(&format!(
+            "andi x{scratch_value}, x{scratch_value}, {entry_index_mask}"
+        ))?,
+        decode(&format!(
+            "slli x{scratch_value}, x{scratch_value}, {entry_shift}"
+        ))?,
+        decode(&format!("add x{temporary}, x{temporary}, x{scratch_value}"))?,
+        lla(*scratch_value, &stack_slot_label)?,
+        decode(&format!("srli x{scratch_value}, x{scratch_value}, 2"))?,
+        decode(&format!("ori x{scratch_value}, x{scratch_value}, 197"))?,
+        decode(&format!("{entry_store} x{scratch_value}, 0(x{temporary})"))?,
+        lla(*temporary, &stack_top_label)?,
+        protocol_li(
+            *scratch_value,
+            virtual_alias_offset_bytes,
+            LoadImmediatePurpose::Generic,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("add x{temporary}, x{temporary}, x{scratch_value}"))?,
+        decode(&format!("csrrw x{saved_ssp}, ssp, x{temporary}"))?,
     ]);
 
     if scenario == CrossHartShadowStackScenario::PrivateAtomicSwapIsolation {
@@ -2774,77 +2956,49 @@ fn prepare_private_shadow_stack_target(
                 "SSAMOSWAP target requires a nonzero integer base register",
             ));
         }
+        setup.extend([
+            lla(base.register.physical_number, &stack_slot_label)?,
+            protocol_li(
+                *scratch_value,
+                virtual_alias_offset_bytes,
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?,
+            decode(&format!(
+                "add x{}, x{}, x{scratch_value}",
+                base.register.physical_number, base.register.physical_number
+            ))?,
+        ]);
         let offset = memory.offset_value.unwrap_or(0);
-        let base_expression = if offset == 0 {
-            stack_slot_label.clone()
-        } else if offset > 0 {
-            format!("{stack_slot_label}-{offset}")
-        } else {
-            format!("{stack_slot_label}+{}", offset.unsigned_abs())
-        };
-        sequence
-            .pre_instructions
-            .push(lla(base.register.physical_number, &base_expression)?);
-        return Ok(PreparedShadowStackTarget {
-            sequence,
-            stack_slot_label,
-            stack_top_label,
-            companion_opcode: None,
-            state_helper_registers,
-            access_width_bytes,
-            active_supervisor_mode: false,
-        });
+        if offset != 0 {
+            setup.push(protocol_li(
+                *scratch_value,
+                offset.unsigned_abs(),
+                LoadImmediatePurpose::Generic,
+                random_config.isa_profile.xlen,
+            )?);
+            let operation = if offset > 0 { "sub" } else { "add" };
+            setup.push(decode(&format!(
+                "{operation} x{}, x{}, x{scratch_value}",
+                base.register.physical_number, base.register.physical_number
+            ))?);
+        }
     }
 
-    let [
-        saved_mstatus,
-        saved_mtvec,
-        saved_medeleg,
-        saved_mepc,
-        saved_mcause,
-        saved_mtval,
-        saved_menvcfg,
-        saved_ssp,
-        saved_satp,
-        temporary,
-    ] = state_helper_registers.as_slice()
-    else {
-        return Err(RandomGenerationError::new(
-            "cross-hart shadow-stack protocol",
-            format!(
-                "active {opcode} capsule requires exactly ten state helper registers, got {}",
-                state_helper_registers.len()
-            ),
-        ));
-    };
-    let decode = |assembly: &str| {
-        protocol_decode(
-            assembly,
-            random_config.isa_profile.xlen,
-            "cross-hart shadow-stack protocol",
-        )
-    };
-    sequence.pre_instructions.extend([
-        decode(&format!("csrrci x{saved_mstatus}, mstatus, 8"))?,
-        decode(&format!("csrrs x{saved_mtvec}, mtvec, x0"))?,
-        decode(&format!("csrrs x{saved_medeleg}, medeleg, x0"))?,
-        decode(&format!("csrrs x{saved_mepc}, mepc, x0"))?,
-        decode(&format!("csrrs x{saved_mcause}, mcause, x0"))?,
-        decode(&format!("csrrs x{saved_mtval}, mtval, x0"))?,
-        decode(&format!("csrrs x{saved_satp}, satp, x0"))?,
-        protocol_li(
-            *temporary,
-            8,
-            LoadImmediatePurpose::CsrValue,
-            random_config.isa_profile.xlen,
-        )?,
-        decode(&format!("csrrs x{saved_menvcfg}, menvcfg, x{temporary}"))?,
-        lla(*temporary, &stack_top_label)?,
-        decode(&format!("csrrw x{saved_ssp}, ssp, x{temporary}"))?,
+    setup.extend([
         lla(*temporary, &trap_label)?,
         decode(&format!("csrrw x0, mtvec, x{temporary}"))?,
         decode("csrrw x0, medeleg, x0")?,
-        decode("csrrw x0, satp, x0")?,
+        lla(*temporary, &root_page_table_label)?,
+        decode(&format!("srli x{temporary}, x{temporary}, 12"))?,
+        protocol_li(
+            *scratch_value,
+            satp_mode,
+            LoadImmediatePurpose::CsrValue,
+            random_config.isa_profile.xlen,
+        )?,
+        decode(&format!("or x{temporary}, x{temporary}, x{scratch_value}"))?,
+        decode(&format!("csrrw x0, satp, x{temporary}"))?,
         decode("sfence.vma x0, x0")?,
         lla(*temporary, &supervisor_label)?,
         decode(&format!("csrrw x0, mepc, x{temporary}"))?,
@@ -2860,6 +3014,7 @@ fn prepare_private_shadow_stack_target(
         pseudo(PseudoInstruction::Align { bytes: 4 }),
         label(&supervisor_label),
     ]);
+    sequence.pre_instructions.extend(setup);
 
     let companion_opcode = if opcode.starts_with("sspopchk.") {
         let link = fixed_link_register.ok_or_else(|| {
@@ -2919,6 +3074,9 @@ fn prepare_private_shadow_stack_target(
         sequence,
         stack_slot_label,
         stack_top_label,
+        root_page_table_label,
+        intermediate_page_table_label,
+        leaf_page_table_label,
         companion_opcode,
         state_helper_registers,
         access_width_bytes,
@@ -2928,10 +3086,11 @@ fn prepare_private_shadow_stack_target(
 
 /// Attach finite two-hart launch rendezvous to pairs of original typed
 /// shadow-stack instructions while giving each hart a distinct private `ssp`
-/// and backing object.  SSPUSH/SSPOPCHK/SSRDP run in an explicit temporary
-/// S-mode+SSE capsule and return through a private direct-mode M trap;
-/// SSAMOSWAP runs against a distinct naturally aligned M-mode object.  No
-/// generated loop is peer-dependent after its local countdown expires.
+/// and backing object.  Every target runs in an explicit temporary S-mode+SSE
+/// capsule.  A private Sv32/Sv39 page-table path gives the backing page the
+/// architectural shadow-stack PTE encoding while a root leaf identity-maps
+/// the program region; the private direct-mode M trap then restores all state.
+/// No generated loop is peer-dependent after its local countdown expires.
 pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
     program: &mut MultihartInstructionProgram<RiscvInstruction>,
     random_config: &RandomConfig,
@@ -2960,20 +3119,29 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             ),
         ));
     }
-    if shadow_config.scenarios.iter().any(|scenario| {
-        !matches!(
-            scenario,
-            CrossHartShadowStackScenario::PrivateAtomicSwapIsolation
-        )
-    }) && !capabilities.supervisor_mode
-    {
+    if !capabilities.supervisor_mode {
         return Err(RandomGenerationError::new(
             "cross-hart shadow-stack protocol",
-            "active SSPUSH/SSPOPCHK/SSRDP protocols require exact Supervisor-mode capability",
+            "active shadow-stack protocols require exact Supervisor-mode capability",
         ));
     }
 
     let xlen_word_bytes = random_config.xlen_bits() / 8;
+    let expected_alias_offset = if random_config.is_rv32() {
+        1_u64 << 22
+    } else {
+        1_u64 << 30
+    };
+    if shadow_config.virtual_alias_offset_bytes != expected_alias_offset {
+        return Err(RandomGenerationError::new(
+            "cross-hart shadow-stack protocol",
+            format!(
+                "RV{} requires virtual_alias_offset_bytes={expected_alias_offset} so the private page uses one distinct root entry; got {}",
+                random_config.xlen_bits(),
+                shadow_config.virtual_alias_offset_bytes
+            ),
+        ));
+    }
     let mut candidate = program.clone();
     let mut reserved = candidate.plan.protected_sequence_indices.clone();
     let mut scheduled = Vec::with_capacity(shadow_config.pair_count);
@@ -3037,26 +3205,14 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             random_config,
             rng,
         )?;
-        let active_supervisor =
-            scenario != CrossHartShadowStackScenario::PrivateAtomicSwapIsolation;
         let mut excluded_a = fixed_excluded_a;
         excluded_a.extend(rendezvous_a.registers());
         let mut excluded_b = fixed_excluded_b;
         excluded_b.extend(rendezvous_b.registers());
-        let state_a = choose_shadow_stack_state_helpers(
-            sequence_a,
-            &excluded_a,
-            if active_supervisor { 10 } else { 0 },
-            random_config,
-            rng,
-        )?;
-        let state_b = choose_shadow_stack_state_helpers(
-            sequence_b,
-            &excluded_b,
-            if active_supervisor { 10 } else { 0 },
-            random_config,
-            rng,
-        )?;
+        let state_a =
+            choose_shadow_stack_state_helpers(sequence_a, &excluded_a, 12, random_config, rng)?;
+        let state_b =
+            choose_shadow_stack_state_helpers(sequence_b, &excluded_b, 12, random_config, rng)?;
         let opcode_a = sequence_a
             .instruction
             .sequence_catalog_instruction_name()
@@ -3086,6 +3242,7 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             fixed_a,
             state_a,
             random_config,
+            shadow_config.virtual_alias_offset_bytes,
             pair_index,
             hart_a,
             nonce ^ 0xa5a5_a5a5_a5a5_a5a5,
@@ -3097,6 +3254,7 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             fixed_b,
             state_b,
             random_config,
+            shadow_config.virtual_alias_offset_bytes,
             pair_index,
             hart_b,
             nonce ^ 0x5a5a_5a5a_5a5a_5a5a,
@@ -3114,6 +3272,13 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             hart_b_slot: slot_b,
             hart_b_original_typed_opcode: opcode_b,
             xlen_word_bytes,
+            shadow_stack_page_bytes: 4096,
+            translation_mode: if random_config.is_rv32() {
+                "Sv32".to_string()
+            } else {
+                "Sv39".to_string()
+            },
+            virtual_alias_offset_bytes: shadow_config.virtual_alias_offset_bytes,
             hart_a_access_width_bytes: prepared_a.access_width_bytes,
             hart_b_access_width_bytes: prepared_b.access_width_bytes,
             poll_budget,
@@ -3121,6 +3286,12 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             hart_a_stack_top_label: prepared_a.stack_top_label.clone(),
             hart_b_stack_slot_label: prepared_b.stack_slot_label.clone(),
             hart_b_stack_top_label: prepared_b.stack_top_label.clone(),
+            hart_a_root_page_table_label: prepared_a.root_page_table_label.clone(),
+            hart_a_intermediate_page_table_label: prepared_a.intermediate_page_table_label.clone(),
+            hart_a_leaf_page_table_label: prepared_a.leaf_page_table_label.clone(),
+            hart_b_root_page_table_label: prepared_b.root_page_table_label.clone(),
+            hart_b_intermediate_page_table_label: prepared_b.intermediate_page_table_label.clone(),
+            hart_b_leaf_page_table_label: prepared_b.leaf_page_table_label.clone(),
             hart_a_companion_opcode: prepared_a.companion_opcode.clone(),
             hart_b_companion_opcode: prepared_b.companion_opcode.clone(),
             hart_a_rendezvous_helper_registers: rendezvous_a.registers(),
@@ -3129,7 +3300,7 @@ pub fn append_bounded_cross_hart_shadow_stack_protocols_with_rng<R: rand::Rng>(
             hart_b_state_helper_registers: prepared_b.state_helper_registers.clone(),
             active_supervisor_mode: prepared_a.active_supervisor_mode
                 && prepared_b.active_supervisor_mode,
-            target_exceptions_resume_to_m_mode: active_supervisor,
+            target_exceptions_resume_to_m_mode: true,
         };
         let (stream_a, stream_b) = two_mut(&mut candidate.harts, hart_a, hart_b);
         stream_a[slot_a] = prepared_a.sequence;
@@ -8046,7 +8217,9 @@ mod tests {
             supervisor_mode_execution: true,
             supervisor_sse_writable: true,
             writable_private_shadow_stack: true,
-            bare_supervisor_shadow_stack_access: true,
+            paged_supervisor_shadow_stack_access: true,
+            identity_mapped_program_region: true,
+            virtual_alias_offset_bytes: 1_u64 << 30,
         });
         let decode = |assembly: &str| {
             InstructionSequence::new(
@@ -8103,6 +8276,9 @@ mod tests {
         for record in &program.plan.cross_hart_shadow_stack_protocols {
             assert_eq!(record.poll_budget, 9);
             assert_eq!(record.xlen_word_bytes, 8);
+            assert_eq!(record.shadow_stack_page_bytes, 4096);
+            assert_eq!(record.translation_mode, "Sv39");
+            assert_eq!(record.virtual_alias_offset_bytes, 1_u64 << 30);
             assert_ne!(record.hart_a_id, record.hart_b_id);
             for label in [
                 &record.hart_a_stack_slot_label,
@@ -8153,17 +8329,13 @@ mod tests {
                     }),
                     "the launch rendezvous may not contain an unconditional wait loop"
                 );
-                if record.active_supervisor_mode {
-                    assert_eq!(state.len(), 10);
-                    for required in ["menvcfg", "ssp", "sfence.vma", "mret", "ecall"] {
-                        assert!(
-                            lines.iter().any(|line| line.contains(required)),
-                            "missing active shadow-stack helper `{required}` in {lines:#?}"
-                        );
-                    }
-                } else {
-                    assert!(state.is_empty());
-                    assert!(opcode.starts_with("ssamoswap."));
+                assert!(record.active_supervisor_mode);
+                assert_eq!(state.len(), 12);
+                for required in ["menvcfg", "ssp", "satp", "sfence.vma", "mret", "ecall"] {
+                    assert!(
+                        lines.iter().any(|line| line.contains(required)),
+                        "missing active shadow-stack helper `{required}` in {lines:#?}"
+                    );
                 }
             }
             match record.scenario {
@@ -8180,7 +8352,7 @@ mod tests {
                     assert_eq!(record.hart_b_access_width_bytes, 0);
                 }
                 CrossHartShadowStackScenario::PrivateAtomicSwapIsolation => {
-                    assert!(!record.active_supervisor_mode);
+                    assert!(record.active_supervisor_mode);
                     assert_eq!(
                         HashSet::from([
                             record.hart_a_access_width_bytes,
@@ -8205,7 +8377,9 @@ mod tests {
             supervisor_mode_execution: true,
             supervisor_sse_writable: true,
             writable_private_shadow_stack: true,
-            bare_supervisor_shadow_stack_access: true,
+            paged_supervisor_shadow_stack_access: true,
+            identity_mapped_program_region: true,
+            virtual_alias_offset_bytes: 1_u64 << 30,
         });
         let decode = |assembly: &str| {
             InstructionSequence::new(

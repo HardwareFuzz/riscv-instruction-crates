@@ -636,9 +636,18 @@ pub struct CrossHartShadowStackConfig {
     /// The inline, naturally aligned per-hart objects are writable through
     /// shadow-stack accesses and are never aliased by another generated hart.
     pub writable_private_shadow_stack: bool,
-    /// S-mode shadow-stack accesses to the generated objects are supported in
-    /// the harness's bare-address-translation execution environment.
-    pub bare_supervisor_shadow_stack_access: bool,
+    /// The platform supports the generated Sv32/Sv39 page-table capsule used
+    /// to give the private backing page the architectural shadow-stack PTE
+    /// encoding (`R=0,W=1,X=0`).
+    pub paged_supervisor_shadow_stack_access: bool,
+    /// The program image and all generated page-table pages can be addressed
+    /// through one identity-mapped root leaf while the capsule is active.
+    pub identity_mapped_program_region: bool,
+    /// Exact virtual-address displacement used to alias the private physical
+    /// backing page through a distinct root-table entry.  RV32 requires 4 MiB
+    /// and RV64 requires 1 GiB; the generator rejects every other value rather
+    /// than changing it or falling back to a fault-only target.
+    pub virtual_alias_offset_bytes: u64,
 }
 
 impl CrossHartShadowStackConfig {
@@ -660,22 +669,20 @@ impl CrossHartShadowStackConfig {
                 "writable_private_shadow_stack must be explicitly true; the generator will not infer a writable shadow-stack memory contract",
             ));
         }
-        let needs_active_supervisor = self.scenarios.iter().any(|scenario| {
-            !matches!(
-                scenario,
-                CrossHartShadowStackScenario::PrivateAtomicSwapIsolation
-            )
-        });
         for (field, enabled) in [
             ("machine_mode_csr_access", self.machine_mode_csr_access),
             ("supervisor_mode_execution", self.supervisor_mode_execution),
             ("supervisor_sse_writable", self.supervisor_sse_writable),
             (
-                "bare_supervisor_shadow_stack_access",
-                self.bare_supervisor_shadow_stack_access,
+                "paged_supervisor_shadow_stack_access",
+                self.paged_supervisor_shadow_stack_access,
+            ),
+            (
+                "identity_mapped_program_region",
+                self.identity_mapped_program_region,
             ),
         ] {
-            if needs_active_supervisor && !enabled {
+            if !enabled {
                 return Err(RandomGenerationError::new(
                     "CrossHartShadowStackConfig",
                     format!(
@@ -683,6 +690,12 @@ impl CrossHartShadowStackConfig {
                     ),
                 ));
             }
+        }
+        if self.virtual_alias_offset_bytes == 0 || self.virtual_alias_offset_bytes % 4096 != 0 {
+            return Err(RandomGenerationError::new(
+                "CrossHartShadowStackConfig",
+                "virtual_alias_offset_bytes must be a nonzero 4096-byte multiple",
+            ));
         }
         Ok(())
     }

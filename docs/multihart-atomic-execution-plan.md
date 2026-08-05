@@ -54,13 +54,17 @@
 - 可选 `CrossHartShadowStackConfig` 将 Zicfiss 的 hart-local state 与共享内存场景明确分开。每个 pair 的
   两个原始 typed target 来自不同 hart，并获得不同的 aligned slot/top label；plan 保存两边 opcode/slot、
   implicit access width、companion、private labels、poll budget、rendezvous/state helpers 和 privilege policy。
-  SSPUSH/SSPOPCHK/SSRDP 会在保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/menvcfg/ssp/satp` 后，显式打开
-  `menvcfg.SSE`、以 MRET 进入 S-mode，执行原 target，再通过私有 direct-mode M trap 返回并恢复全部状态。
+  所有 target 会在保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/menvcfg/ssp/satp` 后，构造私有
+  Sv32/Sv39 页表：一个 root leaf identity-map 程序区，另一个 root path 将私有物理页 alias 成
+  `R=0/W=1/X=0/A=1/D=1` shadow-stack PTE；随后显式打开 `menvcfg.SSE`、以 MRET 进入 S-mode，执行原
+  target，再通过私有 direct-mode M trap 返回并恢复全部状态。
   SSPUSH 后的 helper SSPOPCHK、SSPOPCHK 前的 helper SSPUSH 只用于闭合一个有限 one-entry stack capsule，
-  原 target 身份不变；target 或 helper fault 也回到同一 M-mode continuation。SSAMOSWAP.W/D 保留原 aq/rl、
-  register operands 与 width，只把 base setup 指向各 hart 不同的自然对齐私有对象。两边进入 target 前仍有
+  原 target 身份不变；target 或 helper fault 也回到同一 M-mode continuation。SSAMOSWAP.W/D 同样在 active
+  S-mode shadow-stack mapping 中运行，保留原 aq/rl、register operands 与 width，只把 base setup 指向各 hart
+  不同的自然对齐私有对象。两边进入 target 前仍有
   countdown rendezvous，peer 缺席不阻塞。该 family 要求 exact Zicfiss/Zicsr/Zimop/Zaamo，active SSP state
-  还要求 exact S-mode，以及显式 M-CSR、SSE、bare-S-mode shadow access、writable-private-stack 平台合同。
+  还要求 exact S-mode，以及显式 M-CSR、SSE、Sv32/Sv39 paging、single identity region、virtual alias、
+  writable-private-stack 平台合同；bare translation 下的 shadow-stack access 会 fault，不能当成 active PASS。
   `ssp` 同时进入 typed writable CSR 表，但被标为 `ShadowStack` execution risk，通用 CSR 随机写仍禁止；只有
   这个会保存、恢复并控制 privilege 的专用 capsule 可以写它。
 - 可选 `CrossHartCmoConfig` 从一个 hart 保留原始 typed `cbo.clean`/`cbo.flush`/`cbo.inval`/
