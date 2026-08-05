@@ -312,6 +312,17 @@ pub enum CrossHartLrScScenario {
     ExternalStoreWithinReservationSetForcesFailure,
     ExternalAmoWithinReservationSetForcesFailure,
     ExternalStoreConditionalWithinReservationSetForcesFailure,
+    /// RV64 victim and writer use overlapping but different access widths.
+    ExternalMixedWidthStoreForcesFailure,
+    /// RV64 victim and AMO writer use overlapping but different access widths.
+    ExternalMixedWidthAmoForcesFailure,
+    /// A peer performs exactly one same-address store, publishes completion,
+    /// and stops touching the reservation set before the victim begins a
+    /// locally bounded LR/SC retry phase.
+    ExternalStoreThenFiniteRetry,
+    /// The peer only participates in the bounded handshake and never writes
+    /// the reservation set.  The victim still uses a finite LR/SC retry phase.
+    NoExternalWriterFiniteRetry,
 }
 
 impl CrossHartLrScScenario {
@@ -327,10 +338,19 @@ impl CrossHartLrScScenario {
         Self::ExternalStoreConditionalWithinReservationSetForcesFailure,
     ];
 
+    pub const ALL_PROGRESS_AND_WIDTH: [Self; 4] = [
+        Self::ExternalMixedWidthStoreForcesFailure,
+        Self::ExternalMixedWidthAmoForcesFailure,
+        Self::ExternalStoreThenFiniteRetry,
+        Self::NoExternalWriterFiniteRetry,
+    ];
+
     pub const fn uses_amo_writer(self) -> bool {
         matches!(
             self,
-            Self::ExternalAmoForcesFailure | Self::ExternalAmoWithinReservationSetForcesFailure
+            Self::ExternalAmoForcesFailure
+                | Self::ExternalAmoWithinReservationSetForcesFailure
+                | Self::ExternalMixedWidthAmoForcesFailure
         )
     }
 
@@ -349,6 +369,28 @@ impl CrossHartLrScScenario {
                 | Self::ExternalAmoWithinReservationSetForcesFailure
                 | Self::ExternalStoreConditionalWithinReservationSetForcesFailure
         )
+    }
+
+    pub const fn uses_mixed_width_writer(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalMixedWidthStoreForcesFailure | Self::ExternalMixedWidthAmoForcesFailure
+        )
+    }
+
+    pub const fn has_reservation_set_writer(self) -> bool {
+        !matches!(self, Self::NoExternalWriterFiniteRetry)
+    }
+
+    pub const fn uses_finite_victim_retry(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalStoreThenFiniteRetry | Self::NoExternalWriterFiniteRetry
+        )
+    }
+
+    pub const fn writer_stops_before_victim_retry(self) -> bool {
+        self.uses_finite_victim_retry()
     }
 }
 
@@ -738,10 +780,39 @@ pub enum CrossHartZawrsScenario {
     /// Victim establishes an LR.W reservation and executes its original
     /// WRS.STO while another hart performs an original typed plain store.
     ShortTimeoutExternalStore,
+    /// Victim executes WRS.STO without first establishing a reservation.  A
+    /// peer store is retained, but forward progress depends only on the
+    /// architecturally bounded WRS.STO/spurious-return behavior.
+    NoReservationShortTimeout,
+    /// Victim deliberately consumes its LR.W reservation with SC.W before
+    /// executing the original WRS.STO target.
+    ReservationAlreadyInvalidated,
+    /// Victim establishes LR.W, publishes a ready flag, and the writer uses a
+    /// finite poll before performing the original typed store.  WRS.STO may
+    /// still return spuriously; the protocol never treats its return as proof
+    /// that the peer store caused the wakeup.
+    ExternalStoreAfterReady,
 }
 
 impl CrossHartZawrsScenario {
-    pub const ALL: [Self; 1] = [Self::ShortTimeoutExternalStore];
+    pub const ALL: [Self; 4] = [
+        Self::ShortTimeoutExternalStore,
+        Self::NoReservationShortTimeout,
+        Self::ReservationAlreadyInvalidated,
+        Self::ExternalStoreAfterReady,
+    ];
+
+    pub const fn establishes_reservation(self) -> bool {
+        !matches!(self, Self::NoReservationShortTimeout)
+    }
+
+    pub const fn invalidates_reservation_before_wait(self) -> bool {
+        matches!(self, Self::ReservationAlreadyInvalidated)
+    }
+
+    pub const fn uses_ready_handshake(self) -> bool {
+        matches!(self, Self::ExternalStoreAfterReady)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

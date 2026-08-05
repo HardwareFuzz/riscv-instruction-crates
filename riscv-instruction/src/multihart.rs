@@ -14,23 +14,23 @@ use riscv_instruction_types::{
     AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord, CrossHartCmoProtocolRecord,
     CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
-    CrossHartNonTemporalHintScenario, CrossHartShadowStackProtocolRecord,
+    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
     CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartVectorMemoryProtocolRecord,
-    CrossHartVectorMemoryScenario, CrossHartZawrsProtocolRecord, InstructionSequence,
-    InstructionSequenceHints, InstructionSequenceItem, InstructionStreamGenerationConstraints,
-    IntegerRegister, IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartCoupledSlot, MultihartHotspotGroupRecord,
-    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
-    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartMemoryAccessClass, MultihartMemoryInteractionScenario,
-    MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction, RandomConfig,
-    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
-    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
-    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
-    StackFrameSequenceSetup, ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation,
-    VectorTypeImmediate, XLen, XLenImmediate,
+    CrossHartVectorMemoryScenario, CrossHartZawrsContinuationPolicy, CrossHartZawrsProtocolRecord,
+    CrossHartZawrsReservationState, InstructionSequence, InstructionSequenceHints,
+    InstructionSequenceItem, InstructionStreamGenerationConstraints, IntegerRegister,
+    IsaDecodeContext, LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
+    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
+    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    StackFrameSequenceOperation, StackFrameSequenceSetup, ValidatedValue,
+    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -326,6 +326,20 @@ struct ProtocolScratch {
     counter: u8,
 }
 
+impl ProtocolScratch {
+    const fn registers(self) -> [u8; 7] {
+        [
+            self.target_base,
+            self.handshake_base,
+            self.data,
+            self.status,
+            self.wait_value,
+            self.signal_value,
+            self.counter,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RendezvousScratch {
     address: u8,
@@ -342,13 +356,16 @@ impl RendezvousScratch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProtocolWriter {
+    None,
     Store,
     Amo,
     StoreConditional,
 }
 
 fn protocol_writer(scenario: CrossHartLrScScenario) -> ProtocolWriter {
-    if scenario.uses_amo_writer() {
+    if !scenario.has_reservation_set_writer() {
+        ProtocolWriter::None
+    } else if scenario.uses_amo_writer() {
         ProtocolWriter::Amo
     } else if scenario.uses_store_conditional_writer() {
         ProtocolWriter::StoreConditional
@@ -3930,13 +3947,23 @@ pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
     let Some(zawrs_config) = &config.cross_hart_zawrs_config else {
         return Ok(());
     };
-    if !capabilities.zawrs || !capabilities.zalrsc {
+    config.validate()?;
+    random_config.validate()?;
+    if !capabilities.zawrs {
         return Err(RandomGenerationError::new(
             "cross-hart Zawrs protocol",
-            format!(
-                "ShortTimeoutExternalStore requires explicit Zawrs and Zalrsc capabilities (zawrs={}, zalrsc={})",
-                capabilities.zawrs, capabilities.zalrsc
-            ),
+            "every configured Zawrs scenario requires the explicit Zawrs capability",
+        ));
+    }
+    if zawrs_config
+        .scenarios
+        .iter()
+        .any(|scenario| scenario.establishes_reservation())
+        && !capabilities.zalrsc
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart Zawrs protocol",
+            "a configured reservation-bearing Zawrs scenario requires the explicit Zalrsc capability",
         ));
     }
     let mut candidate = program.clone();
@@ -4026,6 +4053,23 @@ pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
                 "memory range contains no naturally aligned LR.W reservation address",
             ));
         };
+        let (ready_address, acknowledge_address) = if scenario.uses_ready_handshake() {
+            let mut handshake_addresses = protocol_flag_addresses(
+                reservation_address,
+                4,
+                random_config.memory_access_config.memory_base_address_range,
+            );
+            handshake_addresses.shuffle(rng);
+            if handshake_addresses.len() < 2 {
+                return Err(RandomGenerationError::new(
+                    "cross-hart Zawrs protocol",
+                    "ExternalStoreAfterReady needs two aligned handshake words outside the reservation word",
+                ));
+            }
+            (Some(handshake_addresses[0]), Some(handshake_addresses[1]))
+        } else {
+            (None, None)
+        };
         let Some(relocated_writer) = relocate_sequence_to_effective_address(
             &candidate.harts[writer_hart][writer_slot],
             reservation_address,
@@ -4046,13 +4090,29 @@ pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
             random_config,
             rng,
         )?;
-        let delay_budget =
-            rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
+        let budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
         let label_nonce = rng.random::<u64>();
         let delay_label = format!(".Lriscv_zawrs_{label_nonce:016x}_{pair_index}_delay");
-        let label = RiscvInstruction::Pseudo(PseudoInstruction::Label {
-            name: delay_label.clone(),
-        });
+        let writer_ready_label =
+            format!(".Lriscv_zawrs_{label_nonce:016x}_{pair_index}_writer_ready");
+        let victim_ack_loop =
+            format!(".Lriscv_zawrs_{label_nonce:016x}_{pair_index}_victim_ack_loop");
+        let victim_ack_done =
+            format!(".Lriscv_zawrs_{label_nonce:016x}_{pair_index}_victim_ack_done");
+        let branch_not_zero = |register: u8, label: String| {
+            Ok::<_, RandomGenerationError>(RiscvInstruction::Pseudo(
+                PseudoInstruction::BranchNotZero {
+                    rs: IntegerRegister::new(register).map_err(|error| {
+                        RandomGenerationError::new(
+                            "cross-hart Zawrs protocol",
+                            format!("invalid branch helper x{register}: {error}"),
+                        )
+                    })?,
+                    label,
+                },
+            ))
+        };
+        let label = |name: String| RiscvInstruction::Pseudo(PseudoInstruction::Label { name });
         let original_wait_opcode = candidate.harts[victim_hart][wait_slot]
             .instruction
             .sequence_catalog_instruction_name()
@@ -4074,51 +4134,191 @@ pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
             })?
             .to_string();
 
-        let victim_prefix = vec![
-            protocol_li(
-                victim_scratch.address,
-                reservation_address,
-                LoadImmediatePurpose::BaseAddress,
-                random_config.isa_profile.xlen,
-            )?,
-            protocol_decode(
-                &format!("lr.w x0, (x{})", victim_scratch.address),
+        let mut victim_prefix = Vec::new();
+        if scenario.establishes_reservation() {
+            victim_prefix.extend([
+                protocol_li(
+                    victim_scratch.address,
+                    reservation_address,
+                    LoadImmediatePurpose::BaseAddress,
+                    random_config.isa_profile.xlen,
+                )?,
+                protocol_decode(
+                    &format!("lr.w x0, (x{})", victim_scratch.address),
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+            ]);
+        }
+        if scenario.invalidates_reservation_before_wait() {
+            victim_prefix.push(protocol_decode(
+                &format!("sc.w x0, x0, (x{})", victim_scratch.address),
                 random_config.isa_profile.xlen,
                 "cross-hart Zawrs protocol",
-            )?,
-        ];
+            )?);
+        }
+        if let Some(ready_address) = ready_address {
+            victim_prefix.extend([
+                protocol_li(
+                    victim_scratch.address,
+                    ready_address,
+                    LoadImmediatePurpose::BaseAddress,
+                    random_config.isa_profile.xlen,
+                )?,
+                protocol_li(
+                    victim_scratch.signal,
+                    1,
+                    LoadImmediatePurpose::Generic,
+                    random_config.isa_profile.xlen,
+                )?,
+                protocol_decode(
+                    &format!(
+                        "sw x{}, 0(x{})",
+                        victim_scratch.signal, victim_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+                protocol_decode(
+                    "fence rw, rw",
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+            ]);
+        }
         candidate.harts[victim_hart][wait_slot]
             .pre_instructions
             .splice(0..0, victim_prefix);
-        let writer_prefix = vec![
-            protocol_li(
-                writer_scratch.counter,
-                u64::from(delay_budget),
-                LoadImmediatePurpose::Generic,
-                random_config.isa_profile.xlen,
-            )?,
-            label,
-            protocol_decode(
-                &format!(
-                    "addi x{}, x{}, -1",
-                    writer_scratch.counter, writer_scratch.counter
-                ),
-                random_config.isa_profile.xlen,
-                "cross-hart Zawrs protocol",
-            )?,
-            RiscvInstruction::Pseudo(PseudoInstruction::BranchNotZero {
-                rs: IntegerRegister::new(writer_scratch.counter).map_err(|error| {
-                    RandomGenerationError::new(
-                        "cross-hart Zawrs protocol",
-                        format!("invalid delay helper: {error}"),
-                    )
-                })?,
-                label: delay_label,
-            }),
-        ];
+        let writer_prefix = if let Some(ready_address) = ready_address {
+            vec![
+                protocol_li(
+                    writer_scratch.address,
+                    ready_address,
+                    LoadImmediatePurpose::BaseAddress,
+                    random_config.isa_profile.xlen,
+                )?,
+                protocol_li(
+                    writer_scratch.counter,
+                    u64::from(budget),
+                    LoadImmediatePurpose::Generic,
+                    random_config.isa_profile.xlen,
+                )?,
+                label(delay_label.clone()),
+                protocol_decode(
+                    &format!(
+                        "lw x{}, 0(x{})",
+                        writer_scratch.loaded, writer_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+                branch_not_zero(writer_scratch.loaded, writer_ready_label.clone())?,
+                protocol_decode(
+                    &format!(
+                        "addi x{}, x{}, -1",
+                        writer_scratch.counter, writer_scratch.counter
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+                branch_not_zero(writer_scratch.counter, delay_label.clone())?,
+                label(writer_ready_label),
+                protocol_decode(
+                    "fence rw, rw",
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+            ]
+        } else {
+            vec![
+                protocol_li(
+                    writer_scratch.counter,
+                    u64::from(budget),
+                    LoadImmediatePurpose::Generic,
+                    random_config.isa_profile.xlen,
+                )?,
+                label(delay_label.clone()),
+                protocol_decode(
+                    &format!(
+                        "addi x{}, x{}, -1",
+                        writer_scratch.counter, writer_scratch.counter
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart Zawrs protocol",
+                )?,
+                branch_not_zero(writer_scratch.counter, delay_label)?,
+            ]
+        };
         candidate.harts[writer_hart][writer_slot]
             .pre_instructions
             .splice(0..0, writer_prefix);
+        if let Some(acknowledge_address) = acknowledge_address {
+            candidate.harts[writer_hart][writer_slot]
+                .post_instructions
+                .extend([
+                    protocol_decode(
+                        "fence rw, rw",
+                        random_config.isa_profile.xlen,
+                        "cross-hart Zawrs protocol",
+                    )?,
+                    protocol_li(
+                        writer_scratch.address,
+                        acknowledge_address,
+                        LoadImmediatePurpose::BaseAddress,
+                        random_config.isa_profile.xlen,
+                    )?,
+                    protocol_li(
+                        writer_scratch.signal,
+                        1,
+                        LoadImmediatePurpose::Generic,
+                        random_config.isa_profile.xlen,
+                    )?,
+                    protocol_decode(
+                        &format!(
+                            "sw x{}, 0(x{})",
+                            writer_scratch.signal, writer_scratch.address
+                        ),
+                        random_config.isa_profile.xlen,
+                        "cross-hart Zawrs protocol",
+                    )?,
+                ]);
+            candidate.harts[victim_hart][wait_slot]
+                .post_instructions
+                .extend([
+                    protocol_li(
+                        victim_scratch.address,
+                        acknowledge_address,
+                        LoadImmediatePurpose::BaseAddress,
+                        random_config.isa_profile.xlen,
+                    )?,
+                    protocol_li(
+                        victim_scratch.counter,
+                        u64::from(budget),
+                        LoadImmediatePurpose::Generic,
+                        random_config.isa_profile.xlen,
+                    )?,
+                    label(victim_ack_loop.clone()),
+                    protocol_decode(
+                        &format!(
+                            "lw x{}, 0(x{})",
+                            victim_scratch.loaded, victim_scratch.address
+                        ),
+                        random_config.isa_profile.xlen,
+                        "cross-hart Zawrs protocol",
+                    )?,
+                    branch_not_zero(victim_scratch.loaded, victim_ack_done.clone())?,
+                    protocol_decode(
+                        &format!(
+                            "addi x{}, x{}, -1",
+                            victim_scratch.counter, victim_scratch.counter
+                        ),
+                        random_config.isa_profile.xlen,
+                        "cross-hart Zawrs protocol",
+                    )?,
+                    branch_not_zero(victim_scratch.counter, victim_ack_loop)?,
+                    label(victim_ack_done),
+                ]);
+        }
 
         reserved[victim_hart].insert(wait_slot);
         reserved[writer_hart].insert(writer_slot);
@@ -4139,9 +4339,37 @@ pub fn append_bounded_cross_hart_zawrs_protocols_with_rng<R: rand::Rng>(
                 writer_slot,
                 original_typed_writer_opcode: original_writer_opcode,
                 reservation_address,
-                delay_budget,
+                delay_budget: if scenario.uses_ready_handshake() {
+                    0
+                } else {
+                    budget
+                },
                 victim_address_register: victim_scratch.address,
                 writer_delay_register: writer_scratch.counter,
+                reservation_state_before_wait: if !scenario.establishes_reservation() {
+                    CrossHartZawrsReservationState::NotEstablished
+                } else if scenario.invalidates_reservation_before_wait() {
+                    CrossHartZawrsReservationState::InvalidatedBeforeWait
+                } else {
+                    CrossHartZawrsReservationState::EstablishedBeforeWait
+                },
+                ready_address,
+                acknowledge_address,
+                handshake_poll_budget: if scenario.uses_ready_handshake() {
+                    budget
+                } else {
+                    0
+                },
+                writer_access_width_bytes: 4,
+                victim_helper_registers: victim_scratch.registers(),
+                writer_helper_registers: writer_scratch.registers(),
+                continuation_policy: if scenario.establishes_reservation()
+                    && !scenario.invalidates_reservation_before_wait()
+                {
+                    CrossHartZawrsContinuationPolicy::ShortTimeoutSpuriousOrExternalStore
+                } else {
+                    CrossHartZawrsContinuationPolicy::ShortTimeoutOrSpuriousReturn
+                },
             });
     }
     candidate.plan.generator_loops_are_bounded = true;
@@ -4202,10 +4430,24 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
         if rng.random::<bool>() {
             std::mem::swap(&mut victim_hart, &mut aggressor_hart);
         }
-        let width = match capabilities.xlen {
+        let victim_width = match capabilities.xlen {
             XLen::X32 => ProtocolWidth::Word,
             XLen::X64 if rng.random::<bool>() => ProtocolWidth::Word,
             XLen::X64 => ProtocolWidth::Doubleword,
+        };
+        if capabilities.xlen == XLen::X32 && scenario.uses_mixed_width_writer() {
+            return Err(RandomGenerationError::new(
+                "cross-hart LR/SC protocol",
+                format!("{scenario:?} is an RV64-only mixed-width scenario"),
+            ));
+        }
+        let writer_width = if scenario.uses_mixed_width_writer() {
+            match victim_width {
+                ProtocolWidth::Word => ProtocolWidth::Doubleword,
+                ProtocolWidth::Doubleword => ProtocolWidth::Word,
+            }
+        } else {
+            victim_width
         };
         let ordering = |rng: &mut R| ORDERINGS[rng.random_range(0..ORDERINGS.len())];
         let poll_budget = rng.random_range(config.poll_budget_range.0..=config.poll_budget_range.1);
@@ -4216,7 +4458,8 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
         let (victim, aggressor) = build_bounded_lr_sc_protocol(
             pair_index,
             scenario,
-            width,
+            victim_width,
+            writer_width,
             config.lr_sc_reservation_set_strategy,
             [ordering(rng), ordering(rng), ordering(rng), ordering(rng)],
             data_value,
@@ -4260,7 +4503,7 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
                 reservation_set_strategy: config.lr_sc_reservation_set_strategy,
                 writer_address_offset: if scenario.writes_different_address_within_reservation_set()
                 {
-                    width.bytes()
+                    victim_width.bytes()
                 } else {
                     0
                 },
@@ -4268,10 +4511,29 @@ pub fn append_bounded_cross_hart_lr_sc_protocols_with_rng<R: rand::Rng>(
                 victim_slot,
                 aggressor_hart_id: aggressor_hart as u32,
                 aggressor_slot,
-                access_width_bytes: width.bytes(),
+                access_width_bytes: victim_width.bytes(),
+                victim_access_width_bytes: victim_width.bytes(),
+                writer_access_width_bytes: writer_width.bytes(),
                 victim_mnemonic,
                 aggressor_mnemonic,
                 poll_budget,
+                writer_interference_count: u32::from(scenario.has_reservation_set_writer()),
+                writer_stops_before_victim_retry: scenario.writer_stops_before_victim_retry(),
+                victim_retry_budget: if scenario.uses_finite_victim_retry() {
+                    poll_budget
+                } else {
+                    0
+                },
+                request_label: format!(".Lriscv_cross_hart_lr_sc_{pair_index}_request"),
+                acknowledge_label: format!(".Lriscv_cross_hart_lr_sc_{pair_index}_acknowledge"),
+                writer_done_label: format!(".Lriscv_cross_hart_lr_sc_{pair_index}_writer_done"),
+                victim_helper_registers: scratch.registers(),
+                aggressor_helper_registers: scratch.registers(),
+                expected_sc_policy: if scenario.uses_finite_victim_retry() {
+                    CrossHartScPolicy::FiniteRetryRecordOnly
+                } else {
+                    CrossHartScPolicy::SingleAttemptRecordOnly
+                },
             });
     }
     program.plan.final_slot_counts = program.harts.iter().map(Vec::len).collect();
@@ -4298,6 +4560,17 @@ fn validate_protocol_capabilities(
         return Err(RandomGenerationError::new(
             "cross-hart LR/SC protocol",
             "an AMO writer was requested but Zaamo was not present in the exact enabled extension set",
+        ));
+    }
+    if capabilities.xlen == XLen::X32
+        && config
+            .cross_hart_lr_sc_scenarios
+            .iter()
+            .any(|scenario| scenario.uses_mixed_width_writer())
+    {
+        return Err(RandomGenerationError::new(
+            "cross-hart LR/SC protocol",
+            "mixed-width overlapping LR/SC interference scenarios require RV64",
         ));
     }
     match config.lr_sc_reservation_set_strategy {
@@ -4385,7 +4658,8 @@ fn choose_protocol_scratch<R: rand::Rng>(
 fn build_bounded_lr_sc_protocol(
     pair_index: usize,
     scenario: CrossHartLrScScenario,
-    width: ProtocolWidth,
+    victim_width: ProtocolWidth,
+    writer_width: ProtocolWidth,
     reservation_strategy: Option<LrScReservationSetStrategy>,
     orderings: [&str; 4],
     data_value: i64,
@@ -4461,11 +4735,15 @@ fn build_bounded_lr_sc_protocol(
     let aggressor_write = format!("{prefix}_aggressor_write");
     let aggressor_retry = format!("{prefix}_aggressor_sc_retry");
     let aggressor_failed = format!("{prefix}_aggressor_sc_failed");
-    let aggressor_done = format!("{prefix}_aggressor_sc_done");
+    let writer_done = format!("{prefix}_writer_done");
+    let victim_retry_setup = format!("{prefix}_victim_retry_setup");
+    let victim_retry = format!("{prefix}_victim_retry");
+    let victim_retry_failed = format!("{prefix}_victim_retry_failed");
+    let victim_retry_done = format!("{prefix}_victim_retry_done");
     let region_bytes = match reservation_strategy {
         Some(LrScReservationSetStrategy::NaturallyAligned64Bytes) => 64,
         Some(LrScReservationSetStrategy::NaturallyAligned128Bytes) => 128,
-        _ => width.bytes(),
+        _ => victim_width.bytes().max(writer_width.bytes()),
     };
 
     let mut victim_pre = vec![
@@ -4478,11 +4756,11 @@ fn build_bounded_lr_sc_protocol(
     if scenario.writes_different_address_within_reservation_set() {
         victim_pre.extend([
             pseudo(PseudoInstruction::ZeroFill {
-                bytes: u32::from(width.bytes()),
+                bytes: u32::from(victim_width.bytes().max(writer_width.bytes())),
             }),
             label(&writer),
             pseudo(PseudoInstruction::ZeroFill {
-                bytes: u32::from(region_bytes - width.bytes()),
+                bytes: u32::from(region_bytes - victim_width.bytes().max(writer_width.bytes())),
             }),
         ]);
     } else {
@@ -4500,7 +4778,7 @@ fn build_bounded_lr_sc_protocol(
         li(scratch.data, data_value)?,
         decode(&format!(
             "lr.{}{} x0, (x{})",
-            width.suffix(),
+            victim_width.suffix(),
             orderings[0],
             scratch.target_base
         ))?,
@@ -4527,11 +4805,11 @@ fn build_bounded_lr_sc_protocol(
         label(&victim_continue),
         decode("fence rw, rw")?,
     ]);
-    let victim = InstructionSequence {
+    let mut victim = InstructionSequence {
         pre_instructions: victim_pre,
         instruction: decode(&format!(
             "sc.{}{} x{}, x{}, (x{})",
-            width.suffix(),
+            victim_width.suffix(),
             orderings[1],
             scratch.status,
             scratch.data,
@@ -4539,6 +4817,38 @@ fn build_bounded_lr_sc_protocol(
         ))?,
         post_instructions: Vec::new(),
     };
+    if scenario.uses_finite_victim_retry() {
+        victim.post_instructions.extend([
+            bnez(scratch.status, &victim_retry_setup)?,
+            jump(&victim_retry_done),
+            label(&victim_retry_setup),
+            li(scratch.counter, i64::from(poll_budget))?,
+            label(&victim_retry),
+            decode(&format!(
+                "lr.{}{} x0, (x{})",
+                victim_width.suffix(),
+                orderings[0],
+                scratch.target_base
+            ))?,
+            decode(&format!(
+                "sc.{}{} x{}, x{}, (x{})",
+                victim_width.suffix(),
+                orderings[1],
+                scratch.status,
+                scratch.data,
+                scratch.target_base
+            ))?,
+            bnez(scratch.status, &victim_retry_failed)?,
+            jump(&victim_retry_done),
+            label(&victim_retry_failed),
+            decode(&format!(
+                "addi x{}, x{}, -1",
+                scratch.counter, scratch.counter
+            ))?,
+            bnez(scratch.counter, &victim_retry)?,
+            label(&victim_retry_done),
+        ]);
+    }
 
     let mut aggressor_pre = vec![
         lla(scratch.target_base, &writer)?,
@@ -4559,15 +4869,16 @@ fn build_bounded_lr_sc_protocol(
         label(&aggressor_write),
     ];
     let main_assembly = match protocol_writer(scenario) {
+        ProtocolWriter::None => "fence rw, rw".to_string(),
         ProtocolWriter::Store => format!(
             "s{} x{}, 0(x{})",
-            width.suffix(),
+            writer_width.suffix(),
             scratch.data,
             scratch.target_base
         ),
         ProtocolWriter::Amo => format!(
             "amoswap.{} x0, x{}, (x{})",
-            width.suffix(),
+            writer_width.suffix(),
             scratch.data,
             scratch.target_base
         ),
@@ -4577,14 +4888,14 @@ fn build_bounded_lr_sc_protocol(
                 label(&aggressor_retry),
                 decode(&format!(
                     "lr.{}{} x0, (x{})",
-                    width.suffix(),
+                    writer_width.suffix(),
                     orderings[2],
                     scratch.target_base
                 ))?,
             ]);
             format!(
                 "sc.{}{} x{}, x{}, (x{})",
-                width.suffix(),
+                writer_width.suffix(),
                 orderings[3],
                 scratch.status,
                 scratch.data,
@@ -4596,17 +4907,17 @@ fn build_bounded_lr_sc_protocol(
     if protocol_writer(scenario) == ProtocolWriter::StoreConditional {
         aggressor_post.extend([
             bnez(scratch.status, &aggressor_failed)?,
-            jump(&aggressor_done),
+            jump(&writer_done),
             label(&aggressor_failed),
             decode(&format!(
                 "addi x{}, x{}, -1",
                 scratch.counter, scratch.counter
             ))?,
             bnez(scratch.counter, &aggressor_retry)?,
-            label(&aggressor_done),
         ]);
     }
     aggressor_post.extend([
+        label(&writer_done),
         decode("fence rw, rw")?,
         lla(scratch.handshake_base, &acknowledge)?,
         li(scratch.signal_value, 1)?,
@@ -8552,7 +8863,7 @@ mod tests {
             &mut StdRng::seed_from_u64(0x5a41_5752_535f_4341),
         )
         .expect_err("missing explicit Zawrs capability must reject the family");
-        assert!(error.to_string().contains("explicit Zawrs and Zalrsc"));
+        assert!(error.to_string().contains("explicit Zawrs capability"));
         assert_eq!(
             program, original,
             "capability failure must be transactional"
@@ -8602,6 +8913,125 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(writer_prefix.iter().any(|line| line.ends_with(", 7")));
         assert!(writer_prefix.iter().any(|line| line.starts_with("bnez ")));
+        assert!(program.plan.generator_loops_are_bounded);
+    }
+
+    #[test]
+    fn cross_hart_zawrs_family_records_every_reservation_and_handshake_domain() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (9, 9);
+        multihart.cross_hart_zawrs_config = Some(CrossHartZawrsConfig {
+            pair_count: CrossHartZawrsScenario::ALL.len(),
+            scenarios: CrossHartZawrsScenario::ALL.to_vec(),
+        });
+        let waits = (0..CrossHartZawrsScenario::ALL.len())
+            .map(|_| {
+                InstructionSequence::new(
+                    RiscvInstruction::decode_asm_with_context("wrs.sto", IsaDecodeContext::RV64)
+                        .expect("decode typed WRS.STO"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let writers = (0..CrossHartZawrsScenario::ALL.len())
+            .map(|index| memory_sequence("sw x8, 0(x5)", 0x8080 + index as u64 * 8))
+            .collect::<Vec<_>>();
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![waits, writers],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5a41_5752_535f_414c),
+        )
+        .expect("base family streams");
+
+        append_bounded_cross_hart_zawrs_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: false,
+                zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
+                zalrsc: true,
+                zaamo: false,
+                za64rs: false,
+                za128rs: false,
+                zawrs: true,
+            },
+            &mut StdRng::seed_from_u64(0x5a41_5752_535f_4d58),
+        )
+        .expect("complete bounded Zawrs family");
+
+        assert_eq!(
+            program.plan.cross_hart_zawrs_protocols.len(),
+            CrossHartZawrsScenario::ALL.len()
+        );
+        let by_scenario = program
+            .plan
+            .cross_hart_zawrs_protocols
+            .iter()
+            .map(|record| (record.scenario, record))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(by_scenario.len(), CrossHartZawrsScenario::ALL.len());
+
+        let no_reservation = by_scenario[&CrossHartZawrsScenario::NoReservationShortTimeout];
+        assert_eq!(
+            no_reservation.reservation_state_before_wait,
+            CrossHartZawrsReservationState::NotEstablished
+        );
+        let no_reservation_victim =
+            &program.harts[no_reservation.victim_hart_id as usize][no_reservation.wait_slot];
+        assert!(
+            no_reservation_victim
+                .pre_instructions
+                .iter()
+                .all(|instruction| !instruction.to_string().starts_with("lr.w "))
+        );
+
+        let invalidated = by_scenario[&CrossHartZawrsScenario::ReservationAlreadyInvalidated];
+        assert_eq!(
+            invalidated.reservation_state_before_wait,
+            CrossHartZawrsReservationState::InvalidatedBeforeWait
+        );
+        let invalidated_victim =
+            &program.harts[invalidated.victim_hart_id as usize][invalidated.wait_slot];
+        assert!(
+            invalidated_victim
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("sc.w x0, x0"))
+        );
+
+        let ready = by_scenario[&CrossHartZawrsScenario::ExternalStoreAfterReady];
+        assert!(ready.ready_address.is_some());
+        assert!(ready.acknowledge_address.is_some());
+        assert_ne!(ready.ready_address, ready.acknowledge_address);
+        assert_eq!(ready.delay_budget, 0);
+        assert_eq!(ready.handshake_poll_budget, 9);
+        let ready_victim = &program.harts[ready.victim_hart_id as usize][ready.wait_slot];
+        let ready_writer = &program.harts[ready.writer_hart_id as usize][ready.writer_slot];
+        assert!(
+            ready_victim
+                .post_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("bnez "))
+        );
+        assert!(
+            ready_writer
+                .pre_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("bnez "))
+        );
+        assert!(
+            ready_writer
+                .post_instructions
+                .iter()
+                .any(|instruction| instruction.to_string().starts_with("sw "))
+        );
         assert!(program.plan.generator_loops_are_bounded);
     }
 
@@ -9375,5 +9805,151 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("addi x") && line.ends_with(", -1"))
         );
+    }
+
+    #[test]
+    fn cross_hart_lr_sc_progress_and_mixed_width_domains_are_typed_and_bounded() {
+        let random = RandomConfig::default();
+        let scenarios = CrossHartLrScScenario::ALL_PROGRESS_AND_WIDTH.to_vec();
+        let config = MultihartSequenceConfig {
+            interaction_slot_ratio: 0.0,
+            correlated_register_slot_ratio: 0.0,
+            cross_hart_lr_sc_pair_count: scenarios.len(),
+            cross_hart_lr_sc_scenarios: scenarios,
+            lr_sc_reservation_set_strategy: Some(LrScReservationSetStrategy::ExactAccess),
+            poll_budget_range: (5, 5),
+            ..MultihartSequenceConfig::default()
+        };
+        let empty_program = || MultihartInstructionProgram {
+            harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 4,
+                interaction_graph: Some(MultihartInteractionGraph::AllPairs),
+                original_slot_counts: vec![0; 4],
+                final_slot_counts: vec![0; 4],
+                shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                protected_sequence_indices: vec![BTreeSet::new(); 4],
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let mut program = empty_program();
+        append_bounded_cross_hart_lr_sc_protocols_with_rng(
+            &mut program,
+            &random,
+            &config,
+            MultihartIsaCapabilities {
+                xlen: XLen::X64,
+                zicsr: false,
+                zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
+                zalrsc: true,
+                zaamo: true,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x4c52_5343_5052_4f47),
+        )
+        .expect("RV64 progress and mixed-width protocols");
+
+        let by_scenario = program
+            .plan
+            .cross_hart_lr_sc_protocols
+            .iter()
+            .map(|record| (record.scenario, record))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            by_scenario.len(),
+            CrossHartLrScScenario::ALL_PROGRESS_AND_WIDTH.len()
+        );
+        for scenario in [
+            CrossHartLrScScenario::ExternalMixedWidthStoreForcesFailure,
+            CrossHartLrScScenario::ExternalMixedWidthAmoForcesFailure,
+        ] {
+            let record = by_scenario[&scenario];
+            assert_ne!(
+                record.victim_access_width_bytes,
+                record.writer_access_width_bytes
+            );
+            assert_eq!(
+                [
+                    record.victim_access_width_bytes,
+                    record.writer_access_width_bytes
+                ]
+                .into_iter()
+                .collect::<HashSet<_>>(),
+                HashSet::from([4, 8])
+            );
+            assert_eq!(record.writer_interference_count, 1);
+            assert_eq!(
+                record.expected_sc_policy,
+                CrossHartScPolicy::SingleAttemptRecordOnly
+            );
+        }
+        let stopped = by_scenario[&CrossHartLrScScenario::ExternalStoreThenFiniteRetry];
+        assert!(stopped.writer_stops_before_victim_retry);
+        assert_eq!(stopped.writer_interference_count, 1);
+        assert_eq!(stopped.victim_retry_budget, 5);
+        assert_eq!(
+            stopped.expected_sc_policy,
+            CrossHartScPolicy::FiniteRetryRecordOnly
+        );
+        let no_writer = by_scenario[&CrossHartLrScScenario::NoExternalWriterFiniteRetry];
+        assert_eq!(no_writer.writer_interference_count, 0);
+        assert_eq!(no_writer.aggressor_mnemonic, "fence rw, rw");
+        assert_eq!(no_writer.victim_retry_budget, 5);
+        assert!(program.plan.generator_loops_are_bounded);
+
+        for record in program.plan.cross_hart_lr_sc_protocols.iter() {
+            assert_eq!(record.access_width_bytes, record.victim_access_width_bytes);
+            assert_eq!(record.victim_helper_registers.len(), 7);
+            assert_eq!(record.aggressor_helper_registers.len(), 7);
+            let all_lines = program.harts[record.victim_hart_id as usize][record.victim_slot]
+                .pre_instructions
+                .iter()
+                .chain(std::iter::once(
+                    &program.harts[record.victim_hart_id as usize][record.victim_slot].instruction,
+                ))
+                .chain(
+                    program.harts[record.victim_hart_id as usize][record.victim_slot]
+                        .post_instructions
+                        .iter(),
+                )
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            assert!(
+                all_lines
+                    .iter()
+                    .any(|line| line == &format!("{}:", record.request_label))
+            );
+        }
+
+        let mut rv32_program = empty_program();
+        let original = rv32_program.clone();
+        let error = append_bounded_cross_hart_lr_sc_protocols_with_rng(
+            &mut rv32_program,
+            &random,
+            &config,
+            MultihartIsaCapabilities {
+                xlen: XLen::X32,
+                zicsr: false,
+                zifencei: false,
+                zimop: false,
+                zicfiss: false,
+                supervisor_mode: false,
+                zalrsc: true,
+                zaamo: true,
+                za64rs: false,
+                za128rs: false,
+                zawrs: false,
+            },
+            &mut StdRng::seed_from_u64(0x4c52_5343_3332_4d58),
+        )
+        .expect_err("mixed-width LR/SC pressure is RV64-only");
+        assert!(error.to_string().contains("require RV64"));
+        assert_eq!(rv32_program, original);
     }
 }

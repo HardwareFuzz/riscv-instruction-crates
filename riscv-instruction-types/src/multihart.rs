@@ -125,9 +125,46 @@ pub struct CrossHartLrScProtocolRecord {
     pub aggressor_hart_id: u32,
     pub aggressor_slot: usize,
     pub access_width_bytes: u16,
+    /// Width of the victim LR/SC access.  `access_width_bytes` is retained as
+    /// the compatibility alias for this field in older serialized reports.
+    #[serde(default)]
+    pub victim_access_width_bytes: u16,
+    /// Width of the peer operation.  Mixed-width scenarios use the other
+    /// legal RV64 width while preserving overlap with the victim access.
+    #[serde(default)]
+    pub writer_access_width_bytes: u16,
     pub victim_mnemonic: String,
     pub aggressor_mnemonic: String,
     pub poll_budget: u32,
+    #[serde(default)]
+    pub writer_interference_count: u32,
+    #[serde(default)]
+    pub writer_stops_before_victim_retry: bool,
+    #[serde(default)]
+    pub victim_retry_budget: u32,
+    #[serde(default)]
+    pub request_label: String,
+    #[serde(default)]
+    pub acknowledge_label: String,
+    #[serde(default)]
+    pub writer_done_label: String,
+    #[serde(default)]
+    pub victim_helper_registers: [u8; 7],
+    #[serde(default)]
+    pub aggressor_helper_registers: [u8; 7],
+    #[serde(default)]
+    pub expected_sc_policy: CrossHartScPolicy,
+}
+
+/// What the execution harness may infer from SC status values in a generated
+/// multi-hart capsule.  The current termination-focused runner records status
+/// writes but deliberately does not use one Spike interleaving as an RVWMO
+/// correctness oracle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CrossHartScPolicy {
+    #[default]
+    SingleAttemptRecordOnly,
+    FiniteRetryRecordOnly,
 }
 
 /// One finite two-sided launch rendezvous attached to an existing coupled
@@ -347,6 +384,37 @@ pub struct CrossHartZawrsProtocolRecord {
     pub delay_budget: u32,
     pub victim_address_register: u8,
     pub writer_delay_register: u8,
+    #[serde(default)]
+    pub reservation_state_before_wait: CrossHartZawrsReservationState,
+    #[serde(default)]
+    pub ready_address: Option<u64>,
+    #[serde(default)]
+    pub acknowledge_address: Option<u64>,
+    #[serde(default)]
+    pub handshake_poll_budget: u32,
+    #[serde(default)]
+    pub writer_access_width_bytes: u16,
+    #[serde(default)]
+    pub victim_helper_registers: [u8; 4],
+    #[serde(default)]
+    pub writer_helper_registers: [u8; 4],
+    #[serde(default)]
+    pub continuation_policy: CrossHartZawrsContinuationPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CrossHartZawrsReservationState {
+    #[default]
+    NotEstablished,
+    EstablishedBeforeWait,
+    InvalidatedBeforeWait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CrossHartZawrsContinuationPolicy {
+    #[default]
+    ShortTimeoutOrSpuriousReturn,
+    ShortTimeoutSpuriousOrExternalStore,
 }
 
 /// Same-cache-block CBO/observer pair with a bounded launch rendezvous.

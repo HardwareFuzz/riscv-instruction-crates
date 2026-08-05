@@ -129,10 +129,24 @@ data/flag store；另一个 hart 保留原始 typed word load，并在它之前�
 plan 记录两个原始 opcode、两个 slot、data/flag 地址、helper registers 和 poll budget。observer 即使
 永远看不到 flag 也会在预算耗尽后执行原 load，不会卡住程序。
 
-可选 `CrossHartZawrsConfig` 只为原始 typed `wrs.sto` 建立 `LR.W reservation + external plain-store`
-场景。writer delay 有本地 countdown，WRS.STO 自身有短 timeout；`wrs.nto` 继续使用 supervisor-TW trap
-capsule，因为缺席 writer 时不能为它构造无条件终止保证。该 family 要求调用者显式提供 Zawrs 与
-Zalrsc capability，不从使用关系推导依赖。
+可选 `CrossHartZawrsConfig` 现在一次覆盖四个 WRS.STO 执行域，而不是只靠“先 LR、peer 延迟后写”这一种
+时间碰运气的形状：`ShortTimeoutExternalStore` 保留原有压力；`NoReservationShortTimeout` 明确不建立
+reservation；`ReservationAlreadyInvalidated` 用一次 SC.W 明确消费 reservation；
+`ExternalStoreAfterReady` 在 victim 建立 LR.W 后发布 ready，writer 用本地 countdown 轮询后执行原始
+typed store，再发布 acknowledge，victim 也只做有限 acknowledge poll。plan 会保存 reservation 状态、
+ready/ack 地址、两侧四个 helper register、writer width、delay/poll budget 和 continuation policy。
+WRS.STO 允许 spurious return，所以即使 ready 场景中 target 返回，也只证明程序继续运行，不能反推一定是
+peer store 唤醒。只有实际建立 reservation 的三个场景要求 exact Zalrsc；无 reservation 场景只要求 exact
+Zawrs。`wrs.nto` 继续使用 supervisor-TW trap capsule，因为缺席 writer 时不能为它构造普遍的有限等待
+保证。
+
+LR/SC family 也新增了四个按 family 驱动的轴：RV64 的 `LR.W/SC.W + SD/AMO.D` 与
+`LR.D/SC.D + SW/AMO.W` overlapping mixed-width pressure；peer 只干扰一次后停止、victim 做有限 retry；
+以及 peer 完全不写 reservation set、只完成有限 handshake 的 control case。机器可读 record 分开保存
+victim/writer width、干扰次数、writer 是否在 retry 前停止、victim retry budget、request/ack/done labels、
+两侧 helper registers 和 `CrossHartScPolicy`。所有 SC status 都是 record-only 执行证据；本阶段不把一次
+Spike scheduling 下的成功/失败值升级成 RVWMO oracle。RV32 请求 mixed-width 场景会在修改 program 前
+结构化拒绝，不会静默退化成同宽访问。
 
 仅仅把两个相关 target 放在各自 stream 的相似 slot，并不能保证它们在真实执行时间上接近：trap、cache
 miss、不同长度的 capsule 都会让 hart 逐渐漂移。因此计划会从真实 memory-coupled pair 中随机抽取一部分，
