@@ -4760,8 +4760,23 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             XLen::X32 => 0xeca8_0000 | pair_index as u64,
             XLen::X64 => 0xeca8_6420_ffff_0000 | pair_index as u64,
         };
-        let initial_leaf_pte_flag_bits = scenario.initial_leaf_pte_flag_bits();
-        let replacement_leaf_pte_flag_bits = scenario.replacement_leaf_pte_flag_bits();
+        // G-stage permission checks always treat the effective privilege as
+        // U-mode.  Consequently every valid G-stage leaf (including the
+        // executable identity superpage) must carry PTE.U; leaving the host /
+        // VS-stage 0xc7 flags unchanged would turn the intended load fault
+        // capsule into an instruction guest-page fault before its target.
+        let valid_leaf_pte_flag_bits =
+            if translation_stage == CrossHartActiveTranslationStage::GStage {
+                0xd7
+            } else {
+                0xc7
+            };
+        let initial_leaf_pte_flag_bits = (scenario.initial_leaf_pte_flag_bits() != 0)
+            .then_some(valid_leaf_pte_flag_bits)
+            .unwrap_or(0);
+        let replacement_leaf_pte_flag_bits = (scenario.replacement_leaf_pte_flag_bits() != 0)
+            .then_some(valid_leaf_pte_flag_bits)
+            .unwrap_or(0);
         let fault_expectation = if translation_stage == CrossHartActiveTranslationStage::GStage {
             ActiveSatpLoadExpectation::LoadGuestPageFaultAndResume
         } else {
@@ -4939,8 +4954,14 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 root_shift - 2
             ))?,
             decode(&format!(
-                "ori x{}, x{}, 207",
-                invalidator_scratch.data, invalidator_scratch.data
+                "ori x{}, x{}, {}",
+                invalidator_scratch.data,
+                invalidator_scratch.data,
+                if translation_stage == CrossHartActiveTranslationStage::GStage {
+                    0xdf
+                } else {
+                    0xcf
+                }
             ))?,
             decode(&format!(
                 "{entry_store} x{}, 0(x{})",
@@ -11282,6 +11303,26 @@ mod tests {
                     }
                 );
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                let expected_valid_leaf_flags =
+                    if translation_stage == CrossHartActiveTranslationStage::GStage {
+                        0xd7
+                    } else {
+                        0xc7
+                    };
+                match record.scenario {
+                    CrossHartActiveSatpScenario::ValidToInvalid => {
+                        assert_eq!(record.initial_leaf_pte_flag_bits, expected_valid_leaf_flags);
+                        assert_eq!(record.replacement_leaf_pte_flag_bits, 0);
+                    }
+                    CrossHartActiveSatpScenario::InvalidToValid => {
+                        assert_eq!(record.initial_leaf_pte_flag_bits, 0);
+                        assert_eq!(
+                            record.replacement_leaf_pte_flag_bits,
+                            expected_valid_leaf_flags
+                        );
+                    }
+                    CrossHartActiveSatpScenario::ValidToValidRemap => unreachable!(),
+                }
                 assert_eq!(record.invalidator_state_helper_registers.len(), 13);
                 assert!(record.active_translation_mapping);
                 assert!(record.local_invalidation_only);
