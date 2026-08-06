@@ -229,6 +229,8 @@ invalidation；SINVAL/HINVAL仅保留规范要求的 `sfence.w.inval`/`sfence.in
 non-leaf change使用 `x0` address operand，identifier值即使为 0 也由非零 GPR承载，并且不会把 hart-local
 identifier recycle误写成 IPI remote shootdown。record显式保存 root B/middle/leaf labels、recycled
 identifier、root大小、同 alias、不同 root及 root switch先于原 target等机器可检查事实。
+由于 peer acknowledge wait刻意有有限上限，root B的第二次 load policy明确记录为“正常退役或对应 stage的
+load page fault/load guest-page fault后恢复”；预算耗尽不能被错误标成缺失 target，也不能让程序无限等待。
 
 `CrossHartActiveSatpConfig::remote_shootdown_ipi` 为同一个 active-translation family 增加真正的
 machine-software-interrupt 通知路径。生成器不猜 CLINT/ACLINT：调用者必须明确给出 MSIP MMIO base、每 hart
