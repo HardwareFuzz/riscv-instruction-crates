@@ -232,7 +232,10 @@ pub fn build_multihart_property_plan(
     }
     let (extensions, raw, expected_exception_policy, platform_contract) = match family {
         MultihartPropertyFamily::VectorMemory => (
-            vec!["I", "V", "Zicsr", "Zve64d", "Zvl128b", "F", "D"],
+            vec![
+                "I", "V", "Zicsr", "Zve64d", "Zve64f", "Zve64x", "Zve32f", "Zve32x", "Zvl128b",
+                "Zvl64b", "Zvl32b", "F", "D",
+            ],
             vec![vec!["vle8.v v1, (x14)"], vec!["sb x5, 0(x14)"]],
             "NO_UNEXPECTED_EXCEPTION",
             "VL=1, vstart=0, naturally mapped coherent RAM",
