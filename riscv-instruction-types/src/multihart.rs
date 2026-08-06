@@ -32,6 +32,65 @@ pub enum MultihartMemoryAccessClass {
     OtherFixedMemory,
 }
 
+/// Versioned memory-model litmus families owned by the instruction generator.
+/// The execution harness only supplies scheduling, memory mapping, markers,
+/// and Spike/DUT lifecycle; it must not recreate these target streams from
+/// mnemonic heuristics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartLitmusFamily {
+    Mp,
+    Sb,
+    Lb,
+    Iriw,
+    Wrc,
+    Rwc,
+    Dekker,
+}
+
+impl MultihartLitmusFamily {
+    pub const ALL: [Self; 7] = [
+        Self::Mp,
+        Self::Sb,
+        Self::Lb,
+        Self::Iriw,
+        Self::Wrc,
+        Self::Rwc,
+        Self::Dekker,
+    ];
+
+    pub const fn hart_count(self) -> usize {
+        match self {
+            Self::Iriw => 4,
+            _ => 2,
+        }
+    }
+
+    pub const fn model_name(self) -> &'static str {
+        match self {
+            Self::Mp => "MP",
+            Self::Sb => "SB",
+            Self::Lb => "LB",
+            Self::Iriw => "IRIW",
+            Self::Wrc => "WRC",
+            Self::Rwc => "RWC",
+            Self::Dekker => "DEKKER",
+        }
+    }
+}
+
+/// Provider-neutral, typed litmus target description.  Every string in
+/// `target_opcodes` is decoded by `riscv-instruction` before this record is
+/// returned; callers may render it, but may not replace it with another
+/// opcode when assembling a scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartLitmusPlan {
+    pub family: MultihartLitmusFamily,
+    pub model_version: String,
+    pub hart_count: usize,
+    pub target_opcodes: Vec<Vec<String>>,
+    pub expected_outcome_classes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneratedRegisterDependencyChain {
     pub pattern: RegisterDependencyPattern,

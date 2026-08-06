@@ -29,12 +29,12 @@ use riscv_instruction_types::{
     MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
     MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
     MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartLifecyclePlan, MultihartMemoryAccessClass,
-    MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract, MultihartMemoryObject,
-    MultihartMemoryOwnership, MultihartPmaDomain, MultihartSequenceConfig, MultihartSequencePlan,
-    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
-    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
-    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    MultihartIsaCapabilities, MultihartLifecyclePlan, MultihartLitmusFamily, MultihartLitmusPlan,
+    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract,
+    MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
     StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
     ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
     XLenImmediate,
@@ -121,6 +121,94 @@ pub fn build_multihart_lifecycle_plan(
 ) -> Result<MultihartLifecyclePlan, RandomGenerationError> {
     MultihartLifecyclePlan::new(hart_count, poll_budget, completion_owner_hart)
         .map_err(|error| RandomGenerationError::new("multihart lifecycle", error.to_string()))
+}
+
+/// Build one versioned litmus target domain from typed instruction decoders.
+/// The harness receives only the resulting canonical opcodes and is therefore
+/// unable to silently substitute a different target when a GNU assembler or
+/// Spike capability gap is encountered.
+pub fn build_multihart_litmus_plan(
+    family: MultihartLitmusFamily,
+) -> Result<MultihartLitmusPlan, RandomGenerationError> {
+    let sw_a = "sw x5, 0(x14)";
+    let sw_b = "sw x7, 0(x15)";
+    let lw_a = "lw x6, 0(x14)";
+    let lw_b = "lw x8, 0(x15)";
+    let fence = "fence rw, rw";
+    let raw = match family {
+        MultihartLitmusFamily::Mp | MultihartLitmusFamily::Sb | MultihartLitmusFamily::Dekker => {
+            vec![vec![sw_a, fence, lw_b], vec![sw_b, fence, lw_a]]
+        }
+        MultihartLitmusFamily::Lb => vec![vec![lw_a, sw_b], vec![lw_b, sw_a]],
+        MultihartLitmusFamily::Iriw => vec![
+            vec![sw_a, fence],
+            vec![sw_b, fence],
+            vec![lw_a, lw_b],
+            vec![lw_b, lw_a],
+        ],
+        MultihartLitmusFamily::Wrc => vec![vec![sw_a, fence, lw_b], vec![lw_a, fence, sw_b]],
+        MultihartLitmusFamily::Rwc => vec![vec![lw_a, fence, sw_b], vec![sw_b, fence, lw_a]],
+    };
+    if raw.len() != family.hart_count() {
+        return Err(RandomGenerationError::new(
+            "multihart litmus",
+            format!(
+                "family {} produced {} harts, expected {}",
+                family.model_name(),
+                raw.len(),
+                family.hart_count()
+            ),
+        ));
+    }
+    let context = IsaDecodeContext::RV64;
+    let target_opcodes = raw
+        .into_iter()
+        .enumerate()
+        .map(|(hart, instructions)| {
+            instructions
+                .into_iter()
+                .map(|assembly| {
+                    RiscvInstruction::decode_asm_with_context(assembly, context)
+                        .map(|instruction| instruction.to_string())
+                        .map_err(|error| {
+                            RandomGenerationError::new(
+                                "multihart litmus",
+                                format!(
+                                    "cannot decode {} hart {} target `{assembly}`: {error}",
+                                    family.model_name(),
+                                    hart
+                                ),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let expected_outcome_classes = match family {
+        MultihartLitmusFamily::Mp
+        | MultihartLitmusFamily::Sb
+        | MultihartLitmusFamily::Lb
+        | MultihartLitmusFamily::Dekker => vec![
+            "all-zero".to_string(),
+            "one-or-more-observers-see-publication".to_string(),
+        ],
+        MultihartLitmusFamily::Iriw => vec![
+            "both-observers-see-writer-order-0".to_string(),
+            "both-observers-see-writer-order-1".to_string(),
+            "observers-see-different-orders".to_string(),
+        ],
+        MultihartLitmusFamily::Wrc | MultihartLitmusFamily::Rwc => vec![
+            "reader-sees-release-publication".to_string(),
+            "reader-sees-initial-value".to_string(),
+        ],
+    };
+    Ok(MultihartLitmusPlan {
+        family,
+        model_version: "rvwmo-litmus-schema-v1".to_string(),
+        hart_count: family.hart_count(),
+        target_opcodes,
+        expected_outcome_classes,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9902,6 +9990,26 @@ mod tests {
 
     use super::*;
     use crate::RiscvInstruction;
+
+    #[test]
+    fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
+        for family in MultihartLitmusFamily::ALL {
+            let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v1");
+            assert_eq!(plan.hart_count, family.hart_count());
+            assert_eq!(plan.target_opcodes.len(), family.hart_count());
+            assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
+            assert!(!plan.expected_outcome_classes.is_empty());
+            for hart in &plan.target_opcodes {
+                for opcode in hart {
+                    let decoded =
+                        RiscvInstruction::decode_asm_with_context(opcode, IsaDecodeContext::RV64)
+                            .expect("canonical litmus opcode must decode");
+                    assert_eq!(decoded.to_string(), *opcode);
+                }
+            }
+        }
+    }
 
     fn memory_sequence(asm: &str, base: u64) -> InstructionSequence<RiscvInstruction> {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
