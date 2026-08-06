@@ -220,7 +220,8 @@ pub fn build_multihart_property_plan(
 ) -> Result<MultihartPropertyPlan, RandomGenerationError> {
     let rv64_only = matches!(
         family,
-        MultihartPropertyFamily::ShadowStack
+        MultihartPropertyFamily::MixedAtomic
+            | MultihartPropertyFamily::ShadowStack
             | MultihartPropertyFamily::StackFrame
             | MultihartPropertyFamily::TableJump
     );
@@ -231,6 +232,15 @@ pub fn build_multihart_property_plan(
         ));
     }
     let (extensions, raw, expected_exception_policy, platform_contract) = match family {
+        MultihartPropertyFamily::MixedAtomic => (
+            vec!["I", "A", "Zicsr"],
+            vec![
+                vec!["amoadd.w x10, x12, (x14)"],
+                vec!["amoswap.d x10, x12, (x14)"],
+            ],
+            "NO_UNEXPECTED_EXCEPTION",
+            "RV64 naturally aligned shared object; mixed W/D overlap is record-only",
+        ),
         MultihartPropertyFamily::VectorMemory => (
             vec![
                 "I", "V", "Zicsr", "Zve64d", "Zve64f", "Zve64x", "Zve32f", "Zve32x", "Zvl128b",

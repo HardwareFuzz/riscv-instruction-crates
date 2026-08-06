@@ -97,6 +97,7 @@ pub struct MultihartLitmusPlan {
 /// or replace its original typed target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MultihartPropertyFamily {
+    MixedAtomic,
     VectorMemory,
     TranslationFence,
     ShadowStack,
@@ -105,7 +106,8 @@ pub enum MultihartPropertyFamily {
 }
 
 impl MultihartPropertyFamily {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::MixedAtomic,
         Self::VectorMemory,
         Self::TranslationFence,
         Self::ShadowStack,
@@ -115,6 +117,7 @@ impl MultihartPropertyFamily {
 
     pub const fn name(self) -> &'static str {
         match self {
+            Self::MixedAtomic => "mixed-atomic",
             Self::VectorMemory => "vector-memory",
             Self::TranslationFence => "translation-fence",
             Self::ShadowStack => "shadow-stack",
