@@ -134,20 +134,65 @@ pub fn build_multihart_litmus_plan(
     let sw_b = "sw x7, 0(x15)";
     let lw_a = "lw x6, 0(x14)";
     let lw_b = "lw x8, 0(x15)";
+    let sb_a = "sb x5, 0(x14)";
+    let lb_a = "lbu x6, 0(x14)";
     let fence = "fence rw, rw";
-    let raw = match family {
-        MultihartLitmusFamily::Mp | MultihartLitmusFamily::Sb | MultihartLitmusFamily::Dekker => {
-            vec![vec![sw_a, fence, lw_b], vec![sw_b, fence, lw_a]]
+    let (raw, exact_requested_extension_set): (Vec<Vec<&str>>, Vec<&str>) = match family {
+        MultihartLitmusFamily::Mp | MultihartLitmusFamily::Sb | MultihartLitmusFamily::Dekker => (
+            vec![vec![sw_a, fence, lw_b], vec![sw_b, fence, lw_a]],
+            vec!["I", "Zicsr"],
+        ),
+        MultihartLitmusFamily::Lb => (vec![vec![lw_a, sw_b], vec![lw_b, sw_a]], vec!["I", "Zicsr"]),
+        MultihartLitmusFamily::Iriw => (
+            vec![
+                vec![sw_a, fence],
+                vec![sw_b, fence],
+                vec![lw_a, lw_b],
+                vec![lw_b, lw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        MultihartLitmusFamily::Wrc => (
+            vec![vec![sw_a, fence, lw_b], vec![lw_a, fence, sw_b]],
+            vec!["I", "Zicsr"],
+        ),
+        MultihartLitmusFamily::Rwc => (
+            vec![vec![lw_a, fence, sw_b], vec![sw_b, fence, lw_a]],
+            vec!["I", "Zicsr"],
+        ),
+        MultihartLitmusFamily::Corr => {
+            (vec![vec![lw_a, lw_a], vec![lw_b, lw_b]], vec!["I", "Zicsr"])
         }
-        MultihartLitmusFamily::Lb => vec![vec![lw_a, sw_b], vec![lw_b, sw_a]],
-        MultihartLitmusFamily::Iriw => vec![
-            vec![sw_a, fence],
-            vec![sw_b, fence],
-            vec![lw_a, lw_b],
-            vec![lw_b, lw_a],
-        ],
-        MultihartLitmusFamily::Wrc => vec![vec![sw_a, fence, lw_b], vec![lw_a, fence, sw_b]],
-        MultihartLitmusFamily::Rwc => vec![vec![lw_a, fence, sw_b], vec![sw_b, fence, lw_a]],
+        MultihartLitmusFamily::Corw => {
+            (vec![vec![lw_a, sw_a], vec![lw_b, sw_b]], vec!["I", "Zicsr"])
+        }
+        MultihartLitmusFamily::Cowr => {
+            (vec![vec![sw_a, lw_a], vec![sw_b, lw_b]], vec!["I", "Zicsr"])
+        }
+        MultihartLitmusFamily::Coww => {
+            (vec![vec![sw_a, sw_a], vec![sw_b, sw_b]], vec!["I", "Zicsr"])
+        }
+        MultihartLitmusFamily::MixedSize => {
+            (vec![vec![sb_a, lb_a], vec![sb_a, lw_a]], vec!["I", "Zicsr"])
+        }
+        MultihartLitmusFamily::Dependency => (
+            vec![
+                vec![lw_a, "add x9, x6, x5", sw_b],
+                vec![lw_b, "add x9, x8, x7", sw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        MultihartLitmusFamily::Rmw => (
+            vec![
+                vec!["amoadd.w x6, x5, (x14)", fence, lw_b],
+                vec!["amoadd.w x8, x7, (x15)", fence, lw_a],
+            ],
+            vec!["I", "A", "Zaamo", "Zicsr"],
+        ),
+        MultihartLitmusFamily::FenceTso => (
+            vec![vec![sw_a, "fence.tso", lw_b], vec![sw_b, "fence.tso", lw_a]],
+            vec!["I", "Ztso", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -201,11 +246,27 @@ pub fn build_multihart_litmus_plan(
             "reader-sees-release-publication".to_string(),
             "reader-sees-initial-value".to_string(),
         ],
+        MultihartLitmusFamily::Corr
+        | MultihartLitmusFamily::Corw
+        | MultihartLitmusFamily::Cowr
+        | MultihartLitmusFamily::Coww
+        | MultihartLitmusFamily::MixedSize
+        | MultihartLitmusFamily::Dependency
+        | MultihartLitmusFamily::Rmw
+        | MultihartLitmusFamily::FenceTso => vec![
+            "initial-value-observed".to_string(),
+            "publication-observed".to_string(),
+            "overlap-or-reordering-observed".to_string(),
+        ],
     };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v1".to_string(),
+        model_version: "rvwmo-litmus-schema-v2".to_string(),
         hart_count: family.hart_count(),
+        exact_requested_extension_set: exact_requested_extension_set
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         target_opcodes,
         expected_outcome_classes,
     })
@@ -246,7 +307,20 @@ pub fn build_multihart_property_plan(
                 "I", "V", "Zicsr", "Zve64d", "Zve64f", "Zve64x", "Zve32f", "Zve32x", "Zvl128b",
                 "Zvl64b", "Zvl32b", "F", "D",
             ],
-            vec![vec!["vle8.v v1, (x14)"], vec!["sb x5, 0(x14)"]],
+            vec![
+                vec![
+                    "vle8.v v1, (x14)",
+                    "vse8.v v1, (x14)",
+                    "vlse8.v v1, (x14), x15",
+                    "vsse8.v v1, (x14), x15",
+                ],
+                vec![
+                    "vle8.v v1, (x14)",
+                    "vse8.v v1, (x14)",
+                    "vlse8.v v1, (x14), x15",
+                    "vsse8.v v1, (x14), x15",
+                ],
+            ],
             "NO_UNEXPECTED_EXCEPTION",
             "VL=1, vstart=0, naturally mapped coherent RAM",
         ),
@@ -10097,8 +10171,9 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v1");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v2");
             assert_eq!(plan.hart_count, family.hart_count());
+            assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
             assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
             assert!(!plan.expected_outcome_classes.is_empty());

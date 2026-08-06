@@ -45,10 +45,27 @@ pub enum MultihartLitmusFamily {
     Wrc,
     Rwc,
     Dekker,
+    /// Coherence-order read/read pair on one location.
+    Corr,
+    /// Coherence-order read/write pair on one location.
+    Corw,
+    /// Coherence-order write/read pair on one location.
+    Cowr,
+    /// Coherence-order write/write pair on one location.
+    Coww,
+    /// Mixed-size byte/word publication on one naturally aligned object.
+    MixedSize,
+    /// Dependency-ordered publication/observation.
+    Dependency,
+    /// RMW publication representative.  The plan carries its exact A/Zaamo
+    /// requirements instead of making the harness infer them from the text.
+    Rmw,
+    /// The explicit `fence.tso` instruction under the Ztso contract.
+    FenceTso,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 15] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -56,6 +73,14 @@ impl MultihartLitmusFamily {
         Self::Wrc,
         Self::Rwc,
         Self::Dekker,
+        Self::Corr,
+        Self::Corw,
+        Self::Cowr,
+        Self::Coww,
+        Self::MixedSize,
+        Self::Dependency,
+        Self::Rmw,
+        Self::FenceTso,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -74,6 +99,14 @@ impl MultihartLitmusFamily {
             Self::Wrc => "WRC",
             Self::Rwc => "RWC",
             Self::Dekker => "DEKKER",
+            Self::Corr => "CoRR",
+            Self::Corw => "CoRW",
+            Self::Cowr => "CoWR",
+            Self::Coww => "CoWW",
+            Self::MixedSize => "MIXED-SIZE",
+            Self::Dependency => "DEPENDENCY",
+            Self::Rmw => "RMW-PUBLICATION",
+            Self::FenceTso => "FENCE.TSO",
         }
     }
 }
@@ -87,6 +120,11 @@ pub struct MultihartLitmusPlan {
     pub family: MultihartLitmusFamily,
     pub model_version: String,
     pub hart_count: usize,
+    /// Exact target ISA contract.  Consumers must pass this set unchanged to
+    /// the assembler/Spike capability layer; it is never inferred from a
+    /// rendered mnemonic or silently augmented by the harness.
+    #[serde(default)]
+    pub exact_requested_extension_set: Vec<String>,
     pub target_opcodes: Vec<Vec<String>>,
     pub expected_outcome_classes: Vec<String>,
 }
