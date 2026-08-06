@@ -20,7 +20,7 @@
 - 带浮点寄存器或浮点状态语义的指令：214 条
 - 控制流语义记录：18 条
 - CSR 指令记录：6 条
-- 当前生成器主线：`main@63a336bdb8b995dc07029dbee0b21b2afba753d3`；该 revision 包含版本化 litmus
+- 当前生成器主线：`main@69b68037ee2ac369c1b272f0e721888913a90963`；该 revision 包含版本化 litmus
   与 stateful multi-hart property plan。fuzz harness 必须固定到同一 revision，不能混用旧 schema。
 
 当前 1356 条指令共有以下结构化操作数：
