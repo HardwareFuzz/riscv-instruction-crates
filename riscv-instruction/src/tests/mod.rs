@@ -225,13 +225,13 @@ fn checked_in_catalog_operand_inventory_is_complete_and_typed() {
         serde_json::from_str(include_str!("../../../assets/riscv_instructions.json"))
             .expect("checked-in instruction catalog must deserialize");
 
-    assert_eq!(catalog.len(), 1_356);
+    assert_eq!(catalog.len(), 1_377);
     assert_eq!(
         catalog
             .iter()
             .filter(|instruction| instruction.operands.is_empty())
             .count(),
-        35
+        33
     );
     assert_eq!(
         catalog
@@ -301,7 +301,7 @@ fn checked_in_catalog_operand_inventory_is_complete_and_typed() {
         }
     }
 
-    assert_eq!(total_operands, 4_212);
+    assert_eq!(total_operands, 4_277);
     assert_eq!(one_bit_immediates, 598);
     assert_eq!(
         one_bit_immediate_names,
@@ -312,7 +312,7 @@ fn checked_in_catalog_operand_inventory_is_complete_and_typed() {
             ("vm".to_string(), 591),
         ])
     );
-    assert_eq!(restricted_immediates, 42);
+    assert_eq!(restricted_immediates, 44);
     let implicit_v0_instructions = catalog
         .iter()
         .filter(|instruction| instruction.uses_implicit_vector_mask_register())
@@ -354,8 +354,8 @@ fn checked_in_catalog_operand_inventory_is_complete_and_typed() {
             ("Csr", 6),
             ("FenceMode", 2),
             ("FliConstant", 4),
-            ("Immediate", 736),
-            ("Register", 3_380),
+            ("Immediate", 740),
+            ("Register", 3_441),
             ("RegisterPair", 1),
             ("RoundMode", 79),
             ("SavedRegListWithStackAdj", 4),
@@ -1177,7 +1177,7 @@ fn frozen_catalog_concurrency_inventory_has_no_untyped_memory_instruction() {
                 .map(|semantics| (instruction, semantics))
         })
         .collect::<Vec<_>>();
-    assert_eq!(typed.len(), 601);
+    assert_eq!(typed.len(), 620);
 
     let counts = typed
         .iter()
@@ -1186,7 +1186,7 @@ fn frozen_catalog_concurrency_inventory_has_no_untyped_memory_instruction() {
             counts
         });
     for (class, expected) in [
-        (MemoryConcurrencyClass::PlainLoad, 208),
+        (MemoryConcurrencyClass::PlainLoad, 227),
         (MemoryConcurrencyClass::PlainStore, 155),
         (MemoryConcurrencyClass::AtomicRmw, 144),
         (MemoryConcurrencyClass::CompareAndSwap, 20),
@@ -5757,6 +5757,7 @@ fn separated_struct_runtime_operand_access_reads_and_writes_memory_operands()
                 numbering: riscv_instruction_types::RegisterNumbering::Physical,
             }),
             offset_value: Some(24),
+            index_register: None,
         },
     )?);
 

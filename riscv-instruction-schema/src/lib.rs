@@ -1060,8 +1060,23 @@ pub struct MemoryAddressInfo {
     pub base_register_fixed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_operand: Option<String>,
+    /// Optional integer index register for indexed addressing forms such as
+    /// Zilx (`xd, (xs2), xs1`).  This remains separate from the base and
+    /// immediate fields so address setup cannot silently drop the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_register_operand: Option<String>,
+    /// Log2 of the architectural scale applied to the index register.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub index_scale_log2: u8,
+    /// Whether the index is truncated to XLEN=32 before scaling.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub index_zero_extend_32: bool,
     /// Architectural footprint category used by executable sequence setup.
     pub access: MemoryAccessKind,
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
 }
 
 /// Architectural data footprint described by a memory instruction.
@@ -1378,6 +1393,9 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: Some("imm".to_string()),
+                index_register_operand: None,
+                index_scale_log2: 0,
+                index_zero_extend_32: false,
                 access: MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),
@@ -1433,6 +1451,9 @@ mod tests {
                 base_register_operand: Some("xs1".to_string()),
                 base_register_fixed: None,
                 offset_operand: None,
+                index_register_operand: None,
+                index_scale_log2: 0,
+                index_zero_extend_32: false,
                 access: MemoryAccessKind::Fixed { bytes: 4 },
             }),
             semantics: InstructionSemantics::default(),

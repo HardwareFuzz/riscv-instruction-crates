@@ -2938,12 +2938,26 @@ fn shadow_stack_target_info(
 ) -> Option<(CrossHartShadowStackScenario, u16, Option<u8>)> {
     let opcode = sequence.instruction.sequence_catalog_instruction_name()?;
     match opcode {
-        "sspush.x1" | "sspopchk.x1" => Some((
+        // The current Unified DB represents the unrestricted spelling as
+        // `sspush`/`sspopchk` and carries x1/x5 in the typed operand.  Keep
+        // the historical suffixed names accepted for old serialized test
+        // cases, and include the compressed fixed-link forms as well.
+        "sspush" | "sspush.x1" | "sspush.x5" => Some((
+            CrossHartShadowStackScenario::PrivatePushPopIsolation,
+            u16::from(xlen_word_bytes),
+            shadow_stack_link_register(sequence, opcode),
+        )),
+        "sspopchk" | "sspopchk.x1" | "sspopchk.x5" => Some((
+            CrossHartShadowStackScenario::PrivatePushPopIsolation,
+            u16::from(xlen_word_bytes),
+            shadow_stack_link_register(sequence, opcode),
+        )),
+        "c.sspush" => Some((
             CrossHartShadowStackScenario::PrivatePushPopIsolation,
             u16::from(xlen_word_bytes),
             Some(1),
         )),
-        "sspush.x5" | "sspopchk.x5" => Some((
+        "c.sspopchk" => Some((
             CrossHartShadowStackScenario::PrivatePushPopIsolation,
             u16::from(xlen_word_bytes),
             Some(5),
@@ -2964,6 +2978,30 @@ fn shadow_stack_target_info(
                 None,
             ))
         }
+        _ => None,
+    }
+}
+
+/// Recover the fixed x1/x5 link operand from a typed, non-compressed shadow
+/// stack instruction.  The catalog name intentionally does not encode the
+/// selected register, so use the original typed assembly only as a read-only
+/// projection; the opcode and operand remain unchanged in the generated
+/// target record.
+fn shadow_stack_link_register(
+    sequence: &InstructionSequence<RiscvInstruction>,
+    opcode: &str,
+) -> Option<u8> {
+    match opcode {
+        "sspush.x1" | "sspopchk.x1" => Some(1),
+        "sspush.x5" | "sspopchk.x5" => Some(5),
+        "sspush" | "sspopchk" => sequence
+            .instruction
+            .encode_asm()
+            .split_whitespace()
+            .last()
+            .and_then(|operand| operand.strip_prefix('x'))
+            .and_then(|value| value.parse::<u8>().ok())
+            .filter(|value| matches!(value, 1 | 5)),
         _ => None,
     }
 }
@@ -3346,7 +3384,15 @@ fn prepare_private_shadow_stack_target(
     ]);
     sequence.pre_instructions.extend(setup);
 
-    let companion_opcode = if opcode.starts_with("sspopchk.") {
+    let is_pop_check = matches!(
+        opcode.as_str(),
+        "sspopchk" | "sspopchk.x1" | "sspopchk.x5" | "c.sspopchk"
+    );
+    let is_push = matches!(
+        opcode.as_str(),
+        "sspush" | "sspush.x1" | "sspush.x5" | "c.sspush"
+    );
+    let companion_opcode = if is_pop_check {
         let link = fixed_link_register.ok_or_else(|| {
             RandomGenerationError::new(
                 "cross-hart shadow-stack protocol",
@@ -3356,14 +3402,14 @@ fn prepare_private_shadow_stack_target(
         let companion = format!("sspush x{link}");
         sequence.pre_instructions.push(decode(&companion)?);
         Some(companion)
-    } else if opcode.starts_with("sspush.") {
+    } else if is_push {
         fixed_link_register.map(|link| format!("sspopchk x{link}"))
     } else {
         None
     };
 
     let mut capsule_post = Vec::new();
-    if opcode.starts_with("sspush.") {
+    if is_push {
         capsule_post.push(decode(companion_opcode.as_deref().ok_or_else(|| {
             RandomGenerationError::new(
                 "cross-hart shadow-stack protocol",

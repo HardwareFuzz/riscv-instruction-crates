@@ -219,10 +219,13 @@ fn summarize_memory_access(memory_access: &Option<MemoryAddressInfo>) -> String 
     };
 
     format!(
-        "base_operand={:?}, base_fixed={:?}, offset={:?}, access={:?}",
+        "base_operand={:?}, base_fixed={:?}, offset={:?}, index={:?}, scale_log2={}, zext32={}, access={:?}",
         memory_access.base_register_operand,
         memory_access.base_register_fixed,
         memory_access.offset_operand,
+        memory_access.index_register_operand,
+        memory_access.index_scale_log2,
+        memory_access.index_zero_extend_32,
         memory_access.access
     )
 }

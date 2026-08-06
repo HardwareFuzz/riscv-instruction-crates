@@ -40,6 +40,10 @@ fn fixed_scalar_access_bytes(name: &str) -> Option<u16> {
 
     let base = strip_atomic_ordering_suffix(name);
     match base {
+        "lxd" | "lxsd" | "lxsuwd" => Some(8),
+        "lxw" | "lxwu" | "lxsw" | "lxswu" | "lxsuww" | "lxsuwwu" => Some(4),
+        "lxh" | "lxhu" | "lxsh" | "lxshu" | "lxsuwh" | "lxsuwhu" => Some(2),
+        "lxsb" | "lxsbu" | "lxsuwb" | "lxsuwbu" => Some(1),
         "lb" | "lbu" | "sb" | "c.lbu" | "c.sb" | "hlv.b" | "hlv.bu" | "hsv.b" => Some(1),
         "lh" | "lhu" | "sh" | "flh" | "fsh" | "c.lh" | "c.lhu" | "c.sh" | "hlv.h" | "hlv.hu"
         | "hlvx.hu" | "hsv.h" => Some(2),
@@ -50,6 +54,21 @@ fn fixed_scalar_access_bytes(name: &str) -> Option<u16> {
         "flq" | "fsq" => Some(16),
         _ => None,
     }
+}
+
+/// Return the indexed-address metadata for the Zilx load family:
+/// `(access_bytes, index_scale_log2, zero_extend_index_from_rv32)`.
+fn indexed_access_profile(name: &str) -> Option<(u16, u8, bool)> {
+    let bytes = fixed_scalar_access_bytes(name)?;
+    let (scale, zero_extend_32) = match name {
+        "lxsd" | "lxsuwd" => (3, name == "lxsuwd"),
+        "lxsh" | "lxshu" | "lxsuwh" | "lxsuwhu" => (1, name.starts_with("lxsu")),
+        "lxsw" | "lxswu" | "lxsuww" | "lxsuwwu" => (2, name.starts_with("lxsu")),
+        "lxsuwb" | "lxsuwbu" => (0, true),
+        "lxd" | "lxh" | "lxhu" | "lxsb" | "lxsbu" | "lxw" | "lxwu" => (0, false),
+        _ => return None,
+    };
+    Some((bytes, scale, zero_extend_32))
 }
 
 fn memory_access_kind(name: &str) -> MemoryAccessKind {
@@ -84,6 +103,15 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
         ",
     )
     .expect("memory access regex should compile");
+    let indexed_addr_re = Regex::new(
+        r"(?x)
+        \(\s*
+        (?P<base>sp|\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)
+        \s*\)\s*,\s*
+        (?P<index>\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)
+        ",
+    )
+    .expect("indexed memory access regex should compile");
 
     let mut mem_instruction_count = 0;
 
@@ -102,7 +130,42 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
         let is_non_memory_address_expression = inst.semantics.control_flow.is_some()
             || matches!(inst.name.as_str(), "lpad" | "c.addi4spn" | "c.addi16sp");
 
-        if !is_non_memory_address_expression && let Some(caps) = addr_re.captures(syntax_str) {
+        if !is_non_memory_address_expression
+            && let Some((bytes, index_scale_log2, index_zero_extend_32)) =
+                indexed_access_profile(&inst.name)
+            && let Some(caps) = indexed_addr_re.captures(syntax_str)
+        {
+            let clean_placeholder = |raw: &str| {
+                let mut name = raw.trim().trim_matches('{').trim_matches('}').to_string();
+                if name.ends_with("_enc") {
+                    name.truncate(name.len() - 4);
+                }
+                name
+            };
+            let base = caps
+                .name("base")
+                .map(|value| clean_placeholder(value.as_str()));
+            let index = caps
+                .name("index")
+                .map(|value| clean_placeholder(value.as_str()));
+            let (base_register_operand, base_register_fixed) = match base.as_deref() {
+                Some("sp") => (None, Some("sp".to_string())),
+                Some(name) => (Some(name.to_string()), None),
+                None => (None, None),
+            };
+            if base_register_operand.is_some() || base_register_fixed.is_some() {
+                mem_info = Some(MemoryAddressInfo {
+                    base_register_operand,
+                    base_register_fixed,
+                    offset_operand: None,
+                    index_register_operand: index,
+                    index_scale_log2,
+                    index_zero_extend_32,
+                    access: MemoryAccessKind::Fixed { bytes },
+                });
+            }
+        } else if !is_non_memory_address_expression && let Some(caps) = addr_re.captures(syntax_str)
+        {
             let mut base_register_operand = None;
             let mut base_register_fixed = None;
 
@@ -132,6 +195,9 @@ pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
                     base_register_operand,
                     base_register_fixed,
                     offset_operand,
+                    index_register_operand: None,
+                    index_scale_log2: 0,
+                    index_zero_extend_32: false,
                     access: memory_access_kind(&inst.name),
                 });
             }
@@ -223,7 +289,8 @@ fn plain_memory_concurrency_semantics(
 }
 
 fn is_plain_load_name(name: &str) -> bool {
-    name.starts_with("vl")
+    name.starts_with("lx")
+        || name.starts_with("vl")
         || name.starts_with("hlv")
         || name.starts_with("c.l")
         || name.starts_with("c.fl")

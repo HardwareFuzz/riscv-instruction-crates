@@ -1,6 +1,6 @@
 # RISC-V 指令按扩展分类详细报告
 
-**报告生成时间**: 2026-08-04 21:44:46
+**报告生成时间**: 2026-08-06 21:31:20
 
 ## 📊 概览统计
 
@@ -10,7 +10,7 @@
 | F | 30 | 0 | 30 | F |
 | H | 15 | 0 | 15 | H |
 | I | 53 | 0 | 53 | I |
-| M | 13 | 0 | 13 | M |
+| M | 8 | 0 | 8 | M |
 | Q | 43 | 0 | 43 | Q |
 | S | 2 | 0 | 2 | S |
 | Sdext | 1 | 0 | 1 | Sdext |
@@ -41,22 +41,25 @@
 | Zfbfmin | 2 | 0 | 2 | Zfbfmin |
 | Zfh | 26 | 0 | 26 | Zfh |
 | Zfhmin | 6 | 0 | 6 | Zfhmin |
+| Zibi | 2 | 0 | 2 | Zibi |
 | Zicbom | 3 | 0 | 3 | Zicbom |
 | Zicbop | 3 | 0 | 3 | Zicbop |
 | Zicboz | 1 | 0 | 1 | Zicboz |
 | Zicfilp | 1 | 0 | 1 | Zicfilp |
-| Zicfiss | 7 | 0 | 7 | Zicfiss |
+| Zicfiss | 5 | 2 | 7 | Zicfiss |
 | Zicond | 2 | 0 | 2 | Zicond |
 | Zicsr | 6 | 0 | 6 | Zicsr |
 | Zifencei | 1 | 0 | 1 | Zifencei |
 | Zihintntl | 4 | 0 | 4 | Zihintntl |
 | Zihintpause | 1 | 0 | 1 | Zihintpause |
+| Zilx | 19 | 0 | 19 | Zilx |
 | Zimop | 40 | 0 | 40 | Zimop |
 | Zknd | 7 | 0 | 7 | Zknd |
 | Zkne | 4 | 0 | 4 | Zkne |
 | Zknh | 14 | 0 | 14 | Zknh |
 | Zksed | 2 | 0 | 2 | Zksed |
 | Zksh | 2 | 0 | 2 | Zksh |
+| Zmmul | 5 | 0 | 5 | Zmmul |
 | Zvabd | 5 | 0 | 5 | Zvabd |
 | Zvbb | 16 | 0 | 16 | Zvbb |
 | Zvbc | 4 | 0 | 4 | Zvbc |
@@ -268,7 +271,7 @@
 
 **扩展描述**: M
 
-**指令总数**: 13 条
+**指令总数**: 8 条
 
 ### 📝 标准指令
 
@@ -278,11 +281,6 @@
 | `divu` | RV32/64 | 3 | `divu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `divuw` | RV64 | 3 | `divuw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `divw` | RV64 | 3 | `divw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
-| `mul` | RV32/64 | 3 | `mul {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `mulh` | RV32/64 | 3 | `mulh {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `mulhsu` | RV32/64 | 3 | `mulhsu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `mulhu` | RV32/64 | 3 | `mulhu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
-| `mulw` | RV64 | 3 | `mulw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `rem` | RV32/64 | 3 | `rem {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `remu` | RV32/64 | 3 | `remu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `remuw` | RV64 | 3 | `remuw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
@@ -1106,6 +1104,21 @@
 
 ---
 
+## 🔧 Zibi 扩展指令
+
+**扩展描述**: Zibi
+
+**指令总数**: 2 条
+
+### 📝 标准指令
+
+| 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
+|----------|---------|-----------|----------|------------|-------------------|----------|
+| `beqi` | RV32/64 | 3 | `beqi {xs1}, {cimm}, {offset}` | `offset`, `cimm`, `xs1` | `offset`: RV32:12, RV64:12; `cimm`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `offset`: 2的倍数 |
+| `bnei` | RV32/64 | 3 | `bnei {xs1}, {cimm}, {offset}` | `offset`, `cimm`, `xs1` | `offset`: RV32:12, RV64:12; `cimm`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5 | `offset`: 2的倍数 |
+
+---
+
 ## 🔧 Zicbom 扩展指令
 
 **扩展描述**: Zicbom
@@ -1178,11 +1191,16 @@
 |----------|---------|-----------|----------|------------|-------------------|----------|
 | `ssamoswap.d` | RV64 | 5 | `Rust代码: 略` | `aq`, `rl`, `xs2`, `xs1`, `xd` | `aq`: RV64:1; `rl`: RV64:1; `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 | `ssamoswap.w` | RV32 | 5 | `Rust代码: 略` | `aq`, `rl`, `xs2`, `xs1`, `xd` | `aq`: RV32:1; `rl`: RV32:1; `xs2`: RV32:5; `xs1`: RV32:5; `xd`: RV32:5 | 无 |
-| `sspopchk.x1` | RV32/64 | 0 | `sspopchk x1` | 无 | 无 | 无 |
-| `sspopchk.x5` | RV32/64 | 0 | `sspopchk x5` | 无 | 无 | 无 |
-| `sspush.x1` | RV32/64 | 0 | `sspush x1` | 无 | 无 | 无 |
-| `sspush.x5` | RV32/64 | 0 | `sspush x5` | 无 | 无 | 无 |
+| `sspopchk` | RV32/64 | 1 | `sspopchk {xs1}` | `xs1` | `xs1`: RV32:5, RV64:5 | `xs1`: 禁止:0,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 |
+| `sspush` | RV32/64 | 1 | `sspush {xs2}` | `xs2` | `xs2`: RV32:5, RV64:5 | `xs2`: 禁止:0,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 |
 | `ssrdp` | RV32/64 | 1 | `ssrdp {xd}` | `xd` | `xd`: RV32:5, RV64:5 | `xd`: 禁止:0 |
+
+### 📦 压缩指令
+
+| 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
+|----------|---------|-----------|----------|------------|-------------------|----------|
+| `c.sspopchk` | RV32/64 | 0 | `c.sspopchk` | 无 | 无 | 无 |
+| `c.sspush` | RV32/64 | 0 | `c.sspush` | 无 | 无 | 无 |
 
 ---
 
@@ -1262,6 +1280,38 @@
 | 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
 |----------|---------|-----------|----------|------------|-------------------|----------|
 | `pause` | RV32/64 | 0 | `pause` | 无 | 无 | 无 |
+
+---
+
+## 🔧 Zilx 扩展指令
+
+**扩展描述**: Zilx
+
+**指令总数**: 19 条
+
+### 📝 标准指令
+
+| 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
+|----------|---------|-----------|----------|------------|-------------------|----------|
+| `lxd` | RV64 | 3 | `lxd {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxh` | RV32/64 | 3 | `lxh {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxhu` | RV32/64 | 3 | `lxhu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxsb` | RV32/64 | 3 | `lxsb {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxsbu` | RV32/64 | 3 | `lxsbu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxsd` | RV64 | 3 | `lxsd {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsh` | RV32/64 | 3 | `lxsh {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxshu` | RV32/64 | 3 | `lxshu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxsuwb` | RV64 | 3 | `lxsuwb {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuwbu` | RV64 | 3 | `lxsuwbu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuwd` | RV64 | 3 | `lxsuwd {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuwh` | RV64 | 3 | `lxsuwh {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuwhu` | RV64 | 3 | `lxsuwhu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuww` | RV64 | 3 | `lxsuww {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsuwwu` | RV64 | 3 | `lxsuwwu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxsw` | RV32/64 | 3 | `lxsw {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxswu` | RV64 | 3 | `lxswu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
+| `lxw` | RV32/64 | 3 | `lxw {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `lxwu` | RV64 | 3 | `lxwu {xd}, ({xs2}), {xs1}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 
 ---
 
@@ -1409,6 +1459,24 @@
 |----------|---------|-----------|----------|------------|-------------------|----------|
 | `sm3p0` | RV32/64 | 2 | `sm3p0 {xd}, {xs1}` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
 | `sm3p1` | RV32/64 | 2 | `sm3p1 {xd}, {xs1}` | `xs1`, `xd` | `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+
+---
+
+## 🔧 Zmmul 扩展指令
+
+**扩展描述**: Zmmul
+
+**指令总数**: 5 条
+
+### 📝 标准指令
+
+| 指令名称 | ISA支持 | 操作数数量 | 汇编语法 | 操作数名称 | 操作数长度(RV32/RV64) | 操作数限制 |
+|----------|---------|-----------|----------|------------|-------------------|----------|
+| `mul` | RV32/64 | 3 | `mul {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `mulh` | RV32/64 | 3 | `mulh {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `mulhsu` | RV32/64 | 3 | `mulhsu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `mulhu` | RV32/64 | 3 | `mulhu {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV32:5, RV64:5; `xs1`: RV32:5, RV64:5; `xd`: RV32:5, RV64:5 | 无 |
+| `mulw` | RV64 | 3 | `mulw {xd}, {xs1}, {xs2}` | `xs2`, `xs1`, `xd` | `xs2`: RV64:5; `xs1`: RV64:5; `xd`: RV64:5 | 无 |
 
 ---
 
@@ -2250,8 +2318,8 @@
 | ISA基础 | 指令数量 | 相关扩展 |
 |---------|----------|----------|
 | 仅RV32 | 20 | D, Zbkb, Zca, ... (共8个) |
-| 仅RV64 | 118 | D, F, H, ... (共20个) |
-| RV32和RV64 | 1218 | D, F, H, ... (共60个) |
+| 仅RV64 | 129 | D, F, H, ... (共22个) |
+| RV32和RV64 | 1228 | D, F, H, ... (共63个) |
 
 ## 📋 操作数使用统计
 
@@ -2259,12 +2327,12 @@
 
 | 操作数名称 | 使用次数 | 操作数语义 | 出现在扩展 | 长度分布(RV32/RV64) | 限制条件 |
 |------------|----------|------------|------------|-------------------|----------|
-| `xs1` | 852 | Compressed integer register, Compressed integer register (memory base), Integer register, Integer register (memory base) | D, F, H, ... (共41个) | RV32:3,5, RV64:3,5 | 禁止:0 |
+| `xs1` | 874 | Compressed integer register, Compressed integer register (memory base), Integer register, Integer register (memory base) | D, F, H, ... (共44个) | RV32:3,5, RV64:3,5 | 禁止:0; 禁止:0,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 |
 | `vm` | 591 | Vector Unsigned Immediate | Zvabd, Zvbb, Zvbc, ... (共6个) | RV32:1, RV64:1 | 无 |
 | `vd` | 537 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
 | `vs2` | 485 | Vector register | Zvabd, Zvbb, Zvbc, ... (共12个) | RV32:5, RV64:5 | 无 |
-| `xd` | 466 | Compressed integer register, Integer register | D, F, H, ... (共33个) | RV32:3,5, RV64:3,5 | 禁止:0; 禁止:0,2 |
-| `xs2` | 369 | Compressed integer register, Integer register | D, H, I, ... (共28个) | RV32:3,5, RV64:3,5 | 禁止:0 |
+| `xd` | 485 | Compressed integer register, Integer register | D, F, H, ... (共35个) | RV32:3,5, RV64:3,5 | 禁止:0; 禁止:0,2 |
+| `xs2` | 389 | Compressed integer register, Integer register, Integer register (memory base) | D, H, I, ... (共30个) | RV32:3,5, RV64:3,5 | 禁止:0; 禁止:0,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 |
 | `fs1` | 172 | Floating point register | D, F, Q, ... (共9个) | RV32:5, RV64:5 | 无 |
 | `vs1` | 140 | Vector register | Zvabd, Zvbb, Zvbc, ... (共8个) | RV32:5, RV64:5 | 无 |
 | `vs3` | 133 | Vector register | Zvl32b | RV32:5, RV64:5 | 无 |
@@ -2279,7 +2347,9 @@
 | `csr` | 6 | CSR | Zicsr | RV32:12, RV64:12 | 无 |
 | `saved_reg_list_with_stack_adj` | 4 | Saved Register List With Stack Adjustment (xlen-dependent) | Zcmp | RV32:6, RV64:6 | 无 |
 | `aq` | 2 | Unsigned Immediate | Zicfiss | RV32:1, RV64:1 | 无 |
+| `cimm` | 2 | Signed Immediate | Zibi | RV32:5, RV64:5 | 无 |
 | `index` | 2 | Unsigned Immediate | Zcmt | RV32:5,8, RV64:5,8 | 禁止:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 |
+| `offset` | 2 | Signed Immediate | Zibi | RV32:12, RV64:12 | 2的倍数 |
 | `rl` | 2 | Unsigned Immediate | Zicfiss | RV32:1, RV64:1 | 无 |
 | `vtypei` | 2 | Unsigned Immediate | Zvl32b | RV32:10,11, RV64:10,11 | 无 |
 | `fm` | 1 | Unsigned Immediate | I | RV32:4, RV64:4 | 无 |
@@ -2294,49 +2364,49 @@
 
 | ISA基础 | 位长度 | 使用次数 | 占比 |
 |---------|--------|----------|------|
-| RV32 | 1 | 596 | 7.4% |
+| RV32 | 1 | 596 | 7.3% |
 | RV32 | 2 | 8 | 0.1% |
 | RV32 | 3 | 112 | 1.4% |
 | RV32 | 4 | 3 | 0.0% |
-| RV32 | 5 | 3092 | 38.5% |
+| RV32 | 5 | 3122 | 38.4% |
 | RV32 | 6 | 19 | 0.2% |
 | RV32 | 7 | 3 | 0.0% |
 | RV32 | 8 | 4 | 0.0% |
 | RV32 | 10 | 1 | 0.0% |
 | RV32 | 11 | 3 | 0.0% |
-| RV32 | 12 | 38 | 0.5% |
+| RV32 | 12 | 40 | 0.5% |
 | RV32 | 20 | 4 | 0.0% |
-| RV64 | 1 | 596 | 7.4% |
+| RV64 | 1 | 596 | 7.3% |
 | RV64 | 2 | 4 | 0.0% |
 | RV64 | 3 | 129 | 1.6% |
 | RV64 | 4 | 4 | 0.0% |
-| RV64 | 5 | 3336 | 41.5% |
+| RV64 | 5 | 3399 | 41.8% |
 | RV64 | 6 | 30 | 0.4% |
 | RV64 | 7 | 3 | 0.0% |
 | RV64 | 8 | 4 | 0.0% |
 | RV64 | 10 | 1 | 0.0% |
 | RV64 | 11 | 2 | 0.0% |
-| RV64 | 12 | 40 | 0.5% |
+| RV64 | 12 | 42 | 0.5% |
 | RV64 | 20 | 4 | 0.0% |
 
 ### 🚫 操作数限制条件统计
 
 | 限制类型 | 使用次数 | 占受限操作数比例 |
 |----------|----------|------------------|
-| 倍数限制 | 35 | 64.8% |
-| 禁止值限制 | 20 | 37.0% |
-| 范围限制 | 2 | 3.7% |
+| 倍数限制 | 37 | 63.8% |
+| 禁止值限制 | 22 | 37.9% |
+| 范围限制 | 2 | 3.4% |
 
-**总操作数**: 4212 个，**受限操作数**: 54 个 (1.3%)
+**总操作数**: 4277 个，**受限操作数**: 58 个 (1.4%)
 
 ## 📏 按操作数数量分组统计
 
 | 操作数数量 | 指令数量 | 示例指令 |
 |-----------|----------|----------|
-| 0 | 35 | `c.ebreak`, `c.nop`, `ebreak`, `ecall`, `mret`, ... (共35条) |
-| 1 | 24 | `c.addi16sp`, `c.j`, `c.jal`, `c.jalr`, `c.jr`, ... (共24条) |
+| 0 | 33 | `c.ebreak`, `c.nop`, `ebreak`, `ecall`, `mret`, ... (共33条) |
+| 1 | 26 | `c.addi16sp`, `c.j`, `c.jal`, `c.jalr`, `c.jr`, ... (共26条) |
 | 2 | 211 | `rev8`, `c.add`, `c.addi`, `c.addi4spn`, `c.addiw`, ... (共211条) |
-| 3 | 597 | `andn`, `clmul`, `clmulh`, `orn`, `rol`, ... (共597条) |
+| 3 | 618 | `andn`, `clmul`, `clmulh`, `orn`, `rol`, ... (共618条) |
 | 4 | 470 | `fadd.d`, `fdiv.d`, `fmul.d`, `fsub.d`, `fadd.s`, ... (共470条) |
 | 5 | 19 | `fmadd.d`, `fmsub.d`, `fnmadd.d`, `fnmsub.d`, `fmadd.s`, ... (共19条) |
 

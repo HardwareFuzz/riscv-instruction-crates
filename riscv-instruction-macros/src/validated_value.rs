@@ -357,6 +357,14 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             let actual_max = <Self as #validated_value_ident>::MAX.min(config_max as #inner_type);
             Ok((actual_min, actual_max))
         },
+        Some(domain) if domain == "fixed_link_register" => quote! {
+            // Architectural fixed-link-register families (currently Zicfiss)
+            // intentionally bypass the ordinary GPR configuration.  The
+            // declared forbidden set leaves exactly x1/x5; applying the
+            // x8..x31 comparable range here would make the valid domain
+            // empty and would incorrectly broaden unrelated GPR generation.
+            Ok((<Self as #validated_value_ident>::MIN, <Self as #validated_value_ident>::MAX))
+        },
         Some(domain) if domain == "auto" || domain.is_empty() => {
             if inner_is_unsigned {
                 quote! {
@@ -393,7 +401,7 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
             return syn::Error::new(
                 args.random_domain.as_ref().unwrap().span(),
                 format!(
-                    "unsupported random_domain '{}', expected one of: auto, integer_register, floating_point_register, vector_register, memory_register",
+                    "unsupported random_domain '{}', expected one of: auto, integer_register, floating_point_register, vector_register, memory_register, fixed_link_register",
                     other
                 ),
             )
@@ -472,7 +480,12 @@ pub fn impl_validated_value(ast: &DeriveInput) -> TokenStream {
     };
 
     let sequence_integer_register_impl = match args.random_domain.as_ref().map(|d| d.value()) {
-        Some(domain) if matches!(domain.as_str(), "integer_register" | "memory_register") => {
+        Some(domain)
+            if matches!(
+                domain.as_str(),
+                "integer_register" | "memory_register" | "fixed_link_register"
+            ) =>
+        {
             quote! {
                 impl #impl_generics ::riscv_instruction_types::SequenceIntegerRegisterOperand for #name #ty_generics #where_clause {
                     fn sequence_integer_register(

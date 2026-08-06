@@ -1861,6 +1861,7 @@ fn assign_scalar_memory_base_register<T, R>(
     memory: &RuntimeMemoryOperand,
     rng: &mut R,
     config: &RandomConfig,
+    excluded_registers: &[u8],
 ) -> Result<IntegerRegister, RandomGenerationError>
 where
     T: RuntimeOperandAccess,
@@ -1904,12 +1905,14 @@ where
     let (minimum, maximum) = config
         .memory_access_config
         .memory_base_register_number_range;
-    let candidates = (minimum.max(1)..=maximum.min(31)).collect::<Vec<_>>();
+    let candidates = (minimum.max(1)..=maximum.min(31))
+        .filter(|number| !excluded_registers.contains(number))
+        .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Err(RandomGenerationError::new(
             "scalar memory sequence",
             format!(
-                "memory base register range x{minimum}-x{maximum} contains no nonzero register for {operand_name}"
+                "memory base register range x{minimum}-x{maximum} contains no nonzero register for {operand_name} after excluding {excluded_registers:?}"
             ),
         ));
     }
@@ -1938,6 +1941,189 @@ where
         RandomGenerationError::new(
             "scalar memory sequence",
             format!("invalid rewritten memory base x{number}: {error}"),
+        )
+    })
+}
+
+fn indexed_memory_value<R: rand::Rng>(
+    memory: &RuntimeMemoryOperand,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> u64 {
+    // Keep the initial index values small enough to remain inside the mapped
+    // memory window after scaling.  The coverage cycle still rotates these
+    // values; zero is deliberately included because it exercises the exact
+    // base-address path and exposes accidental index omission.
+    let candidates = [0_u64, 1, 2, 3];
+    let index = candidates[crate::choose_generation_candidate_index(
+        rng,
+        config,
+        candidates.len(),
+        "indexed-memory-index-value",
+    )];
+    if memory.index_zero_extend_32 {
+        index & u64::from(u32::MAX)
+    } else {
+        index
+    }
+}
+
+fn indexed_memory_offset(
+    memory: &RuntimeMemoryOperand,
+    index_value: u64,
+) -> Result<i64, RandomGenerationError> {
+    let scale = memory.index_scale_log2;
+    let scaled = index_value.checked_shl(u32::from(scale)).ok_or_else(|| {
+        RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            format!("index scale {scale} overflows value {index_value:#x}"),
+        )
+    })?;
+    let scaled = i64::try_from(scaled).map_err(|_| {
+        RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            format!("scaled index {scaled:#x} exceeds signed setup range"),
+        )
+    })?;
+    memory
+        .offset_value
+        .unwrap_or(0)
+        .checked_add(scaled)
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "indexed scalar memory sequence",
+                "indexed offset overflows the signed setup range",
+            )
+        })
+}
+
+fn indexed_memory_alias_register_value<R: rand::Rng>(
+    memory: &RuntimeMemoryOperand,
+    footprint: u64,
+    alignment: u64,
+    rng: &mut R,
+    config: &RandomConfig,
+) -> Result<u64, RandomGenerationError> {
+    let (minimum, maximum) = config.memory_access_config.memory_base_address_range;
+    let maximum_effective = maximum
+        .checked_sub(footprint.saturating_sub(1))
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "indexed scalar memory sequence",
+                "configured memory range is smaller than the indexed footprint",
+            )
+        })?;
+    if minimum > maximum_effective {
+        return Err(RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            "configured memory range has no legal indexed effective address",
+        ));
+    }
+    let scale = memory.index_scale_log2;
+    let coefficient = 1_u128
+        .checked_add(1_u128.checked_shl(u32::from(scale)).ok_or_else(|| {
+            RandomGenerationError::new(
+                "indexed scalar memory sequence",
+                format!("index scale {scale} is too large"),
+            )
+        })?)
+        .ok_or_else(|| {
+            RandomGenerationError::new(
+                "indexed scalar memory sequence",
+                "indexed alias coefficient overflowed",
+            )
+        })?;
+    let coefficient = i128::try_from(coefficient).map_err(|_| {
+        RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            "indexed alias coefficient exceeds signed setup range",
+        )
+    })?;
+    let offset = i128::from(memory.offset_value.unwrap_or(0));
+    let lower_numerator = i128::from(minimum) - offset;
+    let upper_numerator = i128::from(maximum_effective) - offset;
+    if upper_numerator < 0 {
+        return Err(RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            "configured memory range has no nonnegative indexed alias value",
+        ));
+    }
+
+    // Solve the alias equation directly instead of selecting an arbitrary
+    // aligned target and occasionally discovering that `target - offset` is
+    // not divisible by the indexed coefficient.  The legal values are an
+    // interval, further filtered by the natural-alignment congruence.  The
+    // congruence repeats every `alignment`, so at most alignment residues have
+    // to be inspected and generation is never rejected merely because a
+    // random target was unrepresentable.
+    let lower = if lower_numerator <= 0 {
+        0_u128
+    } else {
+        ((lower_numerator as u128) + coefficient as u128 - 1) / coefficient as u128
+    };
+    let mut upper = (upper_numerator as u128 / coefficient as u128).min(u128::from(u64::MAX));
+    if memory.index_zero_extend_32 {
+        upper = upper.min(u128::from(u32::MAX));
+    }
+    if lower > upper {
+        return Err(RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            format!(
+                "base/index alias has no value in the mapped range for offset {} and scale {scale}",
+                memory.offset_value.unwrap_or(0)
+            ),
+        ));
+    }
+
+    let alignment = alignment.max(1);
+    let modulus = u128::from(alignment);
+    let mut residue_ranges = Vec::new();
+    for delta in 0..alignment {
+        let first = lower.saturating_add(u128::from(delta));
+        if first > upper {
+            break;
+        }
+        let effective = offset
+            + coefficient
+                * i128::try_from(first).map_err(|_| {
+                    RandomGenerationError::new(
+                        "indexed scalar memory sequence",
+                        "indexed alias value exceeds signed setup range",
+                    )
+                })?;
+        if effective.rem_euclid(i128::from(alignment)) == 0 {
+            let last = first + ((upper - first) / modulus) * modulus;
+            residue_ranges.push((first, last));
+        }
+    }
+    if residue_ranges.is_empty() {
+        return Err(RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            format!(
+                "base/index alias cannot satisfy natural alignment for offset {} and scale {scale}",
+                memory.offset_value.unwrap_or(0)
+            ),
+        ));
+    }
+
+    let residue_index = crate::choose_generation_candidate_index(
+        rng,
+        config,
+        residue_ranges.len(),
+        "indexed-memory-alias-residue",
+    );
+    let (first, last) = residue_ranges[residue_index];
+    let slots = (last - first) / modulus;
+    let selected = if slots == 0 {
+        0
+    } else {
+        rng.random_range(0..=slots)
+    };
+    let value = first + selected * modulus;
+    u64::try_from(value).map_err(|_| {
+        RandomGenerationError::new(
+            "indexed scalar memory sequence",
+            "indexed alias value does not fit the configured XLEN",
         )
     })
 }
@@ -1973,14 +2159,69 @@ where
     }
 
     for memory in memories {
-        let rd = assign_scalar_memory_base_register(main_instruction, &memory, rng, config)?;
-        let (footprint, alignment) = scalar_memory_footprint(memory.access, config)?;
-        let domain = scalar_memory_address_domain(
-            memory.offset_value.unwrap_or(0),
-            footprint,
-            alignment,
+        let index_register = memory
+            .index_register
+            .as_ref()
+            .map(|operand| operand.register);
+        let base_register = memory
+            .base_register
+            .as_ref()
+            .map(|operand| operand.register);
+        let indexed_alias = index_register
+            .zip(base_register)
+            .is_some_and(|(index, base)| index.physical_number == base.physical_number);
+        let footprint_alignment = scalar_memory_footprint(memory.access, config)?;
+        let (footprint, alignment) = footprint_alignment;
+
+        if indexed_alias {
+            let Some(index_register) = index_register else {
+                unreachable!("indexed alias requires an index register");
+            };
+            if index_register.physical_number == 0 {
+                return Err(RandomGenerationError::new(
+                    "indexed scalar memory sequence",
+                    "base/index alias on x0 cannot form a mapped effective address",
+                ));
+            }
+            let value =
+                indexed_memory_alias_register_value(&memory, footprint, alignment, rng, config)?;
+            let rd = IntegerRegister::new(index_register.physical_number).map_err(|error| {
+                RandomGenerationError::new(
+                    "indexed scalar memory sequence",
+                    format!("invalid aliased base/index register: {error}"),
+                )
+            })?;
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd,
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, value),
+                purpose: LoadImmediatePurpose::Generic,
+            }));
+            continue;
+        }
+
+        let excluded = index_register
+            .filter(|register| register.physical_number != 0)
+            .map(|register| [register.physical_number]);
+        let excluded_slice = excluded
+            .as_ref()
+            .map(|registers| registers.as_slice())
+            .unwrap_or(&[]);
+        let rd = assign_scalar_memory_base_register(
+            main_instruction,
+            &memory,
+            rng,
             config,
+            excluded_slice,
         )?;
+        let index_value = index_register
+            .filter(|register| register.physical_number != 0)
+            .map(|_| indexed_memory_value(&memory, rng, config));
+        let effective_offset = if let Some(index_value) = index_value {
+            indexed_memory_offset(&memory, index_value)?
+        } else {
+            memory.offset_value.unwrap_or(0)
+        };
+        let domain = scalar_memory_address_domain(effective_offset, footprint, alignment, config)?;
         let allow_misaligned = matches!(
             memory.access,
             RuntimeMemoryAccess::Fixed { bytes } if bytes > 1
@@ -1993,6 +2234,20 @@ where
             "scalar-memory-address",
         );
         let address = XLenAddress::from_u64_for(config.isa_profile, candidates[index])?;
+        if let (Some(index_register), Some(index_value)) = (index_register, index_value) {
+            let index_register =
+                IntegerRegister::new(index_register.physical_number).map_err(|error| {
+                    RandomGenerationError::new(
+                        "indexed scalar memory sequence",
+                        format!("invalid indexed register: {error}"),
+                    )
+                })?;
+            pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
+                rd: index_register,
+                immediate: XLenImmediate::from_unsigned_bits_for(config.isa_profile, index_value),
+                purpose: LoadImmediatePurpose::Generic,
+            }));
+        }
         pre_instructions.push(T::from(PseudoInstruction::LoadImmediate {
             rd,
             immediate: XLenImmediate::from_address(address),
@@ -10657,6 +10912,10 @@ pub struct RuntimeMemoryOperand {
     pub fixed_base: Option<RuntimeMemoryBase>,
     pub offset_operand_name: Option<&'static str>,
     pub offset_value: Option<i64>,
+    pub index_register_operand_name: Option<&'static str>,
+    pub index_register: Option<RuntimeRegisterOperand>,
+    pub index_scale_log2: u8,
+    pub index_zero_extend_32: bool,
     pub access: RuntimeMemoryAccess,
 }
 
@@ -10667,6 +10926,29 @@ impl RuntimeMemoryOperand {
             base_value.checked_add(offset as u64)
         } else {
             base_value.checked_sub(offset.unsigned_abs())
+        }
+    }
+
+    /// Compute the effective address for an indexed form without silently
+    /// truncating or wrapping the configured index.  The caller can use this
+    /// helper to validate a candidate address before emitting a sequence.
+    pub fn effective_address_from_base_and_index(
+        &self,
+        base_value: u64,
+        index_value: u64,
+    ) -> Option<u64> {
+        let index_value = if self.index_zero_extend_32 {
+            index_value & u64::from(u32::MAX)
+        } else {
+            index_value
+        };
+        let scaled_index = index_value.checked_shl(u32::from(self.index_scale_log2))?;
+        let indexed = base_value.checked_add(scaled_index)?;
+        let offset = self.offset_value.unwrap_or(0);
+        if offset >= 0 {
+            indexed.checked_add(offset as u64)
+        } else {
+            indexed.checked_sub(offset.unsigned_abs())
         }
     }
 }
@@ -10683,6 +10965,7 @@ pub enum RuntimeMemoryBase {
 pub struct RuntimeMemoryOperandPatch {
     pub base_register: Option<RuntimeRegisterAssignment>,
     pub offset_value: Option<i64>,
+    pub index_register: Option<RuntimeRegisterAssignment>,
 }
 
 /// Errors produced while rewriting instruction operands through the uniform runtime API.
@@ -10759,6 +11042,7 @@ pub trait RuntimeOperandAccess {
             RuntimeMemoryOperandPatch {
                 base_register: Some(register),
                 offset_value: None,
+                index_register: None,
             },
         )
     }
@@ -10773,6 +11057,22 @@ pub trait RuntimeOperandAccess {
             RuntimeMemoryOperandPatch {
                 base_register: None,
                 offset_value: Some(offset_value),
+                index_register: None,
+            },
+        )
+    }
+
+    fn set_memory_index_register(
+        &mut self,
+        index: usize,
+        register: RuntimeRegisterAssignment,
+    ) -> Result<bool, OperandAccessError> {
+        self.set_memory_operand(
+            index,
+            RuntimeMemoryOperandPatch {
+                base_register: None,
+                offset_value: None,
+                index_register: Some(register),
             },
         )
     }

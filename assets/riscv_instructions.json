@@ -10726,7 +10726,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zmmul"
+      ],
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -10775,7 +10783,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zmmul"
+      ],
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -10820,7 +10836,12 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -10865,13 +10886,18 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
       "Format": "mul {xd}, {xs1}, {xs2}"
     },
-    "extension": "M",
+    "extension": "Zmmul",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -10920,7 +10946,7 @@
     "assembly_syntax": {
       "Format": "mulh {xd}, {xs1}, {xs2}"
     },
-    "extension": "M",
+    "extension": "Zmmul",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -10969,7 +10995,7 @@
     "assembly_syntax": {
       "Format": "mulhsu {xd}, {xs1}, {xs2}"
     },
-    "extension": "M",
+    "extension": "Zmmul",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -11018,7 +11044,7 @@
     "assembly_syntax": {
       "Format": "mulhu {xd}, {xs1}, {xs2}"
     },
-    "extension": "M",
+    "extension": "Zmmul",
     "isa_bases": [
       "RV32",
       "RV64"
@@ -11067,7 +11093,7 @@
     "assembly_syntax": {
       "Format": "mulw {xd}, {xs1}, {xs2}"
     },
-    "extension": "M",
+    "extension": "Zmmul",
     "isa_bases": [
       "RV64"
     ],
@@ -11155,7 +11181,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zmmul"
+      ],
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -11204,7 +11238,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zmmul"
+      ],
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -11249,7 +11291,12 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -11294,7 +11341,12 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV64": [
+        "Zmmul"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -74267,6 +74319,14 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 1,
@@ -74336,6 +74396,14 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 2,
@@ -74405,6 +74473,14 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 2,
@@ -74452,9 +74528,11 @@
     ],
     "required_extensions": {
       "RV32": [
+        "Zca",
         "Zmmul"
       ],
       "RV64": [
+        "Zca",
         "Zmmul"
       ]
     }
@@ -74482,7 +74560,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -74540,6 +74626,14 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 1,
@@ -74575,10 +74669,12 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ],
       "RV64": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ]
     }
   },
@@ -74608,10 +74704,12 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ],
       "RV64": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ]
     }
   },
@@ -74675,6 +74773,14 @@
         "name": "xs1"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 2,
@@ -74707,7 +74813,15 @@
         },
         "name": "xd"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zca"
+      ],
+      "RV64": [
+        "Zca"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -74735,10 +74849,12 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ],
       "RV64": [
-        "Zbb"
+        "Zbb",
+        "Zca"
       ]
     }
   },
@@ -74766,7 +74882,8 @@
     ],
     "required_extensions": {
       "RV64": [
-        "Zba"
+        "Zba",
+        "Zca"
       ]
     }
   },
@@ -76248,14 +76365,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfh",
-        "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfh",
-        "Zfhmin",
         "Zicsr"
       ]
     },
@@ -76306,14 +76419,10 @@
     "required_extensions": {
       "RV32": [
         "F",
-        "Zfh",
-        "Zfhmin",
         "Zicsr"
       ],
       "RV64": [
         "F",
-        "Zfh",
-        "Zfhmin",
         "Zicsr"
       ]
     },
@@ -79098,6 +79207,112 @@
   },
   {
     "assembly_syntax": {
+      "Format": "beqi {xs1}, {cimm}, {offset}"
+    },
+    "extension": "Zibi",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "beqi",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 12,
+          "RV64": 12
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Signed"
+          }
+        },
+        "name": "offset",
+        "restrictions": {
+          "multiple_of": 2,
+          "odd_only": false
+        }
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Signed"
+          }
+        },
+        "name": "cimm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      }
+    ]
+  },
+  {
+    "assembly_syntax": {
+      "Format": "bnei {xs1}, {cimm}, {offset}"
+    },
+    "extension": "Zibi",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "bnei",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 12,
+          "RV64": 12
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Signed"
+          }
+        },
+        "name": "offset",
+        "restrictions": {
+          "multiple_of": 2,
+          "odd_only": false
+        }
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Immediate": {
+            "kind": "Signed"
+          }
+        },
+        "name": "cimm"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      }
+    ]
+  },
+  {
+    "assembly_syntax": {
       "Format": "cbo.clean ({xs1})"
     },
     "extension": "Zicbom",
@@ -79429,7 +79644,93 @@
         },
         "name": "uimm"
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr"
+      ],
+      "RV64": [
+        "Zicsr"
+      ]
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "c.sspopchk"
+    },
+    "extension": "Zicfiss",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "c.sspopchk",
+    "operands": [],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zca",
+        "Zcmop",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zca",
+        "Zcmop",
+        "Zicsr",
+        "Zimop"
+      ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "ShadowStackLoad"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "c.sspush"
+    },
+    "extension": "Zicfiss",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "name": "c.sspush",
+    "operands": [],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zca",
+        "Zcmop",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zca",
+        "Zcmop",
+        "Zicsr",
+        "Zimop"
+      ]
+    },
+    "semantics": {
+      "concurrency": {
+        "class": "ShadowStackStore"
+      }
+    }
   },
   {
     "assembly_syntax": {
@@ -79504,6 +79805,24 @@
         "name": "xd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 8,
@@ -79606,6 +79925,24 @@
         "name": "xd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "access_width_bytes": 4,
@@ -79637,15 +79974,81 @@
   },
   {
     "assembly_syntax": {
-      "Format": "sspopchk x1"
+      "Format": "sspopchk {xs1}"
     },
     "extension": "Zicfiss",
     "isa_bases": [
       "RV32",
       "RV64"
     ],
-    "name": "sspopchk.x1",
-    "operands": [],
+    "name": "sspopchk",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1",
+        "restrictions": {
+          "forbidden_values": [
+            0,
+            2,
+            3,
+            4,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31
+          ],
+          "odd_only": false
+        }
+      }
+    ],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ]
+    },
     "semantics": {
       "concurrency": {
         "class": "ShadowStackLoad"
@@ -79654,49 +80057,81 @@
   },
   {
     "assembly_syntax": {
-      "Format": "sspopchk x5"
+      "Format": "sspush {xs2}"
     },
     "extension": "Zicfiss",
     "isa_bases": [
       "RV32",
       "RV64"
     ],
-    "name": "sspopchk.x5",
-    "operands": [],
-    "semantics": {
-      "concurrency": {
-        "class": "ShadowStackLoad"
+    "name": "sspush",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2",
+        "restrictions": {
+          "forbidden_values": [
+            0,
+            2,
+            3,
+            4,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31
+          ],
+          "odd_only": false
+        }
       }
-    }
-  },
-  {
-    "assembly_syntax": {
-      "Format": "sspush x1"
-    },
-    "extension": "Zicfiss",
-    "isa_bases": [
-      "RV32",
-      "RV64"
     ],
-    "name": "sspush.x1",
-    "operands": [],
-    "semantics": {
-      "concurrency": {
-        "class": "ShadowStackStore"
-      }
-    }
-  },
-  {
-    "assembly_syntax": {
-      "Format": "sspush x5"
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ]
     },
-    "extension": "Zicfiss",
-    "isa_bases": [
-      "RV32",
-      "RV64"
-    ],
-    "name": "sspush.x5",
-    "operands": [],
     "semantics": {
       "concurrency": {
         "class": "ShadowStackStore"
@@ -79732,7 +80167,25 @@
           "odd_only": false
         }
       }
-    ]
+    ],
+    "required_extensions": {
+      "RV32": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ],
+      "RV64": [
+        "S",
+        "Sm",
+        "U",
+        "Zaamo",
+        "Zicsr",
+        "Zimop"
+      ]
+    }
   },
   {
     "assembly_syntax": {
@@ -80395,6 +80848,1214 @@
     "semantics": {
       "concurrency": {
         "class": "SpinLoopHint"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxd {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 8,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxd",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 8,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxh {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxh",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxhu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxhu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsb {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 1,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxsb",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 1,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsbu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 1,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxsbu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 1,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsd {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 8,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 3
+    },
+    "name": "lxsd",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 8,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsh {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 1
+    },
+    "name": "lxsh",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxshu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 1
+    },
+    "name": "lxshu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwb {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 1,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwb",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 1,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwbu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 1,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwbu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 1,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwd {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 8,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 3,
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwd",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 8,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwh {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 1,
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwh",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwhu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 2,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 1,
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwhu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 2,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuww {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 2,
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuww",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsuwwu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 2,
+      "index_zero_extend_32": true
+    },
+    "name": "lxsuwwu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxsw {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 2
+    },
+    "name": "lxsw",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxswu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1",
+      "index_scale_log2": 2
+    },
+    "name": "lxswu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxw {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV32",
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxw",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV32": 5,
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
+      }
+    }
+  },
+  {
+    "assembly_syntax": {
+      "Format": "lxwu {xd}, ({xs2}), {xs1}"
+    },
+    "extension": "Zilx",
+    "isa_bases": [
+      "RV64"
+    ],
+    "memory_access": {
+      "access": {
+        "bytes": 4,
+        "kind": "fixed"
+      },
+      "base_register_operand": "xs2",
+      "index_register_operand": "xs1"
+    },
+    "name": "lxwu",
+    "operands": [
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs2"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xs1"
+      },
+      {
+        "bit_lengths": {
+          "RV64": 5
+        },
+        "kind": {
+          "Register": {
+            "bank": "Integer"
+          }
+        },
+        "name": "xd"
+      }
+    ],
+    "semantics": {
+      "concurrency": {
+        "access_width_bytes": 4,
+        "address_operand": "xs2",
+        "class": "PlainLoad",
+        "result_operand": "xd"
       }
     }
   },
@@ -83689,10 +85350,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -83761,10 +85428,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -83821,10 +85494,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -83881,10 +85560,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -83941,10 +85626,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84001,10 +85692,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84061,10 +85758,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84121,10 +85824,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84193,10 +85902,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84265,10 +85980,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84337,10 +86058,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84409,10 +86136,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84481,10 +86214,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84553,10 +86292,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84625,10 +86370,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84697,10 +86448,16 @@
     ],
     "required_extensions": {
       "RV32": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ],
       "RV64": [
-        "Zvkb"
+        "Zicsr",
+        "Zve32x",
+        "Zvkb",
+        "Zvl32b"
       ]
     },
     "semantics": {
@@ -84767,6 +86524,22 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -84831,6 +86604,22 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -84895,6 +86684,22 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -84959,6 +86764,22 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zve64x",
+        "Zvl32b",
+        "Zvl64b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85163,8 +86984,6 @@
       "RV32": [
         "F",
         "Zfbfmin",
-        "Zfh",
-        "Zfhmin",
         "Zicsr",
         "Zve32f",
         "Zve32x",
@@ -85174,8 +86993,6 @@
       "RV64": [
         "F",
         "Zfbfmin",
-        "Zfh",
-        "Zfhmin",
         "Zicsr",
         "Zve32f",
         "Zve32x",
@@ -85255,8 +87072,6 @@
       "RV32": [
         "F",
         "Zfbfmin",
-        "Zfh",
-        "Zfhmin",
         "Zicsr",
         "Zve32f",
         "Zve32x",
@@ -85266,8 +87081,6 @@
       "RV64": [
         "F",
         "Zfbfmin",
-        "Zfh",
-        "Zfhmin",
         "Zicsr",
         "Zve32f",
         "Zve32x",
@@ -85327,6 +87140,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85367,6 +87192,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85407,6 +87244,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85447,6 +87296,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85487,6 +87348,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85527,6 +87400,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85567,6 +87452,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85607,6 +87504,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85647,6 +87556,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85687,6 +87608,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85739,6 +87672,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85791,6 +87736,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85831,6 +87788,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85883,6 +87852,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85935,6 +87916,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -85987,6 +87980,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -86039,6 +88044,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -86091,6 +88108,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -86143,6 +88172,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -86183,6 +88224,18 @@
         "name": "vd"
       }
     ],
+    "required_extensions": {
+      "RV32": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ],
+      "RV64": [
+        "Zicsr",
+        "Zve32x",
+        "Zvl32b"
+      ]
+    },
     "semantics": {
       "touches_vector_registers": true
     }
@@ -86225,16 +88278,22 @@
     ],
     "required_extensions": {
       "RV32": [
+        "Zicsr",
+        "Zve32x",
         "Zvkb",
         "Zvksed",
         "Zvksh",
-        "Zvkt"
+        "Zvkt",
+        "Zvl32b"
       ],
       "RV64": [
+        "Zicsr",
+        "Zve32x",
         "Zvkb",
         "Zvksed",
         "Zvksh",
-        "Zvkt"
+        "Zvkt",
+        "Zvl32b"
       ]
     },
     "semantics": {

@@ -2,7 +2,7 @@
   "source": {
     "repository": "https://github.com/riscv-software-src/riscv-unified-db.git",
     "branch": "main",
-    "commit": "2182be2a1f1f9eb91d100e9848089084ce91e24f"
+    "commit": "e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14"
   },
   "csrs": [
     {
@@ -120,7 +120,7 @@
       "address": 261,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S"
       ]
@@ -140,7 +140,7 @@
       "address": 266,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S",
         "U"
@@ -195,7 +195,7 @@
       "address": 320,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S"
       ]
@@ -205,7 +205,7 @@
       "address": 321,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S"
       ]
@@ -225,7 +225,7 @@
       "address": 323,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S"
       ]
@@ -235,7 +235,7 @@
       "address": 324,
       "writable": true,
       "privilege_mode": "S",
-      "length": "64",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "S"
       ]
@@ -354,8 +354,8 @@
       "name": "vstvec",
       "address": 517,
       "writable": true,
-      "privilege_mode": "S",
-      "length": "64",
+      "privilege_mode": "VS",
+      "length": "VSXLEN",
       "defined_by_extensions": [
         "H"
       ]
@@ -365,7 +365,7 @@
       "address": 577,
       "writable": true,
       "privilege_mode": "VS",
-      "length": "64",
+      "length": "VSXLEN",
       "defined_by_extensions": [
         "H"
       ]
@@ -384,7 +384,7 @@
       "name": "vstval",
       "address": 579,
       "writable": true,
-      "privilege_mode": "S",
+      "privilege_mode": "VS",
       "length": "VSXLEN",
       "defined_by_extensions": [
         "H"
@@ -2136,8 +2136,8 @@
       "name": "htval",
       "address": 1603,
       "writable": true,
-      "privilege_mode": "M",
-      "length": "MXLEN",
+      "privilege_mode": "S",
+      "length": "SXLEN",
       "defined_by_extensions": [
         "H"
       ]
@@ -2979,7 +2979,7 @@
       "privilege_mode": "M",
       "length": "32",
       "defined_by_extensions": [
-        "Zicntr"
+        "Sm"
       ]
     },
     {

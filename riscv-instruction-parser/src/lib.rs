@@ -56,7 +56,7 @@ mod tests {
         // lower-bound check and avoids flooding `--nocapture` output with all
         // catalog rows. Representative shape assertions below explain a
         // failure more precisely than a printed table.
-        assert_eq!(mem_instruction_count, 568);
+        assert_eq!(mem_instruction_count, 587);
         let access_count = |expected: MemoryAccessKind| {
             new_instructions
                 .iter()
@@ -70,7 +70,7 @@ mod tests {
                 .filter_map(|instruction| instruction.memory_access.as_ref())
                 .filter(|memory| matches!(memory.access, MemoryAccessKind::Fixed { .. }))
                 .count(),
-            251
+            270
         );
         assert_eq!(access_count(MemoryAccessKind::Vector), 310);
         assert_eq!(access_count(MemoryAccessKind::CacheBlock), 4);
@@ -84,7 +84,7 @@ mod tests {
                 .filter(|semantics| semantics.class == expected)
                 .count()
         };
-        assert_eq!(concurrency_count(MemoryConcurrencyClass::PlainLoad), 208);
+        assert_eq!(concurrency_count(MemoryConcurrencyClass::PlainLoad), 227);
         assert_eq!(concurrency_count(MemoryConcurrencyClass::PlainStore), 155);
         assert!(new_instructions.iter().all(|instruction| {
             instruction.memory_access.is_none() || instruction.semantics.concurrency.is_some()
@@ -103,6 +103,26 @@ mod tests {
             lw_inst.memory_access.as_ref().unwrap().offset_operand,
             Some("imm".to_string())
         );
+
+        for (name, bytes, scale, zext32) in [
+            ("lxw", 4, 0, false),
+            ("lxsd", 8, 3, false),
+            ("lxsuwb", 1, 0, true),
+        ] {
+            let instruction = new_instructions
+                .iter()
+                .find(|instruction| instruction.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let memory = instruction
+                .memory_access
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing memory metadata for {name}"));
+            assert_eq!(memory.base_register_operand.as_deref(), Some("xs2"));
+            assert_eq!(memory.index_register_operand.as_deref(), Some("xs1"));
+            assert_eq!(memory.index_scale_log2, scale);
+            assert_eq!(memory.index_zero_extend_32, zext32);
+            assert_eq!(memory.access, MemoryAccessKind::Fixed { bytes });
+        }
 
         let c_lwsp_inst = new_instructions
             .iter()

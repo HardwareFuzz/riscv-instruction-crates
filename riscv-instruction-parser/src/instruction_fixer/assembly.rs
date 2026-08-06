@@ -59,6 +59,12 @@ pub(crate) fn generate_assembly_syntax(
         "sspush.x1" | "sspush.x5" | "sspopchk.x1" | "sspopchk.x5"
     ) {
         AssemblySyntax::Format(name.replace('.', " "))
+    } else if matches!(name, "c.sspopchk" | "c.sspush") {
+        // The frozen compressed CFI forms encode x5/x1 directly and expose
+        // no operand field.  Keeping the fixed register spelling in the
+        // format string makes the assembler syntax a literal mnemonic and
+        // prevents the code generator from treating `x5`/`x1` as Rust fields.
+        AssemblySyntax::Format(name.to_string())
     } else if let Some(target_operand) = instruction.pc_relative_target_immediate_name() {
         // GNU as interprets a bare numeric branch/jump target as an absolute
         // address. Rendering the encoded displacement relative to `.` keeps

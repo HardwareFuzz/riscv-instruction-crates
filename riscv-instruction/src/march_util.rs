@@ -216,10 +216,13 @@ impl InstructionMetadata {
     /// replacing a requested 32-bit instruction with a compressed alias (or a
     /// requested compressed instruction with a non-compressed spelling).
     pub fn encoding_length_bytes(&self) -> u8 {
-        if matches!(
-            self.extension.as_str(),
-            "Zca" | "Zcb" | "Zcd" | "Zcf" | "Zclsd" | "Zcmop" | "Zcmp" | "Zcmt"
-        ) {
+        if self.mnemonic.starts_with("c.")
+            || self.mnemonic.starts_with("cm.")
+            || matches!(
+                self.extension.as_str(),
+                "Zca" | "Zcb" | "Zcd" | "Zcf" | "Zclsd" | "Zcmop" | "Zcmp" | "Zcmt"
+            )
+        {
             2
         } else {
             4
@@ -1618,21 +1621,13 @@ mod tests {
     fn zcb_instruction_prerequisites_match_the_latest_unified_db_contracts() {
         let zext_b = lookup_instruction_metadata("c.zext.b").expect("metadata for c.zext.b");
         assert_eq!(zext_b.extension_name(), "Zcb");
-        assert!(
-            zext_b
-                .required_extensions_for(InstructionBase::RV32)
-                .is_empty()
-        );
-        assert!(
-            zext_b
-                .required_extensions_for(InstructionBase::RV64)
-                .is_empty()
-        );
+        assert!(zext_b.required_extensions_for(InstructionBase::RV32) == &["Zca".to_string()]);
+        assert!(zext_b.required_extensions_for(InstructionBase::RV64) == &["Zca".to_string()]);
 
         let zext_w = lookup_instruction_metadata("c.zext.w").expect("metadata for c.zext.w");
         assert_eq!(
             zext_w.required_extensions_for(InstructionBase::RV64),
-            &["Zba".to_string()]
+            &["Zba".to_string(), "Zca".to_string()]
         );
     }
 

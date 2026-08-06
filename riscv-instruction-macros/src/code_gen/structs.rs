@@ -620,6 +620,12 @@ impl CodeGenerator {
                 Some(name) => quote! { Some(#name) },
                 None => quote! { None },
             };
+            let index_name_literal = match memory_access.index_register_operand.as_deref() {
+                Some(name) => quote! { Some(#name) },
+                None => quote! { None },
+            };
+            let index_scale_log2 = memory_access.index_scale_log2;
+            let index_zero_extend_32 = memory_access.index_zero_extend_32;
             let base_register_init = if let Some(base_name) = &memory_access.base_register_operand {
                 let field_ident = Ident::new(base_name, Span::call_site());
                 let operand = instruction
@@ -657,6 +663,45 @@ impl CodeGenerator {
                 }
             };
 
+            let index_register_init = if let Some(index_name) =
+                &memory_access.index_register_operand
+            {
+                let field_ident = Ident::new(index_name, Span::call_site());
+                let operand = instruction
+                    .operands
+                    .iter()
+                    .find(|operand| operand.name == *index_name)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory index operand `{}` missing from instruction `{}`",
+                            index_name, instruction.name
+                        )
+                    });
+                let semantics = operand
+                    .register_semantics(*isa_base, instruction)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "memory index operand `{}` in instruction `{}` is not a register",
+                            index_name, instruction.name
+                        )
+                    });
+                let usage = self.runtime_operand_usage_tokens(operand.usage(instruction));
+                let role = self.runtime_register_role_tokens(semantics.role);
+                let index_name_text = index_name.clone();
+                quote! {
+                    let index_register = Some(::riscv_instruction_types::RuntimeRegisterOperand {
+                        name: #index_name_text,
+                        usage: #usage,
+                        role: #role,
+                        register: ::riscv_instruction_types::runtime_register(self.#field_ident),
+                    });
+                }
+            } else {
+                quote! {
+                    let index_register = None;
+                }
+            };
+
             let fixed_base_register_init = if let Some(fixed_base) =
                 &memory_access.base_register_fixed
             {
@@ -686,6 +731,29 @@ impl CodeGenerator {
             } else {
                 quote! {
                     let fixed_base = None;
+                }
+            };
+
+            let set_index_stmt = if let Some(index_name) = &memory_access.index_register_operand {
+                let field_ident = Ident::new(index_name, Span::call_site());
+                let index_name_text = index_name.clone();
+                quote! {
+                    if let Some(index_register) = patch.index_register {
+                        changed |= ::riscv_instruction_types::set_register_from_runtime_assignment(
+                            &mut self.#field_ident,
+                            #index_name_text,
+                            index_register,
+                        )?;
+                    }
+                }
+            } else {
+                quote! {
+                    if patch.index_register.is_some() {
+                        return Err(::riscv_instruction_types::OperandAccessError::new(
+                            "memory operand #0",
+                            "instruction does not expose a mutable memory index register",
+                        ));
+                    }
                 }
             };
 
@@ -832,6 +900,7 @@ impl CodeGenerator {
                     #base_register_init
                     #fixed_base_register_init
                     #offset_value_init
+                    #index_register_init
                     vec![::riscv_instruction_types::RuntimeMemoryOperand {
                         index: 0,
                         base_register_operand_name: #base_name_literal,
@@ -839,6 +908,10 @@ impl CodeGenerator {
                         fixed_base,
                         offset_operand_name: #offset_name_literal,
                         offset_value,
+                        index_register_operand_name: #index_name_literal,
+                        index_register,
+                        index_scale_log2: #index_scale_log2,
+                        index_zero_extend_32: #index_zero_extend_32,
                         access: #access,
                     }]
                 }
@@ -855,6 +928,7 @@ impl CodeGenerator {
                     let mut changed = false;
                     #set_base_stmt
                     #set_offset_stmt
+                    #set_index_stmt
                     Ok(changed)
                 }
             }

@@ -91,6 +91,9 @@ pub struct MemoryAuditPlan {
     pub base_register_operand: Option<String>,
     pub base_register_fixed: Option<String>,
     pub offset_operand: Option<String>,
+    pub index_register_operand: Option<String>,
+    pub index_scale_log2: u8,
+    pub index_zero_extend_32: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -557,16 +560,24 @@ fn build_instruction_plan(
             MemoryAccessKind::CacheBlock => ("CACHE_BLOCK".to_string(), None),
             MemoryAccessKind::Prefetch => ("PREFETCH_HINT".to_string(), None),
         };
-        let addressing_class = match (
-            memory.base_register_operand.as_ref(),
-            memory.base_register_fixed.as_ref(),
-            memory.offset_operand.as_ref(),
-        ) {
-            (Some(_), _, Some(_)) => "BASE_PLUS_OFFSET",
-            (Some(_), _, None) => "BASE_REGISTER",
-            (_, Some(_), Some(_)) => "FIXED_BASE_PLUS_OFFSET",
-            (_, Some(_), None) => "FIXED_BASE_REGISTER",
-            _ => "IMPLICIT_OR_STATE_DEPENDENT",
+        let addressing_class = if memory.index_register_operand.is_some() {
+            if memory.index_scale_log2 == 0 {
+                "BASE_PLUS_INDEX"
+            } else {
+                "BASE_PLUS_SCALED_INDEX"
+            }
+        } else {
+            match (
+                memory.base_register_operand.as_ref(),
+                memory.base_register_fixed.as_ref(),
+                memory.offset_operand.as_ref(),
+            ) {
+                (Some(_), _, Some(_)) => "BASE_PLUS_OFFSET",
+                (Some(_), _, None) => "BASE_REGISTER",
+                (_, Some(_), Some(_)) => "FIXED_BASE_PLUS_OFFSET",
+                (_, Some(_), None) => "FIXED_BASE_REGISTER",
+                _ => "IMPLICIT_OR_STATE_DEPENDENT",
+            }
         }
         .to_string();
         MemoryAuditPlan {
@@ -576,6 +587,9 @@ fn build_instruction_plan(
             base_register_operand: memory.base_register_operand.clone(),
             base_register_fixed: memory.base_register_fixed.clone(),
             offset_operand: memory.offset_operand.clone(),
+            index_register_operand: memory.index_register_operand.clone(),
+            index_scale_log2: memory.index_scale_log2,
+            index_zero_extend_32: memory.index_zero_extend_32,
         }
     });
 
@@ -1214,18 +1228,18 @@ mod tests {
         assert_eq!(plan.source.branch, "main");
         assert_eq!(
             plan.source.commit,
-            "2182be2a1f1f9eb91d100e9848089084ce91e24f"
+            "e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14"
         );
-        assert_eq!(plan.catalog_total, 1_356);
-        assert_eq!(plan.instructions.len(), 1_356);
+        assert_eq!(plan.catalog_total, 1_377);
+        assert_eq!(plan.instructions.len(), 1_377);
         let names = plan
             .instructions
             .iter()
             .map(|instruction| instruction.instruction_name.as_str())
             .collect::<HashSet<_>>();
-        assert_eq!(names.len(), 1_356);
+        assert_eq!(names.len(), 1_377);
         assert_eq!(plan.instructions[0].trace_id, 1);
-        assert_eq!(plan.instructions.last().unwrap().trace_id, 1_356);
+        assert_eq!(plan.instructions.last().unwrap().trace_id, 1_377);
     }
 
     #[test]
@@ -1446,11 +1460,11 @@ mod tests {
     fn report_invariants_reject_omission_instead_of_shrinking_the_denominator() {
         let plan = build_catalog_audit_plan(9).unwrap();
         let report = CatalogAuditReport::from_records(&plan, Vec::new());
-        assert_eq!(report.summary.catalog_total, 1_356);
+        assert_eq!(report.summary.catalog_total, 1_377);
         assert_eq!(report.summary.reported_total, 0);
-        assert_eq!(report.summary.silently_omitted, 1_356);
+        assert_eq!(report.summary.silently_omitted, 1_377);
         assert!(matches!(
-            report.validate_invariants(1_356),
+            report.validate_invariants(1_377),
             Err(CatalogAuditInvariantError::ReportedTotalMismatch { .. })
         ));
     }

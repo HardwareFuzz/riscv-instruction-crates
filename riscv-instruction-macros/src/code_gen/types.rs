@@ -5,6 +5,38 @@ use riscv_instruction_schema::{ImmediateKind, RegisterBank, RegisterEncoding, Re
 use std::hash::{Hash, Hasher};
 
 impl CodeGenerator {
+    /// Return true for the architectural link-register restriction used by
+    /// Zicfiss `sspush`/`sspopchk`.
+    ///
+    /// These instructions encode only x1 or x5.  They are deliberately not
+    /// sampled from the ordinary comparable GPR range (which is normally
+    /// x8..x31), because widening that range would leak link registers into
+    /// unrelated generated instructions.  The restriction itself is the
+    /// source of truth, so this remains valid if the catalog spells the
+    /// family with a different instruction name in a future UDB revision.
+    fn is_fixed_link_register_restriction(
+        semantics: RegisterSemantics,
+        operand_name: &str,
+        restriction: &riscv_instruction_schema::OperandRestriction,
+        use_memory_register_range: bool,
+    ) -> bool {
+        if use_memory_register_range
+            || semantics.bank != RegisterBank::Integer
+            || semantics.encoding != RegisterEncoding::Standard
+            || !matches!(operand_name, "xs1" | "xs2")
+            || restriction.min_max.is_some()
+            || restriction.multiple_of.is_some()
+            || restriction.odd_only
+        {
+            return false;
+        }
+
+        let allowed = (0..=31)
+            .filter(|value| !restriction.forbidden_values.contains(value))
+            .collect::<Vec<_>>();
+        allowed == [1, 5]
+    }
+
     fn format_identifier_number(value: i64) -> String {
         if value < 0 {
             format!("Neg{}", value.abs())
@@ -394,9 +426,18 @@ impl CodeGenerator {
             quote! { display = #display_format },
         ];
 
-        let random_domain = semantics
-            .bank
-            .restricted_random_domain(use_memory_register_range);
+        let random_domain = if Self::is_fixed_link_register_restriction(
+            semantics,
+            operand_name,
+            restriction,
+            use_memory_register_range,
+        ) {
+            "fixed_link_register"
+        } else {
+            semantics
+                .bank
+                .restricted_random_domain(use_memory_register_range)
+        };
         attrs.push(quote! { random_domain = #random_domain });
 
         if let Some(multiple) = restriction.multiple_of {

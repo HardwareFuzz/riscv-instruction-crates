@@ -455,6 +455,34 @@
     },
     {
       "extension_type": "privileged",
+      "name": "Shlcofideleg",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "H",
+              "Sscofpmf"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "H",
+              "Sscofpmf"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
       "name": "Shtvala",
       "requirements": {
         "RV32": [
@@ -2426,6 +2454,24 @@
     },
     {
       "extension_type": "unprivileged",
+      "name": "Zibi",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "frozen",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.7.0"
+    },
+    {
+      "extension_type": "unprivileged",
       "name": "Zic64b",
       "requirements": {
         "RV32": [
@@ -2537,10 +2583,18 @@
       "name": "Ziccid",
       "requirements": {
         "RV32": [
-          {}
+          {
+            "all_of": [
+              "Ziccif"
+            ]
+          }
         ],
         "RV64": [
-          {}
+          {
+            "all_of": [
+              "Ziccif"
+            ]
+          }
         ]
       },
       "state": "ratified",
@@ -2815,6 +2869,24 @@
         "RV32"
       ],
       "version": "1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zilx",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "development",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.1.0"
     },
     {
       "extension_type": "unprivileged",
@@ -3805,14 +3877,16 @@
         "RV32": [
           {
             "all_of": [
-              "Zve32x"
+              "Zve32x",
+              "Zvl32b"
             ]
           }
         ],
         "RV64": [
           {
             "all_of": [
-              "Zve32x"
+              "Zve32x",
+              "Zvl32b"
             ]
           }
         ]
@@ -3993,7 +4067,7 @@
   ],
   "source": {
     "branch": "main",
-    "commit": "2182be2a1f1f9eb91d100e9848089084ce91e24f",
+    "commit": "e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14",
     "repository": "https://github.com/riscv-software-src/riscv-unified-db.git"
   }
 }
