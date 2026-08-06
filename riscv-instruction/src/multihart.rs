@@ -151,8 +151,14 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::Coww
         | MultihartLitmusFamily::MixedSize
         | MultihartLitmusFamily::Dependency
-        | MultihartLitmusFamily::Rmw => {
+        | MultihartLitmusFamily::Rmw
+        | MultihartLitmusFamily::CasContention
+        | MultihartLitmusFamily::LrScContention
+        | MultihartLitmusFamily::PauseSpin => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
+        }
+        MultihartLitmusFamily::ZalasrPublication => {
+            riscv_instruction_types::MultihartLitmusOrderingVariant::AcquireRelease
         }
         _ => riscv_instruction_types::MultihartLitmusOrderingVariant::FenceRwRw,
     };
@@ -236,6 +242,28 @@ pub fn build_multihart_litmus_plan(
             vec![vec![sw_a, "fence.tso", lw_b], vec![sw_b, "fence.tso", lw_a]],
             vec!["I", "Ztso", "Zicsr"],
         ),
+        MultihartLitmusFamily::CasContention => (
+            vec![
+                vec!["amocas.w.aqrl x6, x5, (x14)"],
+                vec!["amocas.w.aqrl x8, x7, (x15)"],
+            ],
+            vec!["I", "Zaamo", "Zacas", "Zicsr"],
+        ),
+        MultihartLitmusFamily::ZalasrPublication => (
+            vec![vec!["sw.rl x5, (x14)"], vec!["lw.aq x6, (x14)"]],
+            vec!["I", "Zalasr", "Zicsr"],
+        ),
+        MultihartLitmusFamily::LrScContention => (
+            vec![
+                vec!["lr.w.aq x6, (x14)", "sc.w.rl x8, x5, (x14)"],
+                vec!["lr.w.aq x8, (x15)", "sc.w.rl x6, x7, (x15)"],
+            ],
+            vec!["I", "Zalrsc", "Zicsr"],
+        ),
+        MultihartLitmusFamily::PauseSpin => (
+            vec![vec!["pause"], vec!["pause"]],
+            vec!["I", "Zihintpause", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -296,7 +324,11 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::MixedSize
         | MultihartLitmusFamily::Dependency
         | MultihartLitmusFamily::Rmw
-        | MultihartLitmusFamily::FenceTso => vec![
+        | MultihartLitmusFamily::FenceTso
+        | MultihartLitmusFamily::CasContention
+        | MultihartLitmusFamily::ZalasrPublication
+        | MultihartLitmusFamily::LrScContention
+        | MultihartLitmusFamily::PauseSpin => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),

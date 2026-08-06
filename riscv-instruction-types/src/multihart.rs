@@ -62,10 +62,18 @@ pub enum MultihartLitmusFamily {
     Rmw,
     /// The explicit `fence.tso` instruction under the Ztso contract.
     FenceTso,
+    /// Two hart compare-and-swap contention with independent expected values.
+    CasContention,
+    /// Zalasr release-store/acquire-load publication pair.
+    ZalasrPublication,
+    /// Two finite LR/SC target streams sharing one naturally aligned word.
+    LrScContention,
+    /// Bounded hint-only spin perturbation; it has no memory-model oracle.
+    PauseSpin,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -81,6 +89,10 @@ impl MultihartLitmusFamily {
         Self::Dependency,
         Self::Rmw,
         Self::FenceTso,
+        Self::CasContention,
+        Self::ZalasrPublication,
+        Self::LrScContention,
+        Self::PauseSpin,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -108,6 +120,10 @@ impl MultihartLitmusFamily {
             Self::Dependency => "DEPENDENCY",
             Self::Rmw => "RMW-PUBLICATION",
             Self::FenceTso => "FENCE.TSO",
+            Self::CasContention => "CAS-CONTENTION",
+            Self::ZalasrPublication => "ZALASR-PUBLICATION",
+            Self::LrScContention => "LR-SC-CONTENTION",
+            Self::PauseSpin => "PAUSE-SPIN",
         }
     }
 }
