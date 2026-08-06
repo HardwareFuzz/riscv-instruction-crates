@@ -43,16 +43,16 @@ extension bucket 组装，不是 per-instruction catalog runner：当 Unified DB
 实际要求的 companion extension 不一致时，它会明确报告失败，而不会把 `unrecognized opcode` 猜成工具链
 缺口并静默跳过。
 
-全量 GNU/Spike 的权威状态仍以 `riscv_fuzz_test` 的 `riscv-catalog-audit` 为准：该 runner 对 1356 条
+全量 GNU/Spike 的权威状态仍以 `riscv_fuzz_test` 的 `riscv-catalog-audit` 为准：该 runner 对当前 1377 条
 catalog record 保持完整分母、逐 instruction 分类 `ASSEMBLER_UNSUPPORTED`/`SPIKE_UNSUPPORTED`，并保存 typed
 sequence、exact ISA、GNU/Spike command 和 replay artifact。
 
 ## Frozen Unified DB regeneration
 
-CI 使用冻结的 Unified DB commit：
+CI 使用当前冻结的 Unified DB commit：
 
 ```text
-2182be2a1f1f9eb91d100e9848089084ce91e24f
+e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14
 ```
 
 重新生成到隔离目录，并逐文件比较：

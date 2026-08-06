@@ -1,6 +1,7 @@
 # 随机生成与可执行上下文审计
 
-本文记录 `riscv-instruction-crates` 与 `riscv_fuzz_test` 的随机指令生成审计基线。
+本文记录 `riscv-instruction-crates` 与 `riscv_fuzz_test` 的随机指令生成审计基线。文中带有
+`2182be2`/1356 的段落是历史复现记录；当前可执行基线已经切换到 Unified DB `e909b6c9`。
 它不是“未发现问题”的完成声明，而是把当前已证明的能力、已确认缺口和后续验收条件固定下来，
 避免用局部测试通过替代全量指令可执行性证明。
 
@@ -8,10 +9,10 @@
 
 - Unified DB：`https://github.com/riscv-software-src/riscv-unified-db.git`
 - 分支：`main`
-- commit：`2182be2a1f1f9eb91d100e9848089084ce91e24f`
-- 指令记录：1356 条
-- 扩展记录：167 条
-- 访存指令记录：568 条
+- commit：`e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- 指令记录：1377 条
+- 扩展记录：170 条
+- 访存指令记录：587 条
 - 固定宽度标量/原子访存：251 条 catalog 记录、440 个 RV32/RV64 变体
 - 向量访存：310 条 catalog 记录
 - cache-block 访存：4 条 catalog 记录、8 个 RV32/RV64 变体
@@ -20,14 +21,14 @@
 - 带浮点寄存器或浮点状态语义的指令：214 条
 - 控制流语义记录：18 条
 - CSR 指令记录：6 条
-- 当前生成器主线：`main@9639634dcaf9b9a4f4fc3969e430b858a78c6cfa`；该 revision 包含版本化 litmus
+- 当前生成器主线：`riscv-instruction-crates/main@ef74c3489d7ad0f0b97017f5a20c87dc0f9f164c`；该 revision 包含版本化 litmus
   与 stateful multi-hart property plan。fuzz harness 必须固定到同一 revision，不能混用旧 schema。
 
-当前 1356 条指令共有以下结构化操作数：
+当前 1377 条指令共有以下结构化操作数：
 
 | 操作数类别 | 数量 |
 | --- | ---: |
-| 整数寄存器 | 1689 |
+| 整数寄存器 | 1750 |
 | 浮点寄存器 | 396 |
 | 向量寄存器 | 1295 |
 | 无符号立即数 | 654 |
@@ -67,7 +68,7 @@ return、table jump 和显式取指异常 helper 都从 `integer_register_number
 ## 全 catalog 自动执行基线
 
 全量证明不再等待逐 opcode 手写数学公式。`riscv_fuzz_test` 的 `riscv-catalog-audit` 直接遍历
-1356 条 catalog 记录及其全部 RV32/RV64 变体，对每个变体执行：精确 mnemonic 生成、typed opcode
+1377 条 catalog 记录及其全部 RV32/RV64 变体，对每个变体执行：精确 mnemonic 生成、typed opcode
 identity 校验、GNU 汇编、Spike 执行、target trace、异常策略、唯一 continuation marker 和成功
 `tohost` 退出验证。GNU/Spike capability 不足会成为稳定状态，不能删除记录或缩小分母。
 
@@ -579,7 +580,7 @@ indexed/strided/segment、floating 和 crypto 的既有结构化向量矩阵也�
 
 只有同时满足以下证据，才能宣称本次总体目标完成：
 
-1. 1356 条 checked-in 指令都进入自动审计报告，且被分类到一种明确的执行上下文策略，或者以结构化
+1. 当前 1377 条 checked-in 指令都进入自动审计报告，且被分类到一种明确的执行上下文策略，或者以结构化
    失败状态保留在分母中。
 2. 每个跨操作数约束和扩展依赖都有正例、缺依赖负例和冲突负例；生成器不做自动补全。
 3. 每类控制流指令的原始指令都出现在 trace 中，并能到达唯一后续 marker 和最终退出。

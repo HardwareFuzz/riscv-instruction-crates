@@ -1,15 +1,15 @@
 # RISC-V 控制流随机生成与可结束执行审计
 
 本文固定普通 ISA 控制流指令的当前覆盖分母、执行策略和剩余缺口。本文的定向用例用于验证
-control-flow family adapter；1356 条指令的全量生成、GNU 汇编、Spike target/marker/exit 证明由
+control-flow family adapter；当前 1377 条指令的全量生成、GNU 汇编、Spike target/marker/exit 证明由
 `riscv_fuzz_test` 的 `riscv-catalog-audit` 自动命令独立给出。
 
 ## 数据来源与分母
 
 - Unified DB 仓库：`https://github.com/riscv-software-src/riscv-unified-db.git`
 - 分支：`main`
-- commit：`2182be2a1f1f9eb91d100e9848089084ce91e24f`
-- checked-in 指令文件：`assets/riscv_instructions.json`
+- commit：`e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- checked-in 指令文件：`assets/riscv_instructions.json`（当前 1377 条）
 - 带 `semantics.control_flow` 的记录：18 条
 
 18 条记录按架构形式拆分如下：

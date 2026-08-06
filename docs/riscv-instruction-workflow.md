@@ -240,12 +240,13 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
 
 当前资产的规模是：
 
-- 指令总数：`1356`
-- 带 `memory_access` 的指令数：`568`
+- 指令总数：`1377`
+- 带 `memory_access` 的指令数：`587`
 - fixed/vector/cache-block/prefetch 分类：`251 / 310 / 4 / 3`
-- 扩展目录条目数：`167`
-- Unified DB：`main@2182be2a1f1f9eb91d100e9848089084ce91e24f`
-- 新增 `Zvabd 0.7.0` 五条指令；依赖为 `Zvabd -> Zve32x`
+- 扩展目录条目数：`170`
+- CSR 目录条目数：`396`
+- Unified DB：`main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- 当前 catalog 包含 `Zvabd 0.7.0` 五条指令；依赖为 `Zvabd -> Zve32x`
 
 ### 5.3 为什么要多一份 `memory_access`
 

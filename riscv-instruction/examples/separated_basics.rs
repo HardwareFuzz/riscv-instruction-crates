@@ -56,9 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Unified DB now owns the multiplication-only instruction under Zmmul;
     // keep the example aligned with the generated extension-specific enums.
-    let mulw = RiscvInstruction::RV64(RV64Instruction::Zmmul(
-        RV64ZmmulInstructions::MULW(RV64_Zmmul_MULW { xs2, xs1, xd }),
-    ));
+    let mulw = RiscvInstruction::RV64(RV64Instruction::Zmmul(RV64ZmmulInstructions::MULW(
+        RV64_Zmmul_MULW { xs2, xs1, xd },
+    )));
     println!("Separated RV64 MULW (Zmmul): {}", mulw.encode_asm());
 
     let base = riscv_instruction_types::BaseAddressRegister::new(8)?;

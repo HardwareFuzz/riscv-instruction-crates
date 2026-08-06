@@ -4,21 +4,19 @@
 
 - 仓库：`https://github.com/riscv-software-src/riscv-unified-db.git`
 - 分支：`main`
-- commit：`2182be2a1f1f9eb91d100e9848089084ce91e24f`
-- 上游提交时间：`2026-07-29T03:39:58+00:00`
-- 上游提交标题：`chore(deps): update dependency pytest to v9.1.1 (#2208)`
-- 生成 catalog：`1356` 条指令、`167` 个扩展、`568` 条访存指令
+- commit：`e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- 上游提交时间：`2026-08-06T04:38:14+00:00`
+- 上游提交标题：`chore(deps): update dependency jdx/mise to v2026.7.17 (#2422)`
+- 生成 catalog：`1377` 条指令、`170` 个扩展、`587` 条访存指令、`396` 条 CSR
 
-相对上一基线，本次新增 `Zvabd 0.7.0` 及
-`vabd.vv/vabdu.vv/vabs.v/vwabda.vv/vwabdau.vv` 五条指令。`Zvabd -> Zve32x` 已进入
-checked-in 扩展依赖模型。GNU assembler 或 Spike 暂时不支持这些冻结指令时，执行审计会保留它们并
-报告明确的 capability 状态，不会从 catalog 分母中删除。
+相对历史 `2182be2` 基线，当前资源同步了 Unified DB 后续的指令、扩展归属、依赖和 CSR 元数据；其中
+`Zvabd 0.7.0` 的 `vabd.vv/vabdu.vv/vabs.v/vwabda.vv/vwabdau.vv` 五条指令以及
+`Zvabd -> Zve32x` 依赖都已进入 checked-in 模型。GNU assembler 或 Spike 暂时不支持某条冻结指令时，
+执行审计会保留它并报告明确的 capability 状态，不会从 catalog 分母中删除。
 
-2026-07-29 最终交付前再次 fetch `origin/main`，上游已前进到
-`857074bcf25b1f49ccb6e51d6109fe3b8e19bbb2`。`2182be2..857074b` 只修改 `.default-gems` 和
-`Gemfile.lock` 中的 Bundler 版本，没有修改 `spec/std/isa`、schema 或其他 parser 输入。因此本轮
-1356 条执行报告继续固定在实际生成并完整验证过的 `2182be2`；`857074b` 作为已检查、无 catalog
-增量的上游状态记录，不冒充本轮执行过的 source commit。
+`2182be2` 以及更早的 `f86f4e5` 报告仍保留在仓库中作为历史审计记录；它们的 1356/167 分母不能
+冒充当前 1377/170 catalog。当前可执行基线和 Spike 结果见 fuzz 仓库的
+`docs/catalog-audit-latest-e909b6c9.md`。
 
 机器可读的同一份来源信息位于
 [`assets/riscv_extensions.json`](../assets/riscv_extensions.json) 的 `source` 字段中。
@@ -37,4 +35,4 @@ CARGO_INCREMENTAL=0 cargo test --workspace --all-targets
 ```
 
 `assets/riscv-unified-db/` 是本地上游 checkout，不进入本仓库版本控制；需要提交的是生成
-后的 `assets/riscv_instructions.json`、`assets/riscv_extensions.json` 和详细报告。
+后的 `assets/riscv_instructions.json`、`assets/riscv_extensions.json`、`assets/riscv_csrs.json` 和详细报告。
