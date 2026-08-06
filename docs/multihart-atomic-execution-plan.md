@@ -216,6 +216,20 @@ operand helper，并在 record中保存 width、实际 ASID/VMID及 target ident
 zero、one、maximum三类边界，并验证每个相关 value均匀出现、无关 stage不伪造 identifier，以及越界失败
 保持 program transactionally unchanged。
 
+`IdentifierReuseRootReassociation` 是独立且不能与上述 in-place leaf transition 混合的 active-translation
+scenario。它为被测 stage 分配彼此不同且正确对齐的 root A/root B；RV64 还分别分配两份 middle table，两条
+root path各自使用独立 leaf table，但都解析同一个 alias VA。root A先以显式 ASID/VMID K 激活并完成第一次
+load；peer随后保留唯一原始 typed `sw`/`sd`，只向 root B 的 leaf写入指向 new physical page 的 PTE并发布
+acknowledge。观察 hart在有限 ack poll后将 SATP/VSATP/HGATP 的目标 stage切到 root B，仍写入同一个 K，随后
+执行唯一原始 identifier-scoped SFENCE/HFENCE/SINVAL/HINVAL target，最后通过同一 alias完成第二次 load、
+trap resume、CSR restore和 marker/exit continuation。root switch与原 target之间不会偷插一次 full
+invalidation；SINVAL/HINVAL仅保留规范要求的 `sfence.w.inval`/`sfence.inval.ir` bracket。two-stage场景只
+替换被 target命中的 primary root，另一 stage继续使用稳定 root。配置严格要求 scenario单独出现、全部 target
+带 operands、`scopes=[Identifier]`、`pte_globalities=[NonGlobal]`、`remote_shootdown_ipi=None`；这保证 root/
+non-leaf change使用 `x0` address operand，identifier值即使为 0 也由非零 GPR承载，并且不会把 hart-local
+identifier recycle误写成 IPI remote shootdown。record显式保存 root B/middle/leaf labels、recycled
+identifier、root大小、同 alias、不同 root及 root switch先于原 target等机器可检查事实。
+
 `CrossHartActiveSatpConfig::remote_shootdown_ipi` 为同一个 active-translation family 增加真正的
 machine-software-interrupt 通知路径。生成器不猜 CLINT/ACLINT：调用者必须明确给出 MSIP MMIO base、每 hart
 stride、assert value=1、MMIO 可写，以及进入 capsule 前 `mie.MSIE=0`。writer 仍先用带 countdown 的 request
