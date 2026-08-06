@@ -88,7 +88,8 @@ Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32
 `2b9eda8a9e606067e1d5bb72bcce579791e2532b`）已经把历史工具缺口重新分类：1356/1356 record、2574/2574
 variant attempts、`silently_omitted=0`；2534 个 GNU 可汇编 attempt 全部由 Spike 到达 target、marker 和
 `tohost=1`，40 个 attempt 明确为 `sctrclr`、Zalasr 和 frozen Zvabd 0.7.0 的 GNU capability gap；当前
-Spike capability gap 为 0。精简结果见 fuzz 仓库的
+Spike capability gap 为 0。当前 generator pin 是 `3345b4df31051bc5111d9f1b8a09f852cfa3c8b8`（仅加强报告
+不变量校验，catalog 生成输入不变）；精简结果见 fuzz 仓库的
 [`catalog-audit-baseline-2182be2-rerun-2026-08-06.json`](../../riscv_fuzz_test/docs/catalog-audit-baseline-2182be2-rerun-2026-08-06.json)。
 
 ## 分层数值生成与无饥饿覆盖调度
