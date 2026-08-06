@@ -232,25 +232,25 @@ pub fn build_multihart_property_plan(
     }
     let (extensions, raw, expected_exception_policy, platform_contract) = match family {
         MultihartPropertyFamily::VectorMemory => (
-            vec!["I", "V", "Zicsr"],
+            vec!["I", "V", "Zicsr", "Zve64d", "Zvl128b", "F", "D"],
             vec![vec!["vle8.v v1, (x14)"], vec!["sb x5, 0(x14)"]],
             "NO_UNEXPECTED_EXCEPTION",
             "VL=1, vstart=0, naturally mapped coherent RAM",
         ),
         MultihartPropertyFamily::TranslationFence => (
-            vec!["I", "Zicsr", "S"],
+            vec!["I", "Zicsr", "S", "Sm", "U"],
             vec![vec!["sfence.vma x0, x0"], vec!["sw x5, 0(x14)"]],
             "NO_UNEXPECTED_EXCEPTION",
             "inactive M-mode metadata; no live SATP remap in this termination capsule",
         ),
         MultihartPropertyFamily::ShadowStack => (
-            vec!["I", "Zicsr", "Zimop", "Zaamo", "Zicfiss", "S"],
+            vec!["I", "Zicsr", "Zimop", "Zaamo", "Zicfiss", "S", "Sm", "U"],
             vec![vec!["sspush x1"], vec!["ssrdp x8"]],
             "NO_UNEXPECTED_EXCEPTION",
             "private SSP state and backing storage; active privilege contract required",
         ),
         MultihartPropertyFamily::StackFrame => (
-            vec!["I", "C", "Zca", "Zcmp"],
+            vec!["I", "C", "Zca", "Zcmp", "Zicsr"],
             vec![vec!["cm.push {ra, s0-s1}, -32"], vec!["lb x8, 0(x14)"]],
             "NO_UNEXPECTED_EXCEPTION",
             "private aligned stack frame with fallthrough continuation",
