@@ -147,14 +147,16 @@ scenario denominator 必须整除 pair count，任何项都不能被随机遗漏
 target；两个 operand-bearing target 进一步覆盖 global、VA-only、ASID-only、VA+ASID scope。invalidator
 保存 `mstatus/mtvec/medeleg/mepc/mcause/mtval/satp`，构造 root identity leaf 与另一条 alias leaf path，
 以配置域中的 ASID 安装 active Sv32/Sv39 SATP，先在 S-mode 通过 alias 读取 old physical page，再回到 M-mode
-发布 request。typed scenario 现在包括 `ValidToValidRemap`、`ValidToInvalid`、`InvalidToValid`：peer 用
+发布 request。typed scenario 现在包括 `ValidToValidRemap`、`ValidToInvalid`、`InvalidToValid`，以及
+`ReadableExecutableToExecuteOnly`/`ExecuteOnlyToReadableExecutable` 两个 valid-leaf permission
+transition：peer 用
 带本地 countdown 的原始 RV32 `sw`/RV64 `sd` 写入新的 leaf PTE、执行 `fence rw,rw` 并发布 acknowledge；
 invalidator 也只有限轮询，随后执行原 invalidation target，再次进入 S-mode 读取 alias，最后恢复全部 CSR
 state。valid→invalid 的第二次 load、invalid→valid 的第一次 load 明确期望 load page fault 并由私有 trap
 回到同一有限 continuation；其他 load 明确期望退役。Svinval companion 仍按规范 bracket 原 target；私有
 M-mode trap 对 4-byte target/helper fault 做精确 `mepc+4`，因此不支持的 target 也不会形成重复陷阱死循环。
 plan 保存两个 slot/opcode、Sv32/Sv39/ASID、全部 page-table/page/handshake label、old/new data、初始/替换
-PTE flags、两次 load 的 typed retire/page-fault policy、
+PTE flags、两端 physical-page label、是否只改变 permission、两次 load 的 typed retire/page-fault policy、
 record-only 观测寄存器、scope registers、两侧 poll budget/helper、Svinval bracket 与 restore policy。old/new
 load 复用同一个 record-only GPR，trace 分别记录两次写入；它不会进入普通跨实现相等比较。配置必须显式
 声明 M-CSR、S-mode、writable-shared-page-table、identity-mapped-program contracts，并使用 RV32 4 MiB
@@ -167,7 +169,8 @@ load 复用同一个 record-only GPR，trace 分别记录两次写入；它不�
 同一个 typed active-translation family 现在还提供必须显式选择的
 `CrossHartActiveSatpTarget::VS_STAGE_ALL`，覆盖原始 `hfence.vvma` 与 `hinval.vvma`，不会改变兼容用的
 四项 `ALL` host-SATP denominator。VS-stage capsule 保存并恢复 host SATP 以及
-`hstatus/vsatp/hgatp/sepc/mtval2/mtinst`，让 host SATP 与 HGATP 临时处于 Bare，安装 active Sv32/Sv39
+`hstatus/vsatp/hgatp/vsstatus/sepc/mtval2/mtinst`，让 host SATP 与 HGATP 临时处于 Bare，并明确清零
+guest MXR 后安装 active Sv32/Sv39
 VSATP，经 HS-mode `sret` 真正进入 VS-mode执行两次 alias load；peer PTE store、valid↔invalid policy、
 scope、Svinval bracket 和有限 continuation 与 host-stage adapter 共用。plan 另外保存
 `translation_stage=VsStage`、`virtualized_execution=true`、`hgatp_bare_during_observation=true`，所以不会
@@ -193,6 +196,14 @@ alias VA 映射到同一 GPA。G-stage executable/data PTE 始终设置 PTE.U，
 `GPA >> 2`。peer 只更新被 target invalidation 的 primary leaf，另一 stage保持稳定；因此普通 page fault
 与 guest-page fault 的 typed policy仍按故障发生阶段分开。所有 wait 保持本地 countdown，target、trap
 continuation、CSR restore、record-only observation 和 local-only/no-remote-shootdown 边界不变。
+
+permission transition不靠 invalid PTE，也不同时改 physical target：readable+executable leaf使用
+`0xcb`（G-stage加 PTE.U 后为 `0xdb`），execute-only leaf使用 `0xc9`（G-stage为 `0xd9`），global轴再独立
+增加 PTE.G。两次 PTE都指向同一个 old physical page，因此 fault/retire变化只来自 leaf R permission；
+host path通过精确 MSTATUS值保证 MXR=0，虚拟化 path另外保存、清零并恢复 VSSTATUS，避免 ambient MXR把
+execute-only data load变成可读。permission downgrade期望第二次 load fault，upgrade期望第一次 fault；
+identifier-specific global mapping仍允许 stale old permission，所以对应第二次 load使用 retire-or-fault
+typed policy。这个 allowed outcome只影响结果分类，不删除原 target、peer store、marker或最终退出。
 
 ASID 与 VMID 现在分别由 `asid_values`、`vmid_values` 提供非空、无重复的显式 domain；旧持久化配置仍经
 serde得到 `[1]`，不会因升级自动改变测试分母。只有实际使用对应 translation stage 的 target才参与该
