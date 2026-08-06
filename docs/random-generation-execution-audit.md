@@ -69,7 +69,7 @@ return、table jump 和显式取指异常 helper 都从 `integer_register_number
 identity 校验、GNU 汇编、Spike 执行、target trace、异常策略、唯一 continuation marker 和成功
 `tohost` 退出验证。GNU/Spike capability 不足会成为稳定状态，不能删除记录或缩小分母。
 
-固定 seed `0x434154414c4f475f` 的 2026-07-29 baseline 为：
+历史固定 seed `0x434154414c4f475f` 的 2026-07-29 baseline 为：
 
 | 最终状态 | catalog 指令数 |
 | --- | ---: |
@@ -83,6 +83,13 @@ identity 校验、GNU 汇编、Spike 执行、target trace、异常策略、唯�
 Spike capability 缺口集中在 RV32 indexed EEW=64 vector memory family。RV32 `ld/sd` 已显式请求
 `Zilsd` 并在 GNU/Spike 上通过。完整 JSON、Markdown 和逐失败 replay artifacts 由命令输出，定向回归
 继续作为 family adapter 的回归锚点。
+
+当前冻结基线的最新单 seed rerun（2026-08-06，instruction-crates
+`2b9eda8a9e606067e1d5bb72bcce579791e2532b`）已经把历史工具缺口重新分类：1356/1356 record、2574/2574
+variant attempts、`silently_omitted=0`；2534 个 GNU 可汇编 attempt 全部由 Spike 到达 target、marker 和
+`tohost=1`，40 个 attempt 明确为 `sctrclr`、Zalasr 和 frozen Zvabd 0.7.0 的 GNU capability gap；当前
+Spike capability gap 为 0。精简结果见 fuzz 仓库的
+[`catalog-audit-baseline-2182be2-rerun-2026-08-06.json`](../../riscv_fuzz_test/docs/catalog-audit-baseline-2182be2-rerun-2026-08-06.json)。
 
 ## 分层数值生成与无饥饿覆盖调度
 
