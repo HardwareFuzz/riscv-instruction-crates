@@ -86,6 +86,7 @@ impl MultihartLitmusFamily {
     pub const fn hart_count(self) -> usize {
         match self {
             Self::Iriw => 4,
+            Self::Wrc | Self::Rwc => 3,
             _ => 2,
         }
     }
@@ -111,6 +112,127 @@ impl MultihartLitmusFamily {
     }
 }
 
+/// Ordering primitive used by a typed litmus plan.  The execution harness
+/// records this metadata and renders only the canonical target opcodes from
+/// the plan; it does not infer ordering from assembly text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartLitmusOrderingVariant {
+    Relaxed,
+    FenceRwRw,
+    FenceTso,
+    AcquireRelease,
+}
+
+impl Default for MultihartLitmusOrderingVariant {
+    fn default() -> Self {
+        Self::Relaxed
+    }
+}
+
+/// A real producer/consumer relationship in a litmus target stream.  The
+/// edge is persisted so a consumer can verify that a generated dependency is
+/// not merely a dead arithmetic instruction between two memory operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartDependencyKind {
+    Address,
+    Data,
+    Control,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartDependencyEdge {
+    pub producer_hart_id: u32,
+    pub producer_slot: usize,
+    pub consumer_hart_id: u32,
+    pub consumer_slot: usize,
+    pub kind: MultihartDependencyKind,
+    pub produced_register: u8,
+    pub consumed_register: u8,
+}
+
+/// Explicit launch order for a generated multi-hart capsule.  The harness
+/// records and realizes this order; it must not infer one from rendered
+/// assembly or silently replace it when a platform cannot realize it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartLaunchOrder {
+    HartIdAscending,
+    HartIdDescending,
+    SeededPermutation,
+    PublisherFirst,
+    ObserverFirst,
+    VictimFirst,
+    AggressorFirst,
+}
+
+impl Default for MultihartLaunchOrder {
+    fn default() -> Self {
+        Self::HartIdAscending
+    }
+}
+
+/// Finite delay/retry strategy used by a multi-hart schedule.  These are
+/// metadata values as well as generator inputs; every rendered wait still
+/// receives an independent local countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartBackoffStrategy {
+    None,
+    Fixed,
+    Linear,
+    BoundedExponential,
+    SeededTable,
+}
+
+impl Default for MultihartBackoffStrategy {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartSchedulePhase {
+    Launch,
+    PreTarget,
+    BetweenTargets,
+    PostTarget,
+    Poll,
+    Retry,
+    Completion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartSchedulePoint {
+    pub hart_id: u32,
+    pub epoch: u32,
+    pub phase: MultihartSchedulePhase,
+    pub delay_count: u32,
+    pub strategy: MultihartBackoffStrategy,
+}
+
+/// Realized, finite schedule metadata attached to a complete instruction
+/// program.  It is deliberately independent of a simulator's notion of
+/// fairness: the only required property is that every requested delay is
+/// finite and replayable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartSchedulePlan {
+    pub launch_order: MultihartLaunchOrder,
+    pub backoff_strategy: MultihartBackoffStrategy,
+    pub epoch_count: u32,
+    pub points: Vec<MultihartSchedulePoint>,
+    pub max_total_delay_instructions_per_hart: u32,
+}
+
+impl Default for MultihartSchedulePlan {
+    fn default() -> Self {
+        Self {
+            launch_order: MultihartLaunchOrder::HartIdAscending,
+            backoff_strategy: MultihartBackoffStrategy::None,
+            epoch_count: 1,
+            points: Vec::new(),
+            max_total_delay_instructions_per_hart: 0,
+        }
+    }
+}
+
 /// Provider-neutral, typed litmus target description.  Every string in
 /// `target_opcodes` is decoded by `riscv-instruction` before this record is
 /// returned; callers may render it, but may not replace it with another
@@ -120,6 +242,8 @@ pub struct MultihartLitmusPlan {
     pub family: MultihartLitmusFamily,
     pub model_version: String,
     pub hart_count: usize,
+    #[serde(default)]
+    pub ordering_variant: MultihartLitmusOrderingVariant,
     /// Exact target ISA contract.  Consumers must pass this set unchanged to
     /// the assembler/Spike capability layer; it is never inferred from a
     /// rendered mnemonic or silently augmented by the harness.
@@ -127,6 +251,8 @@ pub struct MultihartLitmusPlan {
     pub exact_requested_extension_set: Vec<String>,
     pub target_opcodes: Vec<Vec<String>>,
     pub expected_outcome_classes: Vec<String>,
+    #[serde(default)]
+    pub dependency_edges: Vec<MultihartDependencyEdge>,
 }
 
 /// Stateful multi-hart families whose executable capsule needs more than a
@@ -878,6 +1004,11 @@ pub struct CrossHartStackFrameProtocolRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MultihartSequencePlan {
     pub hart_count: u32,
+    /// Seeded launch/delay/epoch schedule realized by the generator.  Older
+    /// serialized plans omit this field and deserialize to the single-epoch
+    /// no-delay schedule.
+    #[serde(default)]
+    pub schedule: MultihartSchedulePlan,
     #[serde(default)]
     pub interaction_graph: Option<MultihartInteractionGraph>,
     pub original_slot_counts: Vec<usize>,
@@ -995,6 +1126,40 @@ impl MultihartSequencePlan {
                 return Err(format!(
                     "lifecycle hart_count {} does not match plan hart_count {}",
                     lifecycle.hart_count, self.hart_count
+                ));
+            }
+        }
+        if self.schedule.epoch_count == 0 {
+            return Err("schedule epoch_count must be nonzero".to_string());
+        }
+        if self.schedule.max_total_delay_instructions_per_hart == 0
+            && !self.schedule.points.is_empty()
+        {
+            return Err(
+                "schedule points are present but max_total_delay_instructions_per_hart is zero"
+                    .to_string(),
+            );
+        }
+        let mut per_hart_delay = BTreeMap::<u32, u64>::new();
+        for point in &self.schedule.points {
+            if point.hart_id >= self.hart_count {
+                return Err(format!(
+                    "schedule point hart {} exceeds plan hart_count {}",
+                    point.hart_id, self.hart_count
+                ));
+            }
+            if point.epoch >= self.schedule.epoch_count {
+                return Err(format!(
+                    "schedule point epoch {} exceeds schedule epoch_count {}",
+                    point.epoch, self.schedule.epoch_count
+                ));
+            }
+            let total = per_hart_delay.entry(point.hart_id).or_default();
+            *total = total.saturating_add(u64::from(point.delay_count));
+            if *total > u64::from(self.schedule.max_total_delay_instructions_per_hart) {
+                return Err(format!(
+                    "schedule hart {} delay {} exceeds configured maximum {}",
+                    point.hart_id, total, self.schedule.max_total_delay_instructions_per_hart
                 ));
             }
         }

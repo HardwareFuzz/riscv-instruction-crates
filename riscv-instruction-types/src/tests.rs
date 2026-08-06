@@ -1084,6 +1084,35 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     .expect_err("memory interactions need an explicit typed scenario domain");
     assert!(error.to_string().contains("memory_interaction_scenarios"));
 
+    assert_eq!(valid.schedule_perturbation.epoch_counts, vec![1, 2, 4, 8]);
+    assert!(
+        valid
+            .schedule_perturbation
+            .pre_target_delay_counts
+            .windows(2)
+            .all(|window| window[0] < window[1])
+    );
+    let error = MultihartSequenceConfig {
+        schedule_perturbation: MultihartSchedulePerturbationConfig {
+            epoch_counts: vec![1, 1],
+            ..valid.schedule_perturbation.clone()
+        },
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("duplicate epoch values must not be silently deduplicated");
+    assert!(error.to_string().contains("epoch_counts"));
+    let error = MultihartSequenceConfig {
+        schedule_perturbation: MultihartSchedulePerturbationConfig {
+            max_total_delay_instructions_per_hart: 0,
+            ..valid.schedule_perturbation.clone()
+        },
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("zero schedule budget must be rejected");
+    assert!(error.to_string().contains("max_total_delay"));
+
     let error = MultihartSequenceConfig {
         address_topologies: vec![
             MultihartAddressTopology::SameAddress,

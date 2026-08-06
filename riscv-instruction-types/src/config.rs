@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::RandomGenerationError;
+use crate::{MultihartBackoffStrategy, MultihartLaunchOrder, RandomGenerationError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum XLen {
@@ -1874,6 +1874,164 @@ impl InstructionStreamGenerationConstraints {
     }
 }
 
+/// Typed, finite schedule domain for multi-hart generation.  Values are kept
+/// as an explicit domain instead of being hidden in a renderer so a failed
+/// combination can be reported without silently clamping it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MultihartSchedulePerturbationConfig {
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
+    pub pre_target_delay_counts: Vec<u32>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
+    pub between_target_delay_counts: Vec<u32>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
+    pub post_target_delay_counts: Vec<u32>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_launch_orders")]
+    pub launch_orders: Vec<MultihartLaunchOrder>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_backoff_strategies")]
+    pub backoff_strategies: Vec<MultihartBackoffStrategy>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_epoch_counts")]
+    pub epoch_counts: Vec<u32>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_max_total_delay")]
+    pub max_total_delay_instructions_per_hart: u32,
+}
+
+impl MultihartSchedulePerturbationConfig {
+    fn default_delay_counts() -> Vec<u32> {
+        vec![
+            0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191,
+        ]
+    }
+
+    fn default_launch_orders() -> Vec<MultihartLaunchOrder> {
+        vec![
+            MultihartLaunchOrder::HartIdAscending,
+            MultihartLaunchOrder::HartIdDescending,
+            MultihartLaunchOrder::SeededPermutation,
+        ]
+    }
+
+    fn default_backoff_strategies() -> Vec<MultihartBackoffStrategy> {
+        vec![
+            MultihartBackoffStrategy::None,
+            MultihartBackoffStrategy::Fixed,
+            MultihartBackoffStrategy::Linear,
+            MultihartBackoffStrategy::BoundedExponential,
+            MultihartBackoffStrategy::SeededTable,
+        ]
+    }
+
+    fn default_epoch_counts() -> Vec<u32> {
+        vec![1, 2, 4, 8]
+    }
+
+    const fn default_max_total_delay() -> u32 {
+        65_535
+    }
+
+    fn validate_domain(
+        field: &'static str,
+        values: &[u32],
+        allow_zero: bool,
+    ) -> Result<(), RandomGenerationError> {
+        if values.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                format!("{field} must not be empty"),
+            ));
+        }
+        if values.windows(2).any(|window| window[0] >= window[1]) {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                format!("{field} must be strictly increasing and deduplicated"),
+            ));
+        }
+        if !allow_zero && values.contains(&0) {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                format!("{field} contains zero where a positive value is required"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), RandomGenerationError> {
+        Self::validate_domain(
+            "pre_target_delay_counts",
+            &self.pre_target_delay_counts,
+            true,
+        )?;
+        Self::validate_domain(
+            "between_target_delay_counts",
+            &self.between_target_delay_counts,
+            true,
+        )?;
+        Self::validate_domain(
+            "post_target_delay_counts",
+            &self.post_target_delay_counts,
+            true,
+        )?;
+        Self::validate_domain("epoch_counts", &self.epoch_counts, false)?;
+        if self.max_total_delay_instructions_per_hart == 0 {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "max_total_delay_instructions_per_hart must be nonzero",
+            ));
+        }
+        if self.launch_orders.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "launch_orders must not be empty",
+            ));
+        }
+        if self.backoff_strategies.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "backoff_strategies must not be empty",
+            ));
+        }
+        let mut launch_orders = std::collections::HashSet::new();
+        if self
+            .launch_orders
+            .iter()
+            .copied()
+            .any(|order| !launch_orders.insert(order))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "launch_orders contains a duplicate",
+            ));
+        }
+        let mut strategies = std::collections::HashSet::new();
+        if self
+            .backoff_strategies
+            .iter()
+            .copied()
+            .any(|strategy| !strategies.insert(strategy))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "backoff_strategies contains a duplicate",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for MultihartSchedulePerturbationConfig {
+    fn default() -> Self {
+        Self {
+            pre_target_delay_counts: Self::default_delay_counts(),
+            between_target_delay_counts: Self::default_delay_counts(),
+            post_target_delay_counts: Self::default_delay_counts(),
+            launch_orders: Self::default_launch_orders(),
+            backoff_strategies: Self::default_backoff_strategies(),
+            epoch_counts: Self::default_epoch_counts(),
+            max_total_delay_instructions_per_hart: Self::default_max_total_delay(),
+        }
+    }
+}
+
 /// Provider-neutral random strategy for N-hart instruction streams.
 ///
 /// The instruction crate owns these choices because they determine which
@@ -1997,6 +2155,10 @@ pub struct MultihartSequenceConfig {
     /// creates an intentional infinite loop.
     #[serde(default = "MultihartSequenceConfig::default_poll_budget_range")]
     pub poll_budget_range: (u32, u32),
+    /// Explicit finite launch/delay/epoch domain.  The selected values are
+    /// copied into `MultihartSequencePlan::schedule` for replay.
+    #[serde(default)]
+    pub schedule_perturbation: MultihartSchedulePerturbationConfig,
 }
 
 impl MultihartSequenceConfig {
@@ -2188,6 +2350,7 @@ impl MultihartSequenceConfig {
                 ),
             ));
         }
+        self.schedule_perturbation.validate()?;
         if (self.cross_hart_lr_sc_pair_count == 0) != self.cross_hart_lr_sc_scenarios.is_empty() {
             return Err(RandomGenerationError::new(
                 "MultihartSequenceConfig",
@@ -2268,6 +2431,7 @@ impl Default for MultihartSequenceConfig {
             cross_hart_lr_sc_pair_count: 0,
             lr_sc_reservation_set_strategy: None,
             poll_budget_range: Self::default_poll_budget_range(),
+            schedule_perturbation: MultihartSchedulePerturbationConfig::default(),
         }
     }
 }

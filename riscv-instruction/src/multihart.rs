@@ -25,19 +25,22 @@ use riscv_instruction_types::{
     InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartAliasRelation, MultihartCoupledSlot, MultihartHotspotGroupRecord,
-    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
-    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
-    MultihartIsaCapabilities, MultihartLifecyclePlan, MultihartLitmusFamily, MultihartLitmusPlan,
+    MultihartAliasRelation, MultihartBackoffStrategy, MultihartCoupledSlot,
+    MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
+    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
+    MultihartLaunchOrder, MultihartLifecyclePlan, MultihartLitmusFamily, MultihartLitmusPlan,
     MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract,
     MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartPropertyFamily,
-    MultihartPropertyPlan, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
-    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
-    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
-    StackFrameSequenceSetup, TranslationFenceIdentifierKind, ValidatedValue,
-    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
+    MultihartPropertyPlan, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
+    MultihartSchedulePlan, MultihartSchedulePoint, MultihartSequenceConfig, MultihartSequencePlan,
+    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
+    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
+    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
+    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
+    XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -137,9 +140,41 @@ pub fn build_multihart_litmus_plan(
     let sb_a = "sb x5, 0(x14)";
     let lb_a = "lbu x6, 0(x14)";
     let fence = "fence rw, rw";
+    let ordering_variant = match family {
+        MultihartLitmusFamily::FenceTso => {
+            riscv_instruction_types::MultihartLitmusOrderingVariant::FenceTso
+        }
+        MultihartLitmusFamily::Lb
+        | MultihartLitmusFamily::Corr
+        | MultihartLitmusFamily::Corw
+        | MultihartLitmusFamily::Cowr
+        | MultihartLitmusFamily::Coww
+        | MultihartLitmusFamily::MixedSize
+        | MultihartLitmusFamily::Dependency
+        | MultihartLitmusFamily::Rmw => {
+            riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
+        }
+        _ => riscv_instruction_types::MultihartLitmusOrderingVariant::FenceRwRw,
+    };
     let (raw, exact_requested_extension_set): (Vec<Vec<&str>>, Vec<&str>) = match family {
-        MultihartLitmusFamily::Mp | MultihartLitmusFamily::Sb | MultihartLitmusFamily::Dekker => (
+        // Message passing uses a data word followed by a publication flag;
+        // it is intentionally different from SB/Dekker's symmetric stores.
+        MultihartLitmusFamily::Mp => (
+            vec![vec![sw_a, fence, sw_b], vec![lw_b, fence, lw_a]],
+            vec!["I", "Zicsr"],
+        ),
+        // Store buffering keeps the classic symmetric store-then-load shape.
+        MultihartLitmusFamily::Sb => (
             vec![vec![sw_a, fence, lw_b], vec![sw_b, fence, lw_a]],
+            vec!["I", "Zicsr"],
+        ),
+        // Dekker adds a second observation and ordering point so it cannot
+        // silently collapse to the SB stream.
+        MultihartLitmusFamily::Dekker => (
+            vec![
+                vec![sw_a, fence, lw_b, fence, lw_a],
+                vec![sw_b, fence, lw_a, fence, lw_b],
+            ],
             vec!["I", "Zicsr"],
         ),
         MultihartLitmusFamily::Lb => (vec![vec![lw_a, sw_b], vec![lw_b, sw_a]], vec!["I", "Zicsr"]),
@@ -153,11 +188,19 @@ pub fn build_multihart_litmus_plan(
             vec!["I", "Zicsr"],
         ),
         MultihartLitmusFamily::Wrc => (
-            vec![vec![sw_a, fence, lw_b], vec![lw_a, fence, sw_b]],
+            vec![
+                vec![sw_a, fence],
+                vec![lw_a, fence, sw_b],
+                vec![lw_b, fence, lw_a],
+            ],
             vec!["I", "Zicsr"],
         ),
         MultihartLitmusFamily::Rwc => (
-            vec![vec![lw_a, fence, sw_b], vec![sw_b, fence, lw_a]],
+            vec![
+                vec![lw_a, fence, sw_b],
+                vec![sw_b, fence, lw_a],
+                vec![lw_b, fence, lw_a],
+            ],
             vec!["I", "Zicsr"],
         ),
         MultihartLitmusFamily::Corr => {
@@ -177,8 +220,8 @@ pub fn build_multihart_litmus_plan(
         }
         MultihartLitmusFamily::Dependency => (
             vec![
-                vec![lw_a, "add x9, x6, x5", sw_b],
-                vec![lw_b, "add x9, x8, x7", sw_a],
+                vec![lw_a, "add x9, x6, x5", "sw x9, 0(x15)"],
+                vec![lw_b, "add x10, x8, x7", "sw x10, 0(x14)"],
             ],
             vec!["I", "Zicsr"],
         ),
@@ -259,16 +302,41 @@ pub fn build_multihart_litmus_plan(
             "overlap-or-reordering-observed".to_string(),
         ],
     };
+    let dependency_edges = match family {
+        MultihartLitmusFamily::Dependency => vec![
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 0,
+                producer_slot: 0,
+                consumer_hart_id: 0,
+                consumer_slot: 2,
+                kind: riscv_instruction_types::MultihartDependencyKind::Data,
+                produced_register: 6,
+                consumed_register: 9,
+            },
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 1,
+                producer_slot: 0,
+                consumer_hart_id: 1,
+                consumer_slot: 2,
+                kind: riscv_instruction_types::MultihartDependencyKind::Data,
+                produced_register: 8,
+                consumed_register: 10,
+            },
+        ],
+        _ => Vec::new(),
+    };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v2".to_string(),
+        model_version: "rvwmo-litmus-schema-v3".to_string(),
         hart_count: family.hart_count(),
+        ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
             .into_iter()
             .map(str::to_string)
             .collect(),
         target_opcodes,
         expected_outcome_classes,
+        dependency_edges,
     })
 }
 
@@ -8969,6 +9037,7 @@ where
         RandomGenerationError::new("multihart program", "hart count does not fit u32")
     })?;
     config.validate_hart_count(hart_count)?;
+    let schedule = realize_multihart_schedule(hart_count, &config.schedule_perturbation, rng)?;
     let original_slot_counts = harts.iter().map(Vec::len).collect::<Vec<_>>();
     let interaction_graph =
         config.interaction_graphs[rng.random_range(0..config.interaction_graphs.len())];
@@ -9166,6 +9235,7 @@ where
 
     let mut plan = MultihartSequencePlan {
         hart_count,
+        schedule,
         interaction_graph: Some(interaction_graph),
         original_slot_counts,
         final_slot_counts: scheduled.harts.iter().map(Vec::len).collect(),
@@ -9310,6 +9380,107 @@ struct ScheduledStreams<T> {
     harts: Vec<Vec<InstructionSequence<T>>>,
     coupled_slots: Vec<MultihartCoupledSlot>,
     hotspot_groups: Vec<MultihartHotspotGroupRecord>,
+}
+
+/// Realize the configured finite schedule domain once per generated program.
+/// The selected values are persisted in the plan so a harness can reproduce
+/// the exact launch/delay/epoch arrangement.  A value is selected only from
+/// the configured domain and only when it fits the remaining per-hart budget;
+/// no value is clamped or silently replaced.
+fn realize_multihart_schedule<R: rand::Rng>(
+    hart_count: u32,
+    config: &MultihartSchedulePerturbationConfig,
+    rng: &mut R,
+) -> Result<MultihartSchedulePlan, RandomGenerationError> {
+    config.validate()?;
+    let launch_order = config.launch_orders[rng.random_range(0..config.launch_orders.len())];
+    let backoff_strategy =
+        config.backoff_strategies[rng.random_range(0..config.backoff_strategies.len())];
+    let epoch_count = config.epoch_counts[rng.random_range(0..config.epoch_counts.len())];
+    let mut order = (0..hart_count).collect::<Vec<_>>();
+    match launch_order {
+        MultihartLaunchOrder::HartIdAscending
+        | MultihartLaunchOrder::PublisherFirst
+        | MultihartLaunchOrder::VictimFirst => {}
+        MultihartLaunchOrder::HartIdDescending => order.reverse(),
+        MultihartLaunchOrder::ObserverFirst | MultihartLaunchOrder::AggressorFirst => {
+            if hart_count > 1 {
+                order.swap(0, 1);
+            }
+        }
+        MultihartLaunchOrder::SeededPermutation => order.shuffle(rng),
+    }
+
+    let mut points = Vec::new();
+    let mut per_hart_delay = vec![0_u64; hart_count as usize];
+    let maximum = u64::from(config.max_total_delay_instructions_per_hart);
+    let select_delay = |domain: &[u32], used: u64, rng: &mut R| {
+        let remaining = maximum.saturating_sub(used);
+        let candidates = domain
+            .iter()
+            .copied()
+            .filter(|value| u64::from(*value) <= remaining)
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return None;
+        }
+        candidates
+            .get(rng.random_range(0..candidates.len()))
+            .copied()
+    };
+    for epoch in 0..epoch_count {
+        for &hart_id in &order {
+            let index = hart_id as usize;
+            let domains = [
+                (
+                    MultihartSchedulePhase::Launch,
+                    &config.pre_target_delay_counts,
+                ),
+                (
+                    MultihartSchedulePhase::PreTarget,
+                    &config.pre_target_delay_counts,
+                ),
+                (
+                    MultihartSchedulePhase::BetweenTargets,
+                    &config.between_target_delay_counts,
+                ),
+                (
+                    MultihartSchedulePhase::PostTarget,
+                    &config.post_target_delay_counts,
+                ),
+            ];
+            for (phase, domain) in domains {
+                let delay = if backoff_strategy == MultihartBackoffStrategy::None {
+                    0
+                } else {
+                    select_delay(domain, per_hart_delay[index], rng).ok_or_else(|| {
+                        RandomGenerationError::new(
+                            "multihart schedule",
+                            format!(
+                                "no configured {phase:?} delay fits hart {hart_id} remaining budget {}",
+                                maximum.saturating_sub(per_hart_delay[index])
+                            ),
+                        )
+                    })?
+                };
+                per_hart_delay[index] = per_hart_delay[index].saturating_add(u64::from(delay));
+                points.push(MultihartSchedulePoint {
+                    hart_id,
+                    epoch,
+                    phase,
+                    delay_count: delay,
+                    strategy: backoff_strategy,
+                });
+            }
+        }
+    }
+    Ok(MultihartSchedulePlan {
+        launch_order,
+        backoff_strategy,
+        epoch_count,
+        points,
+        max_total_delay_instructions_per_hart: config.max_total_delay_instructions_per_hart,
+    })
 }
 
 fn ratio_count(total: usize, ratio: f64) -> usize {
@@ -10206,7 +10377,8 @@ mod tests {
         CrossHartTableJumpConfig, CrossHartTableJumpScenario, CrossHartTranslationFenceConfig,
         CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
         CrossHartZawrsScenario, IsaDecodeContext, IsaProfile, MemoryAccessConfig,
-        MultihartAddressTopology, MultihartHotspotConfig, MultihartSequenceConfig,
+        MultihartAddressTopology, MultihartBackoffStrategy, MultihartHotspotConfig,
+        MultihartLaunchOrder, MultihartSchedulePerturbationConfig, MultihartSequenceConfig,
         PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
@@ -10217,7 +10389,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v2");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v3");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -10231,7 +10403,38 @@ mod tests {
                     assert_eq!(decoded.to_string(), *opcode);
                 }
             }
+            if family == MultihartLitmusFamily::Dependency {
+                assert_eq!(plan.dependency_edges.len(), 2);
+                assert!(plan.dependency_edges.iter().all(|edge| {
+                    edge.kind == riscv_instruction_types::MultihartDependencyKind::Data
+                        && edge.producer_hart_id == edge.consumer_hart_id
+                        && edge.producer_slot < edge.consumer_slot
+                }));
+            } else {
+                assert!(plan.dependency_edges.is_empty());
+            }
         }
+    }
+
+    #[test]
+    fn litmus_family_shapes_are_not_silent_aliases() {
+        let mp = build_multihart_litmus_plan(MultihartLitmusFamily::Mp).unwrap();
+        let sb = build_multihart_litmus_plan(MultihartLitmusFamily::Sb).unwrap();
+        let dekker = build_multihart_litmus_plan(MultihartLitmusFamily::Dekker).unwrap();
+        assert_ne!(mp.target_opcodes, sb.target_opcodes);
+        assert_ne!(sb.target_opcodes, dekker.target_opcodes);
+        assert_eq!(
+            build_multihart_litmus_plan(MultihartLitmusFamily::Wrc)
+                .unwrap()
+                .hart_count,
+            3
+        );
+        assert_eq!(
+            build_multihart_litmus_plan(MultihartLitmusFamily::Rwc)
+                .unwrap()
+                .hart_count,
+            3
+        );
     }
 
     #[test]
@@ -10250,6 +10453,51 @@ mod tests {
         assert!(
             build_multihart_property_plan(MultihartPropertyFamily::ShadowStack, XLen::X32).is_err()
         );
+    }
+
+    #[test]
+    fn generated_program_persists_a_finite_replayable_schedule() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.schedule_perturbation = MultihartSchedulePerturbationConfig {
+            pre_target_delay_counts: vec![0, 2],
+            between_target_delay_counts: vec![0, 3],
+            post_target_delay_counts: vec![0, 1],
+            launch_orders: vec![MultihartLaunchOrder::SeededPermutation],
+            backoff_strategies: vec![MultihartBackoffStrategy::Fixed],
+            epoch_counts: vec![2],
+            max_total_delay_instructions_per_hart: 32,
+        };
+        let harts = vec![
+            vec![memory_sequence("lw x5, 0(x6)", 0x8000)],
+            vec![memory_sequence("sw x5, 0(x6)", 0x8000)],
+            vec![memory_sequence("lw x5, 0(x6)", 0x8000)],
+        ];
+        let mut rng = StdRng::seed_from_u64(0x5343_4845_4455_4c45);
+        let program =
+            build_multihart_instruction_program_with_rng(harts, &random, &multihart, &mut rng)
+                .expect("three-hart schedule");
+        assert_eq!(program.plan.hart_count, 3);
+        assert_eq!(program.plan.schedule.epoch_count, 2);
+        assert_eq!(
+            program.plan.schedule.launch_order,
+            MultihartLaunchOrder::SeededPermutation
+        );
+        assert!(!program.plan.schedule.points.is_empty());
+        program
+            .plan
+            .validate_execution_contracts()
+            .expect("schedule is finite and replayable");
+        for hart in 0..3 {
+            let total: u64 = program
+                .plan
+                .schedule
+                .points
+                .iter()
+                .filter(|point| point.hart_id == hart)
+                .map(|point| u64::from(point.delay_count))
+                .sum();
+            assert!(total <= 32);
+        }
     }
 
     fn memory_sequence(asm: &str, base: u64) -> InstructionSequence<RiscvInstruction> {
