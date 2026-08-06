@@ -487,6 +487,24 @@ pub struct CrossHartActiveSatpProtocolRecord {
     #[serde(default)]
     pub root_page_table_bytes: u32,
     #[serde(default)]
+    pub identifier_reuse_root_reassociation: bool,
+    #[serde(default)]
+    pub replacement_root_page_table_label: Option<String>,
+    #[serde(default)]
+    pub replacement_root_page_table_bytes: u32,
+    #[serde(default)]
+    pub replacement_intermediate_page_table_label: Option<String>,
+    #[serde(default)]
+    pub replacement_leaf_page_table_label: Option<String>,
+    #[serde(default)]
+    pub recycled_identifier_value: Option<u16>,
+    #[serde(default)]
+    pub root_reassociation_precedes_original_target: bool,
+    #[serde(default)]
+    pub same_virtual_alias_across_roots: bool,
+    #[serde(default)]
+    pub distinct_root_page_tables: bool,
+    #[serde(default)]
     pub vs_root_page_table_label: Option<String>,
     #[serde(default)]
     pub vs_root_page_table_bytes: u32,

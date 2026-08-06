@@ -4805,6 +4805,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         } else {
             asid_bits
         };
+        let identifier_reuse_root_reassociation = scenario.reuses_identifier_with_distinct_root();
         let two_stage_translation = translation_stage.uses_two_stage_translation();
         let root_page_table_bytes = if target_is_g_stage {
             4 * PAGE_BYTES
@@ -4877,11 +4878,18 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         let old_page_label = format!("{prefix}_old_page");
         let new_page_label = format!("{prefix}_new_page");
         let root_page_table_label = format!("{prefix}_root_pt");
+        let replacement_root_page_table_label =
+            identifier_reuse_root_reassociation.then(|| format!("{prefix}_replacement_root_pt"));
         let secondary_root_page_table_label =
             two_stage_translation.then(|| format!("{prefix}_secondary_root_pt"));
         let intermediate_page_table_label =
             (capabilities.xlen == XLen::X64).then(|| format!("{prefix}_middle_pt"));
+        let replacement_intermediate_page_table_label = (identifier_reuse_root_reassociation
+            && capabilities.xlen == XLen::X64)
+            .then(|| format!("{prefix}_replacement_middle_pt"));
         let leaf_page_table_label = format!("{prefix}_leaf_pt");
+        let replacement_leaf_page_table_label =
+            identifier_reuse_root_reassociation.then(|| format!("{prefix}_replacement_leaf_pt"));
         let request_label = format!("{prefix}_request");
         let acknowledge_label = format!("{prefix}_acknowledge");
         let after_data_label = format!("{prefix}_after_data");
@@ -5061,6 +5069,17 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 bytes: root_page_table_bytes,
             }),
         ];
+        if let Some(replacement_root) = &replacement_root_page_table_label {
+            invalidator_pre.extend([
+                RiscvInstruction::Pseudo(PseudoInstruction::Align {
+                    bytes: root_page_table_bytes,
+                }),
+                label(replacement_root),
+                RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill {
+                    bytes: root_page_table_bytes,
+                }),
+            ]);
+        }
         if let Some(secondary_root) = &secondary_root_page_table_label {
             invalidator_pre.extend([
                 RiscvInstruction::Pseudo(PseudoInstruction::Align {
@@ -5078,9 +5097,23 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
             ]);
         }
+        if let Some(replacement_intermediate) = &replacement_intermediate_page_table_label {
+            invalidator_pre.extend([
+                label(replacement_intermediate),
+                RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            ]);
+        }
         invalidator_pre.extend([
             label(&leaf_page_table_label),
             RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+        ]);
+        if let Some(replacement_leaf) = &replacement_leaf_page_table_label {
+            invalidator_pre.extend([
+                label(replacement_leaf),
+                RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: PAGE_BYTES }),
+            ]);
+        }
+        invalidator_pre.extend([
             label(&request_label),
             RiscvInstruction::Pseudo(PseudoInstruction::ZeroFill { bytes: 4 }),
             label(&acknowledge_label),
@@ -5181,6 +5214,53 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 invalidator_scratch.data, invalidator_scratch.handshake_base
             ))?,
         ]);
+        if let Some(replacement_root) = &replacement_root_page_table_label {
+            // Root B must keep the capsule executable after reassociation.  It
+            // is built independently from root A; sharing a root entry would
+            // turn the scenario back into an in-place leaf-PTE transition.
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, replacement_root)?,
+                lla(invalidator_scratch.loaded, &supervisor_before_label)?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.data, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, {root_entry_index_mask}",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {entry_shift}",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.data, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {}",
+                    invalidator_scratch.data,
+                    invalidator_scratch.data,
+                    root_shift - 2
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, {}",
+                    invalidator_scratch.data,
+                    invalidator_scratch.data,
+                    if target_is_g_stage { 0xdf } else { 0xcf }
+                ))?,
+                decode(&format!(
+                    "{entry_store} x{}, 0(x{})",
+                    invalidator_scratch.data, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+        }
         if let Some(secondary_root) = &secondary_root_page_table_label {
             // The non-targeted stage remains active and must translate the
             // guest executable capsule.  It receives its own correctly sized
@@ -5363,6 +5443,90 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
             "{entry_store} x{}, 0(x{})",
             invalidator_scratch.data, invalidator_scratch.handshake_base
         ))?);
+        if let (Some(replacement_root), Some(replacement_leaf)) = (
+            replacement_root_page_table_label.as_deref(),
+            replacement_leaf_page_table_label.as_deref(),
+        ) {
+            // Root B uses the exact same virtual alias as root A but has an
+            // independent root/middle/leaf path.  Its leaf remains zero here:
+            // the peer's one original typed SW/SD is the sole operation that
+            // materializes the new mapping before root B is installed.
+            invalidator_pre.extend([
+                lla(invalidator_scratch.handshake_base, replacement_root)?,
+                decode(&format!(
+                    "srli x{}, x{}, {root_shift}",
+                    invalidator_scratch.loaded, invalidator_scratch.pte_base
+                ))?,
+                decode(&format!(
+                    "andi x{}, x{}, {root_entry_index_mask}",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "slli x{}, x{}, {entry_shift}",
+                    invalidator_scratch.loaded, invalidator_scratch.loaded
+                ))?,
+                decode(&format!(
+                    "add x{}, x{}, x{}",
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.handshake_base,
+                    invalidator_scratch.loaded
+                ))?,
+                lla(
+                    invalidator_scratch.data,
+                    replacement_intermediate_page_table_label
+                        .as_deref()
+                        .unwrap_or(replacement_leaf),
+                )?,
+                decode(&format!(
+                    "srli x{}, x{}, 2",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "ori x{}, x{}, 1",
+                    invalidator_scratch.data, invalidator_scratch.data
+                ))?,
+                decode(&format!(
+                    "{entry_store} x{}, 0(x{})",
+                    invalidator_scratch.data, invalidator_scratch.handshake_base
+                ))?,
+            ]);
+            if let Some(replacement_intermediate) = &replacement_intermediate_page_table_label {
+                invalidator_pre.extend([
+                    lla(invalidator_scratch.handshake_base, replacement_intermediate)?,
+                    decode(&format!(
+                        "srli x{}, x{}, 21",
+                        invalidator_scratch.loaded, invalidator_scratch.pte_base
+                    ))?,
+                    decode(&format!(
+                        "andi x{}, x{}, 511",
+                        invalidator_scratch.loaded, invalidator_scratch.loaded
+                    ))?,
+                    decode(&format!(
+                        "slli x{}, x{}, 3",
+                        invalidator_scratch.loaded, invalidator_scratch.loaded
+                    ))?,
+                    decode(&format!(
+                        "add x{}, x{}, x{}",
+                        invalidator_scratch.handshake_base,
+                        invalidator_scratch.handshake_base,
+                        invalidator_scratch.loaded
+                    ))?,
+                    lla(invalidator_scratch.data, replacement_leaf)?,
+                    decode(&format!(
+                        "srli x{}, x{}, 2",
+                        invalidator_scratch.data, invalidator_scratch.data
+                    ))?,
+                    decode(&format!(
+                        "ori x{}, x{}, 1",
+                        invalidator_scratch.data, invalidator_scratch.data
+                    ))?,
+                    decode(&format!(
+                        "sd x{}, 0(x{})",
+                        invalidator_scratch.data, invalidator_scratch.handshake_base
+                    ))?,
+                ]);
+            }
+        }
         if translation_stage == CrossHartActiveTranslationStage::TwoStageGStage {
             // VSATP is Bare only in the single-stage G family.  With both
             // stages active, map the guest virtual alias to the same GPA via
@@ -5804,6 +5968,43 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 bnez(invalidator_scratch.counter, &invalidator_wait_label)?,
                 label(&invalidator_go_label),
                 decode("fence rw, rw")?,
+            ]);
+            if let Some(replacement_root) = &replacement_root_page_table_label {
+                let root_csr = match translation_stage {
+                    CrossHartActiveTranslationStage::HostSatp => "satp",
+                    CrossHartActiveTranslationStage::VsStage
+                    | CrossHartActiveTranslationStage::TwoStageVsStage => "vsatp",
+                    CrossHartActiveTranslationStage::GStage
+                    | CrossHartActiveTranslationStage::TwoStageGStage => "hgatp",
+                };
+                // Recycle the exact same ASID/VMID while changing only the
+                // targeted stage's root.  No full invalidation is inserted
+                // between this CSR write and the requested original target.
+                invalidator_pre.extend([
+                    lla(invalidator_scratch.data, replacement_root)?,
+                    decode(&format!(
+                        "srli x{}, x{}, 12",
+                        invalidator_scratch.data, invalidator_scratch.data
+                    ))?,
+                    protocol_li(
+                        invalidator_scratch.loaded,
+                        satp_mode | primary_identifier_bits,
+                        LoadImmediatePurpose::CsrValue,
+                        capabilities.xlen,
+                    )?,
+                    decode(&format!(
+                        "or x{}, x{}, x{}",
+                        invalidator_scratch.data,
+                        invalidator_scratch.data,
+                        invalidator_scratch.loaded
+                    ))?,
+                    decode(&format!(
+                        "csrrw x0, {root_csr}, x{}",
+                        invalidator_scratch.data
+                    ))?,
+                ]);
+            }
+            invalidator_pre.extend([
                 lla(invalidator_scratch.data, &target_trap_label)?,
                 decode(&format!("csrrw x0, mtvec, x{}", invalidator_scratch.data))?,
                 jump(&target_execute_label),
@@ -6070,7 +6271,12 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 "addi x{}, x{}, 0",
                 writer_scratch.signal, writer_scratch.loaded
             ))?,
-            lla(writer_scratch.pte_base, &leaf_page_table_label)?,
+            lla(
+                writer_scratch.pte_base,
+                replacement_leaf_page_table_label
+                    .as_deref()
+                    .unwrap_or(&leaf_page_table_label),
+            )?,
             lla(writer_scratch.loaded, &old_page_label)?,
             protocol_li(
                 writer_scratch.data,
@@ -6317,8 +6523,26 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
                 virtual_alias_offset_bytes: active_config.virtual_alias_offset_bytes,
                 old_page_label,
                 new_page_label,
-                root_page_table_label,
+                root_page_table_label: root_page_table_label.clone(),
                 root_page_table_bytes,
+                identifier_reuse_root_reassociation,
+                replacement_root_page_table_label: replacement_root_page_table_label.clone(),
+                replacement_root_page_table_bytes: if identifier_reuse_root_reassociation {
+                    root_page_table_bytes
+                } else {
+                    0
+                },
+                replacement_intermediate_page_table_label:
+                    replacement_intermediate_page_table_label.clone(),
+                replacement_leaf_page_table_label: replacement_leaf_page_table_label.clone(),
+                recycled_identifier_value: identifier_reuse_root_reassociation
+                    .then_some(if target_is_g_stage { vmid } else { asid }),
+                root_reassociation_precedes_original_target: identifier_reuse_root_reassociation,
+                same_virtual_alias_across_roots: identifier_reuse_root_reassociation,
+                distinct_root_page_tables: identifier_reuse_root_reassociation
+                    && replacement_root_page_table_label
+                        .as_ref()
+                        .is_some_and(|replacement| replacement != &root_page_table_label),
                 vs_root_page_table_label,
                 vs_root_page_table_bytes,
                 g_root_page_table_label,
@@ -11900,6 +12124,9 @@ mod tests {
                         ActiveSatpLoadExpectation::RetireWithMappedValue
                     );
                 }
+                CrossHartActiveSatpScenario::IdentifierReuseRootReassociation => {
+                    panic!("fault transition matrix must not add root reassociation")
+                }
             }
             assert_eq!(
                 record.permission_transition,
@@ -11915,6 +12142,227 @@ mod tests {
                     Some(record.old_page_label.as_str())
                 );
                 assert!(!record.physical_leaf_target_changed);
+            }
+        }
+    }
+
+    #[test]
+    fn active_identifier_reuse_builds_distinct_roots_and_switches_before_original_target() {
+        let targets = vec![
+            CrossHartActiveSatpTarget::SfenceVma,
+            CrossHartActiveSatpTarget::SinvalVma,
+            CrossHartActiveSatpTarget::HfenceVvma,
+            CrossHartActiveSatpTarget::HinvalVvma,
+            CrossHartActiveSatpTarget::HfenceGvma,
+            CrossHartActiveSatpTarget::HinvalGvma,
+            CrossHartActiveSatpTarget::TwoStageHfenceVvma,
+            CrossHartActiveSatpTarget::TwoStageHinvalVvma,
+            CrossHartActiveSatpTarget::TwoStageHfenceGvma,
+            CrossHartActiveSatpTarget::TwoStageHinvalGvma,
+        ];
+        for (xlen, alias_offset, asids, vmids, writer_opcode) in [
+            (
+                XLen::X32,
+                4 * 1024 * 1024,
+                vec![0, 0x01ff],
+                vec![0, 0x007f],
+                "sw",
+            ),
+            (
+                XLen::X64,
+                1024 * 1024 * 1024,
+                vec![0, u16::MAX],
+                vec![0, 0x3fff],
+                "sd",
+            ),
+        ] {
+            let mut random = RandomConfig::default();
+            random.isa_profile = match xlen {
+                XLen::X32 => IsaProfile::rv32(),
+                XLen::X64 => IsaProfile::rv64(),
+            };
+            let config = MultihartSequenceConfig {
+                interaction_slot_ratio: 0.0,
+                correlated_register_slot_ratio: 0.0,
+                poll_budget_range: (64, 64),
+                cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
+                    pair_count: targets.len() * 2,
+                    scenarios: vec![CrossHartActiveSatpScenario::IdentifierReuseRootReassociation],
+                    targets: targets.clone(),
+                    scopes: vec![CrossHartTranslationFenceScope::Identifier],
+                    machine_mode_csr_access: true,
+                    supervisor_mode_execution: true,
+                    writable_shared_page_tables: true,
+                    identity_mapped_program_region: true,
+                    pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
+                    asid_values: asids,
+                    vmid_values: vmids,
+                    remote_shootdown_ipi: None,
+                    virtual_alias_offset_bytes: alias_offset,
+                }),
+                ..MultihartSequenceConfig::default()
+            };
+            let mut program = MultihartInstructionProgram {
+                harts: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+                plan: MultihartSequencePlan {
+                    hart_count: 4,
+                    interaction_graph: Some(MultihartInteractionGraph::AllPairs),
+                    original_slot_counts: vec![0; 4],
+                    final_slot_counts: vec![0; 4],
+                    shared_base_address_sequence_indices: vec![BTreeSet::new(); 4],
+                    protected_sequence_indices: vec![BTreeSet::new(); 4],
+                    generator_loops_are_bounded: true,
+                    ..MultihartSequencePlan::default()
+                },
+            };
+            append_bounded_cross_hart_active_satp_protocols_with_rng(
+                &mut program,
+                &random,
+                &config,
+                MultihartIsaCapabilities {
+                    xlen,
+                    zicsr: true,
+                    zifencei: false,
+                    zimop: false,
+                    zicfiss: false,
+                    supervisor_mode: true,
+                    hypervisor_mode: true,
+                    svinval: true,
+                    zalrsc: false,
+                    zaamo: false,
+                    za64rs: false,
+                    za128rs: false,
+                    zawrs: false,
+                },
+                &mut StdRng::seed_from_u64(match xlen {
+                    XLen::X32 => 0x5245_5553_455f_3332,
+                    XLen::X64 => 0x5245_5553_455f_3634,
+                }),
+            )
+            .expect("identifier reuse root reassociation matrix");
+
+            assert_eq!(
+                program.plan.cross_hart_active_satp_protocols.len(),
+                targets.len() * 2
+            );
+            let target_counts = program.plan.cross_hart_active_satp_protocols.iter().fold(
+                HashMap::new(),
+                |mut counts, record| {
+                    *counts.entry(record.target_kind).or_insert(0usize) += 1;
+                    counts
+                },
+            );
+            assert_eq!(target_counts.len(), targets.len());
+            assert!(target_counts.values().all(|count| *count == 2));
+
+            for record in &program.plan.cross_hart_active_satp_protocols {
+                assert_eq!(
+                    record.scenario,
+                    CrossHartActiveSatpScenario::IdentifierReuseRootReassociation
+                );
+                assert_eq!(
+                    record.operand_scope,
+                    Some(CrossHartTranslationFenceScope::Identifier)
+                );
+                assert_eq!(record.pte_globality, CrossHartActivePteGlobality::NonGlobal);
+                assert!(record.identifier_reuse_root_reassociation);
+                assert!(record.root_reassociation_precedes_original_target);
+                assert!(record.same_virtual_alias_across_roots);
+                assert!(record.distinct_root_page_tables);
+                assert_eq!(record.address_register, None);
+                assert!(record.identifier_register.is_some());
+                assert_eq!(
+                    record.recycled_identifier_value,
+                    record.target_identifier_value
+                );
+                assert_eq!(
+                    record.replacement_root_page_table_bytes,
+                    record.root_page_table_bytes
+                );
+                let replacement_root = record
+                    .replacement_root_page_table_label
+                    .as_deref()
+                    .expect("root B label");
+                assert_ne!(replacement_root, record.root_page_table_label);
+                let replacement_leaf = record
+                    .replacement_leaf_page_table_label
+                    .as_deref()
+                    .expect("root B leaf label");
+                assert_ne!(replacement_leaf, record.leaf_page_table_label);
+                assert_eq!(
+                    record.replacement_intermediate_page_table_label.is_some(),
+                    xlen == XLen::X64
+                );
+                assert_eq!(record.original_typed_writer_opcode, writer_opcode);
+                assert_eq!(record.initial_leaf_pte_flag_bits & 0xc7, 0xc7);
+                assert_eq!(record.replacement_leaf_pte_flag_bits & 0xc7, 0xc7);
+                assert!(record.physical_leaf_target_changed);
+                assert_eq!(
+                    record.initial_leaf_physical_page_label.as_deref(),
+                    Some(record.old_page_label.as_str())
+                );
+                assert_eq!(
+                    record.replacement_leaf_physical_page_label.as_deref(),
+                    Some(record.new_page_label.as_str())
+                );
+
+                let invalidator =
+                    &program.harts[record.invalidator_hart_id as usize][record.invalidator_slot];
+                let writer = &program.harts[record.writer_hart_id as usize][record.writer_slot];
+                assert_eq!(
+                    invalidator.instruction.sequence_catalog_instruction_name(),
+                    Some(record.original_typed_invalidation_opcode.as_str())
+                );
+                assert_eq!(
+                    writer.instruction.sequence_catalog_instruction_name(),
+                    Some(writer_opcode)
+                );
+                assert!(writer.pre_instructions.iter().any(|instruction| {
+                    instruction.to_string()
+                        == format!(
+                            "lla x{}, {replacement_leaf}",
+                            record.writer_helper_registers[0]
+                        )
+                }));
+
+                let pre = invalidator
+                    .pre_instructions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                let final_root_load = pre
+                    .iter()
+                    .rposition(|line| {
+                        line == &format!(
+                            "lla x{}, {replacement_root}",
+                            record.invalidator_helper_registers[2]
+                        )
+                    })
+                    .expect("root B load immediately before reassociation");
+                let root_csr = match record.translation_stage {
+                    CrossHartActiveTranslationStage::HostSatp => "satp",
+                    CrossHartActiveTranslationStage::VsStage
+                    | CrossHartActiveTranslationStage::TwoStageVsStage => "vsatp",
+                    CrossHartActiveTranslationStage::GStage
+                    | CrossHartActiveTranslationStage::TwoStageGStage => "hgatp",
+                };
+                let root_switch = pre
+                    .iter()
+                    .enumerate()
+                    .skip(final_root_load)
+                    .find_map(|(index, line)| {
+                        line.starts_with(&format!("csrrw x0, {root_csr}, "))
+                            .then_some(index)
+                    })
+                    .expect("root B CSR reassociation");
+                assert!(final_root_load < root_switch);
+                assert!(pre[root_switch + 1..].iter().all(|line| {
+                    line != "sfence.vma x0, x0"
+                        && line != "hfence.vvma x0, x0"
+                        && line != "hfence.gvma x0, x0"
+                }));
+                assert!(record.generator_waits_are_bounded);
+                assert!(record.machine_csr_state_restored);
             }
         }
     }
@@ -12603,6 +13051,9 @@ mod tests {
                         );
                     }
                     CrossHartActiveSatpScenario::ValidToValidRemap => unreachable!(),
+                    CrossHartActiveSatpScenario::IdentifierReuseRootReassociation => {
+                        unreachable!()
+                    }
                     CrossHartActiveSatpScenario::ReadableExecutableToExecuteOnly => {
                         assert_eq!(
                             record.initial_leaf_pte_flag_bits,
@@ -12714,6 +13165,9 @@ mod tests {
                         assert!(!record.second_load_allows_stale_global_translation);
                     }
                     CrossHartActiveSatpScenario::ValidToValidRemap => unreachable!(),
+                    CrossHartActiveSatpScenario::IdentifierReuseRootReassociation => {
+                        unreachable!()
+                    }
                     CrossHartActiveSatpScenario::ReadableExecutableToExecuteOnly => {
                         assert_eq!(
                             record.first_load_expectation,

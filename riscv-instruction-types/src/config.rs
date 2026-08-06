@@ -1133,6 +1133,11 @@ pub enum CrossHartActiveSatpScenario {
     InvalidToValid,
     ReadableExecutableToExecuteOnly,
     ExecuteOnlyToReadableExecutable,
+    /// Recycle one ASID/VMID while changing the corresponding SATP/VSATP/
+    /// HGATP root.  The first load uses root A, a peer materializes root B's
+    /// leaf, and the observing hart installs root B with the same identifier
+    /// before executing its original identifier-scoped invalidation target.
+    IdentifierReuseRootReassociation,
 }
 
 /// Whether the active leaf mapping carries PTE.G.  This is a separate axis
@@ -1224,17 +1229,20 @@ impl CrossHartRemoteShootdownIpiConfig {
 }
 
 impl CrossHartActiveSatpScenario {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ValidToValidRemap,
         Self::ValidToInvalid,
         Self::InvalidToValid,
         Self::ReadableExecutableToExecuteOnly,
         Self::ExecuteOnlyToReadableExecutable,
+        Self::IdentifierReuseRootReassociation,
     ];
 
     pub const fn initial_leaf_pte_flag_bits(self) -> u16 {
         match self {
-            Self::ValidToValidRemap | Self::ValidToInvalid => 0xc7,
+            Self::ValidToValidRemap
+            | Self::ValidToInvalid
+            | Self::IdentifierReuseRootReassociation => 0xc7,
             Self::InvalidToValid => 0,
             Self::ReadableExecutableToExecuteOnly => 0xcb,
             Self::ExecuteOnlyToReadableExecutable => 0xc9,
@@ -1243,7 +1251,9 @@ impl CrossHartActiveSatpScenario {
 
     pub const fn replacement_leaf_pte_flag_bits(self) -> u16 {
         match self {
-            Self::ValidToValidRemap | Self::InvalidToValid => 0xc7,
+            Self::ValidToValidRemap
+            | Self::InvalidToValid
+            | Self::IdentifierReuseRootReassociation => 0xc7,
             Self::ValidToInvalid => 0,
             Self::ReadableExecutableToExecuteOnly => 0xc9,
             Self::ExecuteOnlyToReadableExecutable => 0xcb,
@@ -1273,6 +1283,10 @@ impl CrossHartActiveSatpScenario {
 
     pub const fn replacement_reuses_initial_physical_page(self) -> bool {
         self.is_permission_transition()
+    }
+
+    pub const fn reuses_identifier_with_distinct_root(self) -> bool {
+        matches!(self, Self::IdentifierReuseRootReassociation)
     }
 }
 
@@ -1336,6 +1350,47 @@ impl CrossHartActiveSatpConfig {
         )?;
         if let Some(remote_ipi) = &self.remote_shootdown_ipi {
             remote_ipi.validate()?;
+        }
+        let identifier_reuse_root_reassociation = self
+            .scenarios
+            .contains(&CrossHartActiveSatpScenario::IdentifierReuseRootReassociation);
+        if identifier_reuse_root_reassociation {
+            if self.scenarios.as_slice()
+                != [CrossHartActiveSatpScenario::IdentifierReuseRootReassociation]
+            {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "IdentifierReuseRootReassociation must be the only configured scenario so its root-recycle contract cannot be mixed with in-place PTE transitions",
+                ));
+            }
+            if self
+                .targets
+                .iter()
+                .any(|target| !target.has_scope_operands())
+            {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "IdentifierReuseRootReassociation requires operand-bearing SFENCE/HFENCE/SINVAL/HINVAL targets; operand-free split-invalidation opcodes cannot encode the recycled ASID/VMID",
+                ));
+            }
+            if self.scopes.as_slice() != [CrossHartTranslationFenceScope::Identifier] {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "IdentifierReuseRootReassociation requires exactly scopes=[Identifier], which emits x0 as the root/non-leaf address operand and carries the identifier value in a nonzero GPR",
+                ));
+            }
+            if self.pte_globalities.as_slice() != [CrossHartActivePteGlobality::NonGlobal] {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "IdentifierReuseRootReassociation requires exactly pte_globalities=[NonGlobal]; identifier-specific invalidation does not order global mappings",
+                ));
+            }
+            if self.remote_shootdown_ipi.is_some() {
+                return Err(RandomGenerationError::new(
+                    "CrossHartActiveSatpConfig",
+                    "IdentifierReuseRootReassociation is hart-local and requires remote_shootdown_ipi=None; ASID/VMID root reassociation is not an inter-hart IPI transport claim",
+                ));
+            }
         }
         let scoped_targets_per_cycle = self
             .targets

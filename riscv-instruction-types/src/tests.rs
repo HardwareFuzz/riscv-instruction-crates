@@ -1521,6 +1521,77 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     }
     .validate()
     .expect("valid/invalid transition scenarios preserve exact target and scope denominators");
+    let identifier_reuse = CrossHartActiveSatpConfig {
+        pair_count: 1,
+        scenarios: vec![CrossHartActiveSatpScenario::IdentifierReuseRootReassociation],
+        targets: vec![CrossHartActiveSatpTarget::SfenceVma],
+        scopes: vec![CrossHartTranslationFenceScope::Identifier],
+        machine_mode_csr_access: true,
+        supervisor_mode_execution: true,
+        writable_shared_page_tables: true,
+        identity_mapped_program_region: true,
+        pte_globalities: vec![CrossHartActivePteGlobality::NonGlobal],
+        asid_values: vec![0],
+        vmid_values: vec![0],
+        remote_shootdown_ipi: None,
+        virtual_alias_offset_bytes: 1024 * 1024 * 1024,
+    };
+    MultihartSequenceConfig {
+        cross_hart_active_satp_config: Some(identifier_reuse.clone()),
+        ..valid.clone()
+    }
+    .validate()
+    .expect("identifier reuse has one non-global identifier-scoped operand target");
+    for (invalid, expected) in [
+        (
+            CrossHartActiveSatpConfig {
+                scenarios: vec![
+                    CrossHartActiveSatpScenario::IdentifierReuseRootReassociation,
+                    CrossHartActiveSatpScenario::ValidToValidRemap,
+                ],
+                pair_count: 2,
+                ..identifier_reuse.clone()
+            },
+            "only configured scenario",
+        ),
+        (
+            CrossHartActiveSatpConfig {
+                targets: vec![CrossHartActiveSatpTarget::SfenceWInval],
+                scopes: Vec::new(),
+                ..identifier_reuse.clone()
+            },
+            "operand-bearing",
+        ),
+        (
+            CrossHartActiveSatpConfig {
+                scopes: vec![CrossHartTranslationFenceScope::AddressAndIdentifier],
+                ..identifier_reuse.clone()
+            },
+            "scopes=[Identifier]",
+        ),
+        (
+            CrossHartActiveSatpConfig {
+                pte_globalities: vec![CrossHartActivePteGlobality::Global],
+                ..identifier_reuse.clone()
+            },
+            "pte_globalities=[NonGlobal]",
+        ),
+        (
+            CrossHartActiveSatpConfig {
+                remote_shootdown_ipi: Some(remote_ipi.clone()),
+                ..identifier_reuse.clone()
+            },
+            "remote_shootdown_ipi=None",
+        ),
+    ] {
+        let error = MultihartSequenceConfig {
+            cross_hart_active_satp_config: Some(invalid),
+            ..valid.clone()
+        }
+        .validate()
+        .expect_err("root reassociation must reject a weakened or ambiguous contract");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
     let error = MultihartSequenceConfig {
         cross_hart_active_satp_config: Some(CrossHartActiveSatpConfig {
             pair_count: 4,
