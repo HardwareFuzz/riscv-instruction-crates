@@ -510,11 +510,30 @@ pub struct MultihartScenarioReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MultihartScenarioInvariantError {
-    CatalogTotalMismatch { expected: usize, actual: usize },
+    CatalogTotalMismatch {
+        expected: usize,
+        actual: usize,
+    },
     DuplicateStableId(String),
-    ReportedTotalMismatch { expected: usize, actual: usize },
+    ReportedTotalMismatch {
+        expected: usize,
+        actual: usize,
+    },
     SilentlyOmitted(usize),
-    StatusTotalMismatch { expected: usize, actual: usize },
+    StatusTotalMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    StatusCountsMismatch,
+    NormalExitCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    TargetMarkerCountMismatch {
+        stable_id: String,
+        expected: usize,
+        actual: usize,
+    },
 }
 
 impl std::fmt::Display for MultihartScenarioInvariantError {
@@ -533,6 +552,20 @@ impl std::fmt::Display for MultihartScenarioInvariantError {
             Self::StatusTotalMismatch { expected, actual } => write!(
                 f,
                 "mutually exclusive status total must be {expected}, got {actual}"
+            ),
+            Self::StatusCountsMismatch => {
+                f.write_str("status_counts does not match the records' final statuses")
+            }
+            Self::NormalExitCountMismatch { expected, actual } => {
+                write!(f, "normal_exit count must be {expected}, got {actual}")
+            }
+            Self::TargetMarkerCountMismatch {
+                stable_id,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "scenario `{stable_id}` has {actual} marker results, expected {expected}"
             ),
         }
     }
@@ -601,11 +634,35 @@ impl MultihartScenarioReport {
                     record.stable_id.clone(),
                 ));
             }
+            if record.target_markers_reached.len() != record.hart_count as usize {
+                return Err(MultihartScenarioInvariantError::TargetMarkerCountMismatch {
+                    stable_id: record.stable_id.clone(),
+                    expected: record.hart_count as usize,
+                    actual: record.target_markers_reached.len(),
+                });
+            }
         }
         if self.summary.silently_omitted != 0 {
             return Err(MultihartScenarioInvariantError::SilentlyOmitted(
                 self.summary.silently_omitted,
             ));
+        }
+        let mut expected_status_counts = BTreeMap::new();
+        let mut expected_normal_exit = 0;
+        for record in &self.records {
+            *expected_status_counts.entry(record.status).or_insert(0) += 1;
+            if record.final_normal_exit {
+                expected_normal_exit += 1;
+            }
+        }
+        if self.summary.status_counts != expected_status_counts {
+            return Err(MultihartScenarioInvariantError::StatusCountsMismatch);
+        }
+        if self.summary.normal_exit != expected_normal_exit {
+            return Err(MultihartScenarioInvariantError::NormalExitCountMismatch {
+                expected: expected_normal_exit,
+                actual: self.summary.normal_exit,
+            });
         }
         let status_total = self.summary.status_counts.values().sum::<usize>();
         if status_total != self.summary.mutually_exclusive_status_total
@@ -760,6 +817,42 @@ mod tests {
         assert!(matches!(
             error,
             MultihartScenarioInvariantError::DuplicateStableId(_)
+        ));
+    }
+
+    #[test]
+    fn scenario_report_rejects_tampered_counts_and_marker_shape() {
+        let mut report = MultihartScenarioReport::from_records(
+            1,
+            vec![record("amo/0", MultihartScenarioStatus::Pass)],
+        )
+        .expect("complete report");
+        report.summary.normal_exit = 0;
+        assert!(matches!(
+            report.validate(),
+            Err(MultihartScenarioInvariantError::NormalExitCountMismatch { .. })
+        ));
+
+        let mut report = MultihartScenarioReport::from_records(
+            1,
+            vec![record("amo/0", MultihartScenarioStatus::Pass)],
+        )
+        .expect("complete report");
+        report.summary.status_counts.clear();
+        assert!(matches!(
+            report.validate(),
+            Err(MultihartScenarioInvariantError::StatusCountsMismatch)
+        ));
+
+        let mut report = MultihartScenarioReport::from_records(
+            1,
+            vec![record("amo/0", MultihartScenarioStatus::Pass)],
+        )
+        .expect("complete report");
+        report.records[0].target_markers_reached.clear();
+        assert!(matches!(
+            report.validate(),
+            Err(MultihartScenarioInvariantError::TargetMarkerCountMismatch { .. })
         ));
     }
 }
