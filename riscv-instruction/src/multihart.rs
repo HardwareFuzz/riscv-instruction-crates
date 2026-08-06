@@ -10103,6 +10103,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stateful_property_plans_preserve_family_targets_and_contracts() {
+        for family in MultihartPropertyFamily::ALL {
+            let plan = build_multihart_property_plan(family, XLen::X64)
+                .expect("typed stateful property plan");
+            assert_eq!(plan.hart_count, 2);
+            assert_eq!(plan.target_opcodes.len(), 2);
+            assert_eq!(plan.family, family);
+            assert!(!plan.exact_requested_extension_set.is_empty());
+            assert!(!plan.platform_contract.is_empty());
+            assert!(!plan.expected_exception_policy.is_empty());
+            assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
+        }
+        assert!(
+            build_multihart_property_plan(MultihartPropertyFamily::ShadowStack, XLen::X32).is_err()
+        );
+    }
+
     fn memory_sequence(asm: &str, base: u64) -> InstructionSequence<RiscvInstruction> {
         let instruction = RiscvInstruction::decode_asm_with_context(asm, IsaDecodeContext::RV64)
             .unwrap_or_else(|error| panic!("decode `{asm}`: {error}"));

@@ -5,6 +5,9 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
+当前可复现 pin 为 `riscv-instruction-crates/main@63a336bdb8b995dc07029dbee0b21b2afba753d3`，Unified DB
+冻结为 `main@2182be2a1f1f9eb91d100e9848089084ce91e24f`（1356 条指令、167 个扩展、568 条访存记录）。
+
 - `generate_multihart_sequences_with_rng_filtered()` 从同一个精确扩展集合为 `2..=64` 个 hart 生成完整
   typed stream；
 - `build_multihart_instruction_program_with_rng()` 可接收已经通过实现能力筛选的 N 个 stream，
@@ -87,6 +90,14 @@
   CM.POPRET/POPZ 不进入这个 domain，因为让 peer 改写它们即将加载的 link address 会把退出性绑定到竞态；
   CM.JT/JALT 与 shadow-stack 已分别由上面的独立 stateful adapter 处理；后续真实分页 shadow-stack guard、
   PTE `R=0/W=1/X=0`、mismatch/fault matrix 仍是单独 platform-property 轴，不能由 bare private object 冒充。
+- `build_multihart_litmus_plan()` 现在由 instruction-crates 直接提供版本化的 `MP`、`SB`、`LB`、`IRIW`、
+  `WRC`、`RWC`、`Dekker` target domain。每个 opcode 在返回前经过 typed decoder，plan 保存 hart 数、canonical
+  opcode 和 expected-outcome classes；fuzz harness 不再自己复制 litmus mnemonic，也不能在 capability gap
+  时替换 target。
+- `build_multihart_property_plan()` 同样提供 vector-memory、translation-fence、shadow-stack、Zcmp
+  stack-frame、Zcmt table-jump 五个 stateful family 的 exact extension set、platform contract、exception
+  policy 和 typed target。RV32/RV64 可用域由 family 明确给出，缺少合法依赖或不满足 XLEN 时返回结构化错误，
+  不会自动补扩展或把 family 降级成普通 load/store。
 
 `MultihartSequencePlan` 明确记录每个 pair 的两个最终 slot、关系类型、地址 topology、受保护 slot
 和需要共享重定位的 `BaseAddress` sequence。这里特别纠正了旧模型中的概念错误：两个 hart 都使用
