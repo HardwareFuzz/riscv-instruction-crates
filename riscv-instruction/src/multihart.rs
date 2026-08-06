@@ -4977,7 +4977,7 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         } else {
             ActiveSatpLoadExpectation::LoadPageFaultAndResume
         };
-        let relaxed_global_fault_expectation = if target_is_g_stage {
+        let retire_or_fault_expectation = if target_is_g_stage {
             ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadGuestPageFaultAndResume
         } else {
             ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadPageFaultAndResume
@@ -4993,11 +4993,16 @@ pub fn append_bounded_cross_hart_active_satp_protocols_with_rng<R: rand::Rng>(
         } else {
             ActiveSatpLoadExpectation::RetireWithMappedValue
         };
-        let second_load_expectation = if second_load_allows_stale_global_translation
+        let second_load_expectation = if identifier_reuse_root_reassociation {
+            // Every peer wait is bounded.  If the writer has not materialized
+            // root B's leaf before the countdown expires, the private trap
+            // capsule resumes the resulting stage-specific load fault.
+            retire_or_fault_expectation
+        } else if second_load_allows_stale_global_translation
             && (scenario.first_load_expects_page_fault()
                 || scenario.second_load_expects_page_fault())
         {
-            relaxed_global_fault_expectation
+            retire_or_fault_expectation
         } else if scenario.second_load_expects_page_fault() {
             fault_expectation
         } else {
@@ -12296,6 +12301,18 @@ mod tests {
                 assert_eq!(record.original_typed_writer_opcode, writer_opcode);
                 assert_eq!(record.initial_leaf_pte_flag_bits & 0xc7, 0xc7);
                 assert_eq!(record.replacement_leaf_pte_flag_bits & 0xc7, 0xc7);
+                assert_eq!(
+                    record.first_load_expectation,
+                    ActiveSatpLoadExpectation::RetireWithMappedValue
+                );
+                assert_eq!(
+                    record.second_load_expectation,
+                    if record.translation_stage.is_g_stage_target() {
+                        ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadGuestPageFaultAndResume
+                    } else {
+                        ActiveSatpLoadExpectation::RetireWithMappedValueOrLoadPageFaultAndResume
+                    }
+                );
                 assert!(record.physical_leaf_target_changed);
                 assert_eq!(
                     record.initial_leaf_physical_page_label.as_deref(),
