@@ -1,0 +1,765 @@
+//! Contracts shared by multi-hart generators and execution harnesses.
+//!
+//! The instruction generator deliberately does not guess platform behaviour from an
+//! address or from a mnemonic.  These types make the memory object, PMA and finite
+//! lifecycle assumptions explicit in a serialized plan.  A harness may provide a
+//! stronger contract, but it must never silently upgrade one of the conservative
+//! defaults below.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// PMA/address domain for a shared object used by a multi-hart capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MultihartPmaDomain {
+    /// Cacheable, coherent main memory.  This is the only default domain in
+    /// which AMO/LRSC and ordinary RVWMO data observations may be requested.
+    CacheableCoherentMainMemory,
+    /// Cacheable memory for which coherence is not promised by the platform.
+    CacheableNonCoherentMemory,
+    /// Device/MMIO space.  CPU stores to this domain are not interchangeable
+    /// with a RAM store and require a platform agent to give them meaning.
+    Mmio,
+    /// Writable/executable code storage used by an explicit self-modifying
+    /// code contract.
+    ExecutableCode,
+    /// Page-table or translation metadata storage.
+    PageTable,
+}
+
+impl MultihartPmaDomain {
+    pub const fn is_main_memory(self) -> bool {
+        matches!(
+            self,
+            Self::CacheableCoherentMainMemory | Self::CacheableNonCoherentMemory
+        )
+    }
+
+    pub const fn is_cacheable(self) -> bool {
+        !matches!(self, Self::Mmio)
+    }
+
+    pub const fn requires_platform_agent(self) -> bool {
+        matches!(self, Self::Mmio | Self::ExecutableCode)
+    }
+}
+
+impl Default for MultihartPmaDomain {
+    fn default() -> Self {
+        Self::CacheableCoherentMainMemory
+    }
+}
+
+/// Ownership of a memory object.  A matching register number in two harts is
+/// never enough to make an object shared; the object ownership must say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MultihartMemoryOwnership {
+    Shared,
+    HartLocal,
+    ExternalAgent,
+}
+
+impl Default for MultihartMemoryOwnership {
+    fn default() -> Self {
+        Self::Shared
+    }
+}
+
+/// Relation between this object's virtual address and another object's
+/// physical storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MultihartAliasRelation {
+    NoAlias,
+    SamePhysicalObject,
+    VirtualSynonym,
+    DistinctPhysicalObject,
+}
+
+impl Default for MultihartAliasRelation {
+    fn default() -> Self {
+        Self::NoAlias
+    }
+}
+
+/// One typed memory object in a generated multi-hart layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartMemoryObject {
+    /// Stable identifier used by plans, reports and replay artifacts.
+    pub object_id: String,
+    /// `None` means that the provider has not supplied a virtual address for
+    /// this metadata-only object yet.  It is intentionally not treated as
+    /// zero.
+    #[serde(default)]
+    pub virtual_address: Option<u64>,
+    /// Physical address is optional until the platform supplies a translation
+    /// contract.  A virtual address is never silently reused as a physical
+    /// address.
+    #[serde(default)]
+    pub physical_address: Option<u64>,
+    pub size_bytes: u64,
+    pub alignment_bytes: u32,
+    #[serde(default)]
+    pub pma: MultihartPmaDomain,
+    #[serde(default)]
+    pub ownership: MultihartMemoryOwnership,
+    #[serde(default)]
+    pub owner_hart: Option<u32>,
+    #[serde(default)]
+    pub alias_relation: MultihartAliasRelation,
+    pub readable: bool,
+    pub writable: bool,
+    pub executable: bool,
+    pub cacheable: bool,
+    pub coherent: bool,
+}
+
+/// Conservative platform facts used to validate the object table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartMemoryLayoutContract {
+    #[serde(default = "default_page_size")]
+    pub page_size_bytes: u32,
+    /// A cache-line relation is not legal without a caller-provided size.
+    #[serde(default)]
+    pub cache_block_size_bytes: Option<u32>,
+    /// Whether the caller has supplied a VA-to-PA mapping for the objects.
+    #[serde(default)]
+    pub physical_addresses_declared: bool,
+    /// Whether shared main memory is coherent for CPU harts.
+    #[serde(default = "default_true")]
+    pub shared_main_memory_coherent: bool,
+    /// Whether a writable shared executable-text agent exists.
+    #[serde(default)]
+    pub writable_shared_text: bool,
+    /// Whether an MMIO/device agent is available to give I/O accesses effects.
+    #[serde(default)]
+    pub mmio_agent: bool,
+    /// Whether the harness provides a writable page-table object and its
+    /// ordering/visibility contract.
+    #[serde(default)]
+    pub writable_page_tables: bool,
+}
+
+const fn default_page_size() -> u32 {
+    4096
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for MultihartMemoryLayoutContract {
+    fn default() -> Self {
+        Self {
+            page_size_bytes: default_page_size(),
+            cache_block_size_bytes: None,
+            physical_addresses_declared: false,
+            shared_main_memory_coherent: true,
+            writable_shared_text: false,
+            mmio_agent: false,
+            writable_page_tables: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultihartMemoryContractError {
+    InvalidPageSize(u32),
+    InvalidCacheBlockSize(u32),
+    EmptyObjectId,
+    InvalidObjectSize,
+    InvalidObjectAlignment(u32),
+    PhysicalAddressMissing(String),
+    OwnerHartMissing(String),
+    DomainRequiresAgent(String),
+    DomainPropertyMismatch(String),
+}
+
+impl std::fmt::Display for MultihartMemoryContractError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPageSize(value) => write!(
+                f,
+                "page_size_bytes must be a power of two >= 4096, got {value}"
+            ),
+            Self::InvalidCacheBlockSize(value) => write!(
+                f,
+                "cache_block_size_bytes must be a power of two >= 16, got {value}"
+            ),
+            Self::EmptyObjectId => f.write_str("memory object id must not be empty"),
+            Self::InvalidObjectSize => f.write_str("memory object size must be nonzero"),
+            Self::InvalidObjectAlignment(value) => write!(
+                f,
+                "memory object alignment must be a nonzero power of two, got {value}"
+            ),
+            Self::PhysicalAddressMissing(id) => {
+                write!(f, "object `{id}` requires a declared physical address")
+            }
+            Self::OwnerHartMissing(id) => {
+                write!(f, "hart-local object `{id}` must name its owner hart")
+            }
+            Self::DomainRequiresAgent(id) => {
+                write!(f, "object `{id}` requires an explicit platform agent")
+            }
+            Self::DomainPropertyMismatch(id) => write!(
+                f,
+                "object `{id}` has properties incompatible with its PMA domain"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MultihartMemoryContractError {}
+
+impl MultihartMemoryLayoutContract {
+    pub fn validate(&self) -> Result<(), MultihartMemoryContractError> {
+        if self.page_size_bytes < 4096 || !self.page_size_bytes.is_power_of_two() {
+            return Err(MultihartMemoryContractError::InvalidPageSize(
+                self.page_size_bytes,
+            ));
+        }
+        if let Some(bytes) = self.cache_block_size_bytes
+            && (bytes < 16 || !bytes.is_power_of_two())
+        {
+            return Err(MultihartMemoryContractError::InvalidCacheBlockSize(bytes));
+        }
+        Ok(())
+    }
+
+    pub fn validate_object(
+        &self,
+        object: &MultihartMemoryObject,
+    ) -> Result<(), MultihartMemoryContractError> {
+        self.validate()?;
+        if object.object_id.trim().is_empty() {
+            return Err(MultihartMemoryContractError::EmptyObjectId);
+        }
+        if object.size_bytes == 0 {
+            return Err(MultihartMemoryContractError::InvalidObjectSize);
+        }
+        if object.alignment_bytes == 0 || !object.alignment_bytes.is_power_of_two() {
+            return Err(MultihartMemoryContractError::InvalidObjectAlignment(
+                object.alignment_bytes,
+            ));
+        }
+        if self.physical_addresses_declared && object.physical_address.is_none() {
+            return Err(MultihartMemoryContractError::PhysicalAddressMissing(
+                object.object_id.clone(),
+            ));
+        }
+        if object.ownership == MultihartMemoryOwnership::HartLocal && object.owner_hart.is_none() {
+            return Err(MultihartMemoryContractError::OwnerHartMissing(
+                object.object_id.clone(),
+            ));
+        }
+        if object.pma.requires_platform_agent()
+            && !match object.pma {
+                MultihartPmaDomain::Mmio => self.mmio_agent,
+                MultihartPmaDomain::ExecutableCode => self.writable_shared_text,
+                _ => true,
+            }
+        {
+            return Err(MultihartMemoryContractError::DomainRequiresAgent(
+                object.object_id.clone(),
+            ));
+        }
+        let properties_match = match object.pma {
+            MultihartPmaDomain::CacheableCoherentMainMemory => {
+                object.cacheable && object.coherent && !object.executable
+            }
+            MultihartPmaDomain::CacheableNonCoherentMemory => object.cacheable && !object.coherent,
+            MultihartPmaDomain::Mmio => !object.cacheable && !object.executable,
+            MultihartPmaDomain::ExecutableCode => object.executable && object.writable,
+            MultihartPmaDomain::PageTable => {
+                object.readable && object.writable && !object.executable
+            }
+        };
+        if !properties_match {
+            return Err(MultihartMemoryContractError::DomainPropertyMismatch(
+                object.object_id.clone(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One finite lifecycle phase for a generated hart.  The labels are stable
+/// metadata; a harness may render them differently but must preserve ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHartLifecycle {
+    pub hart_id: u32,
+    pub target_slot: Option<usize>,
+    pub trace_id: u64,
+    pub boot_label: String,
+    pub pre_target_label: String,
+    pub target_label: String,
+    pub publish_done_label: String,
+    pub post_barrier_observer_label: String,
+    pub marker_label: String,
+    pub park_label: String,
+}
+
+/// Reusable finite barrier/lifecycle description.  It is intentionally
+/// independent of a simulator and can therefore be embedded in replay files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartLifecyclePlan {
+    pub schema_version: u32,
+    pub hart_count: u32,
+    pub poll_budget: u32,
+    pub completion_owner_hart: u32,
+    pub barrier_object_id: String,
+    pub completion_object_id: String,
+    pub all_harts_must_publish_done: bool,
+    pub generator_waits_are_bounded: bool,
+    pub harts: Vec<MultihartHartLifecycle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultihartLifecycleError {
+    InvalidHartCount(u32),
+    InvalidPollBudget,
+    InvalidOwner { owner: u32, hart_count: u32 },
+    HartTableMismatch { expected: usize, actual: usize },
+}
+
+impl std::fmt::Display for MultihartLifecycleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidHartCount(count) => write!(f, "hart_count must be in 1..=64, got {count}"),
+            Self::InvalidPollBudget => f.write_str("poll_budget must be nonzero"),
+            Self::InvalidOwner { owner, hart_count } => write!(
+                f,
+                "completion owner hart {owner} is outside 0..{hart_count}"
+            ),
+            Self::HartTableMismatch { expected, actual } => write!(
+                f,
+                "lifecycle hart table has {actual} entries, expected {expected}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MultihartLifecycleError {}
+
+impl MultihartLifecyclePlan {
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    pub fn new(
+        hart_count: u32,
+        poll_budget: u32,
+        completion_owner_hart: u32,
+    ) -> Result<Self, MultihartLifecycleError> {
+        if !(1..=64).contains(&hart_count) {
+            return Err(MultihartLifecycleError::InvalidHartCount(hart_count));
+        }
+        if poll_budget == 0 {
+            return Err(MultihartLifecycleError::InvalidPollBudget);
+        }
+        if completion_owner_hart >= hart_count {
+            return Err(MultihartLifecycleError::InvalidOwner {
+                owner: completion_owner_hart,
+                hart_count,
+            });
+        }
+        let harts = (0..hart_count)
+            .map(|hart_id| MultihartHartLifecycle {
+                hart_id,
+                target_slot: None,
+                trace_id: hart_id as u64 + 1,
+                boot_label: format!(".Lriscv_lifecycle_h{hart_id}_boot"),
+                pre_target_label: format!(".Lriscv_lifecycle_h{hart_id}_pre_target"),
+                target_label: format!(".Lriscv_lifecycle_h{hart_id}_target"),
+                publish_done_label: format!(".Lriscv_lifecycle_h{hart_id}_publish_done"),
+                post_barrier_observer_label: format!(
+                    ".Lriscv_lifecycle_h{hart_id}_post_barrier_observer"
+                ),
+                marker_label: format!(".Lriscv_lifecycle_h{hart_id}_marker"),
+                park_label: format!(".Lriscv_lifecycle_h{hart_id}_park"),
+            })
+            .collect();
+        Ok(Self {
+            schema_version: Self::SCHEMA_VERSION,
+            hart_count,
+            poll_budget,
+            completion_owner_hart,
+            barrier_object_id: "multihart.start_barrier".to_string(),
+            completion_object_id: "multihart.completion".to_string(),
+            all_harts_must_publish_done: true,
+            generator_waits_are_bounded: true,
+            harts,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), MultihartLifecycleError> {
+        let expected = Self::new(
+            self.hart_count,
+            self.poll_budget,
+            self.completion_owner_hart,
+        )?;
+        if self.harts.len() != expected.harts.len() {
+            return Err(MultihartLifecycleError::HartTableMismatch {
+                expected: expected.harts.len(),
+                actual: self.harts.len(),
+            });
+        }
+        if !self.generator_waits_are_bounded {
+            return Err(MultihartLifecycleError::InvalidPollBudget);
+        }
+        Ok(())
+    }
+}
+
+impl Default for MultihartLifecyclePlan {
+    fn default() -> Self {
+        Self::new(1, 1, 0).expect("default lifecycle plan is valid")
+    }
+}
+
+/// Stable final state for a multi-hart/property scenario report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MultihartScenarioStatus {
+    Pass,
+    CapabilityUnsupported,
+    MissingPlatformContract,
+    ModelOrPlatformUnavailable,
+    ExpectedExceptionObserved,
+    ForbiddenOutcome,
+    HarnessProtocolFailed,
+    AssemblerUnsupported,
+    SpikeUnsupported,
+    TimeoutOrHang,
+    NormalExitFailed,
+    NonfunctionalNotMeasured,
+}
+
+impl MultihartScenarioStatus {
+    pub const ALL: [Self; 12] = [
+        Self::Pass,
+        Self::CapabilityUnsupported,
+        Self::MissingPlatformContract,
+        Self::ModelOrPlatformUnavailable,
+        Self::ExpectedExceptionObserved,
+        Self::ForbiddenOutcome,
+        Self::HarnessProtocolFailed,
+        Self::AssemblerUnsupported,
+        Self::SpikeUnsupported,
+        Self::TimeoutOrHang,
+        Self::NormalExitFailed,
+        Self::NonfunctionalNotMeasured,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::CapabilityUnsupported => "CAPABILITY_UNSUPPORTED",
+            Self::MissingPlatformContract => "MISSING_PLATFORM_CONTRACT",
+            Self::ModelOrPlatformUnavailable => "MODEL_OR_PLATFORM_UNAVAILABLE",
+            Self::ExpectedExceptionObserved => "EXPECTED_EXCEPTION_OBSERVED",
+            Self::ForbiddenOutcome => "FORBIDDEN_OUTCOME",
+            Self::HarnessProtocolFailed => "HARNESS_PROTOCOL_FAILED",
+            Self::AssemblerUnsupported => "ASSEMBLER_UNSUPPORTED",
+            Self::SpikeUnsupported => "SPIKE_UNSUPPORTED",
+            Self::TimeoutOrHang => "TIMEOUT_OR_HANG",
+            Self::NormalExitFailed => "NORMAL_EXIT_FAILED",
+            Self::NonfunctionalNotMeasured => "NONFUNCTIONAL_NOT_MEASURED",
+        }
+    }
+}
+
+/// One machine-readable multi-hart scenario result.  The instruction catalog
+/// audit remains a separate denominator; this record is for concurrency and
+/// platform-property capsules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartScenarioRecord {
+    pub stable_id: String,
+    pub family: String,
+    pub instruction: Option<String>,
+    pub hart_count: u32,
+    pub generation_seed: u64,
+    pub schedule_seed: u64,
+    pub exact_extension_set: Vec<String>,
+    pub status: MultihartScenarioStatus,
+    pub target_markers_reached: Vec<bool>,
+    pub final_normal_exit: bool,
+    #[serde(default)]
+    pub artifact_paths: Vec<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartScenarioSummary {
+    pub catalog_total: usize,
+    pub reported_total: usize,
+    pub silently_omitted: usize,
+    pub status_counts: BTreeMap<MultihartScenarioStatus, usize>,
+    pub normal_exit: usize,
+    pub mutually_exclusive_status_total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartScenarioReport {
+    pub schema_version: u32,
+    pub summary: MultihartScenarioSummary,
+    pub records: Vec<MultihartScenarioRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultihartScenarioInvariantError {
+    CatalogTotalMismatch { expected: usize, actual: usize },
+    DuplicateStableId(String),
+    ReportedTotalMismatch { expected: usize, actual: usize },
+    SilentlyOmitted(usize),
+    StatusTotalMismatch { expected: usize, actual: usize },
+}
+
+impl std::fmt::Display for MultihartScenarioInvariantError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CatalogTotalMismatch { expected, actual } => {
+                write!(f, "catalog_total must be {expected}, got {actual}")
+            }
+            Self::DuplicateStableId(id) => {
+                write!(f, "scenario stable id `{id}` appears more than once")
+            }
+            Self::ReportedTotalMismatch { expected, actual } => {
+                write!(f, "reported_total must be {expected}, got {actual}")
+            }
+            Self::SilentlyOmitted(count) => write!(f, "silently_omitted must be zero, got {count}"),
+            Self::StatusTotalMismatch { expected, actual } => write!(
+                f,
+                "mutually exclusive status total must be {expected}, got {actual}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MultihartScenarioInvariantError {}
+
+impl MultihartScenarioReport {
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    pub fn from_records(
+        catalog_total: usize,
+        records: Vec<MultihartScenarioRecord>,
+    ) -> Result<Self, MultihartScenarioInvariantError> {
+        let mut ids = std::collections::BTreeSet::new();
+        for record in &records {
+            if !ids.insert(record.stable_id.clone()) {
+                return Err(MultihartScenarioInvariantError::DuplicateStableId(
+                    record.stable_id.clone(),
+                ));
+            }
+        }
+        let reported_total = records.len();
+        let silently_omitted = catalog_total.saturating_sub(ids.len());
+        let mut status_counts = BTreeMap::new();
+        let mut normal_exit = 0;
+        for record in &records {
+            *status_counts.entry(record.status).or_insert(0) += 1;
+            if record.final_normal_exit {
+                normal_exit += 1;
+            }
+        }
+        let report = Self {
+            schema_version: Self::SCHEMA_VERSION,
+            summary: MultihartScenarioSummary {
+                catalog_total,
+                reported_total,
+                silently_omitted,
+                status_counts,
+                normal_exit,
+                mutually_exclusive_status_total: reported_total,
+            },
+            records,
+        };
+        report.validate()?;
+        Ok(report)
+    }
+
+    pub fn validate(&self) -> Result<(), MultihartScenarioInvariantError> {
+        if self.summary.catalog_total != self.records.len() {
+            return Err(MultihartScenarioInvariantError::CatalogTotalMismatch {
+                expected: self.records.len(),
+                actual: self.summary.catalog_total,
+            });
+        }
+        if self.summary.reported_total != self.records.len() {
+            return Err(MultihartScenarioInvariantError::ReportedTotalMismatch {
+                expected: self.records.len(),
+                actual: self.summary.reported_total,
+            });
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for record in &self.records {
+            if !ids.insert(record.stable_id.clone()) {
+                return Err(MultihartScenarioInvariantError::DuplicateStableId(
+                    record.stable_id.clone(),
+                ));
+            }
+        }
+        if self.summary.silently_omitted != 0 {
+            return Err(MultihartScenarioInvariantError::SilentlyOmitted(
+                self.summary.silently_omitted,
+            ));
+        }
+        let status_total = self.summary.status_counts.values().sum::<usize>();
+        if status_total != self.summary.mutually_exclusive_status_total
+            || status_total != self.summary.reported_total
+        {
+            return Err(MultihartScenarioInvariantError::StatusTotalMismatch {
+                expected: self.summary.reported_total,
+                actual: status_total,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::from("# Multi-hart scenario report\n\n");
+        out.push_str("| Field | Value |\n| --- | ---: |\n");
+        out.push_str(&format!(
+            "| catalog_total | {} |\n",
+            self.summary.catalog_total
+        ));
+        out.push_str(&format!(
+            "| reported_total | {} |\n",
+            self.summary.reported_total
+        ));
+        out.push_str(&format!(
+            "| silently_omitted | {} |\n",
+            self.summary.silently_omitted
+        ));
+        out.push_str(&format!(
+            "| normal_exit | {} |\n\n",
+            self.summary.normal_exit
+        ));
+        out.push_str("## Status counts\n\n| Status | Count |\n| --- | ---: |\n");
+        for status in MultihartScenarioStatus::ALL {
+            let count = self
+                .summary
+                .status_counts
+                .get(&status)
+                .copied()
+                .unwrap_or(0);
+            out.push_str(&format!("| {} | {count} |\n", status.as_str()));
+        }
+        out.push_str("\n## Records\n\n| Stable ID | Family | Harts | Status | Exit |\n| --- | --- | ---: | --- | --- |\n");
+        for record in &self.records {
+            out.push_str(&format!(
+                "| `{}` | `{}` | {} | {:?} | {} |\n",
+                record.stable_id,
+                record.family,
+                record.hart_count,
+                record.status.as_str(),
+                record.final_normal_exit
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, status: MultihartScenarioStatus) -> MultihartScenarioRecord {
+        MultihartScenarioRecord {
+            stable_id: id.to_string(),
+            family: "amo".to_string(),
+            instruction: Some("amoadd.w".to_string()),
+            hart_count: 2,
+            generation_seed: 1,
+            schedule_seed: 2,
+            exact_extension_set: vec!["I".to_string(), "Zaamo".to_string()],
+            status,
+            target_markers_reached: vec![true, true],
+            final_normal_exit: status == MultihartScenarioStatus::Pass,
+            artifact_paths: Vec::new(),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn memory_contract_rejects_identity_physical_assumption() {
+        let contract = MultihartMemoryLayoutContract {
+            physical_addresses_declared: true,
+            ..MultihartMemoryLayoutContract::default()
+        };
+        let object = MultihartMemoryObject {
+            object_id: "shared.data".to_string(),
+            virtual_address: Some(0x8000),
+            physical_address: None,
+            size_bytes: 8,
+            alignment_bytes: 8,
+            pma: MultihartPmaDomain::CacheableCoherentMainMemory,
+            ownership: MultihartMemoryOwnership::Shared,
+            owner_hart: None,
+            alias_relation: MultihartAliasRelation::NoAlias,
+            readable: true,
+            writable: true,
+            executable: false,
+            cacheable: true,
+            coherent: true,
+        };
+        assert!(matches!(
+            contract.validate_object(&object),
+            Err(MultihartMemoryContractError::PhysicalAddressMissing(_))
+        ));
+    }
+
+    #[test]
+    fn lifecycle_labels_and_budget_are_stable_and_finite() {
+        let plan = MultihartLifecyclePlan::new(4, 17, 0).expect("valid lifecycle");
+        plan.validate().expect("lifecycle validates");
+        assert_eq!(plan.harts.len(), 4);
+        assert_eq!(plan.harts[2].target_label, ".Lriscv_lifecycle_h2_target");
+        assert!(plan.generator_waits_are_bounded);
+    }
+
+    #[test]
+    fn scenario_report_requires_one_record_per_denominator_entry() {
+        let report = MultihartScenarioReport::from_records(
+            2,
+            vec![
+                record("amo/0", MultihartScenarioStatus::Pass),
+                record("amo/1", MultihartScenarioStatus::SpikeUnsupported),
+            ],
+        )
+        .expect("complete report");
+        report.validate().expect("report invariants");
+        assert_eq!(report.summary.silently_omitted, 0);
+        assert_eq!(report.summary.status_counts.values().sum::<usize>(), 2);
+        assert!(
+            report
+                .to_json_pretty()
+                .expect("json")
+                .contains("silently_omitted")
+        );
+        assert!(report.to_markdown().contains("SPIKE_UNSUPPORTED"));
+    }
+
+    #[test]
+    fn scenario_report_rejects_duplicate_stable_ids() {
+        let error = MultihartScenarioReport::from_records(
+            2,
+            vec![
+                record("duplicate", MultihartScenarioStatus::Pass),
+                record("duplicate", MultihartScenarioStatus::Pass),
+            ],
+        )
+        .expect_err("duplicate ids must be rejected");
+        assert!(matches!(
+            error,
+            MultihartScenarioInvariantError::DuplicateStableId(_)
+        ));
+    }
+}

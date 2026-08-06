@@ -882,3 +882,33 @@ property 报告另设互斥状态，例如 `PASS`、`CAPABILITY_UNSUPPORTED`、`
 4. 引入版本化 RVWMO model 后做 fence/aq/rl/Zalasr/Ztso litmus；
 5. 在明确 platform contract 下做 CBO/NTL/fence.i/translation/interrupt；
 6. 最后报告 timing/QoS/debug/power 的非功能范围，绝不把 Spike 的快速结束误写成这些属性已经验证。
+
+## P0 implementation status (2026-08-06)
+
+The first infrastructure slice of this plan is now implemented and is shared by
+the generator and the Spike harness:
+
+- `MultihartMemoryLayoutContract` and `MultihartMemoryObject` make PMA,
+  cacheability/coherency, ownership, permissions, aliasing, VA/PA declaration,
+  page size and cache-block size explicit.  An absent physical address is
+  preserved as `None`; the generator never assumes identity mapping.
+- `MultihartLifecyclePlan` is a reusable finite
+  `boot -> pre-target -> target -> publish-done -> post-barrier -> marker ->
+  park` contract.  It validates hart ownership, unique stable labels and a
+  nonzero countdown before a provider renders assembly.
+- `MultihartSequencePlan` now carries the memory contract, typed hotspot
+  objects, lifecycle metadata and a transactional
+  `validate_execution_contracts()` check.  Legacy JSON remains readable via
+  serde defaults.
+- `MultihartScenarioReport` provides machine-readable JSON, Markdown output,
+  stable IDs, mutually-exclusive final statuses and invariant checks for
+  `catalog_total`, `reported_total`, `silently_omitted` and status totals.
+- The Spike plugin exposes `build_asm_with_lifecycle()`.  It rejects a
+  mismatched lifecycle before rendering and only replaces the finite countdown;
+  target streams, trap resume, per-hart markers and the single `tohost=1`
+  owner are untouched.
+
+This slice does not claim PMA, RVWMO, cache-coherence, IPI delivery or timing
+correctness.  Those remain explicit platform/model domains in the subsequent
+family adapters.  A missing contract is therefore reportable rather than
+silently converted into a functional PASS.

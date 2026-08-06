@@ -25,14 +25,16 @@ use riscv_instruction_types::{
     InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartCoupledSlot, MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
-    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
-    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    MultihartAliasRelation, MultihartCoupledSlot, MultihartHotspotGroupRecord,
+    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
+    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartIsaCapabilities, MultihartLifecyclePlan, MultihartMemoryAccessClass,
+    MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract, MultihartMemoryObject,
+    MultihartMemoryOwnership, MultihartPmaDomain, MultihartSequenceConfig, MultihartSequencePlan,
+    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
+    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
+    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
     StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
     ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
     XLenImmediate,
@@ -104,6 +106,21 @@ struct SelectedHotspotGroup<T> {
     topology: MultihartHotspotTopology,
     effective_address: u64,
     members: Vec<SelectedHotspotMember<T>>,
+}
+
+/// Construct the reusable finite lifecycle metadata for a multi-hart capsule.
+///
+/// This is intentionally a small provider-neutral API: the harness renders
+/// the labels and objects, while the instruction crate guarantees that the
+/// wait budget is finite, the completion owner is valid, and every hart has a
+/// distinct stable phase table entry.
+pub fn build_multihart_lifecycle_plan(
+    hart_count: u32,
+    poll_budget: u32,
+    completion_owner_hart: u32,
+) -> Result<MultihartLifecyclePlan, RandomGenerationError> {
+    MultihartLifecyclePlan::new(hart_count, poll_budget, completion_owner_hart)
+        .map_err(|error| RandomGenerationError::new("multihart lifecycle", error.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8777,6 +8794,66 @@ where
         rng,
     );
 
+    // Keep the address-space assumptions explicit in the serialized plan.  A
+    // cache-line topology is still rejected earlier when no cache-block size
+    // was supplied; this contract records the value that made that decision
+    // possible and never invents a VA-to-PA identity mapping.
+    let memory_layout_contract = MultihartMemoryLayoutContract {
+        cache_block_size_bytes: random_config.memory_access_config.cache_block_size_bytes,
+        ..MultihartMemoryLayoutContract::default()
+    };
+    memory_layout_contract.validate().map_err(|error| {
+        RandomGenerationError::new("multihart memory layout contract", error.to_string())
+    })?;
+    let memory_objects = scheduled
+        .hotspot_groups
+        .iter()
+        .map(|group| {
+            let size_bytes = if matches!(group.topology, MultihartHotspotTopology::SameCacheLine) {
+                memory_layout_contract
+                    .cache_block_size_bytes
+                    .map(u64::from)
+                    .unwrap_or(1)
+            } else {
+                group
+                    .members
+                    .iter()
+                    .map(|member| u64::from(member.access_width_bytes.max(1)))
+                    .max()
+                    .unwrap_or(1)
+            };
+            let alignment_bytes = if size_bytes.is_power_of_two() {
+                size_bytes.min(u64::from(u32::MAX)) as u32
+            } else {
+                1
+            };
+            MultihartMemoryObject {
+                object_id: format!("multihart.hotspot.{}", group.group_index),
+                virtual_address: Some(group.effective_address),
+                physical_address: None,
+                size_bytes,
+                alignment_bytes,
+                pma: MultihartPmaDomain::CacheableCoherentMainMemory,
+                ownership: MultihartMemoryOwnership::Shared,
+                owner_hart: None,
+                alias_relation: MultihartAliasRelation::NoAlias,
+                readable: true,
+                writable: true,
+                executable: false,
+                cacheable: true,
+                coherent: true,
+            }
+        })
+        .collect::<Vec<_>>();
+    for object in &memory_objects {
+        memory_layout_contract
+            .validate_object(object)
+            .map_err(|error| {
+                RandomGenerationError::new("multihart memory object", error.to_string())
+            })?;
+    }
+    let lifecycle = build_multihart_lifecycle_plan(hart_count, config.poll_budget_range.1, 0)?;
+
     let mut plan = MultihartSequencePlan {
         hart_count,
         interaction_graph: Some(interaction_graph),
@@ -8812,6 +8889,9 @@ where
         shared_base_address_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
         protected_sequence_indices: vec![BTreeSet::new(); hart_count as usize],
         generator_loops_are_bounded: true,
+        memory_layout_contract,
+        memory_objects,
+        lifecycle: Some(lifecycle),
     };
     for coupled in &plan.coupled_slots {
         let hart_a = coupled.hart_a_id as usize;
@@ -8867,6 +8947,9 @@ where
             plan.shared_base_address_sequence_indices[hart].insert(member.slot);
         }
     }
+
+    plan.validate_execution_contracts()
+        .map_err(|error| RandomGenerationError::new("multihart execution contracts", error))?;
 
     Ok(MultihartInstructionProgram {
         harts: scheduled.harts,
@@ -9931,6 +10014,15 @@ mod tests {
                 &mut StdRng::seed_from_u64(1),
             )
             .expect("topology must be generated");
+            let lifecycle = program
+                .plan
+                .lifecycle
+                .as_ref()
+                .expect("generated programs carry a finite lifecycle");
+            lifecycle.validate().expect("lifecycle metadata validates");
+            assert_eq!(lifecycle.hart_count, 2);
+            assert_eq!(lifecycle.harts.len(), 2);
+            assert!(program.plan.memory_objects.is_empty());
             assert_eq!(program.plan.coupled_slots.len(), 1);
             assert_eq!(program.harts[0][0].instruction.to_string(), "sw x8, 0(x5)");
             assert_eq!(program.harts[1][0].instruction.to_string(), "lw x9, 0(x6)");

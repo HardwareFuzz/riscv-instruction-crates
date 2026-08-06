@@ -8,6 +8,7 @@ mod csr;
 mod errors;
 mod immediates;
 mod multihart;
+mod multihart_contract;
 mod pseudo;
 mod random;
 mod registers;
@@ -27,6 +28,7 @@ pub use csr::{
 pub use errors::*;
 pub use immediates::*;
 pub use multihart::*;
+pub use multihart_contract::*;
 pub use pseudo::*;
 pub use random::*;
 pub use registers::*;

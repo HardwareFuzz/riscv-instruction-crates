@@ -11,7 +11,8 @@ use crate::{
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario,
     CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
     MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartMemoryInteractionScenario,
+    MultihartInteractionGraph, MultihartInteractionKind, MultihartLifecyclePlan,
+    MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract, MultihartMemoryObject,
     RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
     XLen,
 };
@@ -794,6 +795,20 @@ pub struct MultihartSequencePlan {
     /// True only when every generator-owned polling/retry loop has an explicit
     /// local countdown and a finite fallthrough path.
     pub generator_loops_are_bounded: bool,
+    /// Explicit PMA/object contract used by the plan.  Legacy plans deserialize
+    /// to the conservative main-memory contract and carry no guessed physical
+    /// addresses in `memory_objects`.
+    #[serde(default)]
+    pub memory_layout_contract: MultihartMemoryLayoutContract,
+    /// Typed shared/private object metadata.  An absent physical address means
+    /// that the harness did not provide a VA-to-PA contract; it is never
+    /// interpreted as an identity mapping.
+    #[serde(default)]
+    pub memory_objects: Vec<MultihartMemoryObject>,
+    /// Common finite lifecycle used by a harness for boot, target, completion,
+    /// marker and park phases.
+    #[serde(default)]
+    pub lifecycle: Option<MultihartLifecyclePlan>,
 }
 
 impl MultihartSequencePlan {
@@ -815,6 +830,34 @@ impl MultihartSequencePlan {
                     std::sync::LazyLock::new(BTreeSet::new);
                 &EMPTY
             })
+    }
+
+    /// Validate the non-ISA execution contracts embedded in this plan before
+    /// a provider renders assembly.  This deliberately returns a plain
+    /// string: callers already have their own generation error type, while the
+    /// message remains stable in replay artifacts.
+    pub fn validate_execution_contracts(&self) -> Result<(), String> {
+        self.memory_layout_contract
+            .validate()
+            .map_err(|error| error.to_string())?;
+        for object in &self.memory_objects {
+            self.memory_layout_contract
+                .validate_object(object)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.validate().map_err(|error| error.to_string())?;
+            if lifecycle.hart_count != self.hart_count {
+                return Err(format!(
+                    "lifecycle hart_count {} does not match plan hart_count {}",
+                    lifecycle.hart_count, self.hart_count
+                ));
+            }
+        }
+        if !self.generator_loops_are_bounded {
+            return Err("generator_loops_are_bounded must be true".to_string());
+        }
+        Ok(())
     }
 }
 
