@@ -508,6 +508,14 @@ pub struct CrossHartActiveSatpProtocolRecord {
     #[serde(default = "default_active_leaf_pte_flag_bits")]
     pub replacement_leaf_pte_flag_bits: u16,
     #[serde(default)]
+    pub permission_transition: bool,
+    #[serde(default)]
+    pub initial_leaf_physical_page_label: Option<String>,
+    #[serde(default)]
+    pub replacement_leaf_physical_page_label: Option<String>,
+    #[serde(default)]
+    pub physical_leaf_target_changed: bool,
+    #[serde(default)]
     pub initial_leaf_pte_global: bool,
     #[serde(default)]
     pub replacement_leaf_pte_global: bool,

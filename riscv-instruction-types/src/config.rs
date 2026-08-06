@@ -1131,6 +1131,8 @@ pub enum CrossHartActiveSatpScenario {
     ValidToValidRemap,
     ValidToInvalid,
     InvalidToValid,
+    ReadableExecutableToExecuteOnly,
+    ExecuteOnlyToReadableExecutable,
 }
 
 /// Whether the active leaf mapping carries PTE.G.  This is a separate axis
@@ -1222,16 +1224,20 @@ impl CrossHartRemoteShootdownIpiConfig {
 }
 
 impl CrossHartActiveSatpScenario {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 5] = [
         Self::ValidToValidRemap,
         Self::ValidToInvalid,
         Self::InvalidToValid,
+        Self::ReadableExecutableToExecuteOnly,
+        Self::ExecuteOnlyToReadableExecutable,
     ];
 
     pub const fn initial_leaf_pte_flag_bits(self) -> u16 {
         match self {
             Self::ValidToValidRemap | Self::ValidToInvalid => 0xc7,
             Self::InvalidToValid => 0,
+            Self::ReadableExecutableToExecuteOnly => 0xcb,
+            Self::ExecuteOnlyToReadableExecutable => 0xc9,
         }
     }
 
@@ -1239,15 +1245,34 @@ impl CrossHartActiveSatpScenario {
         match self {
             Self::ValidToValidRemap | Self::InvalidToValid => 0xc7,
             Self::ValidToInvalid => 0,
+            Self::ReadableExecutableToExecuteOnly => 0xc9,
+            Self::ExecuteOnlyToReadableExecutable => 0xcb,
         }
     }
 
     pub const fn first_load_expects_page_fault(self) -> bool {
-        matches!(self, Self::InvalidToValid)
+        matches!(
+            self,
+            Self::InvalidToValid | Self::ExecuteOnlyToReadableExecutable
+        )
     }
 
     pub const fn second_load_expects_page_fault(self) -> bool {
-        matches!(self, Self::ValidToInvalid)
+        matches!(
+            self,
+            Self::ValidToInvalid | Self::ReadableExecutableToExecuteOnly
+        )
+    }
+
+    pub const fn is_permission_transition(self) -> bool {
+        matches!(
+            self,
+            Self::ReadableExecutableToExecuteOnly | Self::ExecuteOnlyToReadableExecutable
+        )
+    }
+
+    pub const fn replacement_reuses_initial_physical_page(self) -> bool {
+        self.is_permission_transition()
     }
 }
 
