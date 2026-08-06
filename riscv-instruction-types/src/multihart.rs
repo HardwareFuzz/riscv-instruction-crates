@@ -91,6 +91,50 @@ pub struct MultihartLitmusPlan {
     pub expected_outcome_classes: Vec<String>,
 }
 
+/// Stateful multi-hart families whose executable capsule needs more than a
+/// plain memory pair.  The plan is intentionally provider-neutral: a harness
+/// may report an assembler/Spike/platform gap, but it may not drop the family
+/// or replace its original typed target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartPropertyFamily {
+    VectorMemory,
+    TranslationFence,
+    ShadowStack,
+    StackFrame,
+    TableJump,
+}
+
+impl MultihartPropertyFamily {
+    pub const ALL: [Self; 5] = [
+        Self::VectorMemory,
+        Self::TranslationFence,
+        Self::ShadowStack,
+        Self::StackFrame,
+        Self::TableJump,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::VectorMemory => "vector-memory",
+            Self::TranslationFence => "translation-fence",
+            Self::ShadowStack => "shadow-stack",
+            Self::StackFrame => "stack-frame",
+            Self::TableJump => "table-jump",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartPropertyPlan {
+    pub family: MultihartPropertyFamily,
+    pub xlen: XLen,
+    pub exact_requested_extension_set: Vec<String>,
+    pub hart_count: usize,
+    pub target_opcodes: Vec<Vec<String>>,
+    pub expected_exception_policy: String,
+    pub platform_contract: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneratedRegisterDependencyChain {
     pub pattern: RegisterDependencyPattern,

@@ -31,13 +31,13 @@ use riscv_instruction_types::{
     MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
     MultihartIsaCapabilities, MultihartLifecyclePlan, MultihartLitmusFamily, MultihartLitmusPlan,
     MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract,
-    MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
-    StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
-    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
-    XLenImmediate,
+    MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartPropertyFamily,
+    MultihartPropertyPlan, MultihartSequenceConfig, MultihartSequencePlan, PseudoInstruction,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, StackFrameSequenceOperation,
+    StackFrameSequenceSetup, TranslationFenceIdentifierKind, ValidatedValue,
+    VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -208,6 +208,95 @@ pub fn build_multihart_litmus_plan(
         hart_count: family.hart_count(),
         target_opcodes,
         expected_outcome_classes,
+    })
+}
+
+/// Build one typed stateful-family target domain.  These are deliberately
+/// small executable representatives; the family-specific config adapters in
+/// this module remain the source of larger randomized matrices.
+pub fn build_multihart_property_plan(
+    family: MultihartPropertyFamily,
+    xlen: XLen,
+) -> Result<MultihartPropertyPlan, RandomGenerationError> {
+    let rv64_only = matches!(
+        family,
+        MultihartPropertyFamily::ShadowStack
+            | MultihartPropertyFamily::StackFrame
+            | MultihartPropertyFamily::TableJump
+    );
+    if rv64_only && xlen != XLen::X64 {
+        return Err(RandomGenerationError::new(
+            "multihart property family",
+            format!("{} representative requires RV64", family.name()),
+        ));
+    }
+    let (extensions, raw, expected_exception_policy, platform_contract) = match family {
+        MultihartPropertyFamily::VectorMemory => (
+            vec!["I", "V", "Zicsr"],
+            vec![vec!["vle8.v v1, (x14)"], vec!["sb x5, 0(x14)"]],
+            "NO_UNEXPECTED_EXCEPTION",
+            "VL=1, vstart=0, naturally mapped coherent RAM",
+        ),
+        MultihartPropertyFamily::TranslationFence => (
+            vec!["I", "Zicsr", "S"],
+            vec![vec!["sfence.vma x0, x0"], vec!["sw x5, 0(x14)"]],
+            "NO_UNEXPECTED_EXCEPTION",
+            "inactive M-mode metadata; no live SATP remap in this termination capsule",
+        ),
+        MultihartPropertyFamily::ShadowStack => (
+            vec!["I", "Zicsr", "Zimop", "Zaamo", "Zicfiss", "S"],
+            vec![vec!["sspush x1"], vec!["ssrdp x8"]],
+            "NO_UNEXPECTED_EXCEPTION",
+            "private SSP state and backing storage; active privilege contract required",
+        ),
+        MultihartPropertyFamily::StackFrame => (
+            vec!["I", "C", "Zca", "Zcmp"],
+            vec![vec!["cm.push {ra, s0-s1}, -32"], vec!["lb x8, 0(x14)"]],
+            "NO_UNEXPECTED_EXCEPTION",
+            "private aligned stack frame with fallthrough continuation",
+        ),
+        MultihartPropertyFamily::TableJump => (
+            vec!["I", "C", "Zca", "Zcmt", "Zicsr", "Zifencei"],
+            vec![vec!["cm.jt 0"], vec!["sd x9, 0(x14)"]],
+            "NO_UNEXPECTED_EXCEPTION",
+            "private JVT table and executable mapped continuation",
+        ),
+    };
+    let context = match xlen {
+        XLen::X32 => IsaDecodeContext::RV32,
+        XLen::X64 => IsaDecodeContext::RV64,
+    };
+    let target_opcodes = raw
+        .into_iter()
+        .enumerate()
+        .map(|(hart, instructions)| {
+            instructions
+                .into_iter()
+                .map(|assembly| {
+                    RiscvInstruction::decode_asm_with_context(assembly, context)
+                        .map(|instruction| instruction.to_string())
+                        .map_err(|error| {
+                            RandomGenerationError::new(
+                                "multihart property family",
+                                format!(
+                                    "cannot decode {} hart {} target `{assembly}`: {error}",
+                                    family.name(),
+                                    hart
+                                ),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(MultihartPropertyPlan {
+        family,
+        xlen,
+        exact_requested_extension_set: extensions.into_iter().map(str::to_string).collect(),
+        hart_count: 2,
+        target_opcodes,
+        expected_exception_policy: expected_exception_policy.to_string(),
+        platform_contract: platform_contract.to_string(),
     })
 }
 
