@@ -5,7 +5,7 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-当前可复现 pin 为 `riscv-instruction-crates/main@69b68037ee2ac369c1b272f0e721888913a90963`，Unified DB
+当前可复现 pin 为 `riscv-instruction-crates/main@9639634dcaf9b9a4f4fc3969e430b858a78c6cfa`，Unified DB
 冻结为 `main@2182be2a1f1f9eb91d100e9848089084ce91e24f`（1356 条指令、167 个扩展、568 条访存记录）。
 
 - `generate_multihart_sequences_with_rng_filtered()` 从同一个精确扩展集合为 `2..=64` 个 hart 生成完整
