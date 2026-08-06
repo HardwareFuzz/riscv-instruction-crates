@@ -187,7 +187,7 @@ pub fn build_multihart_litmus_plan(
                 vec!["amoadd.w x6, x5, (x14)", fence, lw_b],
                 vec!["amoadd.w x8, x7, (x15)", fence, lw_a],
             ],
-            vec!["I", "A", "Zaamo", "Zicsr"],
+            vec!["I", "Zaamo", "Zicsr"],
         ),
         MultihartLitmusFamily::FenceTso => (
             vec![vec![sw_a, "fence.tso", lw_b], vec![sw_b, "fence.tso", lw_a]],
