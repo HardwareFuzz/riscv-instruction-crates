@@ -233,7 +233,7 @@ pub fn build_multihart_property_plan(
     }
     let (extensions, raw, expected_exception_policy, platform_contract) = match family {
         MultihartPropertyFamily::MixedAtomic => (
-            vec!["I", "A", "Zicsr"],
+            vec!["I", "A", "Zaamo", "Zalrsc", "Zicsr"],
             vec![
                 vec!["amoadd.w x10, x12, (x14)"],
                 vec!["amoswap.d x10, x12, (x14)"],
