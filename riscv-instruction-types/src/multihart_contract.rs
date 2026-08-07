@@ -407,7 +407,13 @@ impl MultihartLifecyclePlan {
             })
             .collect();
         let independent_exit_harts = (0..hart_count).collect::<Vec<_>>();
-        let wait_edges = (1..hart_count)
+        // Build the completion graph relative to the actual owner.  The
+        // owner is not required to be hart 0: iterating `1..hart_count`
+        // would make the owner wait on itself when a non-zero owner is
+        // selected, which is rejected by the lifecycle validator and would
+        // make otherwise valid plans impossible to replay.
+        let non_owner_harts = (0..hart_count).filter(|hart_id| *hart_id != completion_owner_hart);
+        let wait_edges = non_owner_harts
             .flat_map(|hart_id| {
                 [
                     MultihartWaitEdge {
@@ -457,7 +463,15 @@ impl MultihartLifecyclePlan {
         if !self.generator_waits_are_bounded {
             return Err(MultihartLifecycleError::InvalidPollBudget);
         }
-        if self.independent_exit_harts != (0..self.hart_count).collect::<Vec<_>>() {
+        // `independent_exit_harts` was added after schema version 1 plans had
+        // already been persisted.  An absent field deserializes to an empty
+        // vector and is accepted for backwards compatibility; a present,
+        // non-empty vector must still be exact so a malformed new plan cannot
+        // hide an exit path.
+        let expected_independent_exit_harts = (0..self.hart_count).collect::<Vec<_>>();
+        if !self.independent_exit_harts.is_empty()
+            && self.independent_exit_harts != expected_independent_exit_harts
+        {
             return Err(MultihartLifecycleError::HartTableMismatch {
                 expected: self.hart_count as usize,
                 actual: self.independent_exit_harts.len(),
@@ -848,6 +862,45 @@ mod tests {
         assert_eq!(plan.independent_exit_harts, vec![0, 1, 2, 3]);
         assert_eq!(plan.wait_edges.len(), 6);
         assert!(plan.wait_edges.iter().all(|edge| edge.poll_budget == 17));
+    }
+
+    #[test]
+    fn lifecycle_supports_a_nonzero_completion_owner_without_self_wait_edges() {
+        let plan = MultihartLifecyclePlan::new(4, 17, 2).expect("valid nonzero owner");
+        plan.validate().expect("nonzero owner lifecycle validates");
+        assert_eq!(plan.completion_owner_hart, 2);
+        assert_eq!(plan.wait_edges.len(), 6);
+        assert!(
+            plan.wait_edges
+                .iter()
+                .all(|edge| edge.waiter_hart_id != edge.awaited_hart_id)
+        );
+        assert!(
+            plan.wait_edges
+                .iter()
+                .any(|edge| { edge.waiter_hart_id == 2 && edge.awaited_hart_id == 0 })
+        );
+        assert!(
+            plan.wait_edges
+                .iter()
+                .any(|edge| { edge.waiter_hart_id == 0 && edge.awaited_hart_id == 2 })
+        );
+    }
+
+    #[test]
+    fn lifecycle_accepts_legacy_json_without_new_exit_hart_field() {
+        let plan = MultihartLifecyclePlan::new(3, 9, 1).expect("valid lifecycle");
+        let mut value = serde_json::to_value(&plan).expect("serialize lifecycle");
+        value
+            .as_object_mut()
+            .expect("lifecycle object")
+            .remove("independent_exit_harts");
+        let legacy: MultihartLifecyclePlan =
+            serde_json::from_value(value).expect("legacy lifecycle JSON remains readable");
+        assert!(legacy.independent_exit_harts.is_empty());
+        legacy
+            .validate()
+            .expect("legacy lifecycle remains structurally valid");
     }
 
     #[test]

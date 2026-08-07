@@ -13,11 +13,11 @@ use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
     CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
-    CrossHartCmoScenario,
-    CrossHartFenceProtocolRecord, CrossHartFenceScenario, CrossHartInstructionFetchProtocolRecord,
-    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
-    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
-    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    CrossHartCmoScenario, CrossHartFenceProtocolRecord, CrossHartFenceScenario,
+    CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
+    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
+    CrossHartShadowStackProtocolRecord, CrossHartShadowStackScenario,
+    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
@@ -159,7 +159,11 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::TokenRing
         | MultihartLitmusFamily::FanIn
         | MultihartLitmusFamily::FanOut
-        | MultihartLitmusFamily::BoundedBarrier => {
+        | MultihartLitmusFamily::BoundedBarrier
+        | MultihartLitmusFamily::AmoSwapContention
+        | MultihartLitmusFamily::AmoLogicalContention
+        | MultihartLitmusFamily::SeqlockSnapshot
+        | MultihartLitmusFamily::AbaCasContention => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -342,6 +346,47 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zicsr"],
         ),
+        // AMOSWAP has a distinct old-value/write path from AMOADD and CAS;
+        // both harts touch one word and then read it back once.  No readback
+        // value is required for termination.
+        MultihartLitmusFamily::AmoSwapContention => (
+            vec![
+                vec!["amoswap.w.aqrl x6, x5, (x14)", lw_a],
+                vec!["amoswap.w.aqrl x8, x7, (x14)", lw_b],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
+        // Use four different ordinary AMO operations in one N-way hotspot so
+        // opcode diversity cannot collapse to repeated AMOADD generation.
+        MultihartLitmusFamily::AmoLogicalContention => (
+            vec![
+                vec!["amoand.w.aqrl x6, x5, (x14)", lw_a],
+                vec!["amoor.w.aqrl x8, x7, (x14)", lw_b],
+                vec!["amoxor.w.aqrl x9, x5, (x14)", lw_a],
+                vec!["amomaxu.w.aqrl x10, x7, (x14)", lw_b],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
+        // A finite seqlock-shaped pair.  The sequence values are generated
+        // inputs, but the harness records observations instead of requiring
+        // an impossible inter-hart value oracle.
+        MultihartLitmusFamily::SeqlockSnapshot => (
+            vec![
+                vec![sw_a, fence, sw_b, fence, sw_a],
+                vec![lw_a, fence, lw_b, fence, lw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // The writer emits A -> B -> A and the observer performs one CAS.
+        // The third stream is a finite readback, not a waiter.
+        MultihartLitmusFamily::AbaCasContention => (
+            vec![
+                vec![sw_a, "sw x7, 0(x14)", sw_a],
+                vec!["amocas.w.aqrl x8, x5, (x14)"],
+                vec![lw_a],
+            ],
+            vec!["I", "Zaamo", "Zacas", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -415,7 +460,11 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::TokenRing
         | MultihartLitmusFamily::FanIn
         | MultihartLitmusFamily::FanOut
-        | MultihartLitmusFamily::BoundedBarrier => vec![
+        | MultihartLitmusFamily::BoundedBarrier
+        | MultihartLitmusFamily::AmoSwapContention
+        | MultihartLitmusFamily::AmoLogicalContention
+        | MultihartLitmusFamily::SeqlockSnapshot
+        | MultihartLitmusFamily::AbaCasContention => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -446,7 +495,7 @@ pub fn build_multihart_litmus_plan(
     };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v3".to_string(),
+        model_version: "rvwmo-litmus-schema-v4".to_string(),
         hart_count: family.hart_count(),
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
@@ -11350,7 +11399,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v3");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v4");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());

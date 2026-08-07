@@ -95,10 +95,27 @@ pub enum MultihartLitmusFamily {
     /// barrier-shaped schedule without embedding an unbounded barrier loop
     /// in the target stream.
     BoundedBarrier,
+    /// Two harts contend with AMOSWAP and then perform a finite readback.
+    /// This keeps the AMOSWAP old-value/write path distinct from AMOADD and
+    /// CAS contention while retaining a bounded fallthrough.
+    AmoSwapContention,
+    /// Four harts issue different logical/min-max AMOs to one naturally
+    /// aligned word.  The family is an opcode-diverse RMW pressure shape,
+    /// not a value oracle.
+    AmoLogicalContention,
+    /// A finite seqlock-shaped publication: writer sequence/data/sequence
+    /// stores and reader sequence/data/sequence loads.  The reader never
+    /// spins; all observations are record-only so termination is independent
+    /// of the interleaving.
+    SeqlockSnapshot,
+    /// A finite A-B-A writer sequence paired with a CAS observer.  It keeps
+    /// the ABA-shaped memory history explicit without making CAS success a
+    /// prerequisite for the exit path.
+    AbaCasContention,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 29] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -124,6 +141,10 @@ impl MultihartLitmusFamily {
         Self::FanIn,
         Self::FanOut,
         Self::BoundedBarrier,
+        Self::AmoSwapContention,
+        Self::AmoLogicalContention,
+        Self::SeqlockSnapshot,
+        Self::AbaCasContention,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -135,6 +156,8 @@ impl MultihartLitmusFamily {
             | Self::FanIn
             | Self::FanOut
             | Self::BoundedBarrier => 4,
+            Self::AmoLogicalContention => 4,
+            Self::AbaCasContention => 3,
             _ => 2,
         }
     }
@@ -166,6 +189,10 @@ impl MultihartLitmusFamily {
             Self::FanIn => "FAN-IN",
             Self::FanOut => "FAN-OUT",
             Self::BoundedBarrier => "BOUNDED-BARRIER",
+            Self::AmoSwapContention => "AMO-SWAP-CONTENTION",
+            Self::AmoLogicalContention => "AMO-LOGICAL-CONTENTION",
+            Self::SeqlockSnapshot => "SEQLOCK-SNAPSHOT",
+            Self::AbaCasContention => "ABA-CAS-CONTENTION",
         }
     }
 }
