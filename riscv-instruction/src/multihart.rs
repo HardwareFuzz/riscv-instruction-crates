@@ -8608,8 +8608,9 @@ where
                         let mut rewritten = target.clone();
                         set_base_immediate(&mut rewritten, target_register, target_base);
                         let duplicate = members.iter().any(|member| {
-                            first_effective_address(&member.sequence)
-                                .is_some_and(|(existing, _, _)| existing == effective)
+                            first_effective_address(&member.sequence).is_some_and(
+                                |(existing, _, _)| existing & !(block_size - 1) == block,
+                            )
                         });
                         if !duplicate
                             && target_end <= block_end
@@ -9383,7 +9384,163 @@ where
     .map_err(|error| {
         RandomGenerationError::new("multihart register dependency plan", error.to_string())
     })?;
+    materialize_multihart_schedule(&mut program)?;
     Ok(program)
+}
+
+/// Materialize the finite schedule selected in [`MultihartSequencePlan`] as
+/// pseudo `nop` instructions around the already generated typed streams.
+///
+/// The schedule is deliberately materialized only after all target coupling,
+/// protocol capsules, and register-dependency rewriting have completed.  A
+/// `nop` is a pseudo instruction and therefore does not replace, duplicate,
+/// or change the trace identity of any original typed target.  This makes the
+/// schedule useful to a real Spike run instead of leaving it as metadata that
+/// no execution harness consumes.  Generic `build_multihart...` callers keep
+/// their original streams; the high-level RiscvInstruction entrypoint calls
+/// this function because it can provide the concrete pseudo instruction type.
+pub fn materialize_multihart_schedule(
+    program: &mut MultihartInstructionProgram<RiscvInstruction>,
+) -> Result<(), RandomGenerationError> {
+    program
+        .plan
+        .validate_execution_contracts()
+        .map_err(|error| RandomGenerationError::new("multihart schedule", error))?;
+
+    if program.plan.schedule.points.is_empty() {
+        return Ok(());
+    }
+    if program.harts.len() != program.plan.hart_count as usize {
+        return Err(RandomGenerationError::new(
+            "multihart schedule",
+            format!(
+                "program has {} hart streams but plan declares {}",
+                program.harts.len(),
+                program.plan.hart_count
+            ),
+        ));
+    }
+
+    let mut points_by_hart = vec![Vec::<&MultihartSchedulePoint>::new(); program.harts.len()];
+    for point in &program.plan.schedule.points {
+        let hart = point.hart_id as usize;
+        let Some(points) = points_by_hart.get_mut(hart) else {
+            return Err(RandomGenerationError::new(
+                "multihart schedule",
+                format!("schedule point names unavailable hart {}", point.hart_id),
+            ));
+        };
+        points.push(point);
+    }
+
+    for (hart_id, stream) in program.harts.iter_mut().enumerate() {
+        let points = &points_by_hart[hart_id];
+        let total_delay = points.iter().try_fold(0_u64, |total, point| {
+            total.checked_add(u64::from(point.delay_count))
+        });
+        let Some(total_delay) = total_delay else {
+            return Err(RandomGenerationError::new(
+                "multihart schedule",
+                format!("hart {hart_id} schedule delay overflowed"),
+            ));
+        };
+        if total_delay == 0 {
+            continue;
+        }
+        if stream.is_empty() {
+            return Err(RandomGenerationError::new(
+                "multihart schedule",
+                format!(
+                    "hart {hart_id} has nonzero schedule delay but no sequence to materialize it"
+                ),
+            ));
+        }
+
+        let mut pre_counts = vec![0_u32; stream.len()];
+        let mut post_last = 0_u32;
+        for point in points {
+            if point.delay_count == 0 {
+                continue;
+            }
+            match point.phase {
+                MultihartSchedulePhase::Launch
+                | MultihartSchedulePhase::PreTarget
+                | MultihartSchedulePhase::Poll
+                | MultihartSchedulePhase::Retry => {
+                    pre_counts[0] =
+                        pre_counts[0]
+                            .checked_add(point.delay_count)
+                            .ok_or_else(|| {
+                                RandomGenerationError::new(
+                                    "multihart schedule",
+                                    format!("hart {hart_id} pre-target delay overflowed"),
+                                )
+                            })?;
+                }
+                MultihartSchedulePhase::BetweenTargets => {
+                    let target_index = usize::try_from(point.epoch)
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(1)
+                        .min(stream.len().saturating_sub(1));
+                    if stream.len() == 1 {
+                        post_last = post_last.checked_add(point.delay_count).ok_or_else(|| {
+                            RandomGenerationError::new(
+                                "multihart schedule",
+                                format!("hart {hart_id} between-target delay overflowed"),
+                            )
+                        })?;
+                    } else {
+                        pre_counts[target_index] = pre_counts[target_index]
+                            .checked_add(point.delay_count)
+                            .ok_or_else(|| {
+                                RandomGenerationError::new(
+                                    "multihart schedule",
+                                    format!("hart {hart_id} between-target delay overflowed"),
+                                )
+                            })?;
+                    }
+                }
+                MultihartSchedulePhase::PostTarget | MultihartSchedulePhase::Completion => {
+                    post_last = post_last.checked_add(point.delay_count).ok_or_else(|| {
+                        RandomGenerationError::new(
+                            "multihart schedule",
+                            format!("hart {hart_id} post-target delay overflowed"),
+                        )
+                    })?;
+                }
+            }
+        }
+
+        for (slot, sequence) in stream.iter_mut().enumerate() {
+            let count = usize::try_from(pre_counts[slot]).map_err(|_| {
+                RandomGenerationError::new(
+                    "multihart schedule",
+                    format!("hart {hart_id} pre-target nop count does not fit usize"),
+                )
+            })?;
+            if count != 0 {
+                let mut nops = Vec::with_capacity(count);
+                nops.resize(count, RiscvInstruction::Pseudo(PseudoInstruction::Nop));
+                nops.append(&mut sequence.pre_instructions);
+                sequence.pre_instructions = nops;
+            }
+        }
+        if post_last != 0 {
+            let count = usize::try_from(post_last).map_err(|_| {
+                RandomGenerationError::new(
+                    "multihart schedule",
+                    format!("hart {hart_id} post-target nop count does not fit usize"),
+                )
+            })?;
+            let nops = std::iter::repeat_n(RiscvInstruction::Pseudo(PseudoInstruction::Nop), count);
+            stream
+                .last_mut()
+                .expect("nonempty stream checked above")
+                .post_instructions
+                .extend(nops);
+        }
+    }
+    Ok(())
 }
 
 /// Relate and schedule N already generated typed streams.  This entrypoint
@@ -9827,7 +9984,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
     let mut points = Vec::new();
     let mut per_hart_delay = vec![0_u64; hart_count as usize];
     let maximum = u64::from(config.max_total_delay_instructions_per_hart);
-    let select_delay = |domain: &[u32], used: u64, rng: &mut R| {
+    let select_seeded_delay = |domain: &[u32], used: u64, rng: &mut R| {
         let remaining = maximum.saturating_sub(used);
         let candidates = domain
             .iter()
@@ -9835,12 +9992,24 @@ fn realize_multihart_schedule<R: rand::Rng>(
             .filter(|value| u64::from(*value) <= remaining)
             .collect::<Vec<_>>();
         if candidates.is_empty() {
-            return None;
+            None
+        } else {
+            candidates
+                .get(rng.random_range(0..candidates.len()))
+                .copied()
         }
-        candidates
-            .get(rng.random_range(0..candidates.len()))
-            .copied()
     };
+    let phase_index = |phase: MultihartSchedulePhase| match phase {
+        MultihartSchedulePhase::Launch => 0,
+        MultihartSchedulePhase::PreTarget => 1,
+        MultihartSchedulePhase::BetweenTargets => 2,
+        MultihartSchedulePhase::PostTarget => 3,
+        MultihartSchedulePhase::Poll => 4,
+        MultihartSchedulePhase::Retry => 5,
+        MultihartSchedulePhase::Completion => 6,
+    };
+    let mut fixed_values = vec![[None; 7]; hart_count as usize];
+    let mut base_indices = vec![[None; 7]; hart_count as usize];
     for epoch in 0..epoch_count {
         for &hart_id in &order {
             let index = hart_id as usize;
@@ -9863,20 +10032,111 @@ fn realize_multihart_schedule<R: rand::Rng>(
                 ),
             ];
             for (phase, domain) in domains {
-                let delay = if backoff_strategy == MultihartBackoffStrategy::None {
-                    0
-                } else {
-                    select_delay(domain, per_hart_delay[index], rng).ok_or_else(|| {
+                let phase_index = phase_index(phase);
+                let delay = match backoff_strategy {
+                    MultihartBackoffStrategy::None => 0,
+                    MultihartBackoffStrategy::SeededTable => {
+                        select_seeded_delay(domain, per_hart_delay[index], rng).ok_or_else(
+                            || {
+                                RandomGenerationError::new(
+                                    "multihart schedule",
+                                    format!(
+                                        "no configured {phase:?} delay fits hart {hart_id} remaining budget {}",
+                                        maximum.saturating_sub(per_hart_delay[index])
+                                    ),
+                                )
+                            },
+                        )?
+                    }
+                    MultihartBackoffStrategy::Fixed => {
+                        if let Some(value) = fixed_values[index][phase_index] {
+                            if u64::from(value)
+                                > maximum.saturating_sub(per_hart_delay[index])
+                            {
+                                return Err(RandomGenerationError::new(
+                                    "multihart schedule",
+                                    format!(
+                                        "fixed {phase:?} delay {value} exceeds hart {hart_id} remaining budget {}",
+                                        maximum.saturating_sub(per_hart_delay[index])
+                                    ),
+                                ));
+                            }
+                            value
+                        } else {
+                            let occurrences = u64::from(epoch_count).saturating_mul(4);
+                            let per_occurrence_budget = maximum
+                                .saturating_sub(per_hart_delay[index])
+                                .checked_div(occurrences.max(1))
+                                .unwrap_or_default();
+                            let candidates = domain
+                                .iter()
+                                .copied()
+                                .filter(|value| u64::from(*value) <= per_occurrence_budget)
+                                .collect::<Vec<_>>();
+                            let value = (if candidates.is_empty() {
+                                None
+                            } else {
+                                candidates
+                                    .get(rng.random_range(0..candidates.len()))
+                                    .copied()
+                            })
+                            .ok_or_else(|| {
+                                RandomGenerationError::new(
+                                    "multihart schedule",
+                                    format!(
+                                        "no fixed {phase:?} delay fits hart {hart_id} remaining budget {}",
+                                        maximum.saturating_sub(per_hart_delay[index])
+                                    ),
+                                )
+                            })?;
+                            fixed_values[index][phase_index] = Some(value);
+                            value
+                        }
+                    }
+                    MultihartBackoffStrategy::Linear
+                    | MultihartBackoffStrategy::BoundedExponential => {
+                        let base = *base_indices[index][phase_index].get_or_insert_with(|| {
+                            rng.random_range(0..domain.len())
+                        });
+                        let growth = match backoff_strategy {
+                            MultihartBackoffStrategy::Linear => usize::try_from(epoch)
+                                .unwrap_or(usize::MAX)
+                                .saturating_add(phase_index),
+                            MultihartBackoffStrategy::BoundedExponential => {
+                                let exponent = usize::try_from(epoch.min(16)).unwrap_or(16);
+                                (1usize << exponent).saturating_add(phase_index)
+                            }
+                            _ => unreachable!(),
+                        };
+                        let desired_index = base.saturating_add(growth).min(domain.len() - 1);
+                        let remaining = maximum.saturating_sub(per_hart_delay[index]);
+                        let candidates = domain
+                            .iter()
+                            .enumerate()
+                            .filter(|(candidate_index, value)| {
+                                *candidate_index <= desired_index
+                                    && u64::from(**value) <= remaining
+                            })
+                            .map(|(_, value)| *value)
+                            .collect::<Vec<_>>();
+                        candidates.last().copied().ok_or_else(|| {
+                            RandomGenerationError::new(
+                                "multihart schedule",
+                                format!(
+                                    "no {backoff_strategy:?} {phase:?} delay fits hart {hart_id} remaining budget {remaining}"
+                                ),
+                            )
+                        })?
+                    }
+                };
+                per_hart_delay[index] = per_hart_delay[index]
+                    .checked_add(u64::from(delay))
+                    .ok_or_else(|| {
                         RandomGenerationError::new(
                             "multihart schedule",
-                            format!(
-                                "no configured {phase:?} delay fits hart {hart_id} remaining budget {}",
-                                maximum.saturating_sub(per_hart_delay[index])
-                            ),
+                            format!("hart {hart_id} schedule delay total overflowed"),
                         )
-                    })?
-                };
-                per_hart_delay[index] = per_hart_delay[index].saturating_add(u64::from(delay));
+                    })?;
                 points.push(MultihartSchedulePoint {
                     hart_id,
                     epoch,
@@ -9889,6 +10149,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
     }
     Ok(MultihartSchedulePlan {
         launch_order,
+        realized_hart_order: order.into_iter().map(|hart| hart as u32).collect(),
         backoff_strategy,
         epoch_count,
         points,
@@ -10791,12 +11052,167 @@ mod tests {
         CrossHartVectorMemoryConfig, CrossHartVectorMemoryScenario, CrossHartZawrsConfig,
         CrossHartZawrsScenario, IsaDecodeContext, IsaProfile, MemoryAccessConfig,
         MultihartAddressTopology, MultihartBackoffStrategy, MultihartHotspotConfig,
-        MultihartLaunchOrder, MultihartSchedulePerturbationConfig, MultihartSequenceConfig,
-        PseudoInstruction, RandomConfig, XLenImmediate,
+        MultihartLaunchOrder, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
+        MultihartSchedulePlan, MultihartSchedulePoint, MultihartSequenceConfig, PseudoInstruction,
+        RandomConfig, XLenImmediate,
     };
 
     use super::*;
     use crate::RiscvInstruction;
+
+    #[test]
+    fn materialized_schedule_adds_only_pseudo_nops_and_preserves_targets() {
+        let target0 =
+            RiscvInstruction::decode_asm_with_context("add x8, x9, x10", IsaDecodeContext::RV64)
+                .expect("decode hart 0 target");
+        let target1 =
+            RiscvInstruction::decode_asm_with_context("sub x11, x12, x13", IsaDecodeContext::RV64)
+                .expect("decode hart 1 target");
+        let mut program = MultihartInstructionProgram {
+            harts: vec![
+                vec![InstructionSequence::new(target0.clone())],
+                vec![InstructionSequence::new(target1.clone())],
+            ],
+            plan: MultihartSequencePlan {
+                hart_count: 2,
+                schedule: MultihartSchedulePlan {
+                    launch_order: MultihartLaunchOrder::SeededPermutation,
+                    realized_hart_order: Vec::new(),
+                    backoff_strategy: MultihartBackoffStrategy::Linear,
+                    epoch_count: 2,
+                    points: vec![
+                        MultihartSchedulePoint {
+                            hart_id: 0,
+                            epoch: 0,
+                            phase: MultihartSchedulePhase::Launch,
+                            delay_count: 2,
+                            strategy: MultihartBackoffStrategy::Linear,
+                        },
+                        MultihartSchedulePoint {
+                            hart_id: 0,
+                            epoch: 1,
+                            phase: MultihartSchedulePhase::PostTarget,
+                            delay_count: 1,
+                            strategy: MultihartBackoffStrategy::Linear,
+                        },
+                        MultihartSchedulePoint {
+                            hart_id: 1,
+                            epoch: 0,
+                            phase: MultihartSchedulePhase::BetweenTargets,
+                            delay_count: 3,
+                            strategy: MultihartBackoffStrategy::Linear,
+                        },
+                    ],
+                    max_total_delay_instructions_per_hart: 4,
+                },
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+
+        materialize_multihart_schedule(&mut program).expect("finite schedule materializes");
+        assert_eq!(program.harts[0][0].instruction, target0);
+        assert_eq!(program.harts[1][0].instruction, target1);
+        assert_eq!(program.harts[0][0].pre_instructions.len(), 2);
+        assert_eq!(program.harts[0][0].post_instructions.len(), 1);
+        assert_eq!(program.harts[1][0].post_instructions.len(), 3);
+        assert!(program.harts.iter().all(|hart| {
+            hart.iter()
+                .flat_map(|sequence| {
+                    sequence
+                        .pre_instructions
+                        .iter()
+                        .chain(sequence.post_instructions.iter())
+                })
+                .all(|instruction| *instruction == RiscvInstruction::Pseudo(PseudoInstruction::Nop))
+        }));
+    }
+
+    #[test]
+    fn materialized_schedule_rejects_nonzero_delay_without_a_target_stream() {
+        let mut program = MultihartInstructionProgram {
+            harts: vec![Vec::new()],
+            plan: MultihartSequencePlan {
+                hart_count: 1,
+                schedule: MultihartSchedulePlan {
+                    backoff_strategy: MultihartBackoffStrategy::Fixed,
+                    points: vec![MultihartSchedulePoint {
+                        hart_id: 0,
+                        epoch: 0,
+                        phase: MultihartSchedulePhase::Launch,
+                        delay_count: 1,
+                        strategy: MultihartBackoffStrategy::Fixed,
+                    }],
+                    max_total_delay_instructions_per_hart: 1,
+                    ..MultihartSchedulePlan::default()
+                },
+                generator_loops_are_bounded: true,
+                ..MultihartSequencePlan::default()
+            },
+        };
+        let error = materialize_multihart_schedule(&mut program)
+            .expect_err("an absent target stream cannot host schedule delay");
+        assert!(error.to_string().contains("no sequence"));
+    }
+
+    #[test]
+    fn schedule_backoff_strategies_have_distinct_bounded_realizations() {
+        let make_config = |strategy| MultihartSchedulePerturbationConfig {
+            pre_target_delay_counts: vec![0, 1, 2, 4, 8],
+            between_target_delay_counts: vec![0, 1, 2, 4, 8],
+            post_target_delay_counts: vec![0, 1, 2, 4, 8],
+            launch_orders: vec![MultihartLaunchOrder::HartIdAscending],
+            backoff_strategies: vec![strategy],
+            epoch_counts: vec![4],
+            max_total_delay_instructions_per_hart: 64,
+        };
+
+        for strategy in [
+            MultihartBackoffStrategy::Fixed,
+            MultihartBackoffStrategy::Linear,
+            MultihartBackoffStrategy::BoundedExponential,
+            MultihartBackoffStrategy::SeededTable,
+        ] {
+            let mut rng = StdRng::seed_from_u64(0x5343_4845_4455_4c45);
+            let plan = realize_multihart_schedule(2, &make_config(strategy), &mut rng)
+                .expect("configured schedule strategy must realize");
+            assert_eq!(plan.backoff_strategy, strategy);
+            assert_eq!(plan.realized_hart_order.len(), 2);
+            assert_eq!(
+                plan.realized_hart_order
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([0, 1])
+            );
+            assert_eq!(plan.points.len(), 2 * 4 * 4);
+            for hart in 0..2 {
+                let total = plan
+                    .points
+                    .iter()
+                    .filter(|point| point.hart_id == hart)
+                    .map(|point| u64::from(point.delay_count))
+                    .sum::<u64>();
+                assert!(total <= 64);
+            }
+            if strategy == MultihartBackoffStrategy::Fixed {
+                for phase in [
+                    MultihartSchedulePhase::Launch,
+                    MultihartSchedulePhase::PreTarget,
+                    MultihartSchedulePhase::BetweenTargets,
+                    MultihartSchedulePhase::PostTarget,
+                ] {
+                    let values = plan
+                        .points
+                        .iter()
+                        .filter(|point| point.hart_id == 0 && point.phase == phase)
+                        .map(|point| point.delay_count)
+                        .collect::<Vec<_>>();
+                    assert!(values.windows(2).all(|window| window[0] == window[1]));
+                }
+            }
+        }
+    }
 
     #[test]
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
@@ -11527,6 +11943,42 @@ mod tests {
             }
             assert!(program.plan.validate_execution_contracts().is_ok());
         }
+    }
+
+    #[test]
+    fn execution_contract_validation_rejects_tampered_hotspot_roles_and_slots() {
+        let (random, multihart) =
+            hotspot_config(MultihartHotspotScenario::OnePublisherManyReaders, 4);
+        let program = build_multihart_instruction_program_with_rng(
+            four_hart_memory_program([
+                "sw x8, 0(x5)",
+                "lw x9, 0(x5)",
+                "lb x10, 0(x5)",
+                "lhu x11, 0(x5)",
+            ]),
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x5441_4d50_4552_0001),
+        )
+        .expect("publisher/reader hotspot");
+
+        let mut duplicate_slot = program.plan.clone();
+        duplicate_slot.hotspot_groups[0].members[1].hart_id =
+            duplicate_slot.hotspot_groups[0].members[0].hart_id;
+        duplicate_slot.hotspot_groups[0].members[1].slot =
+            duplicate_slot.hotspot_groups[0].members[0].slot;
+        let error = duplicate_slot
+            .validate_execution_contracts()
+            .expect_err("duplicate hotspot slot must be rejected");
+        assert!(error.contains("multiple members") || error.contains("multiple coupled/hotspot"));
+
+        let mut wrong_role = program.plan;
+        wrong_role.hotspot_groups[0].members[0].memory_class =
+            MultihartMemoryAccessClass::AtomicRmw;
+        let error = wrong_role
+            .validate_execution_contracts()
+            .expect_err("publisher/reader role mutation must be rejected");
+        assert!(error.contains("role contract"));
     }
 
     #[test]

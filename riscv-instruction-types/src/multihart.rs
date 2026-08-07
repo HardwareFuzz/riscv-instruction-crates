@@ -244,6 +244,11 @@ pub struct MultihartSchedulePoint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartSchedulePlan {
     pub launch_order: MultihartLaunchOrder,
+    /// Concrete permutation selected for `SeededPermutation` and recorded for
+    /// every other launch policy as well.  The enum alone is not enough to
+    /// replay a seeded order after serialization.
+    #[serde(default)]
+    pub realized_hart_order: Vec<u32>,
     pub backoff_strategy: MultihartBackoffStrategy,
     pub epoch_count: u32,
     pub points: Vec<MultihartSchedulePoint>,
@@ -254,6 +259,7 @@ impl Default for MultihartSchedulePlan {
     fn default() -> Self {
         Self {
             launch_order: MultihartLaunchOrder::HartIdAscending,
+            realized_hart_order: Vec::new(),
             backoff_strategy: MultihartBackoffStrategy::None,
             epoch_count: 1,
             points: Vec::new(),
@@ -1158,8 +1164,361 @@ impl MultihartSequencePlan {
                 ));
             }
         }
+        if self.hart_count == 0 {
+            return Err("multihart plan hart_count must be nonzero".to_string());
+        }
+        for (name, counts) in [
+            ("original_slot_counts", &self.original_slot_counts),
+            ("final_slot_counts", &self.final_slot_counts),
+        ] {
+            if !counts.is_empty() && counts.len() != self.hart_count as usize {
+                return Err(format!(
+                    "{name} has {} entries but plan hart_count is {}",
+                    counts.len(),
+                    self.hart_count
+                ));
+            }
+        }
+        let slot_is_in_range = |hart_id: u32, slot: usize| {
+            self.final_slot_counts
+                .get(hart_id as usize)
+                .is_none_or(|count| slot < *count)
+        };
+        let mut protected_slots = BTreeSet::<(u32, usize)>::new();
+        for coupled in &self.coupled_slots {
+            if coupled.hart_a_id >= self.hart_count || coupled.hart_b_id >= self.hart_count {
+                return Err(format!(
+                    "coupled slot names hart {} or {} outside plan hart_count {}",
+                    coupled.hart_a_id, coupled.hart_b_id, self.hart_count
+                ));
+            }
+            if coupled.hart_a_id == coupled.hart_b_id {
+                return Err(format!(
+                    "coupled slot cannot relate hart {} to itself",
+                    coupled.hart_a_id
+                ));
+            }
+            for (hart_id, slot) in [
+                (coupled.hart_a_id, coupled.hart_a_slot),
+                (coupled.hart_b_id, coupled.hart_b_slot),
+            ] {
+                if !slot_is_in_range(hart_id, slot) {
+                    return Err(format!(
+                        "coupled slot ({hart_id}, {slot}) exceeds final slot counts"
+                    ));
+                }
+                if !protected_slots.insert((hart_id, slot)) {
+                    return Err(format!(
+                        "target slot ({hart_id}, {slot}) participates in multiple coupled records"
+                    ));
+                }
+            }
+        }
+        let mut group_indices = BTreeSet::new();
+        for group in &self.hotspot_groups {
+            if !group_indices.insert(group.group_index) {
+                return Err(format!(
+                    "duplicate hotspot group index {}",
+                    group.group_index
+                ));
+            }
+            if group.members.len() < 3 {
+                return Err(format!(
+                    "hotspot group {} has {} members; at least three are required",
+                    group.group_index,
+                    group.members.len()
+                ));
+            }
+            let mut member_harts = BTreeSet::new();
+            let mut member_addresses = BTreeSet::new();
+            let mut footprints = Vec::new();
+            for member in &group.members {
+                if member.hart_id >= self.hart_count {
+                    return Err(format!(
+                        "hotspot group {} names hart {} outside plan hart_count {}",
+                        group.group_index, member.hart_id, self.hart_count
+                    ));
+                }
+                if !member_harts.insert(member.hart_id) {
+                    return Err(format!(
+                        "hotspot group {} assigns multiple members to hart {}",
+                        group.group_index, member.hart_id
+                    ));
+                }
+                if !slot_is_in_range(member.hart_id, member.slot) {
+                    return Err(format!(
+                        "hotspot group {} member ({}, {}) exceeds final slot counts",
+                        group.group_index, member.hart_id, member.slot
+                    ));
+                }
+                if !protected_slots.insert((member.hart_id, member.slot)) {
+                    return Err(format!(
+                        "target slot ({}, {}) participates in multiple coupled/hotspot records",
+                        member.hart_id, member.slot
+                    ));
+                }
+                if member.original_typed_opcode.is_empty() {
+                    return Err(format!(
+                        "hotspot group {} has an empty original typed opcode",
+                        group.group_index
+                    ));
+                }
+                if member.access_width_bytes != 0 {
+                    if !matches!(group.topology, MultihartHotspotTopology::SameAddress)
+                        && !member_addresses.insert(member.effective_address)
+                    {
+                        return Err(format!(
+                            "hotspot group {} reuses effective address {}",
+                            group.group_index, member.effective_address
+                        ));
+                    }
+                    let end = member
+                        .effective_address
+                        .checked_add(u64::from(member.access_width_bytes).saturating_sub(1))
+                        .ok_or_else(|| {
+                            format!(
+                                "hotspot group {} member footprint overflows",
+                                group.group_index
+                            )
+                        })?;
+                    footprints.push((member.effective_address, end));
+                }
+            }
+            let publisher_count = group
+                .members
+                .iter()
+                .filter(|member| {
+                    matches!(
+                        member.memory_class,
+                        MultihartMemoryAccessClass::PlainStore
+                            | MultihartMemoryAccessClass::ReleaseStore
+                    )
+                })
+                .count();
+            let reader_count = group
+                .members
+                .iter()
+                .filter(|member| {
+                    matches!(
+                        member.memory_class,
+                        MultihartMemoryAccessClass::PlainLoad
+                            | MultihartMemoryAccessClass::AcquireLoad
+                    )
+                })
+                .count();
+            let atomic_rmw_count = group
+                .members
+                .iter()
+                .filter(|member| {
+                    matches!(
+                        member.memory_class,
+                        MultihartMemoryAccessClass::AtomicRmw
+                            | MultihartMemoryAccessClass::CompareAndSwap
+                    )
+                })
+                .count();
+            let ordinary_amo_count = group
+                .members
+                .iter()
+                .filter(|member| member.memory_class == MultihartMemoryAccessClass::AtomicRmw)
+                .count();
+            let cas_count = group
+                .members
+                .iter()
+                .filter(|member| member.memory_class == MultihartMemoryAccessClass::CompareAndSwap)
+                .count();
+            let distinct_opcodes = group
+                .members
+                .iter()
+                .map(|member| member.original_typed_opcode.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let scenario_valid = match group.scenario {
+                MultihartHotspotScenario::AmoOperationMix => {
+                    ordinary_amo_count == group.members.len() && distinct_opcodes >= 2
+                }
+                MultihartHotspotScenario::CasOutcomePressure => {
+                    cas_count == group.members.len() && distinct_opcodes >= 2
+                }
+                MultihartHotspotScenario::OnePublisherManyReaders => {
+                    publisher_count == 1 && reader_count + publisher_count == group.members.len()
+                }
+                MultihartHotspotScenario::ReleaseSequence => {
+                    publisher_count == 1
+                        && atomic_rmw_count == 1
+                        && reader_count + publisher_count + atomic_rmw_count == group.members.len()
+                }
+                MultihartHotspotScenario::ReleaseSequenceRelay => {
+                    publisher_count == 1
+                        && atomic_rmw_count >= 2
+                        && reader_count == 1
+                        && reader_count + publisher_count + atomic_rmw_count == group.members.len()
+                }
+                _ => true,
+            };
+            if !scenario_valid {
+                return Err(format!(
+                    "hotspot group {} members do not satisfy {:?} role contract",
+                    group.group_index, group.scenario
+                ));
+            }
+            // Width zero is the compatibility marker for old persisted plans;
+            // do not reinterpret its legacy address as a real footprint.
+            if footprints.len() == group.members.len() {
+                let cache_block = self.memory_layout_contract.cache_block_size_bytes;
+                match group.topology {
+                    MultihartHotspotTopology::SameAddress => {
+                        if group
+                            .members
+                            .iter()
+                            .any(|member| member.effective_address != group.effective_address)
+                        {
+                            return Err(format!(
+                                "hotspot group {} violates SameAddress",
+                                group.group_index
+                            ));
+                        }
+                    }
+                    MultihartHotspotTopology::PartialOverlap => {
+                        let anchor = group
+                            .members
+                            .iter()
+                            .find(|member| member.effective_address == group.effective_address)
+                            .and_then(|member| {
+                                let end = member.effective_address.checked_add(
+                                    u64::from(member.access_width_bytes).saturating_sub(1),
+                                )?;
+                                Some((member.effective_address, end))
+                            })
+                            .ok_or_else(|| {
+                                format!(
+                                    "hotspot group {} PartialOverlap has no anchor footprint",
+                                    group.group_index
+                                )
+                            })?;
+                        if group
+                            .members
+                            .iter()
+                            .any(|member| member.effective_address == group.effective_address)
+                            && group
+                                .members
+                                .iter()
+                                .all(|member| member.effective_address == group.effective_address)
+                        {
+                            return Err(format!(
+                                "hotspot group {} PartialOverlap has no distinct start",
+                                group.group_index
+                            ));
+                        }
+                        if footprints.iter().any(|(start, end)| {
+                            *start != anchor.0 && !(*start <= anchor.1 && anchor.0 <= *end)
+                        }) {
+                            return Err(format!(
+                                "hotspot group {} has a non-overlapping PartialOverlap member",
+                                group.group_index
+                            ));
+                        }
+                    }
+                    MultihartHotspotTopology::SameCacheLine
+                    | MultihartHotspotTopology::DifferentCacheLine => {
+                        let Some(block_size) = cache_block.map(u64::from) else {
+                            return Err(format!(
+                                "hotspot group {} requires an explicit cache block size",
+                                group.group_index
+                            ));
+                        };
+                        let blocks = group
+                            .members
+                            .iter()
+                            .map(|member| member.effective_address & !(block_size - 1))
+                            .collect::<Vec<_>>();
+                        if matches!(group.topology, MultihartHotspotTopology::SameCacheLine)
+                            && blocks.iter().any(|block| *block != blocks[0])
+                        {
+                            return Err(format!(
+                                "hotspot group {} members are not in one cache block",
+                                group.group_index
+                            ));
+                        }
+                        if matches!(group.topology, MultihartHotspotTopology::DifferentCacheLine)
+                            && BTreeSet::<u64>::from_iter(blocks).len() != group.members.len()
+                        {
+                            return Err(format!(
+                                "hotspot group {} members do not occupy distinct cache blocks",
+                                group.group_index
+                            ));
+                        }
+                        if matches!(group.topology, MultihartHotspotTopology::SameCacheLine)
+                            && footprints.iter().enumerate().any(|(index, left)| {
+                                footprints
+                                    .iter()
+                                    .skip(index + 1)
+                                    .any(|right| left.0 <= right.1 && right.0 <= left.1)
+                            })
+                        {
+                            return Err(format!(
+                                "hotspot group {} SameCacheLine footprints overlap",
+                                group.group_index
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for rendezvous in &self.hotspot_rendezvous {
+            if rendezvous.poll_budget == 0 || rendezvous.target_epoch_count == 0 {
+                return Err(format!(
+                    "hotspot rendezvous {} has a zero poll or epoch budget",
+                    rendezvous.group_index
+                ));
+            }
+            let Some(group) = self
+                .hotspot_groups
+                .iter()
+                .find(|group| group.group_index == rendezvous.group_index)
+            else {
+                return Err(format!(
+                    "hotspot rendezvous references missing group {}",
+                    rendezvous.group_index
+                ));
+            };
+            let group_member_slots = group
+                .members
+                .iter()
+                .map(|member| (member.hart_id, member.slot))
+                .collect::<BTreeSet<_>>();
+            let rendezvous_member_slots = rendezvous
+                .members
+                .iter()
+                .map(|member| (member.hart_id, member.slot))
+                .collect::<BTreeSet<_>>();
+            if rendezvous.members.len() != group.members.len()
+                || rendezvous_member_slots != group_member_slots
+            {
+                return Err(format!(
+                    "hotspot rendezvous {} does not cover exactly its group members",
+                    rendezvous.group_index
+                ));
+            }
+        }
         if self.schedule.epoch_count == 0 {
             return Err("schedule epoch_count must be nonzero".to_string());
+        }
+        if !self.schedule.realized_hart_order.is_empty() {
+            if self.schedule.realized_hart_order.len() != self.hart_count as usize
+                || self
+                    .schedule
+                    .realized_hart_order
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    != (0..self.hart_count).collect::<BTreeSet<_>>()
+            {
+                return Err(format!(
+                    "realized_hart_order must be a permutation of 0..{}",
+                    self.hart_count
+                ));
+            }
         }
         if self.schedule.max_total_delay_instructions_per_hart == 0
             && !self.schedule.points.is_empty()
@@ -1183,8 +1542,16 @@ impl MultihartSequencePlan {
                     point.epoch, self.schedule.epoch_count
                 ));
             }
+            if point.strategy != self.schedule.backoff_strategy {
+                return Err(format!(
+                    "schedule point hart {} epoch {} uses {:?}, but plan uses {:?}",
+                    point.hart_id, point.epoch, point.strategy, self.schedule.backoff_strategy
+                ));
+            }
             let total = per_hart_delay.entry(point.hart_id).or_default();
-            *total = total.saturating_add(u64::from(point.delay_count));
+            *total = total
+                .checked_add(u64::from(point.delay_count))
+                .ok_or_else(|| format!("schedule hart {} delay total overflowed", point.hart_id))?;
             if *total > u64::from(self.schedule.max_total_delay_instructions_per_hart) {
                 return Err(format!(
                     "schedule hart {} delay {} exceeds configured maximum {}",
