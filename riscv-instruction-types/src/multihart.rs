@@ -160,10 +160,15 @@ pub enum MultihartLitmusFamily {
     /// acquire-release ordering bits.  Keeping these encodings distinct
     /// exercises aq/rl decode and retirement under contention.
     AmoOrderingMatrix,
+    /// Three finite relation-shaped streams: an internal store-to-load
+    /// observation (Rfi), a load followed by a peer write (Fr), and an
+    /// LR/SC reservation handoff (Rsw-shaped).  The relation names describe
+    /// the target shape only; no single Spike interleaving is an oracle.
+    RfiFrRsw,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -205,12 +210,13 @@ impl MultihartLitmusFamily {
         Self::CasBothFail,
         Self::FenceDomainMatrix,
         Self::AmoOrderingMatrix,
+        Self::RfiFrRsw,
     ];
 
     pub const fn hart_count(self) -> usize {
         match self {
             Self::Iriw => 4,
-            Self::Wrc | Self::Rwc | Self::ReleaseSequence => 3,
+            Self::Wrc | Self::Rwc | Self::ReleaseSequence | Self::RfiFrRsw => 3,
             Self::ReleaseSequenceChain
             | Self::TokenRing
             | Self::FanIn
@@ -272,6 +278,7 @@ impl MultihartLitmusFamily {
             Self::CasBothFail => "CAS-BOTH-FAIL",
             Self::FenceDomainMatrix => "FENCE-DOMAIN-MATRIX",
             Self::AmoOrderingMatrix => "AMO-ORDERING-MATRIX",
+            Self::RfiFrRsw => "RFI-FR-RSW",
         }
     }
 }

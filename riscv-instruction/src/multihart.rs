@@ -175,7 +175,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::LrScReservationAlias
         | MultihartLitmusFamily::CasBothFail
         | MultihartLitmusFamily::FenceDomainMatrix
-        | MultihartLitmusFamily::AmoOrderingMatrix => {
+        | MultihartLitmusFamily::AmoOrderingMatrix
+        | MultihartLitmusFamily::RfiFrRsw => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -538,6 +539,18 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zicsr"],
         ),
+        // Keep three relation-shaped streams in one typed family.  The first
+        // stream has a local store-to-load pair, the second is a load followed
+        // by a peer-write shape, and the third exercises an LR/SC reservation
+        // handoff.  All paths are finite and observations remain record-only.
+        MultihartLitmusFamily::RfiFrRsw => (
+            vec![
+                vec![sw_a, lw_a],
+                vec![lw_a, sw_b],
+                vec!["lr.w.aq x9, (x14)", "sc.w.rl x10, x7, (x14)"],
+            ],
+            vec!["I", "Zalrsc", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -627,7 +640,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::LrScReservationAlias
         | MultihartLitmusFamily::CasBothFail
         | MultihartLitmusFamily::FenceDomainMatrix
-        | MultihartLitmusFamily::AmoOrderingMatrix => vec![
+        | MultihartLitmusFamily::AmoOrderingMatrix
+        | MultihartLitmusFamily::RfiFrRsw => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -725,7 +739,7 @@ pub fn build_multihart_litmus_plan(
         .then_some(MultihartAddressTopology::SameCacheLine);
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v10".to_string(),
+        model_version: "rvwmo-litmus-schema-v11".to_string(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
         address_topology,
@@ -11637,7 +11651,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v10");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v11");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -11811,6 +11825,28 @@ mod tests {
                 .iter()
                 .flat_map(|stream| stream.iter())
                 .all(|opcode| opcode.starts_with("amocas.w"))
+        );
+        let relation = build_multihart_litmus_plan(MultihartLitmusFamily::RfiFrRsw)
+            .expect("Rfi/Fr/Rsw relation plan");
+        assert_eq!(relation.hart_count, 3);
+        assert_eq!(
+            relation.exact_requested_extension_set,
+            ["I", "Zalrsc", "Zicsr"]
+        );
+        assert!(
+            relation.target_opcodes[0]
+                .iter()
+                .any(|opcode| opcode.starts_with("sw "))
+        );
+        assert!(
+            relation.target_opcodes[1]
+                .iter()
+                .any(|opcode| opcode.starts_with("lw "))
+        );
+        assert!(
+            relation.target_opcodes[2]
+                .iter()
+                .any(|opcode| opcode.starts_with("lr.w"))
         );
     }
 

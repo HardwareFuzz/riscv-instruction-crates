@@ -14,10 +14,14 @@ capsule 的基础上，继续补充两类容易被随机序列稀释、但对微
    readback。它专门检查 aq/rl 位的译码、提交和竞争路径，禁止 harness 将缺失的变体替换为
    `aqrl` 或其它 AMO。
 
-这两个 family 都由 `MultihartLitmusFamily::ALL` 纳入 typed 分母（当前 41 个 family），每个 target
+这两个 family 都由 `MultihartLitmusFamily::ALL` 纳入 typed 分母（当前 42 个 family），每个 target
 在返回前经过 canonical decoder，exact extension set 分别为 `I+Zicsr` 与 `I+Zaamo+Zicsr`。它们
 不增加任何结果正确性假设，也不引入无界 barrier、retry 或 peer wait；缺少 assembler/Spike 能力时
 仍保留 target 并分类为 capability gap。
+
+本轮同时把 `RfiFrRsw` 加入 typed domain：三个 hart 分别保留内部 store→load、load→peer-store
+以及 LR/SC reservation handoff 三种关系形状。它的 exact extension set 为 `I + Zalrsc + Zicsr`，
+只记录关系形状、target retirement、marker 和 Spike 退出，不把某次交错当作 RVWMO 正确性证明。
 
 下一阶段按收益/风险排序的候选 strategy：
 
