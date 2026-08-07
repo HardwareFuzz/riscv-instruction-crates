@@ -1104,6 +1104,16 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
     assert!(error.to_string().contains("epoch_counts"));
     let error = MultihartSequenceConfig {
         schedule_perturbation: MultihartSchedulePerturbationConfig {
+            epoch_counts: vec![MultihartSchedulePerturbationConfig::MAX_EPOCH_COUNT + 1],
+            ..valid.schedule_perturbation.clone()
+        },
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("an unbounded epoch domain must be rejected");
+    assert!(error.to_string().contains("MAX_EPOCH_COUNT"));
+    let error = MultihartSequenceConfig {
+        schedule_perturbation: MultihartSchedulePerturbationConfig {
             max_total_delay_instructions_per_hart: 0,
             ..valid.schedule_perturbation.clone()
         },

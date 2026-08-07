@@ -1897,6 +1897,7 @@ pub struct MultihartSchedulePerturbationConfig {
 }
 
 impl MultihartSchedulePerturbationConfig {
+    pub const MAX_EPOCH_COUNT: u32 = 1024;
     fn default_delay_counts() -> Vec<u32> {
         vec![
             0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191,
@@ -1972,6 +1973,20 @@ impl MultihartSchedulePerturbationConfig {
             true,
         )?;
         Self::validate_domain("epoch_counts", &self.epoch_counts, false)?;
+        if let Some(epoch_count) = self
+            .epoch_counts
+            .iter()
+            .copied()
+            .find(|count| *count > Self::MAX_EPOCH_COUNT)
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                format!(
+                    "epoch_counts value {epoch_count} exceeds MAX_EPOCH_COUNT {}",
+                    Self::MAX_EPOCH_COUNT
+                ),
+            ));
+        }
         if self.max_total_delay_instructions_per_hart == 0 {
             return Err(RandomGenerationError::new(
                 "MultihartSchedulePerturbationConfig",
