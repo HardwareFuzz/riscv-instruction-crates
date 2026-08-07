@@ -160,6 +160,9 @@ pub fn build_multihart_litmus_plan(
         MultihartLitmusFamily::ReleaseSequence => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::FenceRwRw
         }
+        MultihartLitmusFamily::ReleaseSequenceChain => {
+            riscv_instruction_types::MultihartLitmusOrderingVariant::FenceRwRw
+        }
         MultihartLitmusFamily::ZalasrPublication => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::AcquireRelease
         }
@@ -275,6 +278,15 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zicsr"],
         ),
+        MultihartLitmusFamily::ReleaseSequenceChain => (
+            vec![
+                vec![sw_a, fence],
+                vec!["amoadd.w.aqrl x6, x7, (x14)", fence],
+                vec!["amoswap.w.aqrl x8, x9, (x14)", fence],
+                vec![lw_a],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -343,7 +355,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::ZalasrPublication
         | MultihartLitmusFamily::LrScContention
         | MultihartLitmusFamily::PauseSpin
-        | MultihartLitmusFamily::ReleaseSequence => vec![
+        | MultihartLitmusFamily::ReleaseSequence
+        | MultihartLitmusFamily::ReleaseSequenceChain => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -506,6 +519,7 @@ pub fn build_multihart_property_plan(
 enum HotspotRole {
     PlainWriter,
     AtomicWriter,
+    AmoWriter,
     CasWriter,
     Publisher,
     Reader,
@@ -8247,6 +8261,7 @@ fn hotspot_role_matches(role: HotspotRole, class: MultihartMemoryAccessClass) ->
     match role {
         HotspotRole::PlainWriter => class == Class::PlainStore,
         HotspotRole::AtomicWriter => class_is_atomic_rmw(class),
+        HotspotRole::AmoWriter => class == Class::AtomicRmw,
         HotspotRole::CasWriter => class == Class::CompareAndSwap,
         HotspotRole::Publisher => matches!(class, Class::PlainStore | Class::ReleaseStore),
         HotspotRole::Reader => matches!(class, Class::PlainLoad | Class::AcquireLoad),
@@ -8267,6 +8282,12 @@ fn hotspot_role_patterns(
             vec![vec![HotspotRole::AtomicWriter; participant_count]]
         }
         MultihartHotspotScenario::ManyCasWriters => {
+            vec![vec![HotspotRole::CasWriter; participant_count]]
+        }
+        MultihartHotspotScenario::AmoOperationMix => {
+            vec![vec![HotspotRole::AmoWriter; participant_count]]
+        }
+        MultihartHotspotScenario::CasOutcomePressure => {
             vec![vec![HotspotRole::CasWriter; participant_count]]
         }
         MultihartHotspotScenario::MixedAtomicAndCasWriters => (1..participant_count)
@@ -8313,6 +8334,21 @@ fn hotspot_role_patterns(
                 ]
             }
         }
+        MultihartHotspotScenario::ReleaseSequenceRelay => {
+            if participant_count < 4 {
+                Vec::new()
+            } else {
+                vec![
+                    std::iter::once(HotspotRole::Publisher)
+                        .chain(std::iter::repeat_n(
+                            HotspotRole::AtomicWriter,
+                            participant_count - 2,
+                        ))
+                        .chain(std::iter::once(HotspotRole::Reader))
+                        .collect(),
+                ]
+            }
+        }
         MultihartHotspotScenario::AnyMemory => {
             vec![vec![HotspotRole::AnyMemory; participant_count]]
         }
@@ -8352,6 +8388,9 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
         && reader_count >= 1
         && publisher_count + atomic_count + reader_count == classes.len()
     {
+        if atomic_count >= 2 {
+            return MultihartHotspotScenario::ReleaseSequenceRelay;
+        }
         return MultihartHotspotScenario::ReleaseSequence;
     }
     if classes
@@ -8418,6 +8457,176 @@ where
         )
         .map(|(rewritten, _)| vec![rewritten])
         .unwrap_or_default();
+    }
+
+    if topology == MultihartHotspotTopology::PartialOverlap {
+        let Some((anchor_effective, anchor_width, _)) = first_effective_address(anchor) else {
+            return Vec::new();
+        };
+        let Some((_, target_width, target_offset)) = first_effective_address(target) else {
+            return Vec::new();
+        };
+        let Some(target_register) = target
+            .instruction
+            .memory_operands()
+            .into_iter()
+            .next()
+            .and_then(|memory| memory.base_register)
+            .map(|base| PhysicalRegisterKey::from(base.register))
+        else {
+            return Vec::new();
+        };
+        let alignment = u64::from(
+            required_sequence_alignment(target, constraints)
+                .unwrap_or(1)
+                .max(1),
+        );
+        let align_up = |value: u64| {
+            let remainder = value % alignment;
+            if remainder == 0 {
+                Some(value)
+            } else {
+                value.checked_add(alignment - remainder)
+            }
+        };
+        let Some(source_end) =
+            anchor_effective.checked_add(u64::from(anchor_width).saturating_sub(1))
+        else {
+            return Vec::new();
+        };
+        let first = anchor_effective.saturating_sub(u64::from(target_width).saturating_sub(1));
+        let last = source_end;
+        let range = random_config.memory_access_config.memory_base_address_range;
+        let mut effective = align_up(first.max(range.0)).unwrap_or(first);
+        let mut candidates = Vec::new();
+        while effective <= last && effective <= range.1 {
+            let target_end = effective.checked_add(u64::from(target_width).saturating_sub(1));
+            let target_base = if target_offset >= 0 {
+                effective.checked_sub(target_offset as u64)
+            } else {
+                effective.checked_add(target_offset.unsigned_abs())
+            };
+            if let (Some(target_end), Some(target_base)) = (target_end, target_base) {
+                let mut rewritten = target.clone();
+                set_base_immediate(&mut rewritten, target_register, target_base);
+                let duplicate = members.iter().any(|member| {
+                    first_effective_address(&member.sequence)
+                        .is_some_and(|(existing, _, _)| existing == effective)
+                });
+                if !duplicate
+                    && effective != anchor_effective
+                    && target_end <= range.1
+                    && effective <= source_end
+                    && target_end >= anchor_effective
+                {
+                    candidates.push(rewritten);
+                }
+            }
+            let Some(next) = effective.checked_add(alignment) else {
+                break;
+            };
+            effective = next;
+        }
+        // The interval test above intentionally keeps every legal start so
+        // later N-way members can choose different partial-overlap lanes;
+        // unlike pair selection, picking only the highest-overlap candidate
+        // would make narrow anchors impossible to realize for four harts.
+        return candidates;
+    }
+
+    if topology == MultihartHotspotTopology::DifferentCacheLine {
+        let Some(block_size) = random_config
+            .memory_access_config
+            .cache_block_size_bytes
+            .map(u64::from)
+        else {
+            return Vec::new();
+        };
+        let Some((anchor_effective, anchor_width, _)) = first_effective_address(anchor) else {
+            return Vec::new();
+        };
+        let Some((_, target_width, target_offset)) = first_effective_address(target) else {
+            return Vec::new();
+        };
+        let Some(target_register) = target
+            .instruction
+            .memory_operands()
+            .into_iter()
+            .next()
+            .and_then(|memory| memory.base_register)
+            .map(|base| PhysicalRegisterKey::from(base.register))
+        else {
+            return Vec::new();
+        };
+        let alignment = u64::from(
+            required_sequence_alignment(target, constraints)
+                .unwrap_or(1)
+                .max(1),
+        );
+        let align_up = |value: u64| {
+            let remainder = value % alignment;
+            if remainder == 0 {
+                Some(value)
+            } else {
+                value.checked_add(alignment - remainder)
+            }
+        };
+        let range = random_config.memory_access_config.memory_base_address_range;
+        let source_block = anchor_effective & !(block_size - 1);
+        let first_block = range.0 & !(block_size - 1);
+        let last_block = range.1 & !(block_size - 1);
+        let mut block = first_block;
+        let mut candidates = Vec::new();
+        while block <= last_block {
+            let block_end = match block.checked_add(block_size.saturating_sub(1)) {
+                Some(end) => end,
+                None => break,
+            };
+            if block != source_block {
+                let minimum = block.max(range.0);
+                if let Some(effective) = align_up(minimum) {
+                    let target_end =
+                        effective.checked_add(u64::from(target_width).saturating_sub(1));
+                    let target_base = if target_offset >= 0 {
+                        effective.checked_sub(target_offset as u64)
+                    } else {
+                        effective.checked_add(target_offset.unsigned_abs())
+                    };
+                    if let (Some(target_end), Some(target_base)) = (target_end, target_base) {
+                        let mut rewritten = target.clone();
+                        set_base_immediate(&mut rewritten, target_register, target_base);
+                        let duplicate = members.iter().any(|member| {
+                            first_effective_address(&member.sequence)
+                                .is_some_and(|(existing, _, _)| existing == effective)
+                        });
+                        if !duplicate
+                            && target_end <= block_end
+                            && first_effective_address(&rewritten).is_some_and(
+                                |(observed, width, _)| {
+                                    observed == effective
+                                        && width == target_width
+                                        && address_topology_holds(
+                                            anchor_effective,
+                                            anchor_width,
+                                            observed,
+                                            width,
+                                            MultihartAddressTopology::DifferentCacheLine,
+                                            Some(block_size as u32),
+                                        )
+                                },
+                            )
+                        {
+                            candidates.push(rewritten);
+                        }
+                    }
+                }
+            }
+            let Some(next) = block.checked_add(block_size) else {
+                break;
+            };
+            block = next;
+        }
+        return candidates;
     }
 
     let Some(block_size) = random_config
@@ -8532,16 +8741,46 @@ where
     R: rand::Rng,
 {
     if role_index == roles.len() {
-        return !matches!(
-            scenario,
-            MultihartHotspotScenario::MixedWidthPlainWriters
-                | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
-        ) || members
+        let distinct_widths = members
             .iter()
             .map(|member| member.access_width_bytes)
             .collect::<BTreeSet<_>>()
-            .len()
-            >= 2;
+            .len();
+        if matches!(
+            scenario,
+            MultihartHotspotScenario::MixedWidthPlainWriters
+                | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
+        ) && distinct_widths < 2
+        {
+            return false;
+        }
+        let distinct_opcodes = members
+            .iter()
+            .map(|member| member.original_typed_opcode.as_str())
+            .collect::<BTreeSet<_>>()
+            .len();
+        return match scenario {
+            MultihartHotspotScenario::AmoOperationMix => {
+                members
+                    .iter()
+                    .all(|member| member.memory_class == MultihartMemoryAccessClass::AtomicRmw)
+                    && distinct_opcodes >= 2
+            }
+            MultihartHotspotScenario::CasOutcomePressure => {
+                members
+                    .iter()
+                    .all(|member| member.memory_class == MultihartMemoryAccessClass::CompareAndSwap)
+                    && distinct_opcodes >= 2
+            }
+            MultihartHotspotScenario::ReleaseSequenceRelay => {
+                members
+                    .iter()
+                    .filter(|member| class_is_atomic_rmw(member.memory_class))
+                    .count()
+                    >= 2
+            }
+            _ => true,
+        };
     }
     let role = roles[role_index];
     let mut candidates = harts
@@ -8678,8 +8917,11 @@ where
                         requested_scenario,
                         MultihartHotspotScenario::MixedWidthPlainWriters
                             | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
-                    ) && topology != MultihartHotspotTopology::SameAddress
-                    {
+                    ) && !matches!(
+                        topology,
+                        MultihartHotspotTopology::SameAddress
+                            | MultihartHotspotTopology::PartialOverlap
+                    ) {
                         continue;
                     }
                     let mut patterns = hotspot_role_patterns(requested_scenario, participant_count);
@@ -9331,12 +9573,27 @@ where
                     .map(u64::from)
                     .unwrap_or(1)
             } else {
-                group
+                // For SameAddress and PartialOverlap, the object must cover
+                // the complete union of all fixed footprints.  Using only
+                // the maximum width is insufficient when a partial-overlap
+                // member starts at a different address.
+                let first = group
                     .members
                     .iter()
-                    .map(|member| u64::from(member.access_width_bytes.max(1)))
+                    .map(|member| member.effective_address)
+                    .min()
+                    .unwrap_or(group.effective_address);
+                let last = group
+                    .members
+                    .iter()
+                    .map(|member| {
+                        member
+                            .effective_address
+                            .saturating_add(u64::from(member.access_width_bytes.max(1)))
+                    })
                     .max()
-                    .unwrap_or(1)
+                    .unwrap_or(first.saturating_add(1));
+                last.saturating_sub(first).max(1)
             };
             let alignment_bytes = if size_bytes.is_power_of_two() {
                 size_bytes.min(u64::from(u32::MAX)) as u32
@@ -9345,7 +9602,14 @@ where
             };
             MultihartMemoryObject {
                 object_id: format!("multihart.hotspot.{}", group.group_index),
-                virtual_address: Some(group.effective_address),
+                virtual_address: Some(
+                    group
+                        .members
+                        .iter()
+                        .map(|member| member.effective_address)
+                        .min()
+                        .unwrap_or(group.effective_address),
+                ),
                 physical_address: None,
                 size_bytes,
                 alignment_bytes,
@@ -10890,6 +11154,24 @@ mod tests {
                 ],
             ),
             (
+                MultihartHotspotScenario::AmoOperationMix,
+                [
+                    "amoadd.w x8, x9, (x5)",
+                    "amoswap.w x10, x11, (x5)",
+                    "amoxor.w x12, x13, (x5)",
+                    "amoand.w x14, x15, (x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::CasOutcomePressure,
+                [
+                    "amocas.w x8, x9, (x5)",
+                    "amocas.d x10, x12, (x5)",
+                    "amocas.w.aq x13, x14, (x5)",
+                    "amocas.d.rl x15, x16, (x5)",
+                ],
+            ),
+            (
                 MultihartHotspotScenario::MixedAtomicAndPlainWriters,
                 [
                     "sw x8, 0(x5)",
@@ -10923,6 +11205,15 @@ mod tests {
                     "amoadd.w x9, x10, (x5)",
                     "lw x11, 0(x5)",
                     "lb x12, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::ReleaseSequenceRelay,
+                [
+                    "sw x8, 0(x5)",
+                    "amoadd.w x9, x10, (x5)",
+                    "amoswap.w x11, x12, (x5)",
+                    "lw x13, 0(x5)",
                 ],
             ),
         ];
@@ -11028,6 +11319,34 @@ mod tests {
                         )
                     }));
                 }
+                MultihartHotspotScenario::AmoOperationMix => {
+                    assert!(group.members.iter().all(|member| {
+                        member.memory_class == MultihartMemoryAccessClass::AtomicRmw
+                    }));
+                    assert!(
+                        group
+                            .members
+                            .iter()
+                            .map(|member| member.original_typed_opcode.as_str())
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            >= 2
+                    );
+                }
+                MultihartHotspotScenario::CasOutcomePressure => {
+                    assert!(group.members.iter().all(|member| {
+                        member.memory_class == MultihartMemoryAccessClass::CompareAndSwap
+                    }));
+                    assert!(
+                        group
+                            .members
+                            .iter()
+                            .map(|member| member.original_typed_opcode.as_str())
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            >= 2
+                    );
+                }
                 MultihartHotspotScenario::ReleaseSequence => {
                     assert_eq!(
                         group
@@ -11072,8 +11391,129 @@ mod tests {
                         2
                     );
                 }
+                MultihartHotspotScenario::ReleaseSequenceRelay => {
+                    assert_eq!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::PlainStore
+                                        | MultihartMemoryAccessClass::ReleaseStore
+                                )
+                            })
+                            .count(),
+                        1
+                    );
+                    assert!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::AtomicRmw
+                                        | MultihartMemoryAccessClass::CompareAndSwap
+                                )
+                            })
+                            .count()
+                            >= 2
+                    );
+                    assert_eq!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::PlainLoad
+                                        | MultihartMemoryAccessClass::AcquireLoad
+                                )
+                            })
+                            .count(),
+                        1
+                    );
+                }
                 _ => {}
             }
+        }
+    }
+
+    #[test]
+    fn n_hart_hotspot_partial_overlap_and_different_cache_lines_are_realized() {
+        let cases = [
+            (
+                MultihartHotspotTopology::PartialOverlap,
+                MultihartHotspotScenario::MixedWidthPlainWriters,
+                [
+                    "sd x8, 0(x5)",
+                    "sw x9, 0(x6)",
+                    "sh x10, 0(x5)",
+                    "sb x11, 0(x6)",
+                ],
+            ),
+            (
+                MultihartHotspotTopology::DifferentCacheLine,
+                MultihartHotspotScenario::ManyPlainWriters,
+                [
+                    "sw x8, 0(x5)",
+                    "sw x9, 0(x6)",
+                    "sw x10, 0(x5)",
+                    "sw x11, 0(x6)",
+                ],
+            ),
+        ];
+        for (case_index, (topology, scenario, instructions)) in cases.into_iter().enumerate() {
+            let (random, mut config) = hotspot_config(scenario, 4);
+            config
+                .hotspot_config
+                .as_mut()
+                .expect("hotspot config")
+                .topologies = vec![topology];
+            let program = build_multihart_instruction_program_with_rng(
+                four_hart_memory_program(instructions),
+                &random,
+                &config,
+                &mut StdRng::seed_from_u64(0x4e_5741_5953_504f_00 | case_index as u64),
+            )
+            .unwrap_or_else(|error| panic!("{scenario:?}/{topology:?}: {error}"));
+            let group = &program.plan.hotspot_groups[0];
+            assert_eq!(group.topology, topology);
+            assert_eq!(group.members.len(), 4);
+            let footprints = group
+                .members
+                .iter()
+                .map(|member| {
+                    let sequence = &program.harts[member.hart_id as usize][member.slot];
+                    let (start, width, _) = first_effective_address(sequence).unwrap();
+                    (start, start + u64::from(width) - 1)
+                })
+                .collect::<Vec<_>>();
+            match topology {
+                MultihartHotspotTopology::PartialOverlap => {
+                    let anchor = group.effective_address;
+                    let anchor = footprints
+                        .iter()
+                        .find(|(start, _)| *start == anchor)
+                        .copied()
+                        .expect("anchor footprint");
+                    assert!(footprints.iter().all(|(start, end)| {
+                        *start != anchor.0 && *start <= anchor.1 && anchor.0 <= *end
+                            || *start == anchor.0
+                    }));
+                    assert!(footprints.iter().any(|(start, _)| *start != anchor.0));
+                }
+                MultihartHotspotTopology::DifferentCacheLine => {
+                    let blocks = footprints
+                        .iter()
+                        .map(|(start, _)| *start & !63)
+                        .collect::<BTreeSet<_>>();
+                    assert_eq!(blocks.len(), 4);
+                }
+                _ => unreachable!(),
+            }
+            assert!(program.plan.validate_execution_contracts().is_ok());
         }
     }
 

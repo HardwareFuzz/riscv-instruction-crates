@@ -30,6 +30,12 @@
   `MixedWidthAtomicAndPlainWriters` 把相同约束扩展到至少一个原始 AMO/CAS 与至少一个原始 plain store，
   用同一地址上的不同 access width 增加 mixed-size atomic/plain byte-lane 压力；结果值不被误当作一个
   未建模的 mixed-size linearization oracle。
+  当前 N-way topology 还显式支持 `PartialOverlap` 和 `DifferentCacheLine`：前者要求每个新成员使用
+  不同起始地址但与 anchor 的固定 footprint 实际重叠，后者要求成员落在不同的已声明 cache block；
+  两者都不能在无法满足时退化成 `SameAddress`。`AmoOperationMix` 严格只选择普通 AMO RMW 且至少
+  两种 typed opcode，`CasOutcomePressure` 严格只选择至少两种 typed CAS opcode，`ReleaseSequenceRelay`
+  则要求 publisher、至少两个 AMO/CAS RMW 和 reader。比较结果仍是 record-only，所有 epoch 和等待继续
+  使用有限生命周期协议。
   只有显式配置 `AnyMemory` 才允许 catch-all。
 - `append_bounded_hotspot_rendezvous_with_rng()` 给选中的 hotspot 增加真正的 N 路 launch rendezvous。
   每个 hart 发布独立 ready word，再以本地 countdown 扫描所有其他参与者；任一 hart 缺席时仍会在预算
@@ -94,7 +100,7 @@
   CM.JT/JALT 与 shadow-stack 已分别由上面的独立 stateful adapter 处理；后续真实分页 shadow-stack guard、
   PTE `R=0/W=1/X=0`、mismatch/fault matrix 仍是单独 platform-property 轴，不能由 bare private object 冒充。
 - `build_multihart_litmus_plan()` 现在由 instruction-crates 直接提供版本化的 `MP`、`SB`、`LB`、`IRIW`、
-  `WRC`、`RWC`、`Dekker` target domain。每个 opcode 在返回前经过 typed decoder，plan 保存 hart 数、canonical
+  `WRC`、`RWC`、`Dekker` 和四 hart `ReleaseSequenceChain` target domain。每个 opcode 在返回前经过 typed decoder，plan 保存 hart 数、canonical
   opcode 和 expected-outcome classes；fuzz harness 不再自己复制 litmus mnemonic，也不能在 capability gap
   时替换 target。
 - `build_multihart_property_plan()` 同样提供 vector-memory、translation-fence、shadow-stack、Zcmp

@@ -472,13 +472,27 @@ pub enum MultihartHotspotTopology {
     /// Every member accesses the same effective address.
     #[default]
     SameAddress,
+    /// Members use different starting addresses whose fixed footprints still
+    /// overlap.  A realization is rejected when the configured widths and
+    /// alignment cannot produce a real overlap; the generator never changes
+    /// a width or silently falls back to `SameAddress`.
+    PartialOverlap,
     /// Every member has a distinct, non-overlapping footprint in the same
     /// configured cache block.  This deliberately targets N-way false sharing.
     SameCacheLine,
+    /// Members are placed in different configured cache blocks.  This is an
+    /// explicit disjoint control for N-way groups, not an implicit fallback
+    /// when a same-line group is unavailable.
+    DifferentCacheLine,
 }
 
 impl MultihartHotspotTopology {
-    pub const ALL: [Self; 2] = [Self::SameAddress, Self::SameCacheLine];
+    pub const ALL: [Self; 4] = [
+        Self::SameAddress,
+        Self::PartialOverlap,
+        Self::SameCacheLine,
+        Self::DifferentCacheLine,
+    ];
 }
 
 /// N-hart relationships for a shared contention group.  Every participating
@@ -503,6 +517,15 @@ pub enum MultihartHotspotScenario {
     /// one ordinary AMO RMW and one compare-and-swap target.  This keeps the
     /// two atomic result paths in the same N-way contention domain.
     MixedAtomicAndCasWriters,
+    /// Every member is an ordinary AMO RMW (not CAS), and the realized group
+    /// must contain at least two distinct typed AMO opcodes.  This keeps an
+    /// N-way group from accidentally becoming a repeated single-op test while
+    /// preserving each opcode and its ordering bits.
+    AmoOperationMix,
+    /// Every member is a CAS target, and the realized group must contain at
+    /// least two distinct typed CAS opcodes.  Compare results are record-only;
+    /// bounded epochs never depend on one CAS winning.
+    CasOutcomePressure,
     /// Members are writers and include at least one plain store and one
     /// AMO/compare-and-swap target.
     MixedAtomicAndPlainWriters,
@@ -518,6 +541,10 @@ pub enum MultihartHotspotScenario {
     /// object.  This models a finite release-sequence-shaped handoff while
     /// leaving the observed value as record-only.
     ReleaseSequence,
+    /// One publisher, at least two AMO/CAS RMW members, and at least one
+    /// reader.  This is a finite N-way relay-shaped pressure group; it does
+    /// not claim a particular release-sequence observation.
+    ReleaseSequenceRelay,
     /// Explicit catch-all for any fixed-footprint memory target.
     AnyMemory,
 }
@@ -1731,16 +1758,19 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
         Self::ManyCasWriters,
         Self::MixedAtomicAndCasWriters,
+        Self::AmoOperationMix,
+        Self::CasOutcomePressure,
         Self::MixedAtomicAndPlainWriters,
         Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
         Self::ReleaseSequence,
+        Self::ReleaseSequenceRelay,
         Self::AnyMemory,
     ];
 }
@@ -1803,6 +1833,16 @@ impl MultihartHotspotConfig {
             return Err(RandomGenerationError::new(
                 "MultihartHotspotConfig",
                 "scenarios must not be empty",
+            ));
+        }
+        if self
+            .scenarios
+            .contains(&MultihartHotspotScenario::ReleaseSequenceRelay)
+            && minimum < 4
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartHotspotConfig",
+                "ReleaseSequenceRelay requires participant_hart_count_range minimum >= 4 (publisher + at least two RMW members + reader)",
             ));
         }
         if self.topologies.is_empty() {

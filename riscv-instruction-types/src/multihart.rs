@@ -74,10 +74,14 @@ pub enum MultihartLitmusFamily {
     /// observed value remains record-only; the family exists to keep the
     /// release-sequence-shaped target stream explicit and reproducible.
     ReleaseSequence,
+    /// Four-hart release-sequence relay: publisher, two distinct RMW
+    /// operations, and a final reader.  The reader value remains
+    /// record-only; this family exists to exercise a longer finite chain.
+    ReleaseSequenceChain,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -98,12 +102,14 @@ impl MultihartLitmusFamily {
         Self::LrScContention,
         Self::PauseSpin,
         Self::ReleaseSequence,
+        Self::ReleaseSequenceChain,
     ];
 
     pub const fn hart_count(self) -> usize {
         match self {
             Self::Iriw => 4,
             Self::Wrc | Self::Rwc | Self::ReleaseSequence => 3,
+            Self::ReleaseSequenceChain => 4,
             _ => 2,
         }
     }
@@ -130,6 +136,7 @@ impl MultihartLitmusFamily {
             Self::LrScContention => "LR-SC-CONTENTION",
             Self::PauseSpin => "PAUSE-SPIN",
             Self::ReleaseSequence => "RELEASE-SEQUENCE",
+            Self::ReleaseSequenceChain => "RELEASE-SEQUENCE-CHAIN",
         }
     }
 }
