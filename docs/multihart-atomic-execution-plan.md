@@ -963,3 +963,32 @@ Spike 终止性检查的场景：
 整体为 54 PASS、2 `ASSEMBLER_UNSUPPORTED`（Zalasr）、2 `SPIKE_UNSUPPORTED`（Ztso），无 timeout、
 marker 丢失或 normal-exit failure。该结果是执行/退出证据，不是 RVWMO、cache coherence 或原子
 linearization 的正确性证明。
+
+## 2026-08-08：dependency、ticket 和 mixed-size 的有界扩展
+
+`main@ce994107fada7fb1b1633116383465b421f2b304` 将 typed litmus schema 更新为
+`rvwmo-litmus-schema-v5`，继续由 instruction-crates 负责生成、由 fuzz harness 负责装配和 Spike
+终止性验证，新增五个 family：
+
+1. **TicketHandoff**：三个 hart 各分配一次 ticket；一个 hart 一次发布 serving word，两个 hart 只做
+   一次读取。没有“等自己的 ticket”循环，避免 ticket lock 把整个测试的退出绑定到交错结果。
+2. **MixedSizeAtomicContention**：同址 `AMOADD.W.AQRL` 与 `AMOADD.H.AQRL`，exact set 为
+   `I + Zaamo + Zabha + Zicsr`。缺 Zabha 时报告 capability gap，禁止把 halfword target 换成普通
+   store 或 word AMO。
+3. **AddressDependency**：`load -> andi(value, 0) -> add(base, offset) -> load`。中间地址计算
+   仍真实消费前一次 load 的值，但 offset 被严格压为零，因而不会把随机值变成窗口外访问或 fault；
+   plan 记录 `Data` 与 `Address` 两种 dependency edge。
+4. **ControlDependency**：load 的结果控制 `beq/bne`。branch 的 `. + 8` 只跳过一个没有 target
+   label 的 NOP，taken/not-taken 都到达下一个 typed store；branch 不能跳入其他 hart 的 stream、
+   marker、timeout 或 `tohost` 路径。plan 单独记录 `Control` dependency edge。
+5. **LrScMultiWriter**：一个 victim hart 执行有限 LR/SC，两个 peer 各只写一次（一个 plain store、
+   一个 AMO）。SC status 只写入 record-only 结果域，不作为 peer 或 victim 的完成条件。
+
+这五类场景把原计划中“ticket、mixed-size、address/data/control dependency、三 hart reservation
+writer”从文字设计提升为可执行 typed generator。它们仍遵循统一生命周期：target 不包含无界等待，
+所有外层 poll/retry 有 countdown，缺席 peer 沿有限 fallback 继续，所有 hart 都有独立 marker/exit。
+
+v5 的 34 families × RV32/RV64 共 68 个场景已在 Spike 实跑：64 个 PASS、2 个 Zalasr assembler gap、
+2 个 Ztso Spike gap；68/68 marker 到达、0 timeout、0 marker 丢失、0 normal-exit failure。新增五族的
+10 个场景全部 PASS。Spike 结果只证明执行和退出，不是 RVWMO、reservation-set 或 mixed-size
+linearization correctness oracle。
