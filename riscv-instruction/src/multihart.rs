@@ -8518,6 +8518,18 @@ where
                     && target_end <= range.1
                     && effective <= source_end
                     && target_end >= anchor_effective
+                    && first_effective_address(&rewritten).is_some_and(|(observed, width, _)| {
+                        observed == effective
+                            && width == target_width
+                            && address_topology_holds(
+                                anchor_effective,
+                                anchor_width,
+                                observed,
+                                width,
+                                MultihartAddressTopology::PartialOverlap,
+                                None,
+                            )
+                    })
                 {
                     candidates.push(rewritten);
                 }
