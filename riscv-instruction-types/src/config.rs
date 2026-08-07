@@ -499,6 +499,10 @@ pub enum MultihartHotspotScenario {
     /// narrower than `ManyAtomicWriters`: CAS has a compare/failure path that
     /// can be missed when the planner treats all AMOs as interchangeable.
     ManyCasWriters,
+    /// Every member is an AMO/CAS writer and the group must contain at least
+    /// one ordinary AMO RMW and one compare-and-swap target.  This keeps the
+    /// two atomic result paths in the same N-way contention domain.
+    MixedAtomicAndCasWriters,
     /// Members are writers and include at least one plain store and one
     /// AMO/compare-and-swap target.
     MixedAtomicAndPlainWriters,
@@ -1727,11 +1731,12 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
         Self::ManyCasWriters,
+        Self::MixedAtomicAndCasWriters,
         Self::MixedAtomicAndPlainWriters,
         Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,

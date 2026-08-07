@@ -8269,6 +8269,16 @@ fn hotspot_role_patterns(
         MultihartHotspotScenario::ManyCasWriters => {
             vec![vec![HotspotRole::CasWriter; participant_count]]
         }
+        MultihartHotspotScenario::MixedAtomicAndCasWriters => (1..participant_count)
+            .map(|cas_count| {
+                std::iter::repeat_n(HotspotRole::CasWriter, cas_count)
+                    .chain(std::iter::repeat_n(
+                        HotspotRole::AtomicWriter,
+                        participant_count - cas_count,
+                    ))
+                    .collect()
+            })
+            .collect(),
         MultihartHotspotScenario::MixedAtomicAndPlainWriters
         | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters => (1..participant_count)
             .map(|atomic_count| {
@@ -8315,7 +8325,12 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
         return MultihartHotspotScenario::ManyPlainWriters;
     }
     if classes.iter().copied().all(class_is_atomic_rmw) {
-        if classes.iter().all(|class| *class == Class::CompareAndSwap) {
+        let has_cas = classes.iter().any(|class| *class == Class::CompareAndSwap);
+        let has_ordinary_rmw = classes.iter().any(|class| *class == Class::AtomicRmw);
+        if has_cas && has_ordinary_rmw {
+            return MultihartHotspotScenario::MixedAtomicAndCasWriters;
+        }
+        if has_cas {
             return MultihartHotspotScenario::ManyCasWriters;
         }
         return MultihartHotspotScenario::ManyAtomicWriters;
@@ -10866,6 +10881,15 @@ mod tests {
                 ],
             ),
             (
+                MultihartHotspotScenario::MixedAtomicAndCasWriters,
+                [
+                    "amoadd.w x8, x9, (x5)",
+                    "amocas.w x10, x11, (x5)",
+                    "amoxor.w x12, x13, (x5)",
+                    "amocas.w x14, x15, (x5)",
+                ],
+            ),
+            (
                 MultihartHotspotScenario::MixedAtomicAndPlainWriters,
                 [
                     "sw x8, 0(x5)",
@@ -10988,6 +11012,21 @@ mod tests {
                     assert!(group.members.iter().all(|member| {
                         member.memory_class == MultihartMemoryAccessClass::CompareAndSwap
                     }))
+                }
+                MultihartHotspotScenario::MixedAtomicAndCasWriters => {
+                    assert!(group.members.iter().any(|member| {
+                        member.memory_class == MultihartMemoryAccessClass::AtomicRmw
+                    }));
+                    assert!(group.members.iter().any(|member| {
+                        member.memory_class == MultihartMemoryAccessClass::CompareAndSwap
+                    }));
+                    assert!(group.members.iter().all(|member| {
+                        matches!(
+                            member.memory_class,
+                            MultihartMemoryAccessClass::AtomicRmw
+                                | MultihartMemoryAccessClass::CompareAndSwap
+                        )
+                    }));
                 }
                 MultihartHotspotScenario::ReleaseSequence => {
                     assert_eq!(
