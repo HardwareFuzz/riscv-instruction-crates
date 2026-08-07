@@ -992,3 +992,15 @@ v5 的 34 families × RV32/RV64 共 68 个场景已在 Spike 实跑：64 个 PAS
 2 个 Ztso Spike gap；68/68 marker 到达、0 timeout、0 marker 丢失、0 normal-exit failure。新增五族的
 10 个场景全部 PASS。Spike 结果只证明执行和退出，不是 RVWMO、reservation-set 或 mixed-size
 linearization correctness oracle。
+
+## 2026-08-08：增加层次化 TreeReduction family
+
+`main@0ae3ab58065facb82a748970ce61adcaeb38c783` 将 schema 更新为
+`rvwmo-litmus-schema-v6`，增加四 hart `TreeReduction`：两个 leaf hart 各写一个共享 word，parent
+hart 有限地读取两个 word、执行一次加法并重发布到第一个 word，root hart 只读取两个 word 一次。
+
+该 family 专门补充 ring/fan-in/fan-out 之外的层次化数据路径，能够把 leaf→parent→root 的 cache
+line、store buffer 和不同 hart 进度差异暴露出来。它没有隐含同步假设：parent 不等待两个 leaf，root
+不等待 parent，观察值只记录；所有 target、marker 和 sole-owner exit 仍由统一 bounded lifecycle
+负责。由于 parent 的 `add` 和两次 load 都属于 typed target，fuzz harness 不会自行拼接或删除这条
+层次路径。
