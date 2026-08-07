@@ -148,10 +148,14 @@ pub enum MultihartLitmusFamily {
     /// object in the same declared cache-line/reservation-set topology.  The
     /// generator records the topology explicitly; SC success is record-only.
     LrScReservationAlias,
+    /// Two harts issue compare-and-swap operations whose expected values both
+    /// intentionally mismatch the initialized object.  Failure is the target
+    /// path, but it never gates marker or final exit.
+    CasBothFail,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -190,6 +194,7 @@ impl MultihartLitmusFamily {
         Self::StoreForwarding,
         Self::AmoMinMaxContention,
         Self::LrScReservationAlias,
+        Self::CasBothFail,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -252,6 +257,7 @@ impl MultihartLitmusFamily {
             Self::StoreForwarding => "STORE-FORWARDING",
             Self::AmoMinMaxContention => "AMO-MIN-MAX-CONTENTION",
             Self::LrScReservationAlias => "LR-SC-RESERVATION-ALIAS",
+            Self::CasBothFail => "CAS-BOTH-FAIL",
         }
     }
 }

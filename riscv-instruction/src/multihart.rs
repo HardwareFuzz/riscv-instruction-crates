@@ -172,7 +172,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::TreeReduction
         | MultihartLitmusFamily::StoreForwarding
         | MultihartLitmusFamily::AmoMinMaxContention
-        | MultihartLitmusFamily::LrScReservationAlias => {
+        | MultihartLitmusFamily::LrScReservationAlias
+        | MultihartLitmusFamily::CasBothFail => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -501,6 +502,16 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zalrsc", "Zicsr"],
         ),
+        // Both expected values are deliberately nonzero while the renderer
+        // initializes the shared CAS object to zero.  This makes the CAS
+        // failure path real without letting success/failure affect exit.
+        MultihartLitmusFamily::CasBothFail => (
+            vec![
+                vec!["amocas.w.aqrl x6, x5, (x14)"],
+                vec!["amocas.w.aqrl x8, x7, (x14)"],
+            ],
+            vec!["I", "Zaamo", "Zacas", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -587,7 +598,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::TreeReduction
         | MultihartLitmusFamily::StoreForwarding
         | MultihartLitmusFamily::AmoMinMaxContention
-        | MultihartLitmusFamily::LrScReservationAlias => vec![
+        | MultihartLitmusFamily::LrScReservationAlias
+        | MultihartLitmusFamily::CasBothFail => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -685,7 +697,7 @@ pub fn build_multihart_litmus_plan(
         .then_some(MultihartAddressTopology::SameCacheLine);
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v8".to_string(),
+        model_version: "rvwmo-litmus-schema-v9".to_string(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
         address_topology,
@@ -11750,6 +11762,21 @@ mod tests {
             alias.target_opcodes[2]
                 .iter()
                 .any(|opcode| opcode.starts_with("amoadd"))
+        );
+
+        let both_fail = build_multihart_litmus_plan(MultihartLitmusFamily::CasBothFail)
+            .expect("CAS-both-fail plan");
+        assert_eq!(both_fail.hart_count, 2);
+        assert_eq!(
+            both_fail.exact_requested_extension_set,
+            ["I", "Zaamo", "Zacas", "Zicsr"]
+        );
+        assert!(
+            both_fail
+                .target_opcodes
+                .iter()
+                .flat_map(|stream| stream.iter())
+                .all(|opcode| opcode.starts_with("amocas.w"))
         );
     }
 
