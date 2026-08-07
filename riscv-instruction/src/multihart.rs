@@ -468,10 +468,7 @@ pub fn build_multihart_litmus_plan(
         // and then performs an independent store.  No observed value is used
         // as a wait/exit condition.
         MultihartLitmusFamily::StoreForwarding => (
-            vec![
-                vec![sw_a, lw_a, "sw x6, 0(x15)"],
-                vec![lw_b, sw_a],
-            ],
+            vec![vec![sw_a, lw_a, "sw x6, 0(x15)"], vec![lw_b, sw_a]],
             vec!["I", "Zicsr"],
         ),
         // Signed and unsigned min/max have distinct comparison and result
@@ -658,10 +655,18 @@ pub fn build_multihart_litmus_plan(
         ],
         _ => Vec::new(),
     };
+    let lifecycle =
+        MultihartLifecyclePlan::new(family.hart_count() as u32, 4_096, 0).map_err(|error| {
+            RandomGenerationError::new(
+                "multihart litmus lifecycle",
+                format!("cannot build {} lifecycle: {error}", family.model_name()),
+            )
+        })?;
     Ok(MultihartLitmusPlan {
         family,
         model_version: "rvwmo-litmus-schema-v7".to_string(),
         hart_count: family.hart_count(),
+        lifecycle: Some(lifecycle),
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
             .into_iter()
@@ -11568,6 +11573,15 @@ mod tests {
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
+            let lifecycle = plan.lifecycle.as_ref().expect("typed lifecycle contract");
+            lifecycle.validate().expect("litmus lifecycle is finite");
+            assert_eq!(lifecycle.hart_count as usize, family.hart_count());
+            assert!(
+                lifecycle
+                    .wait_edges
+                    .iter()
+                    .all(|edge| edge.waiter_hart_id != edge.awaited_hart_id)
+            );
             assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
             assert!(!plan.expected_outcome_classes.is_empty());
             for hart in &plan.target_opcodes {
@@ -11654,23 +11668,28 @@ mod tests {
 
     #[test]
     fn new_forwarding_and_min_max_families_preserve_distinct_typed_targets() {
-        let forwarding =
-            build_multihart_litmus_plan(MultihartLitmusFamily::StoreForwarding)
-                .expect("store-forwarding plan");
+        let forwarding = build_multihart_litmus_plan(MultihartLitmusFamily::StoreForwarding)
+            .expect("store-forwarding plan");
         assert_eq!(forwarding.hart_count, 2);
         assert_eq!(forwarding.exact_requested_extension_set, ["I", "Zicsr"]);
-        assert!(forwarding.target_opcodes[0]
-            .iter()
-            .any(|opcode| opcode.starts_with("lw ")));
-        assert!(forwarding.target_opcodes[0]
-            .iter()
-            .any(|opcode| opcode.starts_with("sw ")));
+        assert!(
+            forwarding.target_opcodes[0]
+                .iter()
+                .any(|opcode| opcode.starts_with("lw "))
+        );
+        assert!(
+            forwarding.target_opcodes[0]
+                .iter()
+                .any(|opcode| opcode.starts_with("sw "))
+        );
 
-        let min_max =
-            build_multihart_litmus_plan(MultihartLitmusFamily::AmoMinMaxContention)
-                .expect("min/max AMO plan");
+        let min_max = build_multihart_litmus_plan(MultihartLitmusFamily::AmoMinMaxContention)
+            .expect("min/max AMO plan");
         assert_eq!(min_max.hart_count, 4);
-        assert_eq!(min_max.exact_requested_extension_set, ["I", "Zaamo", "Zicsr"]);
+        assert_eq!(
+            min_max.exact_requested_extension_set,
+            ["I", "Zaamo", "Zicsr"]
+        );
         let opcodes = min_max
             .target_opcodes
             .iter()

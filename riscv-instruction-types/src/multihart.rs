@@ -383,6 +383,11 @@ pub struct MultihartLitmusPlan {
     pub family: MultihartLitmusFamily,
     pub model_version: String,
     pub hart_count: usize,
+    /// Generator-owned finite lifecycle contract.  The harness may render
+    /// this contract into its template, but it must not invent a second
+    /// unbounded wait/exit protocol or silently change the completion owner.
+    #[serde(default)]
+    pub lifecycle: Option<MultihartLifecyclePlan>,
     #[serde(default)]
     pub ordering_variant: MultihartLitmusOrderingVariant,
     /// Exact target ISA contract.  Consumers must pass this set unchanged to
