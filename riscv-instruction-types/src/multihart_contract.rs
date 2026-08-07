@@ -302,6 +302,19 @@ pub struct MultihartHartLifecycle {
     pub park_label: String,
 }
 
+/// One explicit wait-for edge in the generated lifecycle.  The edge is not a
+/// promise about memory ordering: it records only that the waiter may poll a
+/// peer-owned progress word before continuing.  Every edge carries its own
+/// finite budget, so even a cyclic rendezvous graph has a deterministic
+/// timeout escape instead of becoming a generator-created deadlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartWaitEdge {
+    pub waiter_hart_id: u32,
+    pub awaited_hart_id: u32,
+    pub poll_budget: u32,
+    pub timeout_label: String,
+}
+
 /// Reusable finite barrier/lifecycle description.  It is intentionally
 /// independent of a simulator and can therefore be embedded in replay files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +327,15 @@ pub struct MultihartLifecyclePlan {
     pub completion_object_id: String,
     pub all_harts_must_publish_done: bool,
     pub generator_waits_are_bounded: bool,
+    /// Every hart is listed explicitly to make the independent escape path
+    /// auditable by a renderer.  A renderer must never infer a missing hart
+    /// or silently park it in another hart's completion path.
+    #[serde(default)]
+    pub independent_exit_harts: Vec<u32>,
+    /// Finite wait-for edges used by the start/completion rendezvous.
+    /// `poll_budget > 0` is part of the type-level execution contract.
+    #[serde(default)]
+    pub wait_edges: Vec<MultihartWaitEdge>,
     pub harts: Vec<MultihartHartLifecycle>,
 }
 
@@ -323,6 +345,7 @@ pub enum MultihartLifecycleError {
     InvalidPollBudget,
     InvalidOwner { owner: u32, hart_count: u32 },
     HartTableMismatch { expected: usize, actual: usize },
+    InvalidWaitEdge,
 }
 
 impl std::fmt::Display for MultihartLifecycleError {
@@ -337,6 +360,9 @@ impl std::fmt::Display for MultihartLifecycleError {
             Self::HartTableMismatch { expected, actual } => write!(
                 f,
                 "lifecycle hart table has {actual} entries, expected {expected}"
+            ),
+            Self::InvalidWaitEdge => f.write_str(
+                "lifecycle wait edge must name two distinct in-range harts, use a nonzero finite poll budget, and provide a timeout label",
             ),
         }
     }
@@ -380,6 +406,29 @@ impl MultihartLifecyclePlan {
                 park_label: format!(".Lriscv_lifecycle_h{hart_id}_park"),
             })
             .collect();
+        let independent_exit_harts = (0..hart_count).collect::<Vec<_>>();
+        let wait_edges = (1..hart_count)
+            .flat_map(|hart_id| {
+                [
+                    MultihartWaitEdge {
+                        waiter_hart_id: hart_id,
+                        awaited_hart_id: completion_owner_hart,
+                        poll_budget,
+                        timeout_label: format!(
+                            ".Lriscv_lifecycle_h{hart_id}_start_timeout"
+                        ),
+                    },
+                    MultihartWaitEdge {
+                        waiter_hart_id: completion_owner_hart,
+                        awaited_hart_id: hart_id,
+                        poll_budget,
+                        timeout_label: format!(
+                            ".Lriscv_lifecycle_h{completion_owner_hart}_done_timeout_h{hart_id}"
+                        ),
+                    },
+                ]
+            })
+            .collect();
         Ok(Self {
             schema_version: Self::SCHEMA_VERSION,
             hart_count,
@@ -389,6 +438,8 @@ impl MultihartLifecyclePlan {
             completion_object_id: "multihart.completion".to_string(),
             all_harts_must_publish_done: true,
             generator_waits_are_bounded: true,
+            independent_exit_harts,
+            wait_edges,
             harts,
         })
     }
@@ -407,6 +458,22 @@ impl MultihartLifecyclePlan {
         }
         if !self.generator_waits_are_bounded {
             return Err(MultihartLifecycleError::InvalidPollBudget);
+        }
+        if self.independent_exit_harts != (0..self.hart_count).collect::<Vec<_>>() {
+            return Err(MultihartLifecycleError::HartTableMismatch {
+                expected: self.hart_count as usize,
+                actual: self.independent_exit_harts.len(),
+            });
+        }
+        for edge in &self.wait_edges {
+            if edge.waiter_hart_id >= self.hart_count
+                || edge.awaited_hart_id >= self.hart_count
+                || edge.waiter_hart_id == edge.awaited_hart_id
+                || edge.poll_budget == 0
+                || edge.timeout_label.trim().is_empty()
+            {
+                return Err(MultihartLifecycleError::InvalidWaitEdge);
+            }
         }
         Ok(())
     }
@@ -780,6 +847,26 @@ mod tests {
         assert_eq!(plan.harts.len(), 4);
         assert_eq!(plan.harts[2].target_label, ".Lriscv_lifecycle_h2_target");
         assert!(plan.generator_waits_are_bounded);
+        assert_eq!(plan.independent_exit_harts, vec![0, 1, 2, 3]);
+        assert_eq!(plan.wait_edges.len(), 6);
+        assert!(plan.wait_edges.iter().all(|edge| edge.poll_budget == 17));
+    }
+
+    #[test]
+    fn lifecycle_rejects_unbounded_or_malformed_wait_edges() {
+        let mut plan = MultihartLifecyclePlan::new(2, 7, 0).expect("valid lifecycle");
+        plan.wait_edges[0].poll_budget = 0;
+        assert_eq!(
+            plan.validate(),
+            Err(MultihartLifecycleError::InvalidWaitEdge)
+        );
+
+        let mut plan = MultihartLifecyclePlan::new(2, 7, 0).expect("valid lifecycle");
+        plan.independent_exit_harts = vec![0];
+        assert!(matches!(
+            plan.validate(),
+            Err(MultihartLifecycleError::HartTableMismatch { .. })
+        ));
     }
 
     #[test]
