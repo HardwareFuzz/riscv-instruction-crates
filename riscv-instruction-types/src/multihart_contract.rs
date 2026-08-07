@@ -414,9 +414,7 @@ impl MultihartLifecyclePlan {
                         waiter_hart_id: hart_id,
                         awaited_hart_id: completion_owner_hart,
                         poll_budget,
-                        timeout_label: format!(
-                            ".Lriscv_lifecycle_h{hart_id}_start_timeout"
-                        ),
+                        timeout_label: format!(".Lriscv_lifecycle_h{hart_id}_start_timeout"),
                     },
                     MultihartWaitEdge {
                         waiter_hart_id: completion_owner_hart,
