@@ -764,6 +764,7 @@ pub fn build_multihart_property_plan(
     let rv64_only = matches!(
         family,
         MultihartPropertyFamily::MixedAtomic
+            | MultihartPropertyFamily::AtomicWidthOrdering
             | MultihartPropertyFamily::ShadowStack
             | MultihartPropertyFamily::StackFrame
             | MultihartPropertyFamily::TableJump
@@ -783,6 +784,18 @@ pub fn build_multihart_property_plan(
             ],
             "NO_UNEXPECTED_EXCEPTION",
             "RV64 naturally aligned shared object; mixed W/D overlap is record-only",
+        ),
+        MultihartPropertyFamily::AtomicWidthOrdering => (
+            vec!["I", "Zaamo", "Zicsr"],
+            vec![
+                vec!["amoadd.w x10, x12, (x14)", "amoadd.d.aq x11, x12, (x14)"],
+                vec![
+                    "amoadd.w.rl x10, x12, (x14)",
+                    "amoadd.d.aqrl x11, x12, (x14)",
+                ],
+            ],
+            "NO_UNEXPECTED_EXCEPTION",
+            "RV64 naturally aligned W/D AMO width and aq/rl matrix; observations are record-only",
         ),
         MultihartPropertyFamily::VectorMemory => (
             vec![
@@ -11865,6 +11878,22 @@ mod tests {
         }
         assert!(
             build_multihart_property_plan(MultihartPropertyFamily::ShadowStack, XLen::X32).is_err()
+        );
+        let width_ordering =
+            build_multihart_property_plan(MultihartPropertyFamily::AtomicWidthOrdering, XLen::X64)
+                .expect("RV64 AMO width/order matrix");
+        assert_eq!(
+            width_ordering.exact_requested_extension_set,
+            ["I", "Zaamo", "Zicsr"]
+        );
+        assert!(
+            width_ordering.target_opcodes[0]
+                .iter()
+                .any(|opcode| opcode.starts_with("amoadd.d.aq"))
+        );
+        assert!(
+            build_multihart_property_plan(MultihartPropertyFamily::AtomicWidthOrdering, XLen::X32)
+                .is_err()
         );
     }
 

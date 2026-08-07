@@ -450,6 +450,9 @@ pub struct MultihartLitmusPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MultihartPropertyFamily {
     MixedAtomic,
+    /// RV64 W/D AMO ordering matrix.  The original width and aq/rl bits are
+    /// retained as typed targets; old-value observations remain record-only.
+    AtomicWidthOrdering,
     VectorMemory,
     TranslationFence,
     ShadowStack,
@@ -462,8 +465,9 @@ pub enum MultihartPropertyFamily {
 }
 
 impl MultihartPropertyFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MixedAtomic,
+        Self::AtomicWidthOrdering,
         Self::VectorMemory,
         Self::TranslationFence,
         Self::ShadowStack,
@@ -475,6 +479,7 @@ impl MultihartPropertyFamily {
     pub const fn name(self) -> &'static str {
         match self {
             Self::MixedAtomic => "mixed-atomic",
+            Self::AtomicWidthOrdering => "atomic-width-ordering",
             Self::VectorMemory => "vector-memory",
             Self::TranslationFence => "translation-fence",
             Self::ShadowStack => "shadow-stack",

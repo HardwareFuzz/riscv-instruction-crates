@@ -23,6 +23,11 @@ capsule 的基础上，继续补充两类容易被随机序列稀释、但对微
 以及 LR/SC reservation handoff 三种关系形状。它的 exact extension set 为 `I + Zalrsc + Zicsr`，
 只记录关系形状、target retirement、marker 和 Spike 退出，不把某次交错当作 RVWMO 正确性证明。
 
+另外新增了 RV64-only 的 `AtomicWidthOrdering` stateful family：两个 hart 保留 `amoadd.w` 与
+`amoadd.d` 的组合，并分别覆盖 relaxed/`aq`、`rl`/`aqrl` ordering。它使用 exact
+`I + Zaamo + Zicsr`，RV32 请求会结构化拒绝，不会把 D-width target 降级成 W-width；old value、
+最终内存值和不同 hart 的交错都只作为 record，不成为退出条件。
+
 下一阶段按收益/风险排序的候选 strategy：
 
 * `Rfi/Fr/Rsw` 三种关系形状：把内部 reads-from、from-read 和 reservation-synchronizes-with 的
