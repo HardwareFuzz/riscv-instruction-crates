@@ -1950,10 +1950,6 @@ pub enum MultihartInteractionKind {
 /// program.  Every variant covers every hart when `hart_count >= 2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MultihartInteractionGraph {
-    /// A deterministic line: `(0,1), (1,2), ...`.  Unlike a ring it has two
-    /// endpoints, which makes finite producer/consumer chains and edge-hart
-    /// pressure explicit.
-    Path,
     /// `(0,1), (1,2), ..., (N-1,0)` with duplicate undirected edges removed.
     Ring,
     /// Hart 0 interacts with every other hart.
@@ -1978,11 +1974,17 @@ pub enum MultihartInteractionGraph {
     /// from the hart count and incomplete final rows are allowed; every
     /// existing hart remains connected through its nearest valid neighbours.
     Mesh,
+    /// A deterministic line: `(0,1), (1,2), ...`.  Unlike a ring it has two
+    /// endpoints, which makes finite producer/consumer chains and edge-hart
+    /// pressure explicit.  This extended topology is opt-in so historical
+    /// default graph sampling remains reproducible.
+    Path,
 }
 
 impl MultihartInteractionGraph {
-    pub const ALL: [Self; 9] = [
-        Self::Path,
+    /// Historical/default graph domain.  New topologies are exposed through
+    /// `EXTENDED` and can be selected explicitly without perturbing old seeds.
+    pub const ALL: [Self; 8] = [
         Self::Ring,
         Self::Star,
         Self::AllPairs,
@@ -1991,6 +1993,18 @@ impl MultihartInteractionGraph {
         Self::Tree,
         Self::TwoClusterBridge,
         Self::Mesh,
+    ];
+
+    pub const EXTENDED: [Self; 9] = [
+        Self::Ring,
+        Self::Star,
+        Self::AllPairs,
+        Self::Bipartite,
+        Self::RandomConnected,
+        Self::Tree,
+        Self::TwoClusterBridge,
+        Self::Mesh,
+        Self::Path,
     ];
 }
 
@@ -2095,13 +2109,6 @@ impl MultihartSchedulePerturbationConfig {
             MultihartScheduleShape::BarrierSkew,
             MultihartScheduleShape::ClusterFirst,
             MultihartScheduleShape::SeededJitter,
-            MultihartScheduleShape::RoundRobin,
-            MultihartScheduleShape::PairwisePingPong,
-            MultihartScheduleShape::ProducerFirst,
-            MultihartScheduleShape::ConsumerFirst,
-            MultihartScheduleShape::LateJoin,
-            MultihartScheduleShape::EarlyExit,
-            MultihartScheduleShape::OwnerRotation,
         ]
     }
 

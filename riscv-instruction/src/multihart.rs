@@ -17226,6 +17226,28 @@ mod tests {
     }
 
     #[test]
+    fn extended_path_graph_is_available_without_changing_default_graph_domain() {
+        assert!(!MultihartInteractionGraph::ALL.contains(&MultihartInteractionGraph::Path));
+        assert!(MultihartInteractionGraph::EXTENDED.contains(&MultihartInteractionGraph::Path));
+        for hart_count in 2..=8 {
+            let edges = interaction_graph_edges(
+                hart_count,
+                MultihartInteractionGraph::Path,
+                &mut StdRng::seed_from_u64(hart_count as u64),
+            );
+            assert_eq!(edges.len(), hart_count - 1);
+            let mut edges = edges;
+            edges.sort_unstable();
+            assert_eq!(
+                edges,
+                (0..hart_count - 1)
+                    .map(|hart| (hart, hart + 1))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
     fn hart_local_correlation_preserves_zero_and_record_only_register_roles() {
         let random = RandomConfig::default();
         let left = InstructionSequence::new(
