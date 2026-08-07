@@ -2021,7 +2021,10 @@ impl MultihartSchedulePerturbationConfig {
     }
 
     const fn default_max_total_delay() -> u32 {
-        65_535
+        // The schedule domain still accepts larger explicit delays, but the
+        // default must remain practical when the high-level RiscvInstruction
+        // API materializes every selected delay as a real nop stream.
+        4_096
     }
 
     fn validate_domain(
