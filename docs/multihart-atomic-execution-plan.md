@@ -5,7 +5,7 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-当前可复现 pin 为 `riscv-instruction-crates/main@83ce8db6b417147d335216602d5cfbc450b3fd46`，Unified DB
+当前可复现 pin 为 `riscv-instruction-crates/main@ad4cac9958019aee0a7079fe0db01a388863d92`，Unified DB
 冻结为 `main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
 文中后续明确标注为 `2182be2` 的数字是历史设计基线；当前可执行分母和 Spike 证据以
 `riscv_fuzz_test/docs/catalog-audit-latest-e909b6c9.md` 与
@@ -1056,3 +1056,14 @@ schema v8 继续把 reservation-set 相关的地址关系从普通同地址竞�
 marker 和 sole-owner exit 仍沿统一有界 lifecycle 完成。地址拓扑现在作为
 `MultihartLitmusPlan.address_topology` 和 scenario JSON 的 typed 字段保存，不能由 fuzz harness
 根据 assembly 文本猜测或静默换成 `SameAddress`。
+
+## 2026-08-07：显式 CAS failure domain
+
+schema v9 增加 `CasBothFail`：两个 hart 都对零初始化的共享 word 发出
+`amocas.w.aqrl`，但两个 expected value 分别为非零的独立输入，因此失败路径是真实目标，而不是
+依靠某一次随机交错“碰巧失败”。CAS 返回的 old value 只记录在 result-only 区域，两个 hart 都直接
+进入 marker 和 sole-owner exit；不会因为 CAS 没有 winner 而等待、重试或改变 opcode。
+
+该 family 保留 exact `I + Zaamo + Zacas + Zicsr`，assembler/Spike capability gap 仍然保持在
+scenario 分母中。这样 CAS domain 至少区分了 single-winner、ABA、以及 both-fail 三种不同的
+执行路径，同时仍然共享统一的有限生命周期。
