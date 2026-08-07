@@ -1950,6 +1950,10 @@ pub enum MultihartInteractionKind {
 /// program.  Every variant covers every hart when `hart_count >= 2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MultihartInteractionGraph {
+    /// A deterministic line: `(0,1), (1,2), ...`.  Unlike a ring it has two
+    /// endpoints, which makes finite producer/consumer chains and edge-hart
+    /// pressure explicit.
+    Path,
     /// `(0,1), (1,2), ..., (N-1,0)` with duplicate undirected edges removed.
     Ring,
     /// Hart 0 interacts with every other hart.
@@ -1977,7 +1981,8 @@ pub enum MultihartInteractionGraph {
 }
 
 impl MultihartInteractionGraph {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Path,
         Self::Ring,
         Self::Star,
         Self::AllPairs,
@@ -2039,6 +2044,11 @@ pub struct MultihartSchedulePerturbationConfig {
     pub epoch_counts: Vec<u32>,
     #[serde(default = "MultihartSchedulePerturbationConfig::default_shapes")]
     pub shapes: Vec<MultihartScheduleShape>,
+    /// Optional completion-owner domain.  An empty domain preserves the
+    /// historical hart-0 owner; a non-empty domain is selected exactly and
+    /// persisted in the realized schedule.
+    #[serde(default)]
+    pub completion_owner_harts: Vec<u32>,
     #[serde(default = "MultihartSchedulePerturbationConfig::default_max_total_delay")]
     pub max_total_delay_instructions_per_hart: u32,
 }
@@ -2085,6 +2095,13 @@ impl MultihartSchedulePerturbationConfig {
             MultihartScheduleShape::BarrierSkew,
             MultihartScheduleShape::ClusterFirst,
             MultihartScheduleShape::SeededJitter,
+            MultihartScheduleShape::RoundRobin,
+            MultihartScheduleShape::PairwisePingPong,
+            MultihartScheduleShape::ProducerFirst,
+            MultihartScheduleShape::ConsumerFirst,
+            MultihartScheduleShape::LateJoin,
+            MultihartScheduleShape::EarlyExit,
+            MultihartScheduleShape::OwnerRotation,
         ]
     }
 
@@ -2176,6 +2193,18 @@ impl MultihartSchedulePerturbationConfig {
                 "max_total_delay_instructions_per_hart must be nonzero",
             ));
         }
+        let mut owners = std::collections::HashSet::new();
+        if self
+            .completion_owner_harts
+            .iter()
+            .copied()
+            .any(|owner| owner >= MultihartSequenceConfig::MAX_HART_COUNT || !owners.insert(owner))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "completion_owner_harts must contain unique hart IDs in 0..64",
+            ));
+        }
         if self.launch_orders.is_empty() {
             return Err(RandomGenerationError::new(
                 "MultihartSchedulePerturbationConfig",
@@ -2226,6 +2255,7 @@ impl Default for MultihartSchedulePerturbationConfig {
             backoff_strategies: Self::default_backoff_strategies(),
             epoch_counts: Self::default_epoch_counts(),
             shapes: Self::default_shapes(),
+            completion_owner_harts: Vec::new(),
             max_total_delay_instructions_per_hart: Self::default_max_total_delay(),
         }
     }

@@ -10468,7 +10468,11 @@ where
                 RandomGenerationError::new("multihart memory object", error.to_string())
             })?;
     }
-    let lifecycle = build_multihart_lifecycle_plan(hart_count, config.poll_budget_range.1, 0)?;
+    let lifecycle = build_multihart_lifecycle_plan(
+        hart_count,
+        config.poll_budget_range.1,
+        schedule.completion_owner_hart,
+    )?;
 
     let mut plan = MultihartSequencePlan {
         hart_count,
@@ -10596,6 +10600,9 @@ fn interaction_graph_edges<R: rand::Rng>(
 ) -> Vec<(usize, usize)> {
     let canonical = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
     let mut edges = match graph {
+        MultihartInteractionGraph::Path => (0..hart_count.saturating_sub(1))
+            .map(|hart| (hart, hart + 1))
+            .collect(),
         MultihartInteractionGraph::Ring => (0..hart_count)
             .map(|hart| canonical(hart, (hart + 1) % hart_count))
             .collect::<Vec<_>>(),
@@ -10684,6 +10691,21 @@ fn realize_multihart_schedule<R: rand::Rng>(
 ) -> Result<MultihartSchedulePlan, RandomGenerationError> {
     config.validate()?;
     let shape = config.shapes[rng.random_range(0..config.shapes.len())];
+    let owner_domain = if config.completion_owner_harts.is_empty() {
+        vec![0_u32]
+    } else {
+        config.completion_owner_harts.clone()
+    };
+    if owner_domain.iter().any(|owner| *owner >= hart_count) {
+        return Err(RandomGenerationError::new(
+            "multihart schedule",
+            format!(
+                "completion_owner_harts {:?} contains a hart outside 0..{}; the domain is not clamped",
+                owner_domain, hart_count
+            ),
+        ));
+    }
+    let completion_owner_hart = owner_domain[rng.random_range(0..owner_domain.len())];
     let launch_order = config.launch_orders[rng.random_range(0..config.launch_orders.len())];
     let backoff_strategy =
         config.backoff_strategies[rng.random_range(0..config.backoff_strategies.len())];
@@ -10903,6 +10925,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
     }
     Ok(MultihartSchedulePlan {
         shape,
+        completion_owner_hart,
         launch_order,
         realized_hart_order: order.into_iter().map(|hart| hart as u32).collect(),
         backoff_strategy,
@@ -10973,6 +10996,62 @@ fn schedule_shape_index(
             (cluster_bias + phase_index) % domain_len
         }
         MultihartScheduleShape::SeededJitter => 0,
+        MultihartScheduleShape::RoundRobin => {
+            (hart_id
+                .saturating_add(usize::try_from(epoch).unwrap_or(usize::MAX))
+                .saturating_add(phase_index))
+                % domain_len
+        }
+        MultihartScheduleShape::PairwisePingPong => {
+            let pair = hart_id / 2;
+            let pair_edge = if (pair + usize::try_from(epoch).unwrap_or(usize::MAX)) % 2 == 0 {
+                if hart_id % 2 == 0 { 0 } else { max_index }
+            } else if hart_id % 2 == 0 {
+                max_index
+            } else {
+                0
+            };
+            (pair_edge + phase_index) % domain_len
+        }
+        MultihartScheduleShape::ProducerFirst => {
+            if hart_id == 0 {
+                phase_index % domain_len
+            } else {
+                (hart_id.saturating_mul(max_index) / last_hart + phase_index) % domain_len
+            }
+        }
+        MultihartScheduleShape::ConsumerFirst => {
+            if hart_id == 0 {
+                (max_index + phase_index) % domain_len
+            } else {
+                phase_index % domain_len
+            }
+        }
+        MultihartScheduleShape::LateJoin => {
+            let late = hart_id >= cluster_boundary;
+            let epoch_phase = usize::try_from(epoch).unwrap_or(usize::MAX) % domain_len;
+            if late {
+                (max_index + epoch_phase + phase_index) % domain_len
+            } else {
+                (epoch_phase + phase_index) % domain_len
+            }
+        }
+        MultihartScheduleShape::EarlyExit => {
+            let early = hart_id >= cluster_boundary;
+            if early {
+                phase_index % domain_len
+            } else {
+                (max_index + phase_index) % domain_len
+            }
+        }
+        MultihartScheduleShape::OwnerRotation => {
+            let leader = usize::try_from(epoch).unwrap_or(usize::MAX) % hart_count.max(1);
+            if hart_id == leader {
+                phase_index % domain_len
+            } else {
+                (max_index + phase_index + hart_id) % domain_len
+            }
+        }
     };
     raw.min(max_index)
 }
@@ -11912,6 +11991,8 @@ mod tests {
             plan: MultihartSequencePlan {
                 hart_count: 2,
                 schedule: MultihartSchedulePlan {
+                    shape: MultihartScheduleShape::SeededJitter,
+                    completion_owner_hart: 0,
                     launch_order: MultihartLaunchOrder::SeededPermutation,
                     realized_hart_order: Vec::new(),
                     backoff_strategy: MultihartBackoffStrategy::Linear,
@@ -12001,6 +12082,7 @@ mod tests {
             backoff_strategies: vec![strategy],
             epoch_counts: vec![4],
             shapes: vec![MultihartScheduleShape::SeededJitter],
+            completion_owner_harts: Vec::new(),
             max_total_delay_instructions_per_hart: 64,
         };
 
@@ -12064,6 +12146,13 @@ mod tests {
             MultihartScheduleShape::BarrierSkew,
             MultihartScheduleShape::ClusterFirst,
             MultihartScheduleShape::SeededJitter,
+            MultihartScheduleShape::RoundRobin,
+            MultihartScheduleShape::PairwisePingPong,
+            MultihartScheduleShape::ProducerFirst,
+            MultihartScheduleShape::ConsumerFirst,
+            MultihartScheduleShape::LateJoin,
+            MultihartScheduleShape::EarlyExit,
+            MultihartScheduleShape::OwnerRotation,
         ] {
             let config = MultihartSchedulePerturbationConfig {
                 pre_target_delay_counts: vec![0, 1, 2, 4, 8],
@@ -12073,6 +12162,7 @@ mod tests {
                 backoff_strategies: vec![MultihartBackoffStrategy::SeededTable],
                 epoch_counts: vec![2],
                 shapes: vec![shape],
+                completion_owner_harts: Vec::new(),
                 max_total_delay_instructions_per_hart: 64,
             };
             let mut rng = StdRng::seed_from_u64(0x5348_4150_4500_0000 | shape as u64);
@@ -12089,6 +12179,25 @@ mod tests {
                 assert!(total <= 64, "hart {hart} exceeded finite schedule budget");
             }
         }
+    }
+
+    #[test]
+    fn schedule_completion_owner_domain_is_exact_and_bounded() {
+        let mut config = MultihartSchedulePerturbationConfig::default();
+        config.completion_owner_harts = vec![2, 3];
+        config.backoff_strategies = vec![MultihartBackoffStrategy::None];
+        config.shapes = vec![MultihartScheduleShape::Synchronized];
+        for seed in 0..32 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let plan = realize_multihart_schedule(4, &config, &mut rng)
+                .expect("configured owner domain should realize");
+            assert!(matches!(plan.completion_owner_hart, 2 | 3));
+        }
+        config.completion_owner_harts = vec![4];
+        let mut rng = StdRng::seed_from_u64(0);
+        let error = realize_multihart_schedule(4, &config, &mut rng)
+            .expect_err("owner outside the requested hart count must be rejected");
+        assert!(error.to_string().contains("completion_owner_harts"));
     }
 
     #[test]
@@ -12437,6 +12546,7 @@ mod tests {
             backoff_strategies: vec![MultihartBackoffStrategy::Fixed],
             epoch_counts: vec![2],
             shapes: vec![MultihartScheduleShape::SeededJitter],
+            completion_owner_harts: Vec::new(),
             max_total_delay_instructions_per_hart: 32,
         };
         let harts = vec![
@@ -17063,6 +17173,7 @@ mod tests {
                 );
 
                 let expected_edges = match graph {
+                    MultihartInteractionGraph::Path => hart_count - 1,
                     MultihartInteractionGraph::Ring if hart_count == 2 => 1,
                     MultihartInteractionGraph::Ring => hart_count,
                     MultihartInteractionGraph::Star

@@ -3071,11 +3071,47 @@ fn multihart_plan_rejects_duplicate_schedule_points() {
 }
 
 #[test]
+fn multihart_plan_requires_realized_schedule_and_lifecycle_owners_to_match() {
+    let lifecycle = MultihartLifecyclePlan::new(3, 9, 2).expect("valid owner lifecycle");
+    let mut plan = MultihartSequencePlan {
+        hart_count: 3,
+        lifecycle: Some(lifecycle),
+        schedule: MultihartSchedulePlan {
+            completion_owner_hart: 1,
+            realized_hart_order: vec![0, 1, 2],
+            points: vec![MultihartSchedulePoint {
+                hart_id: 0,
+                epoch: 0,
+                phase: MultihartSchedulePhase::Launch,
+                delay_count: 0,
+                strategy: MultihartBackoffStrategy::None,
+            }],
+            epoch_count: 1,
+            max_total_delay_instructions_per_hart: 1,
+            ..MultihartSchedulePlan::default()
+        },
+        generator_loops_are_bounded: true,
+        ..MultihartSequencePlan::default()
+    };
+    let error = plan
+        .validate_execution_contracts()
+        .expect_err("realized schedule and lifecycle owners must agree");
+    assert!(error.contains("does not match schedule owner"), "{error}");
+
+    // A legacy empty schedule is allowed to deserialize with the default
+    // owner field while retaining a pre-existing nonzero lifecycle owner.
+    plan.schedule = MultihartSchedulePlan::default();
+    plan.validate_execution_contracts()
+        .expect("legacy empty schedule remains readable");
+}
+
+#[test]
 fn multihart_plan_validates_persisted_graph_edges() {
     let valid = MultihartSequencePlan {
         hart_count: 4,
         interaction_graph: Some(MultihartInteractionGraph::Tree),
         interaction_graph_edges: vec![(0, 1), (0, 2), (1, 3)],
+        generator_loops_are_bounded: true,
         ..MultihartSequencePlan::default()
     };
     valid

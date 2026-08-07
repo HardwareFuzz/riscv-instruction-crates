@@ -395,6 +395,28 @@ pub enum MultihartScheduleShape {
     ClusterFirst,
     /// Select all phase delays from the configured domain using the seed.
     SeededJitter,
+    /// Give each hart a deterministic turn in hart-id order.  The delay is
+    /// still materialized as a finite local helper stream; this shape never
+    /// waits for another hart to make progress.
+    RoundRobin,
+    /// Alternate pressure between adjacent hart pairs.  Even epochs favor
+    /// the lower member of each pair and odd epochs favor the upper member.
+    PairwisePingPong,
+    /// Release hart zero first and give later harts a bounded trailing delay.
+    ProducerFirst,
+    /// Delay hart zero and release the remaining harts first.  This is the
+    /// inverse of `ProducerFirst` and is useful for consumer-before-publisher
+    /// observations without an unbounded wait.
+    ConsumerFirst,
+    /// Hold higher hart IDs back for a finite prefix before allowing them to
+    /// join the same schedule domain.
+    LateJoin,
+    /// Let higher hart IDs finish their local delay prefix earlier, creating a
+    /// finite early-exit-shaped interleaving without removing any target.
+    EarlyExit,
+    /// Rotate the bounded leader by epoch.  This creates owner/producer
+    /// turnover while retaining a finite, replayable schedule.
+    OwnerRotation,
 }
 
 impl Default for MultihartScheduleShape {
@@ -420,6 +442,10 @@ pub struct MultihartSchedulePoint {
 pub struct MultihartSchedulePlan {
     #[serde(default)]
     pub shape: MultihartScheduleShape,
+    /// The sole hart permitted to publish the successful completion value.
+    /// Older plans omitted this field and therefore default to hart zero.
+    #[serde(default)]
+    pub completion_owner_hart: u32,
     pub launch_order: MultihartLaunchOrder,
     /// Concrete permutation selected for `SeededPermutation` and recorded for
     /// every other launch policy as well.  The enum alone is not enough to
@@ -436,6 +462,7 @@ impl Default for MultihartSchedulePlan {
     fn default() -> Self {
         Self {
             shape: MultihartScheduleShape::default(),
+            completion_owner_hart: 0,
             launch_order: MultihartLaunchOrder::HartIdAscending,
             realized_hart_order: Vec::new(),
             backoff_strategy: MultihartBackoffStrategy::None,
@@ -1381,6 +1408,29 @@ impl MultihartSequencePlan {
         }
         if self.hart_count == 0 {
             return Err("multihart plan hart_count must be nonzero".to_string());
+        }
+        if self.schedule.completion_owner_hart >= self.hart_count {
+            return Err(format!(
+                "schedule completion owner hart {} is outside plan hart_count {}",
+                self.schedule.completion_owner_hart, self.hart_count
+            ));
+        }
+        if let Some(lifecycle) = &self.lifecycle
+            && lifecycle.completion_owner_hart != self.schedule.completion_owner_hart
+        {
+            // Schedules serialized before the owner field was introduced
+            // deserialize to the all-default, empty schedule.  Keep those
+            // legacy plans readable; every realized non-empty schedule must
+            // carry the same owner into its lifecycle.
+            let legacy_schedule = self.schedule.points.is_empty()
+                && self.schedule.realized_hart_order.is_empty()
+                && self.schedule.max_total_delay_instructions_per_hart == 0;
+            if !legacy_schedule {
+                return Err(format!(
+                    "lifecycle completion owner hart {} does not match schedule owner {}",
+                    lifecycle.completion_owner_hart, self.schedule.completion_owner_hart
+                ));
+            }
         }
         let mut graph_edges = BTreeSet::new();
         for &(left, right) in &self.interaction_graph_edges {
