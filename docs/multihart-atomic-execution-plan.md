@@ -932,3 +932,34 @@ This slice does not claim PMA, RVWMO, cache-coherence, IPI delivery or timing
 correctness.  Those remain explicit platform/model domains in the subsequent
 family adapters.  A missing contract is therefore reportable rather than
 silently converted into a functional PASS.
+
+## 2026-08-07：进一步增加的有界多 hart 压力族
+
+在不改变已有 pair/hotspot 分母、不把 Spike 交错当成模型 oracle 的前提下，
+`main@0110ffcc442b0047b3fa16cb5ea333a923e0be65` 将 typed litmus schema 更新为
+`rvwmo-litmus-schema-v4`，增加四个由 instruction-crates 生成、由 fuzz harness 只负责装配和
+Spike 终止性检查的场景：
+
+1. **AmoSwapContention**：两个 hart 对同一自然对齐 word 执行 `AMOSWAP.W.AQRL`，随后各自只做一次
+   load readback。它专门覆盖 AMOSWAP 的旧值返回和写入路径，不再让 AMOADD/AMOCAS 代表所有 AMO。
+2. **AmoLogicalContention**：四个 hart 使用四个不同的普通 AMO opcode
+   (`AMOAND.W`、`AMOOR.W`、`AMOXOR.W`、`AMOMAXU.W`) 对同一 word 做一次 RMW，再 readback。目标
+   opcode 必须全部保留，不能把失败或能力缺口替换成 AMOADD。
+3. **SeqlockSnapshot**：writer 的 sequence/data/sequence 与 reader 的 sequence/data/sequence
+   形成有限发布/快照形状。reader 不重试、不等待奇偶值，所有观察值只记录；这样可以增加 store-buffer、
+   fence 和读写重叠压力而不把退出性绑定到某一次交错。
+4. **AbaCasContention**：一个 writer 产生同地址 A→B→A，第二个 hart 执行原始 `AMOCAS.W.AQRL`，
+   第三个 hart 做一次 readback。CAS 成功、失败以及观察值都不是 completion 条件，三个 hart 都独立
+   进入 marker/退出。
+
+每个新族都满足同一终止性合同：
+
+- instruction-crates 返回 canonical typed opcode、hart 数和精确 `I`/`Zaamo`/`Zacas` 扩展集合；
+- harness 不推断或补齐依赖，不修改寄存器/地址，不把非零 CAS/SC 结果当作成功条件；
+- 每个 stream 的 target 数固定且不含无界 branch/jump/wait；外层 ready/done/marker 仍使用有界倒计时；
+- Spike 只验证目标退休、marker 到达和 sole-owner `tohost=1`，`Zalasr`/`Ztso` 能力差距保留为明确状态。
+
+对这四个族的 8 个 RV32/RV64 scenario 已使用 Spike 实测：8/8 PASS，58 个全量 v4 litmus scenario
+整体为 54 PASS、2 `ASSEMBLER_UNSUPPORTED`（Zalasr）、2 `SPIKE_UNSUPPORTED`（Ztso），无 timeout、
+marker 丢失或 normal-exit failure。该结果是执行/退出证据，不是 RVWMO、cache coherence 或原子
+linearization 的正确性证明。
