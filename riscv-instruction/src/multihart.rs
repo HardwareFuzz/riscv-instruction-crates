@@ -171,7 +171,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::LrScMultiWriter
         | MultihartLitmusFamily::TreeReduction
         | MultihartLitmusFamily::StoreForwarding
-        | MultihartLitmusFamily::AmoMinMaxContention => {
+        | MultihartLitmusFamily::AmoMinMaxContention
+        | MultihartLitmusFamily::LrScReservationAlias => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -483,6 +484,23 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zicsr"],
         ),
+        // The victim reserves `litmus_a`; the two finite writers touch
+        // `litmus_b`, which the typed plan marks as a distinct object in the
+        // same cache-line/reservation-set topology.  No SC result controls
+        // progress, so implementations with a larger or smaller reservation
+        // set still have a bounded executable capsule.
+        MultihartLitmusFamily::LrScReservationAlias => (
+            vec![
+                vec![
+                    "lr.w.aq x6, (x14)",
+                    "sc.w.rl x8, x5, (x14)",
+                    "lw x9, 0(x14)",
+                ],
+                vec![sw_b],
+                vec!["amoadd.w.aqrl x10, x5, (x15)"],
+            ],
+            vec!["I", "Zaamo", "Zalrsc", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -568,7 +586,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::LrScMultiWriter
         | MultihartLitmusFamily::TreeReduction
         | MultihartLitmusFamily::StoreForwarding
-        | MultihartLitmusFamily::AmoMinMaxContention => vec![
+        | MultihartLitmusFamily::AmoMinMaxContention
+        | MultihartLitmusFamily::LrScReservationAlias => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -662,11 +681,14 @@ pub fn build_multihart_litmus_plan(
                 format!("cannot build {} lifecycle: {error}", family.model_name()),
             )
         })?;
+    let address_topology = (family == MultihartLitmusFamily::LrScReservationAlias)
+        .then_some(MultihartAddressTopology::SameCacheLine);
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v7".to_string(),
+        model_version: "rvwmo-litmus-schema-v8".to_string(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
+        address_topology,
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
             .into_iter()
@@ -11569,7 +11591,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v7");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v8");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -11583,6 +11605,14 @@ mod tests {
                     .all(|edge| edge.waiter_hart_id != edge.awaited_hart_id)
             );
             assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
+            if family == MultihartLitmusFamily::LrScReservationAlias {
+                assert_eq!(
+                    plan.address_topology,
+                    Some(MultihartAddressTopology::SameCacheLine)
+                );
+            } else {
+                assert_eq!(plan.address_topology, None);
+            }
             assert!(!plan.expected_outcome_classes.is_empty());
             for hart in &plan.target_opcodes {
                 for opcode in hart {
@@ -11699,6 +11729,28 @@ mod tests {
         assert_eq!(opcodes.len(), 4);
         assert!(opcodes.iter().any(|opcode| opcode.contains("amomin")));
         assert!(opcodes.iter().any(|opcode| opcode.contains("amomax")));
+
+        let alias = build_multihart_litmus_plan(MultihartLitmusFamily::LrScReservationAlias)
+            .expect("reservation-alias plan");
+        assert_eq!(alias.hart_count, 3);
+        assert_eq!(
+            alias.exact_requested_extension_set,
+            ["I", "Zaamo", "Zalrsc", "Zicsr"]
+        );
+        assert_eq!(
+            alias.address_topology,
+            Some(MultihartAddressTopology::SameCacheLine)
+        );
+        assert!(
+            alias.target_opcodes[0]
+                .iter()
+                .any(|opcode| opcode.starts_with("lr.w"))
+        );
+        assert!(
+            alias.target_opcodes[2]
+                .iter()
+                .any(|opcode| opcode.starts_with("amoadd"))
+        );
     }
 
     #[test]

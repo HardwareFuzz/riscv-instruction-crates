@@ -144,10 +144,14 @@ pub enum MultihartLitmusFamily {
     /// aligned word.  This keeps the min/max opcode class distinct from the
     /// logical-AMO family instead of letting AMOADD/AMOMAXU stand in for it.
     AmoMinMaxContention,
+    /// A finite LR/SC victim is interfered with by writers to a distinct
+    /// object in the same declared cache-line/reservation-set topology.  The
+    /// generator records the topology explicitly; SC success is record-only.
+    LrScReservationAlias,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -185,6 +189,7 @@ impl MultihartLitmusFamily {
         Self::TreeReduction,
         Self::StoreForwarding,
         Self::AmoMinMaxContention,
+        Self::LrScReservationAlias,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -199,7 +204,10 @@ impl MultihartLitmusFamily {
             | Self::TreeReduction
             | Self::AmoLogicalContention
             | Self::AmoMinMaxContention => 4,
-            Self::AbaCasContention | Self::TicketHandoff | Self::LrScMultiWriter => 3,
+            Self::AbaCasContention
+            | Self::TicketHandoff
+            | Self::LrScMultiWriter
+            | Self::LrScReservationAlias => 3,
             _ => 2,
         }
     }
@@ -243,6 +251,7 @@ impl MultihartLitmusFamily {
             Self::TreeReduction => "TREE-REDUCTION",
             Self::StoreForwarding => "STORE-FORWARDING",
             Self::AmoMinMaxContention => "AMO-MIN-MAX-CONTENTION",
+            Self::LrScReservationAlias => "LR-SC-RESERVATION-ALIAS",
         }
     }
 }
@@ -388,6 +397,12 @@ pub struct MultihartLitmusPlan {
     /// unbounded wait/exit protocol or silently change the completion owner.
     #[serde(default)]
     pub lifecycle: Option<MultihartLifecyclePlan>,
+    /// Optional relationship for families whose correctness-sensitive
+    /// address geometry is part of the typed strategy.  `None` preserves the
+    /// legacy two-object litmus layout; a value must be honored by the
+    /// renderer and may not be silently replaced with another topology.
+    #[serde(default)]
+    pub address_topology: Option<MultihartAddressTopology>,
     #[serde(default)]
     pub ordering_variant: MultihartLitmusOrderingVariant,
     /// Exact target ISA contract.  Consumers must pass this set unchanged to

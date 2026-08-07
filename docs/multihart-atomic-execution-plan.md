@@ -5,7 +5,7 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-当前可复现 pin 为 `riscv-instruction-crates/main@114a878f047989ec286c909633b502f15f086353`，Unified DB
+当前可复现 pin 为 `riscv-instruction-crates/main@a0d0868cb8543f6ef91631a7b947ca8721b0dcec`，Unified DB
 冻结为 `main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
 文中后续明确标注为 `2182be2` 的数字是历史设计基线；当前可执行分母和 Spike 证据以
 `riscv_fuzz_test/docs/catalog-audit-latest-e909b6c9.md` 与
@@ -1039,3 +1039,20 @@ NORMAL_EXIT_FAILED:            0
 新增的 `StoreForwarding` RV32/RV64 和 `AmoMinMaxContention` RV32/RV64 四个 scenario 全部为
 `PASS`。这份证据仍然只说明 typed target 能够退休、marker 可达且 Spike 正常退出；不把某次
 interleaving 当作 store-forwarding、AMO linearization 或 RVWMO 正确性的完整证明。
+
+## 2026-08-07：显式 reservation-set alias family
+
+schema v8 继续把 reservation-set 相关的地址关系从普通同地址竞争中分离出来，新增
+`LrScReservationAlias` 三 hart family：
+
+- hart 0：`lr.w.aq`、`sc.w.rl`、readback，SC status 只进入 record-only 域；
+- hart 1：对第二个自然对齐 word 做一次 plain store；
+- hart 2：对第二个自然对齐 word 做一次 `amoadd.w.aqrl`；
+- 两个 word 在 typed plan 中明确标为 `SameCacheLine`，renderer 将其放在同一自然对齐 cache-line
+  中，但不把第二个对象改成第一个对象，也不假设所有实现的 reservation granule 相同。
+
+该 family 的 exact extension set 为 `I + Zaamo + Zalrsc + Zicsr`。它不要求 SC 必须成功，也不把
+某个 peer 必须先写入作为退出条件；无论 reservation granule 或 interleaving 如何变化，所有 target、
+marker 和 sole-owner exit 仍沿统一有界 lifecycle 完成。地址拓扑现在作为
+`MultihartLitmusPlan.address_topology` 和 scenario JSON 的 typed 字段保存，不能由 fuzz harness
+根据 assembly 文本猜测或静默换成 `SameAddress`。
