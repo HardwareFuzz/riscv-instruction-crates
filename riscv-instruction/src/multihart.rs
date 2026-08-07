@@ -8626,6 +8626,11 @@ where
             };
             block = next;
         }
+        if candidates.is_empty() && std::env::var_os("RISCV_DEBUG_HOTSPOT").is_some() {
+            eprintln!(
+                "different-cache-line candidate miss: anchor={anchor_effective:#x}/{anchor_width} target_width={target_width} offset={target_offset} range={range:#x?} alignment={alignment} source_block={source_block:#x}",
+            );
+        }
         return candidates;
     }
 

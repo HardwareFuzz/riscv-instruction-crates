@@ -5,7 +5,7 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-当前可复现 pin 为 `riscv-instruction-crates/main@ef74c3489d7ad0f0b97017f5a20c87dc0f9f164c`，Unified DB
+当前可复现 pin 为 `riscv-instruction-crates/main@5b6da566`，Unified DB
 冻结为 `main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
 文中后续明确标注为 `2182be2` 的数字是历史设计基线；当前可执行分母和 Spike 证据以
 `riscv_fuzz_test/docs/catalog-audit-latest-e909b6c9.md` 与
