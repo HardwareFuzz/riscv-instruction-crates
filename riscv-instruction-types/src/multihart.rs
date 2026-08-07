@@ -370,6 +370,39 @@ pub enum MultihartSchedulePhase {
     Completion,
 }
 
+/// Deterministic finite schedule shape used to skew hart progress.  A shape
+/// changes only the order and bounded delay of helper NOPs; it never changes,
+/// removes, or duplicates an original typed target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MultihartScheduleShape {
+    /// All harts receive the same phase delay.
+    Synchronized,
+    /// Later hart IDs receive larger bounded delays.
+    AscendingSkew,
+    /// Earlier hart IDs receive larger bounded delays.
+    DescendingSkew,
+    /// Alternate the smallest and largest delay across hart IDs.
+    AlternatingEdges,
+    /// Keep one hart ahead for a bounded burst before releasing the others.
+    BurstByHart,
+    /// Progress in a forward wave and then a reverse wave.
+    Wavefront,
+    /// One hart remains a bounded convoy leader while others trail it.
+    Convoy,
+    /// Increase delays at each epoch to create a finite barrier-like skew.
+    BarrierSkew,
+    /// Apply the same bounded skew independently within two hart clusters.
+    ClusterFirst,
+    /// Select all phase delays from the configured domain using the seed.
+    SeededJitter,
+}
+
+impl Default for MultihartScheduleShape {
+    fn default() -> Self {
+        Self::SeededJitter
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartSchedulePoint {
     pub hart_id: u32,
@@ -385,6 +418,8 @@ pub struct MultihartSchedulePoint {
 /// finite and replayable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultihartSchedulePlan {
+    #[serde(default)]
+    pub shape: MultihartScheduleShape,
     pub launch_order: MultihartLaunchOrder,
     /// Concrete permutation selected for `SeededPermutation` and recorded for
     /// every other launch policy as well.  The enum alone is not enough to
@@ -400,6 +435,7 @@ pub struct MultihartSchedulePlan {
 impl Default for MultihartSchedulePlan {
     fn default() -> Self {
         Self {
+            shape: MultihartScheduleShape::default(),
             launch_order: MultihartLaunchOrder::HartIdAscending,
             realized_hart_order: Vec::new(),
             backoff_strategy: MultihartBackoffStrategy::None,
@@ -1219,6 +1255,12 @@ pub struct MultihartSequencePlan {
     pub schedule: MultihartSchedulePlan,
     #[serde(default)]
     pub interaction_graph: Option<MultihartInteractionGraph>,
+    /// Concrete undirected graph edges realized for the selected strategy.
+    /// Persisting the edge list makes replay independent of the graph
+    /// implementation and prevents a consumer from reconstructing a
+    /// different topology from the enum alone.
+    #[serde(default)]
+    pub interaction_graph_edges: Vec<(u32, u32)>,
     pub original_slot_counts: Vec<usize>,
     pub final_slot_counts: Vec<usize>,
     pub target_interaction_count: usize,
@@ -1339,6 +1381,53 @@ impl MultihartSequencePlan {
         }
         if self.hart_count == 0 {
             return Err("multihart plan hart_count must be nonzero".to_string());
+        }
+        let mut graph_edges = BTreeSet::new();
+        for &(left, right) in &self.interaction_graph_edges {
+            if left >= self.hart_count || right >= self.hart_count || left == right {
+                return Err(format!(
+                    "interaction graph edge ({left}, {right}) is outside hart_count {} or is a self-edge",
+                    self.hart_count
+                ));
+            }
+            let canonical = if left < right {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if !graph_edges.insert(canonical) {
+                return Err(format!(
+                    "interaction graph contains duplicate edge ({}, {})",
+                    canonical.0, canonical.1
+                ));
+            }
+        }
+        if self.hart_count > 1
+            && self.interaction_graph.is_some()
+            && !self.interaction_graph_edges.is_empty()
+        {
+            let mut reached = BTreeSet::from([0_u32]);
+            loop {
+                let before = reached.len();
+                for &(left, right) in &self.interaction_graph_edges {
+                    if reached.contains(&left) {
+                        reached.insert(right);
+                    }
+                    if reached.contains(&right) {
+                        reached.insert(left);
+                    }
+                }
+                if reached.len() == before {
+                    break;
+                }
+            }
+            if reached.len() != self.hart_count as usize {
+                return Err(format!(
+                    "interaction graph reaches {} of {} harts",
+                    reached.len(),
+                    self.hart_count
+                ));
+            }
         }
         for (name, counts) in [
             ("original_slot_counts", &self.original_slot_counts),
@@ -1554,6 +1643,23 @@ impl MultihartSequencePlan {
                                     | MultihartMemoryAccessClass::AcquireLoad
                             )
                         })
+                }
+                MultihartHotspotScenario::MixedWidthPlainReaders => {
+                    reader_count == group.members.len()
+                        && group.members.iter().all(|member| {
+                            matches!(
+                                member.memory_class,
+                                MultihartMemoryAccessClass::PlainLoad
+                                    | MultihartMemoryAccessClass::AcquireLoad
+                            )
+                        })
+                        && group
+                            .members
+                            .iter()
+                            .map(|member| member.access_width_bytes)
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            >= 2
                 }
                 MultihartHotspotScenario::ReleaseSequence => {
                     publisher_count == 1

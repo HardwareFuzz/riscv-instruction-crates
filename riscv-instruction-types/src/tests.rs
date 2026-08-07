@@ -3069,3 +3069,34 @@ fn multihart_plan_rejects_duplicate_schedule_points() {
     plan.validate_execution_contracts()
         .expect("an empty schedule remains a valid finite schedule");
 }
+
+#[test]
+fn multihart_plan_validates_persisted_graph_edges() {
+    let valid = MultihartSequencePlan {
+        hart_count: 4,
+        interaction_graph: Some(MultihartInteractionGraph::Tree),
+        interaction_graph_edges: vec![(0, 1), (0, 2), (1, 3)],
+        ..MultihartSequencePlan::default()
+    };
+    valid
+        .validate_execution_contracts()
+        .expect("connected graph edges should validate");
+
+    let duplicate = MultihartSequencePlan {
+        interaction_graph_edges: vec![(0, 1), (1, 0)],
+        ..valid.clone()
+    };
+    let error = duplicate
+        .validate_execution_contracts()
+        .expect_err("duplicate undirected edges must be rejected");
+    assert!(error.contains("duplicate edge"), "{error}");
+
+    let disconnected = MultihartSequencePlan {
+        interaction_graph_edges: vec![(0, 1), (2, 3)],
+        ..valid
+    };
+    let error = disconnected
+        .validate_execution_contracts()
+        .expect_err("disconnected graph edges must be rejected");
+    assert!(error.contains("reaches 2 of 4"), "{error}");
+}

@@ -35,10 +35,10 @@ use riscv_instruction_types::{
     MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract,
     MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartPropertyFamily,
     MultihartPropertyPlan, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
-    MultihartSchedulePlan, MultihartSchedulePoint, MultihartSequenceConfig, MultihartSequencePlan,
-    PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering,
-    RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage,
-    RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    MultihartSchedulePlan, MultihartSchedulePoint, MultihartScheduleShape, MultihartSequenceConfig,
+    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
+    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
+    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
     StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
     ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
     XLenImmediate,
@@ -8975,6 +8975,9 @@ fn hotspot_role_patterns(
         MultihartHotspotScenario::ManyPlainReaders => {
             vec![vec![HotspotRole::Reader; participant_count]]
         }
+        MultihartHotspotScenario::MixedWidthPlainReaders => {
+            vec![vec![HotspotRole::Reader; participant_count]]
+        }
         MultihartHotspotScenario::ReleaseSequence => {
             if participant_count < 3 {
                 Vec::new()
@@ -9424,6 +9427,7 @@ where
         if matches!(
             scenario,
             MultihartHotspotScenario::MixedWidthPlainWriters
+                | MultihartHotspotScenario::MixedWidthPlainReaders
                 | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
         ) && distinct_widths < 2
         {
@@ -9591,6 +9595,7 @@ where
                     if matches!(
                         requested_scenario,
                         MultihartHotspotScenario::MixedWidthPlainWriters
+                            | MultihartHotspotScenario::MixedWidthPlainReaders
                             | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters
                     ) && !matches!(
                         topology,
@@ -10469,6 +10474,10 @@ where
         hart_count,
         schedule,
         interaction_graph: Some(interaction_graph),
+        interaction_graph_edges: edges
+            .iter()
+            .map(|&(left, right)| (left as u32, right as u32))
+            .collect(),
         original_slot_counts,
         final_slot_counts: scheduled.harts.iter().map(Vec::len).collect(),
         target_interaction_count,
@@ -10607,6 +10616,49 @@ fn interaction_graph_edges<R: rand::Rng>(
                 .map(|index| canonical(vertices[index], vertices[rng.random_range(0..index)]))
                 .collect()
         }
+        MultihartInteractionGraph::Tree => (1..hart_count)
+            .map(|hart| canonical(hart, (hart - 1) / 2))
+            .collect(),
+        MultihartInteractionGraph::TwoClusterBridge => {
+            if hart_count < 2 {
+                Vec::new()
+            } else {
+                let left_count = hart_count.div_ceil(2);
+                let mut cluster_edges = Vec::with_capacity(hart_count);
+                for hart in 1..left_count {
+                    cluster_edges.push(canonical(hart - 1, hart));
+                }
+                for hart in (left_count + 1)..hart_count {
+                    cluster_edges.push(canonical(hart - 1, hart));
+                }
+                // The two chains are joined by exactly one bridge.  For a
+                // two-hart program this is the only edge.
+                cluster_edges.push(canonical(left_count - 1, left_count));
+                cluster_edges
+            }
+        }
+        MultihartInteractionGraph::Mesh => {
+            if hart_count < 2 {
+                Vec::new()
+            } else {
+                let rows = (hart_count as f64).sqrt().floor() as usize;
+                let rows = rows.max(1);
+                let columns = hart_count.div_ceil(rows);
+                let mut mesh = Vec::new();
+                for hart in 0..hart_count {
+                    let row = hart / columns;
+                    let column = hart % columns;
+                    if column + 1 < columns && hart + 1 < hart_count {
+                        mesh.push(canonical(hart, hart + 1));
+                    }
+                    let below = hart + columns;
+                    if row + 1 < rows && below < hart_count {
+                        mesh.push(canonical(hart, below));
+                    }
+                }
+                mesh
+            }
+        }
     };
     edges.sort_unstable();
     edges.dedup();
@@ -10631,6 +10683,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
     rng: &mut R,
 ) -> Result<MultihartSchedulePlan, RandomGenerationError> {
     config.validate()?;
+    let shape = config.shapes[rng.random_range(0..config.shapes.len())];
     let launch_order = config.launch_orders[rng.random_range(0..config.launch_orders.len())];
     let backoff_strategy =
         config.backoff_strategies[rng.random_range(0..config.backoff_strategies.len())];
@@ -10701,11 +10754,28 @@ fn realize_multihart_schedule<R: rand::Rng>(
             ];
             for (phase, domain) in domains {
                 let phase_index = phase_index(phase);
+                let preferred_index = schedule_shape_index(
+                    shape,
+                    hart_id as usize,
+                    hart_count as usize,
+                    epoch,
+                    phase_index,
+                    domain.len(),
+                );
                 let delay = match backoff_strategy {
                     MultihartBackoffStrategy::None => 0,
                     MultihartBackoffStrategy::SeededTable => {
-                        select_seeded_delay(domain, per_hart_delay[index], rng).ok_or_else(
-                            || {
+                        if shape == MultihartScheduleShape::SeededJitter {
+                            select_seeded_delay(domain, per_hart_delay[index], rng)
+                        } else {
+                            select_shaped_delay(
+                                domain,
+                                preferred_index,
+                                per_hart_delay[index],
+                                maximum,
+                            )
+                        }
+                        .ok_or_else(|| {
                                 RandomGenerationError::new(
                                     "multihart schedule",
                                     format!(
@@ -10713,8 +10783,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
                                         maximum.saturating_sub(per_hart_delay[index])
                                     ),
                                 )
-                            },
-                        )?
+                            })?
                     }
                     MultihartBackoffStrategy::Fixed => {
                         if let Some(value) = fixed_values[index][phase_index] {
@@ -10736,11 +10805,24 @@ fn realize_multihart_schedule<R: rand::Rng>(
                                 .saturating_sub(per_hart_delay[index])
                                 .checked_div(occurrences.max(1))
                                 .unwrap_or_default();
-                            let candidates = domain
-                                .iter()
-                                .copied()
-                                .filter(|value| u64::from(*value) <= per_occurrence_budget)
-                                .collect::<Vec<_>>();
+                            let candidates = if shape == MultihartScheduleShape::SeededJitter {
+                                domain
+                                    .iter()
+                                    .copied()
+                                    .filter(|value| u64::from(*value) <= per_occurrence_budget)
+                                    .collect::<Vec<_>>()
+                            } else {
+                                domain
+                                    .iter()
+                                    .copied()
+                                    .enumerate()
+                                    .filter(|(candidate_index, value)| {
+                                        *candidate_index <= preferred_index
+                                            && u64::from(*value) <= per_occurrence_budget
+                                    })
+                                    .map(|(_, value)| value)
+                                    .collect::<Vec<_>>()
+                            };
                             let value = (if candidates.is_empty() {
                                 None
                             } else {
@@ -10764,7 +10846,11 @@ fn realize_multihart_schedule<R: rand::Rng>(
                     MultihartBackoffStrategy::Linear
                     | MultihartBackoffStrategy::BoundedExponential => {
                         let base = *base_indices[index][phase_index].get_or_insert_with(|| {
-                            rng.random_range(0..domain.len())
+                            if shape == MultihartScheduleShape::SeededJitter {
+                                rng.random_range(0..domain.len())
+                            } else {
+                                preferred_index
+                            }
                         });
                         let growth = match backoff_strategy {
                             MultihartBackoffStrategy::Linear => usize::try_from(epoch)
@@ -10816,6 +10902,7 @@ fn realize_multihart_schedule<R: rand::Rng>(
         }
     }
     Ok(MultihartSchedulePlan {
+        shape,
         launch_order,
         realized_hart_order: order.into_iter().map(|hart| hart as u32).collect(),
         backoff_strategy,
@@ -10823,6 +10910,87 @@ fn realize_multihart_schedule<R: rand::Rng>(
         points,
         max_total_delay_instructions_per_hart: config.max_total_delay_instructions_per_hart,
     })
+}
+
+fn schedule_shape_index(
+    shape: MultihartScheduleShape,
+    hart_id: usize,
+    hart_count: usize,
+    epoch: u32,
+    phase_index: usize,
+    domain_len: usize,
+) -> usize {
+    if domain_len == 0 {
+        return 0;
+    }
+    let max_index = domain_len - 1;
+    let last_hart = hart_count.saturating_sub(1).max(1);
+    let cluster_boundary = hart_count.div_ceil(2);
+    let raw = match shape {
+        MultihartScheduleShape::Synchronized => {
+            (usize::try_from(epoch).unwrap_or(usize::MAX) + phase_index) % domain_len
+        }
+        MultihartScheduleShape::AscendingSkew => {
+            (hart_id.saturating_mul(max_index) / last_hart + phase_index) % domain_len
+        }
+        MultihartScheduleShape::DescendingSkew => {
+            ((last_hart.saturating_sub(hart_id)).saturating_mul(max_index) / last_hart
+                + phase_index)
+                % domain_len
+        }
+        MultihartScheduleShape::AlternatingEdges => {
+            let edge = if hart_id % 2 == 0 { 0 } else { max_index };
+            (edge + phase_index + usize::try_from(epoch).unwrap_or(usize::MAX)) % domain_len
+        }
+        MultihartScheduleShape::BurstByHart => {
+            if hart_id == 0 {
+                max_index
+            } else {
+                (phase_index + usize::try_from(epoch).unwrap_or(usize::MAX)) % domain_len
+            }
+        }
+        MultihartScheduleShape::Wavefront => {
+            (hart_id + usize::try_from(epoch).unwrap_or(usize::MAX) + phase_index) % domain_len
+        }
+        MultihartScheduleShape::Convoy => {
+            let leader = (usize::try_from(epoch).unwrap_or(usize::MAX) / 2) % hart_count.max(1);
+            if hart_id == leader {
+                max_index
+            } else {
+                (phase_index + hart_id) % domain_len
+            }
+        }
+        MultihartScheduleShape::BarrierSkew => {
+            (usize::try_from(epoch)
+                .unwrap_or(usize::MAX)
+                .saturating_add(phase_index)
+                .saturating_mul(max_index.max(1)))
+                % domain_len
+        }
+        MultihartScheduleShape::ClusterFirst => {
+            let right_cluster = hart_id >= cluster_boundary;
+            let cluster_bias = if right_cluster { max_index } else { 0 };
+            (cluster_bias + phase_index) % domain_len
+        }
+        MultihartScheduleShape::SeededJitter => 0,
+    };
+    raw.min(max_index)
+}
+
+fn select_shaped_delay(
+    domain: &[u32],
+    preferred_index: usize,
+    used: u64,
+    maximum: u64,
+) -> Option<u32> {
+    let remaining = maximum.saturating_sub(used);
+    domain
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(index, value)| *index <= preferred_index && u64::from(*value) <= remaining)
+        .map(|(_, value)| value)
+        .next_back()
 }
 
 fn ratio_count(total: usize, ratio: f64) -> usize {
@@ -11721,8 +11889,8 @@ mod tests {
         CrossHartZawrsScenario, IsaDecodeContext, IsaProfile, MemoryAccessConfig,
         MultihartAddressTopology, MultihartBackoffStrategy, MultihartHotspotConfig,
         MultihartLaunchOrder, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
-        MultihartSchedulePlan, MultihartSchedulePoint, MultihartSequenceConfig, PseudoInstruction,
-        RandomConfig, XLenImmediate,
+        MultihartSchedulePlan, MultihartSchedulePoint, MultihartScheduleShape,
+        MultihartSequenceConfig, PseudoInstruction, RandomConfig, XLenImmediate,
     };
 
     use super::*;
@@ -11832,6 +12000,7 @@ mod tests {
             launch_orders: vec![MultihartLaunchOrder::HartIdAscending],
             backoff_strategies: vec![strategy],
             epoch_counts: vec![4],
+            shapes: vec![MultihartScheduleShape::SeededJitter],
             max_total_delay_instructions_per_hart: 64,
         };
 
@@ -11878,6 +12047,46 @@ mod tests {
                         .collect::<Vec<_>>();
                     assert!(values.windows(2).all(|window| window[0] == window[1]));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn schedule_shapes_are_recorded_and_finite() {
+        for shape in [
+            MultihartScheduleShape::Synchronized,
+            MultihartScheduleShape::AscendingSkew,
+            MultihartScheduleShape::DescendingSkew,
+            MultihartScheduleShape::AlternatingEdges,
+            MultihartScheduleShape::BurstByHart,
+            MultihartScheduleShape::Wavefront,
+            MultihartScheduleShape::Convoy,
+            MultihartScheduleShape::BarrierSkew,
+            MultihartScheduleShape::ClusterFirst,
+            MultihartScheduleShape::SeededJitter,
+        ] {
+            let config = MultihartSchedulePerturbationConfig {
+                pre_target_delay_counts: vec![0, 1, 2, 4, 8],
+                between_target_delay_counts: vec![0, 1, 2, 4, 8],
+                post_target_delay_counts: vec![0, 1, 2, 4, 8],
+                launch_orders: vec![MultihartLaunchOrder::HartIdAscending],
+                backoff_strategies: vec![MultihartBackoffStrategy::SeededTable],
+                epoch_counts: vec![2],
+                shapes: vec![shape],
+                max_total_delay_instructions_per_hart: 64,
+            };
+            let mut rng = StdRng::seed_from_u64(0x5348_4150_4500_0000 | shape as u64);
+            let plan = realize_multihart_schedule(4, &config, &mut rng)
+                .expect("finite schedule shape should realize");
+            assert_eq!(plan.shape, shape);
+            for hart in 0..4 {
+                let total: u64 = plan
+                    .points
+                    .iter()
+                    .filter(|point| point.hart_id == hart)
+                    .map(|point| u64::from(point.delay_count))
+                    .sum();
+                assert!(total <= 64, "hart {hart} exceeded finite schedule budget");
             }
         }
     }
@@ -12227,6 +12436,7 @@ mod tests {
             launch_orders: vec![MultihartLaunchOrder::SeededPermutation],
             backoff_strategies: vec![MultihartBackoffStrategy::Fixed],
             epoch_counts: vec![2],
+            shapes: vec![MultihartScheduleShape::SeededJitter],
             max_total_delay_instructions_per_hart: 32,
         };
         let harts = vec![
@@ -12555,6 +12765,15 @@ mod tests {
                     "lb x9, 0(x5)",
                     "lhu x10, 0(x5)",
                     "ld x11, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::MixedWidthPlainReaders,
+                [
+                    "ld x8, 0(x5)",
+                    "lh x9, 0(x5)",
+                    "lb x10, 0(x5)",
+                    "lw x11, 0(x5)",
                 ],
             ),
             (
@@ -16853,6 +17072,21 @@ mod tests {
                         left_count * (hart_count - left_count)
                     }
                     MultihartInteractionGraph::AllPairs => hart_count * (hart_count - 1) / 2,
+                    MultihartInteractionGraph::Tree
+                    | MultihartInteractionGraph::TwoClusterBridge => hart_count - 1,
+                    MultihartInteractionGraph::Mesh => {
+                        let rows = (hart_count as f64).sqrt().floor() as usize;
+                        let rows = rows.max(1);
+                        let columns = hart_count.div_ceil(rows);
+                        (0..hart_count)
+                            .map(|hart| {
+                                let row = hart / columns;
+                                let column = hart % columns;
+                                usize::from(column + 1 < columns && hart + 1 < hart_count)
+                                    + usize::from(row + 1 < rows && hart + columns < hart_count)
+                            })
+                            .sum()
+                    }
                 };
                 assert_eq!(edges.len(), expected_edges, "{graph:?}, N={hart_count}");
 

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{MultihartBackoffStrategy, MultihartLaunchOrder, RandomGenerationError};
+use crate::{
+    MultihartBackoffStrategy, MultihartLaunchOrder, MultihartScheduleShape, RandomGenerationError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum XLen {
@@ -543,6 +545,10 @@ pub enum MultihartHotspotScenario {
     /// load-to-load forwarding pressure without making any value publication
     /// assumption.
     ManyPlainReaders,
+    /// Every member is a plain/acquire load observer and the realized group
+    /// must contain at least two fixed access widths.  This isolates mixed
+    /// byte-lane read pressure from publisher/reader scenarios.
+    MixedWidthPlainReaders,
     /// One publisher, one AMO/CAS RMW, and one or more readers on one shared
     /// object.  This models a finite release-sequence-shaped handoff while
     /// leaving the observed value as record-only.
@@ -1781,7 +1787,7 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
@@ -1793,6 +1799,7 @@ impl MultihartHotspotScenario {
         Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
         Self::ManyPlainReaders,
+        Self::MixedWidthPlainReaders,
         Self::ReleaseSequence,
         Self::ReleaseSequenceRelay,
         Self::AnyMemory,
@@ -1956,15 +1963,29 @@ pub enum MultihartInteractionGraph {
     Bipartite,
     /// A seeded random spanning tree; connected but cheaper than all-pairs.
     RandomConnected,
+    /// A deterministic heap-shaped parent/child tree.  Hart zero is the
+    /// root and each hart `n > 0` is connected to `(n - 1) / 2`.
+    Tree,
+    /// Two deterministic clusters, each internally connected as a chain,
+    /// joined by exactly one bridge edge.  This keeps local traffic and
+    /// inter-cluster traffic distinguishable in the typed plan.
+    TwoClusterBridge,
+    /// A deterministic two-dimensional grid.  Rows and columns are chosen
+    /// from the hart count and incomplete final rows are allowed; every
+    /// existing hart remains connected through its nearest valid neighbours.
+    Mesh,
 }
 
 impl MultihartInteractionGraph {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Ring,
         Self::Star,
         Self::AllPairs,
         Self::Bipartite,
         Self::RandomConnected,
+        Self::Tree,
+        Self::TwoClusterBridge,
+        Self::Mesh,
     ];
 }
 
@@ -2016,6 +2037,8 @@ pub struct MultihartSchedulePerturbationConfig {
     pub backoff_strategies: Vec<MultihartBackoffStrategy>,
     #[serde(default = "MultihartSchedulePerturbationConfig::default_epoch_counts")]
     pub epoch_counts: Vec<u32>,
+    #[serde(default = "MultihartSchedulePerturbationConfig::default_shapes")]
+    pub shapes: Vec<MultihartScheduleShape>,
     #[serde(default = "MultihartSchedulePerturbationConfig::default_max_total_delay")]
     pub max_total_delay_instructions_per_hart: u32,
 }
@@ -2048,6 +2071,21 @@ impl MultihartSchedulePerturbationConfig {
 
     fn default_epoch_counts() -> Vec<u32> {
         vec![1, 2, 4, 8]
+    }
+
+    fn default_shapes() -> Vec<MultihartScheduleShape> {
+        vec![
+            MultihartScheduleShape::Synchronized,
+            MultihartScheduleShape::AscendingSkew,
+            MultihartScheduleShape::DescendingSkew,
+            MultihartScheduleShape::AlternatingEdges,
+            MultihartScheduleShape::BurstByHart,
+            MultihartScheduleShape::Wavefront,
+            MultihartScheduleShape::Convoy,
+            MultihartScheduleShape::BarrierSkew,
+            MultihartScheduleShape::ClusterFirst,
+            MultihartScheduleShape::SeededJitter,
+        ]
     }
 
     const fn default_max_total_delay() -> u32 {
@@ -2100,6 +2138,24 @@ impl MultihartSchedulePerturbationConfig {
             true,
         )?;
         Self::validate_domain("epoch_counts", &self.epoch_counts, false)?;
+        if self.shapes.is_empty() {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "shapes must not be empty",
+            ));
+        }
+        let mut shapes = std::collections::HashSet::new();
+        if self
+            .shapes
+            .iter()
+            .copied()
+            .any(|shape| !shapes.insert(shape))
+        {
+            return Err(RandomGenerationError::new(
+                "MultihartSchedulePerturbationConfig",
+                "shapes contains a duplicate",
+            ));
+        }
         if let Some(epoch_count) = self
             .epoch_counts
             .iter()
@@ -2169,6 +2225,7 @@ impl Default for MultihartSchedulePerturbationConfig {
             launch_orders: Self::default_launch_orders(),
             backoff_strategies: Self::default_backoff_strategies(),
             epoch_counts: Self::default_epoch_counts(),
+            shapes: Self::default_shapes(),
             max_total_delay_instructions_per_hart: Self::default_max_total_delay(),
         }
     }
