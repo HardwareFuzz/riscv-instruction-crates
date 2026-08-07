@@ -1594,9 +1594,18 @@ impl CrossHartVectorMemoryScenario {
 pub struct CrossHartVectorMemoryConfig {
     pub pair_count: usize,
     pub scenarios: Vec<CrossHartVectorMemoryScenario>,
+    /// Explicit active VL values used by the family adapter.  The selected
+    /// value is filtered against the original typed target's legal VL; no
+    /// value is clamped or silently replaced.
+    #[serde(default = "CrossHartVectorMemoryConfig::default_active_vl_values")]
+    pub active_vl_values: Vec<u32>,
 }
 
 impl CrossHartVectorMemoryConfig {
+    fn default_active_vl_values() -> Vec<u32> {
+        vec![1, 2, 3, 4, 7, 8]
+    }
+
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1604,7 +1613,27 @@ impl CrossHartVectorMemoryConfig {
                 "pair_count must be nonzero when cross_hart_vector_memory_config is present",
             ));
         }
-        validate_unique_nonempty_domain("CrossHartVectorMemoryConfig", "scenarios", &self.scenarios)
+        validate_unique_nonempty_domain(
+            "CrossHartVectorMemoryConfig",
+            "scenarios",
+            &self.scenarios,
+        )?;
+        validate_unique_nonempty_domain(
+            "CrossHartVectorMemoryConfig",
+            "active_vl_values",
+            &self.active_vl_values,
+        )?;
+        if self
+            .active_vl_values
+            .iter()
+            .any(|value| *value == 0 || *value > 31)
+        {
+            return Err(RandomGenerationError::new(
+                "CrossHartVectorMemoryConfig",
+                "active_vl_values must contain only values in 1..=31",
+            ));
+        }
+        Ok(())
     }
 }
 

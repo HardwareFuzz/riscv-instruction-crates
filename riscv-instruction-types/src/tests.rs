@@ -1301,6 +1301,7 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
                 CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
                 CrossHartVectorMemoryScenario::VectorLoadWithPlainStore,
             ],
+            active_vl_values: vec![1],
         }),
         ..valid.clone()
     }
@@ -1311,6 +1312,18 @@ fn multihart_sequence_config_rejects_deadlock_prone_or_ambiguous_domains() {
             .to_string()
             .contains("duplicate VectorLoadWithPlainStore")
     );
+
+    let error = MultihartSequenceConfig {
+        cross_hart_vector_memory_config: Some(CrossHartVectorMemoryConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartVectorMemoryScenario::VectorLoadWithPlainStore],
+            active_vl_values: vec![0, 2],
+        }),
+        ..valid.clone()
+    }
+    .validate()
+    .expect_err("zero active VL must not be silently discarded");
+    assert!(error.to_string().contains("active_vl_values"));
 
     let error = MultihartSequenceConfig {
         cross_hart_stack_frame_config: Some(CrossHartStackFrameConfig {

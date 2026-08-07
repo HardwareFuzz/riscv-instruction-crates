@@ -1751,6 +1751,7 @@ fn vector_memory_active_anchor_setup(
     sequence: &InstructionSequence<RiscvInstruction>,
     info: VectorMemoryTargetInfo,
     xlen: XLen,
+    active_vl: u32,
 ) -> Result<(Vec<RiscvInstruction>, bool), RandomGenerationError> {
     let target = "cross-hart vector-memory protocol";
     let mut setup = Vec::new();
@@ -1790,7 +1791,10 @@ fn vector_memory_active_anchor_setup(
         )?);
     }
     setup.push(protocol_decode(
-        &format!("vsetivli x0, 1, {}", info.active_vtype.encode_asm()),
+        &format!(
+            "vsetivli x0, {active_vl}, {}",
+            info.active_vtype.encode_asm()
+        ),
         xlen,
         target,
     )?);
@@ -1818,11 +1822,12 @@ fn vector_memory_scenario_matches(
 }
 
 /// Couple an original unmasked vector-memory target to one original typed byte
-/// access on another hart.  The adapter selects VL=1 and vstart=0 immediately
-/// before the target; indexed forms additionally receive a typed zero first
-/// index.  The vector base is therefore an active address without relocating
-/// the vector sequence or invalidating its complete safe footprint.  Only the
-/// byte peer is relocated to that active anchor.
+/// access on another hart.  The adapter selects a configured legal active VL
+/// and vstart=0 immediately before the target; indexed forms additionally
+/// receive a typed zero first index.  The vector base is therefore an active
+/// address without relocating the vector sequence or invalidating its
+/// complete safe footprint.  Only the byte peer is relocated to that active
+/// anchor.
 pub fn append_bounded_cross_hart_vector_memory_protocols_with_rng<R: rand::Rng>(
     program: &mut MultihartInstructionProgram<RiscvInstruction>,
     random_config: &RandomConfig,
@@ -1942,10 +1947,37 @@ pub fn append_bounded_cross_hart_vector_memory_protocols_with_rng<R: rand::Rng>(
         candidate.harts[peer_hart][peer_slot]
             .pre_instructions
             .splice(0..0, peer_prefix);
+        let active_vl_candidates = vector_config
+            .active_vl_values
+            .iter()
+            .copied()
+            .filter(|value| *value <= vector_info.original_vl)
+            .collect::<Vec<_>>();
+        if active_vl_candidates.is_empty() {
+            return Err(RandomGenerationError::new(
+                "cross-hart vector-memory protocol",
+                format!(
+                    "no configured active VL is legal for original VL {}",
+                    vector_info.original_vl
+                ),
+            ));
+        }
+        let active_vl = *active_vl_candidates
+            .get(rng.random_range(0..active_vl_candidates.len()))
+            .ok_or_else(|| {
+                RandomGenerationError::new(
+                    "cross-hart vector-memory protocol",
+                    format!(
+                        "no configured active VL is legal for original VL {}",
+                        vector_info.original_vl
+                    ),
+                )
+            })?;
         let (anchor_setup, index_forced_zero) = vector_memory_active_anchor_setup(
             &candidate.harts[vector_hart][vector_slot],
             vector_info,
             random_config.isa_profile.xlen,
+            active_vl,
         )?;
         candidate.harts[vector_hart][vector_slot]
             .pre_instructions
@@ -1992,7 +2024,7 @@ pub fn append_bounded_cross_hart_vector_memory_protocols_with_rng<R: rand::Rng>(
                 original_typed_peer_opcode: original_peer_opcode,
                 active_element_anchor_address: vector_info.base_address,
                 original_vl: vector_info.original_vl,
-                active_vl: 1,
+                active_vl,
                 active_vtype: vector_info.active_vtype,
                 vstart_forced_zero: true,
                 index_forced_zero,
@@ -11103,6 +11135,7 @@ mod tests {
         multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
             pair_count: 1,
             scenarios: vec![CrossHartVectorMemoryScenario::VectorLoadWithPlainStore],
+            active_vl_values: vec![1],
         });
         let mut program = build_multihart_instruction_program_with_rng(
             vec![
@@ -11190,6 +11223,7 @@ mod tests {
             multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
                 pair_count: 1,
                 scenarios: vec![scenario],
+                active_vl_values: vec![1],
             });
             let mut program = build_multihart_instruction_program_with_rng(
                 vec![
@@ -11254,6 +11288,7 @@ mod tests {
         multihart.cross_hart_vector_memory_config = Some(CrossHartVectorMemoryConfig {
             pair_count: 1,
             scenarios: vec![CrossHartVectorMemoryScenario::VectorLoadWithPlainStore],
+            active_vl_values: vec![1],
         });
         let mut program = build_multihart_instruction_program_with_rng(
             vec![
