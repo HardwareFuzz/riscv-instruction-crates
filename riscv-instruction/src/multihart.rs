@@ -739,7 +739,8 @@ pub fn build_multihart_litmus_plan(
         .then_some(MultihartAddressTopology::SameCacheLine);
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v11".to_string(),
+        model_version: "rvwmo-litmus-schema-v12".to_string(),
+        variant_key: family.model_name().to_ascii_lowercase(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
         address_topology,
@@ -752,6 +753,133 @@ pub fn build_multihart_litmus_plan(
         expected_outcome_classes,
         dependency_edges,
     })
+}
+
+/// Expand the parameterized litmus families into a deterministic matrix of
+/// typed plans.  The ordinary [`build_multihart_litmus_plan`] API remains the
+/// compact representative used by callers that only need one family shape;
+/// this API is the authoritative exhaustive domain used by the audit runner.
+///
+/// Every returned plan keeps the original family, target count and exact
+/// extension contract.  Only the explicitly requested matrix operand (fence
+/// mask, AMO opcode, width, or aq/rl ordering) changes.  No target is
+/// substituted or silently dropped when a particular XLEN cannot represent a
+/// width: that width simply is not part of that XLEN's legal domain.
+pub fn build_multihart_litmus_variants(
+    family: MultihartLitmusFamily,
+    xlen: XLen,
+) -> Result<Vec<MultihartLitmusPlan>, RandomGenerationError> {
+    let representative = build_multihart_litmus_plan(family)?;
+    match family {
+        MultihartLitmusFamily::FenceDomainMatrix => {
+            // FenceMode deliberately rejects the zero encoding.  The legal
+            // textual domain therefore contains the 15 non-empty subsets of
+            // i/o/r/w on each side, giving a complete 15 x 15 matrix.
+            const MODES: [&str; 15] = [
+                "w", "r", "rw", "o", "ow", "or", "orw", "i", "iw", "ir", "irw", "io",
+                "iow", "ior", "iorw",
+            ];
+            let mut variants = Vec::with_capacity(MODES.len() * MODES.len());
+            for pred in MODES {
+                for succ in MODES {
+                    let mut plan = representative.clone();
+                    let fence = format!("fence {pred}, {succ}");
+                    for stream in &mut plan.target_opcodes {
+                        let slot = stream.iter().position(|opcode| opcode.starts_with("fence "));
+                        let Some(slot) = slot else {
+                            return Err(RandomGenerationError::new(
+                                "multihart fence matrix",
+                                format!("family {} has no typed fence slot", family.model_name()),
+                            ));
+                        };
+                        stream[slot] = RiscvInstruction::decode_asm_with_context(
+                            &fence,
+                            match xlen {
+                                XLen::X32 => IsaDecodeContext::RV32,
+                                XLen::X64 => IsaDecodeContext::RV64,
+                            },
+                        )
+                        .map_err(|error| {
+                            RandomGenerationError::new(
+                                "multihart fence matrix",
+                                format!("cannot decode typed `{fence}`: {error}"),
+                            )
+                        })?
+                        .to_string();
+                    }
+                    plan.variant_key = format!("fence-{pred}-{succ}");
+                    variants.push(plan);
+                }
+            }
+            Ok(variants)
+        }
+        MultihartLitmusFamily::AmoOrderingMatrix => {
+            const OPERATIONS: [&str; 9] = [
+                "amoadd", "amoswap", "amoxor", "amoand", "amoor", "amomin", "amomax",
+                "amominu", "amomaxu",
+            ];
+            const ORDERINGS: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
+            let widths: &[&str] = match xlen {
+                XLen::X32 => &["b", "h", "w"],
+                XLen::X64 => &["b", "h", "w", "d"],
+            };
+            let mut variants = Vec::with_capacity(OPERATIONS.len() * widths.len() * ORDERINGS.len());
+            for operation in OPERATIONS {
+                for width in widths {
+                    let mut plan = representative.clone();
+                    let extension_set = if matches!(*width, "b" | "h") {
+                        vec!["I", "Zaamo", "Zabha", "Zicsr"]
+                    } else {
+                        vec!["I", "Zaamo", "Zicsr"]
+                    };
+                    plan.exact_requested_extension_set = extension_set
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect();
+                    for ordering in ORDERINGS {
+                        let mnemonic = format!("{operation}.{width}{ordering} x6, x5, (x14)");
+                        let mut variant = plan.clone();
+                        for stream in &mut variant.target_opcodes {
+                            let slot = stream.iter().position(|opcode| opcode.starts_with("amo"));
+                            let Some(slot) = slot else {
+                                return Err(RandomGenerationError::new(
+                                    "multihart AMO matrix",
+                                    format!(
+                                        "family {} has no typed AMO slot",
+                                        family.model_name()
+                                    ),
+                                ));
+                            };
+                            stream[slot] = RiscvInstruction::decode_asm_with_context(
+                                &mnemonic,
+                                match xlen {
+                                    XLen::X32 => IsaDecodeContext::RV32,
+                                    XLen::X64 => IsaDecodeContext::RV64,
+                                },
+                            )
+                            .map_err(|error| {
+                                RandomGenerationError::new(
+                                    "multihart AMO matrix",
+                                    format!("cannot decode typed `{mnemonic}`: {error}"),
+                                )
+                            })?
+                            .to_string();
+                        }
+                        variant.variant_key = format!("{operation}-{width}-{}", {
+                            if ordering.is_empty() {
+                                "relaxed"
+                            } else {
+                                &ordering[1..]
+                            }
+                        });
+                        variants.push(variant);
+                    }
+                }
+            }
+            Ok(variants)
+        }
+        _ => Ok(vec![representative]),
+    }
 }
 
 /// Build one typed stateful-family target domain.  These are deliberately
@@ -11664,7 +11792,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v11");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v12");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -11895,6 +12023,67 @@ mod tests {
             build_multihart_property_plan(MultihartPropertyFamily::AtomicWidthOrdering, XLen::X32)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn exhaustive_fence_matrix_preserves_every_nonzero_pred_succ_pair() {
+        let variants = build_multihart_litmus_variants(
+            MultihartLitmusFamily::FenceDomainMatrix,
+            XLen::X64,
+        )
+        .expect("complete typed fence matrix");
+        assert_eq!(variants.len(), 15 * 15);
+        let mut masks = BTreeSet::new();
+        for variant in variants {
+            assert_eq!(variant.hart_count, 4);
+            assert!(variant.variant_key.starts_with("fence-"));
+            for stream in variant.target_opcodes {
+                let fence = stream
+                    .iter()
+                    .find(|opcode| opcode.starts_with("fence "))
+                    .expect("each hart retains the fence target");
+                masks.insert(fence.clone());
+            }
+        }
+        assert_eq!(masks.len(), 15 * 15);
+        assert!(masks.contains("fence w, w"));
+        assert!(masks.contains("fence iorw, iorw"));
+    }
+
+    #[test]
+    fn exhaustive_amo_matrix_preserves_opcode_width_and_ordering_domains() {
+        let rv32 = build_multihart_litmus_variants(
+            MultihartLitmusFamily::AmoOrderingMatrix,
+            XLen::X32,
+        )
+        .expect("RV32 AMO matrix");
+        let rv64 = build_multihart_litmus_variants(
+            MultihartLitmusFamily::AmoOrderingMatrix,
+            XLen::X64,
+        )
+        .expect("RV64 AMO matrix");
+        assert_eq!(rv32.len(), 9 * 3 * 4);
+        assert_eq!(rv64.len(), 9 * 4 * 4);
+        for (xlen, variants) in [(XLen::X32, rv32), (XLen::X64, rv64)] {
+            let mut op_width_ordering = BTreeSet::new();
+            for variant in variants {
+                let opcode = variant
+                    .target_opcodes
+                    .iter()
+                    .flat_map(|stream| stream.iter())
+                    .find(|opcode| opcode.starts_with("amo"))
+                    .expect("each AMO variant has a typed target");
+                assert!(opcode.contains("(x14)"));
+                if xlen == XLen::X32 {
+                    assert!(!opcode.contains(".d "));
+                }
+                op_width_ordering.insert(opcode.clone());
+            }
+            assert_eq!(
+                op_width_ordering.len(),
+                if xlen == XLen::X32 { 9 * 3 * 4 } else { 9 * 4 * 4 }
+            );
+        }
     }
 
     #[test]

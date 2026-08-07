@@ -418,6 +418,12 @@ impl Default for MultihartSchedulePlan {
 pub struct MultihartLitmusPlan {
     pub family: MultihartLitmusFamily,
     pub model_version: String,
+    /// Stable, generator-owned variant identity.  Matrix expanders use this
+    /// field to distinguish otherwise identical family records without
+    /// making the execution harness infer a variant from rendered assembly.
+    /// The field is additive so older serialized plans remain readable.
+    #[serde(default)]
+    pub variant_key: String,
     pub hart_count: usize,
     /// Generator-owned finite lifecycle contract.  The harness may render
     /// this contract into its template, but it must not invent a second
