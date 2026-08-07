@@ -1352,6 +1352,35 @@ impl MultihartSequencePlan {
                 ));
             }
         }
+        for (name, entries) in [
+            (
+                "shared_base_address_sequence_indices",
+                self.shared_base_address_sequence_indices.len(),
+            ),
+            (
+                "protected_sequence_indices",
+                self.protected_sequence_indices.len(),
+            ),
+            (
+                "register_dependency_plans",
+                self.register_dependency_plans.len(),
+            ),
+        ] {
+            if entries != 0 && entries != self.hart_count as usize {
+                return Err(format!(
+                    "{name} has {entries} entries but plan hart_count is {}",
+                    self.hart_count
+                ));
+            }
+        }
+        for (index, dependency_plan) in self.register_dependency_plans.iter().enumerate() {
+            if dependency_plan.hart_id != index as u32 {
+                return Err(format!(
+                    "register dependency plan at index {index} names hart {}, expected {index}",
+                    dependency_plan.hart_id
+                ));
+            }
+        }
         let slot_is_in_range = |hart_id: u32, slot: usize| {
             self.final_slot_counts
                 .get(hart_id as usize)
@@ -1702,6 +1731,7 @@ impl MultihartSequencePlan {
             );
         }
         let mut per_hart_delay = BTreeMap::<u32, u64>::new();
+        let mut schedule_points = BTreeSet::<(u32, u32, MultihartSchedulePhase)>::new();
         for point in &self.schedule.points {
             if point.hart_id >= self.hart_count {
                 return Err(format!(
@@ -1719,6 +1749,12 @@ impl MultihartSequencePlan {
                 return Err(format!(
                     "schedule point hart {} epoch {} uses {:?}, but plan uses {:?}",
                     point.hart_id, point.epoch, point.strategy, self.schedule.backoff_strategy
+                ));
+            }
+            if !schedule_points.insert((point.hart_id, point.epoch, point.phase)) {
+                return Err(format!(
+                    "duplicate schedule point for hart {} epoch {} phase {:?}",
+                    point.hart_id, point.epoch, point.phase
                 ));
             }
             let total = per_hart_delay.entry(point.hart_id).or_default();

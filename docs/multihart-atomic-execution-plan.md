@@ -1,5 +1,18 @@
 # 多 hart、原子与内存顺序自动验证计划
 
+## 2026-08-08：执行合同完整性校验
+
+`MultihartSequencePlan::validate_execution_contracts()` 现在会拒绝以下会破坏重放身份的
+结构：
+
+- shared/protected/dependency per-hart 表长度与 `hart_count` 不一致；
+- dependency plan 出现在错误的 hart 索引；
+- 同一个 hart/epoch/phase 出现重复 schedule point；
+- 任意 generator-owned loop 没有显式声明为 bounded。
+
+这些检查发生在 provider 渲染 assembly 之前，避免执行仓库通过截断表、覆盖 schedule
+或忽略某个 hart 来制造“可以退出”的假阳性。
+
 ## 2026-08-07：参数化多 hart matrix strategy
 
 在已经覆盖普通读写、AMO/CAS、LR/SC、Zawrs、缓存块、FENCE.I、CMO、向量访存和活动地址转换

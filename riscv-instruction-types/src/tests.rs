@@ -1,4 +1,5 @@
 use crate::*;
+use std::collections::BTreeSet;
 
 #[test]
 fn control_flow_immediates_randomize_to_bounded_nontrivial_redirects() {
@@ -2997,4 +2998,74 @@ fn normal_and_intentional_fault_indirect_jump_domains_are_mutually_exclusive() {
     config
         .validate()
         .expect("an explicitly isolated intentional fault domain is valid");
+}
+
+#[test]
+fn multihart_plan_rejects_per_hart_table_length_mismatch() {
+    let mut plan = MultihartSequencePlan {
+        hart_count: 2,
+        generator_loops_are_bounded: true,
+        ..MultihartSequencePlan::default()
+    };
+    plan.protected_sequence_indices = vec![BTreeSet::new()];
+    let error = plan
+        .validate_execution_contracts()
+        .expect_err("per-hart protected table cannot be silently truncated");
+    assert!(error.contains("protected_sequence_indices"), "{error}");
+}
+
+#[test]
+fn multihart_plan_rejects_dependency_plan_for_the_wrong_hart() {
+    let mut plan = MultihartSequencePlan {
+        hart_count: 2,
+        generator_loops_are_bounded: true,
+        ..MultihartSequencePlan::default()
+    };
+    plan.register_dependency_plans = vec![
+        HartRegisterDependencyPlan {
+            hart_id: 1,
+            ..HartRegisterDependencyPlan::default()
+        },
+        HartRegisterDependencyPlan {
+            hart_id: 1,
+            ..HartRegisterDependencyPlan::default()
+        },
+    ];
+    let error = plan
+        .validate_execution_contracts()
+        .expect_err("dependency plan order is part of replay identity");
+    assert!(
+        error.contains("register dependency plan at index 0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn multihart_plan_rejects_duplicate_schedule_points() {
+    let point = MultihartSchedulePoint {
+        hart_id: 0,
+        epoch: 0,
+        phase: MultihartSchedulePhase::PreTarget,
+        delay_count: 1,
+        strategy: MultihartBackoffStrategy::Fixed,
+    };
+    let mut plan = MultihartSequencePlan {
+        hart_count: 2,
+        generator_loops_are_bounded: true,
+        schedule: MultihartSchedulePlan {
+            backoff_strategy: MultihartBackoffStrategy::Fixed,
+            epoch_count: 1,
+            points: vec![point.clone(), point],
+            max_total_delay_instructions_per_hart: 4,
+            ..MultihartSchedulePlan::default()
+        },
+        ..MultihartSequencePlan::default()
+    };
+    let error = plan
+        .validate_execution_contracts()
+        .expect_err("duplicate phase points make schedule replay ambiguous");
+    assert!(error.contains("duplicate schedule point"), "{error}");
+    plan.schedule.points.clear();
+    plan.validate_execution_contracts()
+        .expect("an empty schedule remains a valid finite schedule");
 }
