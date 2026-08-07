@@ -435,19 +435,29 @@ pub enum MultihartMemoryInteractionScenario {
     AtomicAtomic,
     AtomicWithPlainLoad,
     AtomicWithPlainStore,
+    /// A compare-and-swap target paired with a plain load.  This is kept
+    /// separate from `AtomicWithPlainLoad` so a caller can request a CAS
+    /// observation without silently broadening the domain to every AMO.
+    CasWithPlainLoad,
+    /// A compare-and-swap target paired with a plain store.  CAS-specific
+    /// contention is useful for exercising compare/replace failure paths and
+    /// must not be represented only as the broader AMO class.
+    CasWithPlainStore,
     AcquireRelease,
     PrefetchWithStore,
     AnyMemory,
 }
 
 impl MultihartMemoryInteractionScenario {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::PlainLoadLoad,
         Self::PlainStoreStore,
         Self::PlainLoadStore,
         Self::AtomicAtomic,
         Self::AtomicWithPlainLoad,
         Self::AtomicWithPlainStore,
+        Self::CasWithPlainLoad,
+        Self::CasWithPlainStore,
         Self::AcquireRelease,
         Self::PrefetchWithStore,
         Self::AnyMemory,
@@ -485,6 +495,10 @@ pub enum MultihartHotspotScenario {
     MixedWidthPlainWriters,
     /// Every member is an AMO RMW or compare-and-swap target.
     ManyAtomicWriters,
+    /// Every member is a compare-and-swap target.  This is intentionally
+    /// narrower than `ManyAtomicWriters`: CAS has a compare/failure path that
+    /// can be missed when the planner treats all AMOs as interchangeable.
+    ManyCasWriters,
     /// Members are writers and include at least one plain store and one
     /// AMO/compare-and-swap target.
     MixedAtomicAndPlainWriters,
@@ -496,6 +510,10 @@ pub enum MultihartHotspotScenario {
     /// Exactly one store/release-store publisher and every other member is a
     /// plain/acquire load observer.
     OnePublisherManyReaders,
+    /// One publisher, one AMO/CAS RMW, and one or more readers on one shared
+    /// object.  This models a finite release-sequence-shaped handoff while
+    /// leaving the observed value as record-only.
+    ReleaseSequence,
     /// Explicit catch-all for any fixed-footprint memory target.
     AnyMemory,
 }
@@ -1709,13 +1727,15 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
+        Self::ManyCasWriters,
         Self::MixedAtomicAndPlainWriters,
         Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
+        Self::ReleaseSequence,
         Self::AnyMemory,
     ];
 }

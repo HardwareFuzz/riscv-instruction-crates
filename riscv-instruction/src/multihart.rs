@@ -494,6 +494,7 @@ pub fn build_multihart_property_plan(
 enum HotspotRole {
     PlainWriter,
     AtomicWriter,
+    CasWriter,
     Publisher,
     Reader,
     AnyMemory,
@@ -8183,6 +8184,8 @@ fn pair_matches_memory_scenario(
             (class_is_atomic_rmw(left) && right == Class::PlainStore)
                 || (class_is_atomic_rmw(right) && left == Class::PlainStore)
         }
+        Scenario::CasWithPlainLoad => either(Class::CompareAndSwap, Class::PlainLoad),
+        Scenario::CasWithPlainStore => either(Class::CompareAndSwap, Class::PlainStore),
         Scenario::AcquireRelease => either(Class::AcquireLoad, Class::ReleaseStore),
         Scenario::PrefetchWithStore => {
             (left == Class::PrefetchHint
@@ -8201,6 +8204,8 @@ fn classify_memory_scenario(
     for scenario in [
         MultihartMemoryInteractionScenario::AcquireRelease,
         MultihartMemoryInteractionScenario::AtomicAtomic,
+        MultihartMemoryInteractionScenario::CasWithPlainLoad,
+        MultihartMemoryInteractionScenario::CasWithPlainStore,
         MultihartMemoryInteractionScenario::AtomicWithPlainLoad,
         MultihartMemoryInteractionScenario::AtomicWithPlainStore,
         MultihartMemoryInteractionScenario::PrefetchWithStore,
@@ -8220,6 +8225,7 @@ fn scenario_has_writer_pressure(scenario: MultihartMemoryInteractionScenario) ->
         scenario,
         MultihartMemoryInteractionScenario::PlainStoreStore
             | MultihartMemoryInteractionScenario::AtomicAtomic
+            | MultihartMemoryInteractionScenario::CasWithPlainStore
             | MultihartMemoryInteractionScenario::AtomicWithPlainStore
     )
 }
@@ -8229,6 +8235,7 @@ fn hotspot_role_matches(role: HotspotRole, class: MultihartMemoryAccessClass) ->
     match role {
         HotspotRole::PlainWriter => class == Class::PlainStore,
         HotspotRole::AtomicWriter => class_is_atomic_rmw(class),
+        HotspotRole::CasWriter => class == Class::CompareAndSwap,
         HotspotRole::Publisher => matches!(class, Class::PlainStore | Class::ReleaseStore),
         HotspotRole::Reader => matches!(class, Class::PlainLoad | Class::AcquireLoad),
         HotspotRole::AnyMemory => true,
@@ -8246,6 +8253,9 @@ fn hotspot_role_patterns(
         }
         MultihartHotspotScenario::ManyAtomicWriters => {
             vec![vec![HotspotRole::AtomicWriter; participant_count]]
+        }
+        MultihartHotspotScenario::ManyCasWriters => {
+            vec![vec![HotspotRole::CasWriter; participant_count]]
         }
         MultihartHotspotScenario::MixedAtomicAndPlainWriters
         | MultihartHotspotScenario::MixedWidthAtomicAndPlainWriters => (1..participant_count)
@@ -8266,6 +8276,21 @@ fn hotspot_role_patterns(
                 ))
                 .collect(),
         ],
+        MultihartHotspotScenario::ReleaseSequence => {
+            if participant_count < 3 {
+                Vec::new()
+            } else {
+                vec![
+                    std::iter::once(HotspotRole::Publisher)
+                        .chain(std::iter::once(HotspotRole::AtomicWriter))
+                        .chain(std::iter::repeat_n(
+                            HotspotRole::Reader,
+                            participant_count - 2,
+                        ))
+                        .collect(),
+                ]
+            }
+        }
         MultihartHotspotScenario::AnyMemory => {
             vec![vec![HotspotRole::AnyMemory; participant_count]]
         }
@@ -8278,7 +8303,29 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
         return MultihartHotspotScenario::ManyPlainWriters;
     }
     if classes.iter().copied().all(class_is_atomic_rmw) {
+        if classes.iter().all(|class| *class == Class::CompareAndSwap) {
+            return MultihartHotspotScenario::ManyCasWriters;
+        }
         return MultihartHotspotScenario::ManyAtomicWriters;
+    }
+    let publisher_count = classes
+        .iter()
+        .filter(|class| matches!(class, Class::PlainStore | Class::ReleaseStore))
+        .count();
+    let atomic_count = classes
+        .iter()
+        .filter(|class| class_is_atomic_rmw(**class))
+        .count();
+    let reader_count = classes
+        .iter()
+        .filter(|class| matches!(class, Class::PlainLoad | Class::AcquireLoad))
+        .count();
+    if publisher_count == 1
+        && atomic_count >= 1
+        && reader_count >= 1
+        && publisher_count + atomic_count + reader_count == classes.len()
+    {
+        return MultihartHotspotScenario::ReleaseSequence;
     }
     if classes
         .iter()
@@ -8288,10 +8335,6 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
     {
         return MultihartHotspotScenario::MixedAtomicAndPlainWriters;
     }
-    let publisher_count = classes
-        .iter()
-        .filter(|class| matches!(class, Class::PlainStore | Class::ReleaseStore))
-        .count();
     if publisher_count == 1
         && classes.iter().all(|class| {
             matches!(
@@ -10802,6 +10845,15 @@ mod tests {
                 ],
             ),
             (
+                MultihartHotspotScenario::ManyCasWriters,
+                [
+                    "amocas.w x8, x9, (x5)",
+                    "amocas.w x10, x11, (x5)",
+                    "amocas.w x12, x13, (x5)",
+                    "amocas.w x14, x15, (x5)",
+                ],
+            ),
+            (
                 MultihartHotspotScenario::MixedAtomicAndPlainWriters,
                 [
                     "sw x8, 0(x5)",
@@ -10826,6 +10878,15 @@ mod tests {
                     "lw x9, 0(x5)",
                     "lb x10, 0(x5)",
                     "lhu x11, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::ReleaseSequence,
+                [
+                    "sw x8, 0(x5)",
+                    "amoadd.w x9, x10, (x5)",
+                    "lw x11, 0(x5)",
+                    "lb x12, 0(x5)",
                 ],
             ),
         ];
@@ -10911,6 +10972,55 @@ mod tests {
                         .collect::<BTreeSet<_>>(),
                     BTreeSet::from([1, 2, 8])
                 ),
+                MultihartHotspotScenario::ManyCasWriters => {
+                    assert!(group.members.iter().all(|member| {
+                        member.memory_class == MultihartMemoryAccessClass::CompareAndSwap
+                    }))
+                }
+                MultihartHotspotScenario::ReleaseSequence => {
+                    assert_eq!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::PlainStore
+                                        | MultihartMemoryAccessClass::ReleaseStore
+                                )
+                            })
+                            .count(),
+                        1
+                    );
+                    assert_eq!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::AtomicRmw
+                                        | MultihartMemoryAccessClass::CompareAndSwap
+                                )
+                            })
+                            .count(),
+                        1
+                    );
+                    assert_eq!(
+                        group
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                matches!(
+                                    member.memory_class,
+                                    MultihartMemoryAccessClass::PlainLoad
+                                        | MultihartMemoryAccessClass::AcquireLoad
+                                )
+                            })
+                            .count(),
+                        2
+                    );
+                }
                 _ => {}
             }
         }
@@ -14560,6 +14670,20 @@ mod tests {
                 "amoadd.w x8, x9, (x5)",
                 "sw x10, 0(x6)",
                 Class::AtomicRmw,
+                Class::PlainStore,
+            ),
+            (
+                Scenario::CasWithPlainLoad,
+                "amocas.w x8, x9, (x5)",
+                "lw x10, 0(x6)",
+                Class::CompareAndSwap,
+                Class::PlainLoad,
+            ),
+            (
+                Scenario::CasWithPlainStore,
+                "amocas.w x8, x9, (x5)",
+                "sw x10, 0(x6)",
+                Class::CompareAndSwap,
                 Class::PlainStore,
             ),
             (
