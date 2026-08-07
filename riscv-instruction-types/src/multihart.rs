@@ -152,10 +152,18 @@ pub enum MultihartLitmusFamily {
     /// intentionally mismatch the initialized object.  Failure is the target
     /// path, but it never gates marker or final exit.
     CasBothFail,
+    /// Four harts execute the same finite publication/readback shape with
+    /// distinct FENCE predecessor/successor masks.  The mask is retained as
+    /// part of the typed target; no single observed ordering is an oracle.
+    FenceDomainMatrix,
+    /// Four harts execute AMOADD with relaxed, acquire, release, and
+    /// acquire-release ordering bits.  Keeping these encodings distinct
+    /// exercises aq/rl decode and retirement under contention.
+    AmoOrderingMatrix,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -195,6 +203,8 @@ impl MultihartLitmusFamily {
         Self::AmoMinMaxContention,
         Self::LrScReservationAlias,
         Self::CasBothFail,
+        Self::FenceDomainMatrix,
+        Self::AmoOrderingMatrix,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -208,7 +218,9 @@ impl MultihartLitmusFamily {
             | Self::BoundedBarrier
             | Self::TreeReduction
             | Self::AmoLogicalContention
-            | Self::AmoMinMaxContention => 4,
+            | Self::AmoMinMaxContention
+            | Self::FenceDomainMatrix
+            | Self::AmoOrderingMatrix => 4,
             Self::AbaCasContention
             | Self::TicketHandoff
             | Self::LrScMultiWriter
@@ -258,6 +270,8 @@ impl MultihartLitmusFamily {
             Self::AmoMinMaxContention => "AMO-MIN-MAX-CONTENTION",
             Self::LrScReservationAlias => "LR-SC-RESERVATION-ALIAS",
             Self::CasBothFail => "CAS-BOTH-FAIL",
+            Self::FenceDomainMatrix => "FENCE-DOMAIN-MATRIX",
+            Self::AmoOrderingMatrix => "AMO-ORDERING-MATRIX",
         }
     }
 }

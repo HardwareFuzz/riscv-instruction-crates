@@ -1,5 +1,45 @@
 # 多 hart、原子与内存顺序自动验证计划
 
+## 2026-08-07：新增的高价值多 hart target strategy
+
+在已经覆盖普通读写、AMO/CAS、LR/SC、Zawrs、缓存块、FENCE.I、CMO、向量访存和活动地址转换
+capsule 的基础上，继续补充两类容易被随机序列稀释、但对微架构压力很高的 typed target domain：
+
+1. `FenceDomainMatrix`（四 hart）固定保留四种不同的 `FENCE` predecessor/successor mask：
+   `r,r`、`w,w`、`rw,w` 和 `iorw,iorw`。每个 hart 都执行有限的 store/fence/load 或
+   load/fence/store；观察值只记录，不成为等待或退出条件。这样可以覆盖读/写域过滤、I/O 域位、
+   store-buffer drain 和 fence decode，而不会把所有 `fence` 目标归并为一个 `fence rw,rw`。
+2. `AmoOrderingMatrix`（四 hart）固定保留同一 `amoadd.w` 的四种编码：无 `aq/rl`、仅 `aq`、
+   仅 `rl` 和 `aqrl`。四个目标都对同一个自然对齐 word 进行一次有限 RMW，再做一次 record-only
+   readback。它专门检查 aq/rl 位的译码、提交和竞争路径，禁止 harness 将缺失的变体替换为
+   `aqrl` 或其它 AMO。
+
+这两个 family 都由 `MultihartLitmusFamily::ALL` 纳入 typed 分母（当前 41 个 family），每个 target
+在返回前经过 canonical decoder，exact extension set 分别为 `I+Zicsr` 与 `I+Zaamo+Zicsr`。它们
+不增加任何结果正确性假设，也不引入无界 barrier、retry 或 peer wait；缺少 assembler/Spike 能力时
+仍保留 target 并分类为 capability gap。
+
+下一阶段按收益/风险排序的候选 strategy：
+
+* `Rfi/Fr/Rsw` 三种关系形状：把内部 reads-from、from-read 和 reservation-synchronizes-with 的
+  目标流显式化，仍只记录 Spike 的执行和退出，不建立错误的单次交错 oracle；
+* `FenceMaskPairwise` 扩展到所有合法 `pred×succ` 非零组合，并按 `I/O` 域与普通内存域分层采样，
+  用固定覆盖 ledger 防止随机 seed 长期漏掉稀有 mask；
+* `AmoWidthAndOrdering` 在 RV64 对 `W/D`、`aq/rl`、signed/unsigned logical/min-max 和 CAS
+  做正交 pairwise/3-way 采样，遇到 RV32 不合法宽度直接返回结构化 domain-empty 错误；
+* `Zalasr` release/acquire relay、`Zawrs` 短等待/外部 store、LR/SC mixed-width 和 reservation
+  alias 组合成有限 phase graph，所有等待都有独立 countdown，绝不用另一个 hart 的完成作为永久
+  退出前提；
+* interrupt/WFI、remote MSIP、FENCE.I/Ziccid、自修改代码、CMO/NTL、vector-memory 和 active
+  translation 继续保持独立 platform-contract domain，不把缺少 CLINT、可执行共享文本、页表或
+  coherent PMA 的平台伪造成普通 PASS；
+* 最后建立覆盖 ledger：按 family、opcode、XLEN、hart 数、地址 topology、access width、aq/rl、
+  fence mask、schedule graph 和 fault policy 统计 pairwise/3-way 组合。每个 domain 的分母必须
+  来自 typed plan，任何缺失组合报告为 `MISSING_DOMAIN`，不能由 fallback 或删除 target 掩盖。
+
+以上候选中，前两类属于纯 I/Zaamo 且可在 Spike 上快速批量执行；其余涉及异步事件或地址转换的
+strategy 必须等显式平台合同和最小复现 artifact 完整后再接入全量 sweep。
+
 ## 2026-08-05：生成职责与当前实现
 
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT

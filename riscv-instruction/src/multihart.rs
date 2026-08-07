@@ -173,7 +173,9 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::StoreForwarding
         | MultihartLitmusFamily::AmoMinMaxContention
         | MultihartLitmusFamily::LrScReservationAlias
-        | MultihartLitmusFamily::CasBothFail => {
+        | MultihartLitmusFamily::CasBothFail
+        | MultihartLitmusFamily::FenceDomainMatrix
+        | MultihartLitmusFamily::AmoOrderingMatrix => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -512,6 +514,30 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zacas", "Zicsr"],
         ),
+        // Keep the predecessor/successor mask as part of the target stream.
+        // These are deliberately finite store/fence/load shapes; the
+        // harness records the interleaving and only requires continuation.
+        MultihartLitmusFamily::FenceDomainMatrix => (
+            vec![
+                vec![sw_a, "fence r, r", lw_b],
+                vec![sw_b, "fence w, w", lw_a],
+                vec![lw_a, "fence rw, w", sw_b],
+                vec![lw_b, "fence iorw, iorw", sw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // The four AMOADD encodings are otherwise easy to accidentally
+        // normalize to one aqrl form in a harness.  Keep the exact aq/rl
+        // variants in typed metadata and use a record-only readback.
+        MultihartLitmusFamily::AmoOrderingMatrix => (
+            vec![
+                vec!["amoadd.w x6, x5, (x14)", lw_a],
+                vec!["amoadd.w.aq x8, x7, (x14)", lw_b],
+                vec!["amoadd.w.rl x9, x5, (x14)", lw_a],
+                vec!["amoadd.w.aqrl x10, x7, (x14)", lw_b],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -599,7 +625,9 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::StoreForwarding
         | MultihartLitmusFamily::AmoMinMaxContention
         | MultihartLitmusFamily::LrScReservationAlias
-        | MultihartLitmusFamily::CasBothFail => vec![
+        | MultihartLitmusFamily::CasBothFail
+        | MultihartLitmusFamily::FenceDomainMatrix
+        | MultihartLitmusFamily::AmoOrderingMatrix => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -697,7 +725,7 @@ pub fn build_multihart_litmus_plan(
         .then_some(MultihartAddressTopology::SameCacheLine);
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v9".to_string(),
+        model_version: "rvwmo-litmus-schema-v10".to_string(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
         address_topology,
@@ -11609,7 +11637,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v9");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v10");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
