@@ -5,7 +5,7 @@
 多 hart 的**指令选择和序列关系**现在由 `riscv-instruction` 负责，而不是由某个 Spike/DUT
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
-当前可复现 pin 为 `riscv-instruction-crates/main@0ae3ab58065facb82a748970ce61adcaeb38c783`，Unified DB
+当前可复现 pin 为 `riscv-instruction-crates/main@7b2b235ebd1b3f3a4dd127effe60aba47391f920`，Unified DB
 冻结为 `main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
 文中后续明确标注为 `2182be2` 的数字是历史设计基线；当前可执行分母和 Spike 证据以
 `riscv_fuzz_test/docs/catalog-audit-latest-e909b6c9.md` 与
@@ -1004,3 +1004,38 @@ line、store buffer 和不同 hart 进度差异暴露出来。它没有隐含同
 不等待 parent，观察值只记录；所有 target、marker 和 sole-owner exit 仍由统一 bounded lifecycle
 负责。由于 parent 的 `add` 和两次 load 都属于 typed target，fuzz harness 不会自行拼接或删除这条
 层次路径。
+
+## 2026-08-07：store-forwarding 与 AMO min/max family
+
+`main@7b2b235ebd1b3f3a4dd127effe60aba47391f920` 将 typed litmus schema 更新为
+`rvwmo-litmus-schema-v7`，新增两个有界 family。它们不是把已有 AMOADD 样本简单复制一遍，而是
+补充两个此前没有独立计数的高价值执行路径：
+
+1. **StoreForwarding**：hart 0 对同一对象执行 `sw -> lw -> sw`，让第二条 load 真实消费本 hart
+   刚刚写入的地址；hart 1 对另一个对象执行一次 load，再对第一个对象执行一次 store。转发值和
+   对端观察值只记录，不作为完成条件，两个 stream 都直接进入统一 marker/exit。
+2. **AmoMinMaxContention**：四个 hart 对同一自然对齐 word 分别执行
+   `AMOMIN.W.AQRL`、`AMOMAX.W.AQRL`、`AMOMINU.W.AQRL`、`AMOMAXU.W.AQRL`，随后各自只做一次
+   readback。signed/unsigned min/max 的 opcode、结果和比较路径都保留在 typed plan 中，不能在
+   assembler 或 Spike 不支持时替换为 AMOADD 或 AMOMAXU。
+
+两族都使用精确 `I + Zicsr` 或 `I + Zaamo + Zicsr` 扩展集合，不在 target 内生成 branch、wait 或
+retry loop。RV32/RV64 四个 scenario 均使用同一 bounded lifecycle，通过 GNU assembler 并在 Spike
+上达到全部 target、全部 marker 和 sole-owner `tohost=1`：
+
+```text
+planned == reported:          74 == 74
+silently_omitted:              0
+target markers:               74 / 74
+normal_exit:                  70
+PASS:                         70
+ASSEMBLER_UNSUPPORTED:         2  (Zalasr)
+SPIKE_UNSUPPORTED:             2  (Ztso)
+TIMEOUT_OR_HANG:               0
+MARKER_NOT_REACHED:            0
+NORMAL_EXIT_FAILED:            0
+```
+
+新增的 `StoreForwarding` RV32/RV64 和 `AmoMinMaxContention` RV32/RV64 四个 scenario 全部为
+`PASS`。这份证据仍然只说明 typed target 能够退休、marker 可达且 Spike 正常退出；不把某次
+interleaving 当作 store-forwarding、AMO linearization 或 RVWMO 正确性的完整证明。
