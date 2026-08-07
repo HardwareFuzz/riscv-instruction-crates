@@ -78,10 +78,27 @@ pub enum MultihartLitmusFamily {
     /// operations, and a final reader.  The reader value remains
     /// record-only; this family exists to exercise a longer finite chain.
     ReleaseSequenceChain,
+    /// Four-hart token handoff shape.  Each hart performs a finite
+    /// load/store handoff on the shared words; the harness supplies the
+    /// outer start barrier and completion markers, so this family never
+    /// relies on an unbounded spin loop.
+    TokenRing,
+    /// One sink hart observes stores issued by three independent publishers.
+    /// The stores are deliberately finite and the observed value is
+    /// record-only; this is a fan-in pressure shape, not a result oracle.
+    FanIn,
+    /// One publisher is observed by three independent reader harts.  Each
+    /// reader has its own finite target stream and completion marker.
+    FanOut,
+    /// Four harts execute a fence-bracketed publication/observation shape
+    /// before the common bounded completion protocol.  It exercises a
+    /// barrier-shaped schedule without embedding an unbounded barrier loop
+    /// in the target stream.
+    BoundedBarrier,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 25] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -103,13 +120,21 @@ impl MultihartLitmusFamily {
         Self::PauseSpin,
         Self::ReleaseSequence,
         Self::ReleaseSequenceChain,
+        Self::TokenRing,
+        Self::FanIn,
+        Self::FanOut,
+        Self::BoundedBarrier,
     ];
 
     pub const fn hart_count(self) -> usize {
         match self {
             Self::Iriw => 4,
             Self::Wrc | Self::Rwc | Self::ReleaseSequence => 3,
-            Self::ReleaseSequenceChain => 4,
+            Self::ReleaseSequenceChain
+            | Self::TokenRing
+            | Self::FanIn
+            | Self::FanOut
+            | Self::BoundedBarrier => 4,
             _ => 2,
         }
     }
@@ -137,6 +162,10 @@ impl MultihartLitmusFamily {
             Self::PauseSpin => "PAUSE-SPIN",
             Self::ReleaseSequence => "RELEASE-SEQUENCE",
             Self::ReleaseSequenceChain => "RELEASE-SEQUENCE-CHAIN",
+            Self::TokenRing => "TOKEN-RING",
+            Self::FanIn => "FAN-IN",
+            Self::FanOut => "FAN-OUT",
+            Self::BoundedBarrier => "BOUNDED-BARRIER",
         }
     }
 }

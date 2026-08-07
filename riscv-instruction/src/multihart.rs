@@ -154,7 +154,11 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::Rmw
         | MultihartLitmusFamily::CasContention
         | MultihartLitmusFamily::LrScContention
-        | MultihartLitmusFamily::PauseSpin => {
+        | MultihartLitmusFamily::PauseSpin
+        | MultihartLitmusFamily::TokenRing
+        | MultihartLitmusFamily::FanIn
+        | MultihartLitmusFamily::FanOut
+        | MultihartLitmusFamily::BoundedBarrier => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -287,6 +291,56 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zicsr"],
         ),
+        // The token ring is intentionally a finite target shape.  The
+        // surrounding harness owns the start/completion rendezvous; these
+        // targets only exercise the load/store handoff instructions and do
+        // not spin on a shared token themselves.
+        MultihartLitmusFamily::TokenRing => (
+            vec![
+                vec![sw_a, fence, lw_b],
+                vec![lw_a, fence, sw_b],
+                vec![lw_b, fence, sw_a],
+                vec![lw_a, fence, sw_b],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // Fan-in keeps three independent publishers and one sink in the
+        // typed plan.  The sink performs a finite read and the observed value
+        // remains record-only.
+        MultihartLitmusFamily::FanIn => (
+            vec![
+                vec![lw_a, fence, lw_b],
+                vec![sw_a, fence, sw_b],
+                vec![sw_a, fence, sw_b],
+                vec![sw_a, fence, sw_b],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // Fan-out keeps one publisher and three independent readers.  Each
+        // reader has a finite target stream and the common harness marker is
+        // the only completion condition.
+        MultihartLitmusFamily::FanOut => (
+            vec![
+                vec![sw_a, fence, sw_b],
+                vec![lw_a, fence, lw_b],
+                vec![lw_a, fence, lw_b],
+                vec![lw_a, fence, lw_b],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // A barrier-shaped target stream.  The fence brackets and symmetric
+        // accesses expose ordering-sensitive pipelines while the lifecycle
+        // wrapper, rather than the target instructions, supplies a bounded
+        // rendezvous and final exit.
+        MultihartLitmusFamily::BoundedBarrier => (
+            vec![
+                vec![sw_a, fence, lw_b],
+                vec![sw_b, fence, lw_a],
+                vec![lw_a, fence, sw_b],
+                vec![lw_b, fence, sw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -356,7 +410,11 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::LrScContention
         | MultihartLitmusFamily::PauseSpin
         | MultihartLitmusFamily::ReleaseSequence
-        | MultihartLitmusFamily::ReleaseSequenceChain => vec![
+        | MultihartLitmusFamily::ReleaseSequenceChain
+        | MultihartLitmusFamily::TokenRing
+        | MultihartLitmusFamily::FanIn
+        | MultihartLitmusFamily::FanOut
+        | MultihartLitmusFamily::BoundedBarrier => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -11275,6 +11333,22 @@ mod tests {
                 .iter()
                 .any(|outcome| outcome == "single-cas-winner")
         );
+    }
+
+    #[test]
+    fn finite_nway_litmus_families_cover_ring_fanin_fanout_and_barrier_shapes() {
+        for family in [
+            MultihartLitmusFamily::TokenRing,
+            MultihartLitmusFamily::FanIn,
+            MultihartLitmusFamily::FanOut,
+            MultihartLitmusFamily::BoundedBarrier,
+        ] {
+            let plan = build_multihart_litmus_plan(family).expect("finite n-way family");
+            assert_eq!(plan.hart_count, 4);
+            assert_eq!(plan.target_opcodes.len(), 4);
+            assert!(plan.target_opcodes.iter().all(|stream| !stream.is_empty()));
+            assert_eq!(plan.exact_requested_extension_set, ["I", "Zicsr"]);
+        }
     }
 
     #[test]
