@@ -13,6 +13,7 @@ use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
     CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
+    CrossHartCmoScenario,
     CrossHartFenceProtocolRecord, CrossHartFenceScenario, CrossHartInstructionFetchProtocolRecord,
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
     CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
@@ -1597,7 +1598,7 @@ pub fn append_bounded_cross_hart_cmo_protocols_with_rng<R: rand::Rng>(
     else {
         return Err(RandomGenerationError::new(
             "cross-hart CMO protocol",
-            "SameBlockObserver requires an explicit cache_block_size_bytes platform contract",
+            "same-block CMO scenarios require an explicit cache_block_size_bytes platform contract",
         ));
     };
 
@@ -1636,14 +1637,22 @@ pub fn append_bounded_cross_hart_cmo_protocols_with_rng<R: rand::Rng>(
                     let class = sequence_concurrency_class(sequence);
                     let word =
                         first_effective_address(sequence).is_some_and(|(_, width, _)| width == 4);
-                    (!protected[hart_id].contains(&slot)
-                        && word
-                        && matches!(
-                            class,
-                            Some(MemoryConcurrencyClass::PlainLoad)
-                                | Some(MemoryConcurrencyClass::AcquireLoad)
-                        ))
-                    .then_some((hart_id, slot))
+                    let observer_class_matches =
+                        if matches!(scenario, CrossHartCmoScenario::SameBlockWriter) {
+                            matches!(
+                                class,
+                                Some(MemoryConcurrencyClass::PlainStore)
+                                    | Some(MemoryConcurrencyClass::ReleaseStore)
+                            )
+                        } else {
+                            matches!(
+                                class,
+                                Some(MemoryConcurrencyClass::PlainLoad)
+                                    | Some(MemoryConcurrencyClass::AcquireLoad)
+                            )
+                        };
+                    (!protected[hart_id].contains(&slot) && word && observer_class_matches)
+                        .then_some((hart_id, slot))
                 })
             })
             .collect::<Vec<_>>();
@@ -12342,6 +12351,41 @@ mod tests {
             program, original,
             "missing contract must not mutate the plan"
         );
+    }
+
+    #[test]
+    fn cross_hart_cmo_protocol_supports_same_block_plain_store_observers() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_slot_ratio = 0.0;
+        multihart.correlated_register_slot_ratio = 0.0;
+        multihart.poll_budget_range = (9, 9);
+        multihart.cross_hart_cmo_config = Some(CrossHartCmoConfig {
+            pair_count: 1,
+            scenarios: vec![CrossHartCmoScenario::SameBlockWriter],
+        });
+        let mut program = build_multihart_instruction_program_with_rng(
+            vec![
+                vec![memory_sequence("cbo.zero (x5)", 0x8880)],
+                vec![memory_sequence("sw x8, 0(x5)", 0x8084)],
+            ],
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x434d_4f5f_5752_4954),
+        )
+        .expect("base CBO/writer streams");
+        append_bounded_cross_hart_cmo_protocols_with_rng(
+            &mut program,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0x434d_4f5f_5752_4150),
+        )
+        .expect("bounded CBO/writer protocol");
+        let record = &program.plan.cross_hart_cmo_protocols[0];
+        assert_eq!(record.scenario, CrossHartCmoScenario::SameBlockWriter);
+        assert_eq!(record.original_typed_observer_opcode, "sw");
+        let observer = &program.harts[record.observer_hart_id as usize][record.observer_slot];
+        assert_eq!(observer.instruction.to_string(), "sw x8, 0(x5)");
+        assert!(program.plan.generator_loops_are_bounded);
     }
 
     #[test]

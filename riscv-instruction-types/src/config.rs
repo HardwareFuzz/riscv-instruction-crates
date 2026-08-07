@@ -1608,10 +1608,13 @@ pub enum CrossHartCmoScenario {
     /// Preserve an original CBO target and an original typed load whose
     /// effective address lies in the same configured cache block.
     SameBlockObserver,
+    /// Preserve an original CBO target and an original typed plain store
+    /// whose effective address lies in the same configured cache block.
+    SameBlockWriter,
 }
 
 impl CrossHartCmoScenario {
-    pub const ALL: [Self; 1] = [Self::SameBlockObserver];
+    pub const ALL: [Self; 2] = [Self::SameBlockObserver, Self::SameBlockWriter];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
