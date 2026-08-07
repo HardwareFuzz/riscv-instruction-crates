@@ -103,7 +103,7 @@ impl MultihartLitmusFamily {
     pub const fn hart_count(self) -> usize {
         match self {
             Self::Iriw => 4,
-            Self::Wrc | Self::Rwc => 3,
+            Self::Wrc | Self::Rwc | Self::ReleaseSequence => 3,
             _ => 2,
         }
     }
