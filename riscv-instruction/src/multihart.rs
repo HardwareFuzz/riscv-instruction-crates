@@ -163,7 +163,12 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::AmoSwapContention
         | MultihartLitmusFamily::AmoLogicalContention
         | MultihartLitmusFamily::SeqlockSnapshot
-        | MultihartLitmusFamily::AbaCasContention => {
+        | MultihartLitmusFamily::AbaCasContention
+        | MultihartLitmusFamily::TicketHandoff
+        | MultihartLitmusFamily::MixedSizeAtomicContention
+        | MultihartLitmusFamily::AddressDependency
+        | MultihartLitmusFamily::ControlDependency
+        | MultihartLitmusFamily::LrScMultiWriter => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -387,6 +392,61 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zacas", "Zicsr"],
         ),
+        // Ticket-style allocation is deliberately finite: the publisher
+        // writes a serving word once, while the two observers perform one
+        // readback each.  No observer polls on its ticket.
+        MultihartLitmusFamily::TicketHandoff => (
+            vec![
+                vec!["amoadd.w.aqrl x6, x5, (x14)", fence, "sw x5, 0(x15)"],
+                vec!["amoadd.w.aqrl x8, x7, (x14)", fence, "lw x9, 0(x15)"],
+                vec!["amoadd.w.aqrl x10, x5, (x14)", fence, "lw x11, 0(x15)"],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
+        // Zabha is explicit here so a missing halfword-AMO capability is a
+        // reportable assembler/Spike gap rather than a silent word fallback.
+        MultihartLitmusFamily::MixedSizeAtomicContention => (
+            vec![
+                vec!["amoadd.w.aqrl x6, x5, (x14)", lw_a],
+                vec!["amoadd.h.aqrl x8, x7, (x14)", "lhu x9, 0(x14)"],
+            ],
+            vec!["I", "Zaamo", "Zabha", "Zicsr"],
+        ),
+        // The loaded value is masked to zero before becoming a new base.  The
+        // address dataflow remains typed while the final load stays inside
+        // the initialized object on every interleaving.
+        MultihartLitmusFamily::AddressDependency => (
+            vec![
+                vec![lw_a, "andi x9, x6, 0", "add x11, x14, x9", "lw x10, 0(x11)"],
+                vec![
+                    lw_b,
+                    "andi x10, x8, 0",
+                    "add x12, x15, x10",
+                    "lw x11, 0(x12)",
+                ],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // The renderer inserts one non-target NOP after each branch.  An
+        // immediate of 8 therefore skips only that helper and reaches the
+        // next typed store on both taken and not-taken paths.
+        MultihartLitmusFamily::ControlDependency => (
+            vec![
+                vec![lw_a, "beq x6, x0, . + 8", sw_b],
+                vec![lw_b, "bne x8, x0, . + 8", sw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // The victim executes one LR/SC pair while two peers each perform a
+        // single finite writer operation.  SC's result is record-only.
+        MultihartLitmusFamily::LrScMultiWriter => (
+            vec![
+                vec!["lr.w.aq x6, (x14)", "sc.w.rl x8, x5, (x14)"],
+                vec![sw_a],
+                vec!["amoadd.w.aqrl x9, x7, (x14)"],
+            ],
+            vec!["I", "Zaamo", "Zalrsc", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -464,7 +524,12 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::AmoSwapContention
         | MultihartLitmusFamily::AmoLogicalContention
         | MultihartLitmusFamily::SeqlockSnapshot
-        | MultihartLitmusFamily::AbaCasContention => vec![
+        | MultihartLitmusFamily::AbaCasContention
+        | MultihartLitmusFamily::TicketHandoff
+        | MultihartLitmusFamily::MixedSizeAtomicContention
+        | MultihartLitmusFamily::AddressDependency
+        | MultihartLitmusFamily::ControlDependency
+        | MultihartLitmusFamily::LrScMultiWriter => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -491,11 +556,69 @@ pub fn build_multihart_litmus_plan(
                 consumed_register: 10,
             },
         ],
+        MultihartLitmusFamily::AddressDependency => vec![
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 0,
+                producer_slot: 0,
+                consumer_hart_id: 0,
+                consumer_slot: 1,
+                kind: riscv_instruction_types::MultihartDependencyKind::Data,
+                produced_register: 6,
+                consumed_register: 9,
+            },
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 0,
+                producer_slot: 2,
+                consumer_hart_id: 0,
+                consumer_slot: 3,
+                kind: riscv_instruction_types::MultihartDependencyKind::Address,
+                produced_register: 11,
+                consumed_register: 11,
+            },
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 1,
+                producer_slot: 0,
+                consumer_hart_id: 1,
+                consumer_slot: 1,
+                kind: riscv_instruction_types::MultihartDependencyKind::Data,
+                produced_register: 8,
+                consumed_register: 10,
+            },
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 1,
+                producer_slot: 2,
+                consumer_hart_id: 1,
+                consumer_slot: 3,
+                kind: riscv_instruction_types::MultihartDependencyKind::Address,
+                produced_register: 12,
+                consumed_register: 12,
+            },
+        ],
+        MultihartLitmusFamily::ControlDependency => vec![
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 0,
+                producer_slot: 0,
+                consumer_hart_id: 0,
+                consumer_slot: 1,
+                kind: riscv_instruction_types::MultihartDependencyKind::Control,
+                produced_register: 6,
+                consumed_register: 6,
+            },
+            riscv_instruction_types::MultihartDependencyEdge {
+                producer_hart_id: 1,
+                producer_slot: 0,
+                consumer_hart_id: 1,
+                consumer_slot: 1,
+                kind: riscv_instruction_types::MultihartDependencyKind::Control,
+                produced_register: 8,
+                consumed_register: 8,
+            },
+        ],
         _ => Vec::new(),
     };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v4".to_string(),
+        model_version: "rvwmo-litmus-schema-v5".to_string(),
         hart_count: family.hart_count(),
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
@@ -11399,7 +11522,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v4");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v5");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -11413,15 +11536,28 @@ mod tests {
                     assert_eq!(decoded.to_string(), *opcode);
                 }
             }
-            if family == MultihartLitmusFamily::Dependency {
-                assert_eq!(plan.dependency_edges.len(), 2);
-                assert!(plan.dependency_edges.iter().all(|edge| {
-                    edge.kind == riscv_instruction_types::MultihartDependencyKind::Data
-                        && edge.producer_hart_id == edge.consumer_hart_id
-                        && edge.producer_slot < edge.consumer_slot
-                }));
-            } else {
-                assert!(plan.dependency_edges.is_empty());
+            match family {
+                MultihartLitmusFamily::Dependency => {
+                    assert_eq!(plan.dependency_edges.len(), 2);
+                    assert!(plan.dependency_edges.iter().all(|edge| {
+                        edge.kind == riscv_instruction_types::MultihartDependencyKind::Data
+                            && edge.producer_hart_id == edge.consumer_hart_id
+                            && edge.producer_slot < edge.consumer_slot
+                    }));
+                }
+                MultihartLitmusFamily::AddressDependency => {
+                    assert_eq!(plan.dependency_edges.len(), 4);
+                    assert!(plan.dependency_edges.iter().any(|edge| {
+                        edge.kind == riscv_instruction_types::MultihartDependencyKind::Address
+                    }));
+                }
+                MultihartLitmusFamily::ControlDependency => {
+                    assert_eq!(plan.dependency_edges.len(), 2);
+                    assert!(plan.dependency_edges.iter().all(|edge| {
+                        edge.kind == riscv_instruction_types::MultihartDependencyKind::Control
+                    }));
+                }
+                _ => assert!(plan.dependency_edges.is_empty()),
             }
         }
     }

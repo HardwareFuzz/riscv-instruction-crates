@@ -112,10 +112,29 @@ pub enum MultihartLitmusFamily {
     /// the ABA-shaped memory history explicit without making CAS success a
     /// prerequisite for the exit path.
     AbaCasContention,
+    /// Three-hart ticket-style allocation and serving publication.  Every
+    /// hart performs one finite AMO/observation step; no hart spins waiting
+    /// for a ticket owner.
+    TicketHandoff,
+    /// Natural-word and halfword AMOs overlap one shared object.  This is an
+    /// explicit Zabha domain and is never substituted with a plain byte/word
+    /// pair when the capability is unavailable.
+    MixedSizeAtomicContention,
+    /// A load feeds a bounded address calculation before a second load.  The
+    /// mask keeps the effective address inside the declared object while the
+    /// dependency remains visible in the typed target stream.
+    AddressDependency,
+    /// A load controls a branch that skips only an inserted local helper; the
+    /// next typed store is reached on both branch outcomes, so control
+    /// dependence cannot strand a marker or exit path.
+    ControlDependency,
+    /// Three-hart LR/SC victim with two independent finite writers.  The
+    /// writers never retry and the victim never makes SC success mandatory.
+    LrScMultiWriter,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 34] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -145,6 +164,11 @@ impl MultihartLitmusFamily {
         Self::AmoLogicalContention,
         Self::SeqlockSnapshot,
         Self::AbaCasContention,
+        Self::TicketHandoff,
+        Self::MixedSizeAtomicContention,
+        Self::AddressDependency,
+        Self::ControlDependency,
+        Self::LrScMultiWriter,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -157,7 +181,7 @@ impl MultihartLitmusFamily {
             | Self::FanOut
             | Self::BoundedBarrier => 4,
             Self::AmoLogicalContention => 4,
-            Self::AbaCasContention => 3,
+            Self::AbaCasContention | Self::TicketHandoff | Self::LrScMultiWriter => 3,
             _ => 2,
         }
     }
@@ -193,6 +217,11 @@ impl MultihartLitmusFamily {
             Self::AmoLogicalContention => "AMO-LOGICAL-CONTENTION",
             Self::SeqlockSnapshot => "SEQLOCK-SNAPSHOT",
             Self::AbaCasContention => "ABA-CAS-CONTENTION",
+            Self::TicketHandoff => "TICKET-HANDOFF",
+            Self::MixedSizeAtomicContention => "MIXED-SIZE-ATOMIC-CONTENTION",
+            Self::AddressDependency => "ADDRESS-DEPENDENCY",
+            Self::ControlDependency => "CONTROL-DEPENDENCY",
+            Self::LrScMultiWriter => "LR-SC-MULTI-WRITER",
         }
     }
 }
