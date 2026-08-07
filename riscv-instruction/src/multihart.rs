@@ -788,6 +788,12 @@ pub fn build_multihart_property_plan(
             "NO_UNEXPECTED_EXCEPTION",
             "private JVT table and executable mapped continuation",
         ),
+        MultihartPropertyFamily::MopOpaque => (
+            vec!["I", "C", "Zca", "Zimop", "Zcmop", "Zicsr"],
+            vec![vec!["mop.r.0 x8, x5"], vec!["c.mop.1"]],
+            "IMPLEMENTATION_DEFINED_MAY_BE_OPERATION",
+            "opaque may-be-operation capsule; preserve original opcode and record-only state",
+        ),
     };
     let context = match xlen {
         XLen::X32 => IsaDecodeContext::RV32,

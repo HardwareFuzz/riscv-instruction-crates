@@ -434,16 +434,21 @@ pub enum MultihartPropertyFamily {
     ShadowStack,
     StackFrame,
     TableJump,
+    /// Opaque may-be-operation instructions.  The family records operands
+    /// and termination only; it never assumes an implementation-specific
+    /// operation is a NOP or derives a result oracle from the mnemonic.
+    MopOpaque,
 }
 
 impl MultihartPropertyFamily {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::MixedAtomic,
         Self::VectorMemory,
         Self::TranslationFence,
         Self::ShadowStack,
         Self::StackFrame,
         Self::TableJump,
+        Self::MopOpaque,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -454,6 +459,7 @@ impl MultihartPropertyFamily {
             Self::ShadowStack => "shadow-stack",
             Self::StackFrame => "stack-frame",
             Self::TableJump => "table-jump",
+            Self::MopOpaque => "mop-opaque",
         }
     }
 }
