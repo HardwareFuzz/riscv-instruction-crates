@@ -135,10 +135,19 @@ pub enum MultihartLitmusFamily {
     /// combines finite observations, and a root performs a final readback.
     /// No phase is implemented as a spin barrier; all values are record-only.
     TreeReduction,
+    /// Two harts exercise a store-to-load forwarding path locally while the
+    /// peer observes the same object through a finite cross-hart stream.  The
+    /// forwarded value and the peer observation are record-only; neither is a
+    /// completion condition.
+    StoreForwarding,
+    /// Four harts issue signed and unsigned min/max AMOs to one naturally
+    /// aligned word.  This keeps the min/max opcode class distinct from the
+    /// logical-AMO family instead of letting AMOADD/AMOMAXU stand in for it.
+    AmoMinMaxContention,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -174,6 +183,8 @@ impl MultihartLitmusFamily {
         Self::ControlDependency,
         Self::LrScMultiWriter,
         Self::TreeReduction,
+        Self::StoreForwarding,
+        Self::AmoMinMaxContention,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -185,8 +196,9 @@ impl MultihartLitmusFamily {
             | Self::FanIn
             | Self::FanOut
             | Self::BoundedBarrier
-            | Self::TreeReduction => 4,
-            Self::AmoLogicalContention => 4,
+            | Self::TreeReduction
+            | Self::AmoLogicalContention
+            | Self::AmoMinMaxContention => 4,
             Self::AbaCasContention | Self::TicketHandoff | Self::LrScMultiWriter => 3,
             _ => 2,
         }
@@ -229,6 +241,8 @@ impl MultihartLitmusFamily {
             Self::ControlDependency => "CONTROL-DEPENDENCY",
             Self::LrScMultiWriter => "LR-SC-MULTI-WRITER",
             Self::TreeReduction => "TREE-REDUCTION",
+            Self::StoreForwarding => "STORE-FORWARDING",
+            Self::AmoMinMaxContention => "AMO-MIN-MAX-CONTENTION",
         }
     }
 }

@@ -169,7 +169,9 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::AddressDependency
         | MultihartLitmusFamily::ControlDependency
         | MultihartLitmusFamily::LrScMultiWriter
-        | MultihartLitmusFamily::TreeReduction => {
+        | MultihartLitmusFamily::TreeReduction
+        | MultihartLitmusFamily::StoreForwarding
+        | MultihartLitmusFamily::AmoMinMaxContention => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -460,6 +462,30 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zicsr"],
         ),
+        // Store-to-load forwarding is kept as a separate finite family.  The
+        // first hart consumes its own store immediately and republishes the
+        // forwarded register value; the second hart observes the object once
+        // and then performs an independent store.  No observed value is used
+        // as a wait/exit condition.
+        MultihartLitmusFamily::StoreForwarding => (
+            vec![
+                vec![sw_a, lw_a, "sw x6, 0(x15)"],
+                vec![lw_b, sw_a],
+            ],
+            vec!["I", "Zicsr"],
+        ),
+        // Signed and unsigned min/max have distinct comparison and result
+        // paths.  Keep all four operations in one N-way target so the
+        // harness cannot replace a missing opcode with AMOADD or AMOMAXU.
+        MultihartLitmusFamily::AmoMinMaxContention => (
+            vec![
+                vec!["amomin.w.aqrl x6, x5, (x14)", lw_a],
+                vec!["amomax.w.aqrl x8, x7, (x14)", lw_b],
+                vec!["amominu.w.aqrl x9, x5, (x14)", lw_a],
+                vec!["amomaxu.w.aqrl x10, x7, (x14)", lw_b],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -543,7 +569,9 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::AddressDependency
         | MultihartLitmusFamily::ControlDependency
         | MultihartLitmusFamily::LrScMultiWriter
-        | MultihartLitmusFamily::TreeReduction => vec![
+        | MultihartLitmusFamily::TreeReduction
+        | MultihartLitmusFamily::StoreForwarding
+        | MultihartLitmusFamily::AmoMinMaxContention => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -632,7 +660,7 @@ pub fn build_multihart_litmus_plan(
     };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v6".to_string(),
+        model_version: "rvwmo-litmus-schema-v7".to_string(),
         hart_count: family.hart_count(),
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
@@ -11536,7 +11564,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v6");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v7");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
@@ -11622,6 +11650,36 @@ mod tests {
             assert!(plan.target_opcodes.iter().all(|stream| !stream.is_empty()));
             assert_eq!(plan.exact_requested_extension_set, ["I", "Zicsr"]);
         }
+    }
+
+    #[test]
+    fn new_forwarding_and_min_max_families_preserve_distinct_typed_targets() {
+        let forwarding =
+            build_multihart_litmus_plan(MultihartLitmusFamily::StoreForwarding)
+                .expect("store-forwarding plan");
+        assert_eq!(forwarding.hart_count, 2);
+        assert_eq!(forwarding.exact_requested_extension_set, ["I", "Zicsr"]);
+        assert!(forwarding.target_opcodes[0]
+            .iter()
+            .any(|opcode| opcode.starts_with("lw ")));
+        assert!(forwarding.target_opcodes[0]
+            .iter()
+            .any(|opcode| opcode.starts_with("sw ")));
+
+        let min_max =
+            build_multihart_litmus_plan(MultihartLitmusFamily::AmoMinMaxContention)
+                .expect("min/max AMO plan");
+        assert_eq!(min_max.hart_count, 4);
+        assert_eq!(min_max.exact_requested_extension_set, ["I", "Zaamo", "Zicsr"]);
+        let opcodes = min_max
+            .target_opcodes
+            .iter()
+            .flat_map(|stream| stream.iter())
+            .filter(|opcode| opcode.starts_with("amo"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(opcodes.len(), 4);
+        assert!(opcodes.iter().any(|opcode| opcode.contains("amomin")));
+        assert!(opcodes.iter().any(|opcode| opcode.contains("amomax")));
     }
 
     #[test]
