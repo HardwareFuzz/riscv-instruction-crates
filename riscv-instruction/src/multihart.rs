@@ -245,7 +245,7 @@ pub fn build_multihart_litmus_plan(
         MultihartLitmusFamily::CasContention => (
             vec![
                 vec!["amocas.w.aqrl x6, x5, (x14)"],
-                vec!["amocas.w.aqrl x8, x7, (x15)"],
+                vec!["amocas.w.aqrl x8, x7, (x14)"],
             ],
             vec!["I", "Zaamo", "Zacas", "Zicsr"],
         ),
@@ -256,7 +256,7 @@ pub fn build_multihart_litmus_plan(
         MultihartLitmusFamily::LrScContention => (
             vec![
                 vec!["lr.w.aq x6, (x14)", "sc.w.rl x8, x5, (x14)"],
-                vec!["lr.w.aq x8, (x15)", "sc.w.rl x6, x7, (x15)"],
+                vec!["lr.w.aq x8, (x14)", "sc.w.rl x6, x7, (x14)"],
             ],
             vec!["I", "Zalrsc", "Zicsr"],
         ),
@@ -317,6 +317,10 @@ pub fn build_multihart_litmus_plan(
             "reader-sees-release-publication".to_string(),
             "reader-sees-initial-value".to_string(),
         ],
+        MultihartLitmusFamily::CasContention => vec![
+            "single-cas-winner".to_string(),
+            "cas-failure-observed".to_string(),
+        ],
         MultihartLitmusFamily::Corr
         | MultihartLitmusFamily::Corw
         | MultihartLitmusFamily::Cowr
@@ -325,7 +329,6 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::Dependency
         | MultihartLitmusFamily::Rmw
         | MultihartLitmusFamily::FenceTso
-        | MultihartLitmusFamily::CasContention
         | MultihartLitmusFamily::ZalasrPublication
         | MultihartLitmusFamily::LrScContention
         | MultihartLitmusFamily::PauseSpin => vec![
@@ -10498,6 +10501,17 @@ mod tests {
                 .unwrap()
                 .hart_count,
             3
+        );
+        let cas = build_multihart_litmus_plan(MultihartLitmusFamily::CasContention).unwrap();
+        assert!(
+            cas.target_opcodes
+                .iter()
+                .all(|hart| { hart.iter().any(|opcode| opcode.contains("(x14)")) })
+        );
+        assert!(
+            cas.expected_outcome_classes
+                .iter()
+                .any(|outcome| outcome == "single-cas-winner")
         );
     }
 
