@@ -346,6 +346,9 @@ pub enum MultihartLifecycleError {
     InvalidOwner { owner: u32, hart_count: u32 },
     HartTableMismatch { expected: usize, actual: usize },
     InvalidWaitEdge,
+    InvalidHartRecord,
+    DuplicateTraceId(u64),
+    DuplicateLifecycleLabel(String),
 }
 
 impl std::fmt::Display for MultihartLifecycleError {
@@ -364,6 +367,15 @@ impl std::fmt::Display for MultihartLifecycleError {
             Self::InvalidWaitEdge => f.write_str(
                 "lifecycle wait edge must name two distinct in-range harts, use a nonzero finite poll budget, and provide a timeout label",
             ),
+            Self::InvalidHartRecord => f.write_str(
+                "lifecycle hart records must cover every hart exactly once and use non-empty labels",
+            ),
+            Self::DuplicateTraceId(trace_id) => {
+                write!(f, "lifecycle trace id {trace_id} appears more than once")
+            }
+            Self::DuplicateLifecycleLabel(label) => {
+                write!(f, "lifecycle label `{label}` appears more than once")
+            }
         }
     }
 }
@@ -459,6 +471,34 @@ impl MultihartLifecyclePlan {
                 expected: expected.harts.len(),
                 actual: self.harts.len(),
             });
+        }
+        let mut trace_ids = std::collections::BTreeSet::new();
+        let mut labels = std::collections::BTreeSet::new();
+        for (expected_hart_id, hart) in self.harts.iter().enumerate() {
+            if hart.hart_id != expected_hart_id as u32 || hart.trace_id == 0 {
+                return Err(MultihartLifecycleError::InvalidHartRecord);
+            }
+            if !trace_ids.insert(hart.trace_id) {
+                return Err(MultihartLifecycleError::DuplicateTraceId(hart.trace_id));
+            }
+            for label in [
+                &hart.boot_label,
+                &hart.pre_target_label,
+                &hart.target_label,
+                &hart.publish_done_label,
+                &hart.post_barrier_observer_label,
+                &hart.marker_label,
+                &hart.park_label,
+            ] {
+                if label.trim().is_empty() {
+                    return Err(MultihartLifecycleError::InvalidHartRecord);
+                }
+                if !labels.insert(label.clone()) {
+                    return Err(MultihartLifecycleError::DuplicateLifecycleLabel(
+                        label.clone(),
+                    ));
+                }
+            }
         }
         if !self.generator_waits_are_bounded {
             return Err(MultihartLifecycleError::InvalidPollBudget);
@@ -884,6 +924,32 @@ mod tests {
             plan.wait_edges
                 .iter()
                 .any(|edge| { edge.waiter_hart_id == 0 && edge.awaited_hart_id == 2 })
+        );
+    }
+
+    #[test]
+    fn lifecycle_rejects_duplicate_trace_ids_and_labels() {
+        let mut duplicate_trace = MultihartLifecyclePlan::new(2, 17, 0).expect("valid lifecycle");
+        duplicate_trace.harts[1].trace_id = duplicate_trace.harts[0].trace_id;
+        assert_eq!(
+            duplicate_trace.validate(),
+            Err(MultihartLifecycleError::DuplicateTraceId(1))
+        );
+
+        let mut duplicate_label = MultihartLifecyclePlan::new(2, 17, 0).expect("valid lifecycle");
+        duplicate_label.harts[1].marker_label = duplicate_label.harts[0].marker_label.clone();
+        assert_eq!(
+            duplicate_label.validate(),
+            Err(MultihartLifecycleError::DuplicateLifecycleLabel(
+                ".Lriscv_lifecycle_h0_marker".to_string()
+            ))
+        );
+
+        let mut malformed_record = MultihartLifecyclePlan::new(2, 17, 0).expect("valid lifecycle");
+        malformed_record.harts[1].hart_id = 7;
+        assert_eq!(
+            malformed_record.validate(),
+            Err(MultihartLifecycleError::InvalidHartRecord)
         );
     }
 
