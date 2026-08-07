@@ -157,6 +157,9 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::PauseSpin => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
+        MultihartLitmusFamily::ReleaseSequence => {
+            riscv_instruction_types::MultihartLitmusOrderingVariant::FenceRwRw
+        }
         MultihartLitmusFamily::ZalasrPublication => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::AcquireRelease
         }
@@ -264,6 +267,14 @@ pub fn build_multihart_litmus_plan(
             vec![vec!["pause"], vec!["pause"]],
             vec!["I", "Zihintpause", "Zicsr"],
         ),
+        MultihartLitmusFamily::ReleaseSequence => (
+            vec![
+                vec![sw_a, fence],
+                vec!["amoadd.w.aqrl x6, x7, (x14)", fence],
+                vec![lw_a],
+            ],
+            vec!["I", "Zaamo", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -331,7 +342,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::FenceTso
         | MultihartLitmusFamily::ZalasrPublication
         | MultihartLitmusFamily::LrScContention
-        | MultihartLitmusFamily::PauseSpin => vec![
+        | MultihartLitmusFamily::PauseSpin
+        | MultihartLitmusFamily::ReleaseSequence => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),

@@ -70,10 +70,14 @@ pub enum MultihartLitmusFamily {
     LrScContention,
     /// Bounded hint-only spin perturbation; it has no memory-model oracle.
     PauseSpin,
+    /// Three-hart publication followed by an AMO RMW and a reader.  The
+    /// observed value remains record-only; the family exists to keep the
+    /// release-sequence-shaped target stream explicit and reproducible.
+    ReleaseSequence,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -93,6 +97,7 @@ impl MultihartLitmusFamily {
         Self::ZalasrPublication,
         Self::LrScContention,
         Self::PauseSpin,
+        Self::ReleaseSequence,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -124,6 +129,7 @@ impl MultihartLitmusFamily {
             Self::ZalasrPublication => "ZALASR-PUBLICATION",
             Self::LrScContention => "LR-SC-CONTENTION",
             Self::PauseSpin => "PAUSE-SPIN",
+            Self::ReleaseSequence => "RELEASE-SEQUENCE",
         }
     }
 }
