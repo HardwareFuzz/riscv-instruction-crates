@@ -798,10 +798,24 @@ pub enum CrossHartFenceScenario {
     /// Publisher executes `store data; original fence; store flag`; a second
     /// hart performs a finite flag poll and then its original typed load.
     StoreFenceStoreObserved,
+    /// Publisher executes `load data; original fence; load data`, then uses a
+    /// separate finite publication store so the observer cannot wait forever.
+    LoadFenceLoadObserved,
+    /// Publisher executes `store data; original fence; load data`, followed by
+    /// the explicit publication store used by the bounded handshake.
+    StoreFenceLoadObserved,
+    /// Publisher executes `load data; original fence; store data`, followed by
+    /// the explicit publication store used by the bounded handshake.
+    LoadFenceStoreObserved,
 }
 
 impl CrossHartFenceScenario {
-    pub const ALL: [Self; 1] = [Self::StoreFenceStoreObserved];
+    pub const ALL: [Self; 4] = [
+        Self::StoreFenceStoreObserved,
+        Self::LoadFenceLoadObserved,
+        Self::StoreFenceLoadObserved,
+        Self::LoadFenceStoreObserved,
+    ];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

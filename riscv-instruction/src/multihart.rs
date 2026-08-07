@@ -13,7 +13,7 @@ use riscv_instruction_schema::MemoryConcurrencyClass;
 use riscv_instruction_types::{
     ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
     CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
-    CrossHartFenceProtocolRecord, CrossHartInstructionFetchProtocolRecord,
+    CrossHartFenceProtocolRecord, CrossHartFenceScenario, CrossHartInstructionFetchProtocolRecord,
     CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
     CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
     CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
@@ -1479,25 +1479,52 @@ fn protocol_flag_addresses(data_address: u64, data_width: u16, range: (u64, u64)
     let Some(data_end) = data_address.checked_add(u64::from(data_width).saturating_sub(1)) else {
         return Vec::new();
     };
-    let Some(first) = range.0.checked_add(3).map(|value| (value / 4) * 4) else {
-        return Vec::new();
+    let align_up = |address: u64| {
+        let remainder = address & 3;
+        if remainder == 0 {
+            Some(address)
+        } else {
+            address.checked_add(4 - remainder)
+        }
     };
+    let align_down = |address: u64| address & !3;
+    let last_start = range.1.checked_sub(3).map(align_down);
+    let mut candidates = Vec::with_capacity(24);
+
+    // Do not scan the complete configured memory window.  A normal window is
+    // hundreds of megabytes wide, and the old word-by-word loop could spend
+    // minutes enumerating addresses before the first fence capsule was even
+    // assembled.  A small deterministic boundary/stride domain is enough to
+    // produce distinct mapped flag words while keeping generation bounded.
+    if let Some(first) = align_up(range.0) {
+        candidates.push(first);
+    }
+    if let Some(last) = last_start {
+        candidates.push(last);
+    }
+    for delta in [4_u64, 8, 16, 32, 64, 128, 256, 4096, 8192, 65536] {
+        if let Some(address) = data_end.checked_add(delta).and_then(align_up) {
+            candidates.push(address);
+        }
+        if let Some(address) = data_address.checked_sub(delta) {
+            candidates.push(align_down(address));
+        }
+    }
+
     let mut addresses = Vec::new();
-    let mut address = first;
-    while address <= range.1 {
+    let mut seen = HashSet::new();
+    for address in candidates {
         let Some(end) = address.checked_add(3) else {
-            break;
+            continue;
         };
-        if end > range.1 {
-            break;
+        if address < range.0
+            || end > range.1
+            || !(end < data_address || data_end < address)
+            || !seen.insert(address)
+        {
+            continue;
         }
-        if end < data_address || data_end < address {
-            addresses.push(address);
-        }
-        let Some(next) = address.checked_add(4) else {
-            break;
-        };
-        address = next;
+        addresses.push(address);
     }
     addresses
 }
@@ -4393,19 +4420,57 @@ pub fn append_bounded_cross_hart_fence_protocols_with_rng<R: rand::Rng>(
                 LoadImmediatePurpose::Generic,
                 random_config.isa_profile.xlen,
             )?,
-            protocol_decode(
-                &format!(
-                    "sw x{}, 0(x{})",
-                    publisher_scratch.signal, publisher_scratch.address
-                ),
-                random_config.isa_profile.xlen,
-                "cross-hart fence protocol",
-            )?,
+            match scenario {
+                CrossHartFenceScenario::StoreFenceStoreObserved
+                | CrossHartFenceScenario::StoreFenceLoadObserved => protocol_decode(
+                    &format!(
+                        "sw x{}, 0(x{})",
+                        publisher_scratch.signal, publisher_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart fence protocol",
+                )?,
+                CrossHartFenceScenario::LoadFenceLoadObserved
+                | CrossHartFenceScenario::LoadFenceStoreObserved => protocol_decode(
+                    &format!(
+                        "lw x{}, 0(x{})",
+                        publisher_scratch.loaded, publisher_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart fence protocol",
+                )?,
+            },
         ];
         candidate.harts[publisher_hart][fence_slot]
             .pre_instructions
             .splice(0..0, publisher_prefix);
         let publisher_suffix = vec![
+            protocol_li(
+                publisher_scratch.address,
+                data_address,
+                LoadImmediatePurpose::BaseAddress,
+                random_config.isa_profile.xlen,
+            )?,
+            match scenario {
+                CrossHartFenceScenario::LoadFenceLoadObserved
+                | CrossHartFenceScenario::StoreFenceLoadObserved => protocol_decode(
+                    &format!(
+                        "lw x{}, 0(x{})",
+                        publisher_scratch.loaded, publisher_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart fence protocol",
+                )?,
+                CrossHartFenceScenario::StoreFenceStoreObserved
+                | CrossHartFenceScenario::LoadFenceStoreObserved => protocol_decode(
+                    &format!(
+                        "sw x{}, 0(x{})",
+                        publisher_scratch.signal, publisher_scratch.address
+                    ),
+                    random_config.isa_profile.xlen,
+                    "cross-hart fence protocol",
+                )?,
+            },
             protocol_li(
                 publisher_scratch.address,
                 flag_address,
@@ -13458,6 +13523,97 @@ mod tests {
                     .contains(&slot)
             );
         }
+    }
+
+    #[test]
+    fn cross_hart_fence_family_covers_all_finite_load_store_shapes() {
+        let random = RandomConfig::default();
+        for (index, scenario) in CrossHartFenceScenario::ALL.into_iter().enumerate() {
+            let multihart = MultihartSequenceConfig {
+                interaction_slot_ratio: 0.0,
+                correlated_register_slot_ratio: 0.0,
+                poll_budget_range: (5, 5),
+                cross_hart_fence_config: Some(CrossHartFenceConfig {
+                    pair_count: 1,
+                    scenarios: vec![scenario],
+                }),
+                ..MultihartSequenceConfig::default()
+            };
+            let fence = InstructionSequence::new(
+                RiscvInstruction::decode_asm_with_context("fence rw, rw", IsaDecodeContext::RV64)
+                    .expect("decode typed fence"),
+            );
+            let mut program = build_multihart_instruction_program_with_rng(
+                vec![vec![fence], vec![memory_sequence("lw x8, 0(x5)", 0x8080)]],
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x4645_4e43_0000_0000 + index as u64),
+            )
+            .expect("base fence stream");
+            append_bounded_cross_hart_fence_protocols_with_rng(
+                &mut program,
+                &random,
+                &multihart,
+                &mut StdRng::seed_from_u64(0x4645_4e43_1000_0000 + index as u64),
+            )
+            .expect("finite fence family shape");
+            let record = &program.plan.cross_hart_fence_protocols[0];
+            assert_eq!(record.scenario, scenario);
+            let publisher = &program.harts[record.publisher_hart_id as usize][record.fence_slot];
+            let pre = publisher
+                .pre_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let post = publisher
+                .post_instructions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let pre_has_load = pre.iter().any(|line| line.starts_with("lw "));
+            let pre_has_store = pre.iter().any(|line| line.starts_with("sw "));
+            let post_has_load = post.iter().any(|line| line.starts_with("lw "));
+            let post_has_store = post.iter().any(|line| line.starts_with("sw "));
+            assert_eq!(
+                pre_has_load,
+                matches!(
+                    scenario,
+                    CrossHartFenceScenario::LoadFenceLoadObserved
+                        | CrossHartFenceScenario::LoadFenceStoreObserved
+                )
+            );
+            assert_eq!(
+                pre_has_store,
+                matches!(
+                    scenario,
+                    CrossHartFenceScenario::StoreFenceStoreObserved
+                        | CrossHartFenceScenario::StoreFenceLoadObserved
+                )
+            );
+            assert!(post_has_store, "publication store must remain finite");
+            assert_eq!(
+                post_has_load,
+                matches!(
+                    scenario,
+                    CrossHartFenceScenario::LoadFenceLoadObserved
+                        | CrossHartFenceScenario::StoreFenceLoadObserved
+                )
+            );
+            assert!(program.plan.generator_loops_are_bounded);
+        }
+    }
+
+    #[test]
+    fn fence_flag_address_candidates_are_finite_for_large_memory_windows() {
+        let addresses = protocol_flag_addresses(0x1000_0080, 8, (0x1000_0000, 0x2000_0000));
+        assert!(!addresses.is_empty());
+        assert!(addresses.len() <= 24);
+        assert!(addresses.iter().all(|address| address % 4 == 0));
+        assert!(
+            addresses
+                .iter()
+                .all(|address| { address + 3 < 0x1000_0080 || 0x1000_0087 < *address })
+        );
     }
 
     #[test]
