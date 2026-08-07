@@ -8972,6 +8972,9 @@ fn hotspot_role_patterns(
                 ))
                 .collect(),
         ],
+        MultihartHotspotScenario::ManyPlainReaders => {
+            vec![vec![HotspotRole::Reader; participant_count]]
+        }
         MultihartHotspotScenario::ReleaseSequence => {
             if participant_count < 3 {
                 Vec::new()
@@ -9012,6 +9015,12 @@ fn classify_hotspot_scenario(classes: &[MultihartMemoryAccessClass]) -> Multihar
     use MultihartMemoryAccessClass as Class;
     if classes.iter().all(|class| *class == Class::PlainStore) {
         return MultihartHotspotScenario::ManyPlainWriters;
+    }
+    if classes
+        .iter()
+        .all(|class| matches!(class, Class::PlainLoad | Class::AcquireLoad))
+    {
+        return MultihartHotspotScenario::ManyPlainReaders;
     }
     if classes.iter().copied().all(class_is_atomic_rmw) {
         let has_cas = classes.iter().any(|class| *class == Class::CompareAndSwap);
@@ -10585,6 +10594,12 @@ fn interaction_graph_edges<R: rand::Rng>(
         MultihartInteractionGraph::AllPairs => (0..hart_count)
             .flat_map(|a| ((a + 1)..hart_count).map(move |b| (a, b)))
             .collect(),
+        MultihartInteractionGraph::Bipartite => {
+            let left_count = hart_count.div_ceil(2);
+            (0..left_count)
+                .flat_map(|left| (left_count..hart_count).map(move |right| canonical(left, right)))
+                .collect()
+        }
         MultihartInteractionGraph::RandomConnected => {
             let mut vertices = (0..hart_count).collect::<Vec<_>>();
             vertices.shuffle(rng);
@@ -12531,6 +12546,15 @@ mod tests {
                     "lw x9, 0(x5)",
                     "lb x10, 0(x5)",
                     "lhu x11, 0(x5)",
+                ],
+            ),
+            (
+                MultihartHotspotScenario::ManyPlainReaders,
+                [
+                    "lw x8, 0(x5)",
+                    "lb x9, 0(x5)",
+                    "lhu x10, 0(x5)",
+                    "ld x11, 0(x5)",
                 ],
             ),
             (
@@ -16824,6 +16848,10 @@ mod tests {
                     MultihartInteractionGraph::Ring => hart_count,
                     MultihartInteractionGraph::Star
                     | MultihartInteractionGraph::RandomConnected => hart_count - 1,
+                    MultihartInteractionGraph::Bipartite => {
+                        let left_count = hart_count.div_ceil(2);
+                        left_count * (hart_count - left_count)
+                    }
                     MultihartInteractionGraph::AllPairs => hart_count * (hart_count - 1) / 2,
                 };
                 assert_eq!(edges.len(), expected_edges, "{graph:?}, N={hart_count}");

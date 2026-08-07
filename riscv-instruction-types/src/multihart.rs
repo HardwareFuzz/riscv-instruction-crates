@@ -1545,6 +1545,16 @@ impl MultihartSequencePlan {
                 MultihartHotspotScenario::OnePublisherManyReaders => {
                     publisher_count == 1 && reader_count + publisher_count == group.members.len()
                 }
+                MultihartHotspotScenario::ManyPlainReaders => {
+                    reader_count == group.members.len()
+                        && group.members.iter().all(|member| {
+                            matches!(
+                                member.memory_class,
+                                MultihartMemoryAccessClass::PlainLoad
+                                    | MultihartMemoryAccessClass::AcquireLoad
+                            )
+                        })
+                }
                 MultihartHotspotScenario::ReleaseSequence => {
                     publisher_count == 1
                         && atomic_rmw_count == 1

@@ -537,6 +537,12 @@ pub enum MultihartHotspotScenario {
     /// Exactly one store/release-store publisher and every other member is a
     /// plain/acquire load observer.
     OnePublisherManyReaders,
+    /// Every member is a plain/acquire load observer.  Unlike
+    /// `OnePublisherManyReaders`, this deliberately removes the writer so a
+    /// run can isolate read-side queueing, shared-line ownership and
+    /// load-to-load forwarding pressure without making any value publication
+    /// assumption.
+    ManyPlainReaders,
     /// One publisher, one AMO/CAS RMW, and one or more readers on one shared
     /// object.  This models a finite release-sequence-shaped handoff while
     /// leaving the observed value as record-only.
@@ -1775,7 +1781,7 @@ where
 }
 
 impl MultihartHotspotScenario {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
         Self::ManyAtomicWriters,
@@ -1786,6 +1792,7 @@ impl MultihartHotspotScenario {
         Self::MixedAtomicAndPlainWriters,
         Self::MixedWidthAtomicAndPlainWriters,
         Self::OnePublisherManyReaders,
+        Self::ManyPlainReaders,
         Self::ReleaseSequence,
         Self::ReleaseSequenceRelay,
         Self::AnyMemory,
@@ -1942,15 +1949,21 @@ pub enum MultihartInteractionGraph {
     Star,
     /// Every unordered hart pair may receive interactions.
     AllPairs,
+    /// Split harts into two deterministic partitions and connect every hart
+    /// in the left partition to every hart in the right partition.  This
+    /// creates a repeatable fan-in/fan-out pressure shape without paying the
+    /// full all-pairs cost, and remains connected for every hart count >= 2.
+    Bipartite,
     /// A seeded random spanning tree; connected but cheaper than all-pairs.
     RandomConnected,
 }
 
 impl MultihartInteractionGraph {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Ring,
         Self::Star,
         Self::AllPairs,
+        Self::Bipartite,
         Self::RandomConnected,
     ];
 }
