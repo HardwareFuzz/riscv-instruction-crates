@@ -527,6 +527,39 @@ impl MultihartLifecyclePlan {
                 return Err(MultihartLifecycleError::InvalidWaitEdge);
             }
         }
+        // A new lifecycle generated for N>1 harts has exactly two finite
+        // edges per non-owner: one bounded start observation by the
+        // secondary hart and one bounded completion observation by the owner.
+        // This rejects accidentally missing escape paths while preserving
+        // backwards compatibility for legacy one-hart or explicitly empty
+        // wait-edge records.
+        if self.hart_count > 1 && !self.wait_edges.is_empty() {
+            let expected_edge_count = (self.hart_count as usize - 1) * 2;
+            if self.wait_edges.len() != expected_edge_count {
+                return Err(MultihartLifecycleError::InvalidWaitEdge);
+            }
+            let mut edge_keys = std::collections::BTreeSet::new();
+            let mut timeout_labels = std::collections::BTreeSet::new();
+            for edge in &self.wait_edges {
+                if !edge_keys.insert((edge.waiter_hart_id, edge.awaited_hart_id))
+                    || !timeout_labels.insert(edge.timeout_label.clone())
+                {
+                    return Err(MultihartLifecycleError::InvalidWaitEdge);
+                }
+            }
+            for hart_id in 0..self.hart_count {
+                if hart_id == self.completion_owner_hart {
+                    continue;
+                }
+                let secondary_waits_for_owner =
+                    edge_keys.contains(&(hart_id, self.completion_owner_hart));
+                let owner_waits_for_secondary =
+                    edge_keys.contains(&(self.completion_owner_hart, hart_id));
+                if !secondary_waits_for_owner || !owner_waits_for_secondary {
+                    return Err(MultihartLifecycleError::InvalidWaitEdge);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -984,6 +1017,21 @@ mod tests {
             plan.validate(),
             Err(MultihartLifecycleError::HartTableMismatch { .. })
         ));
+
+        let mut incomplete = MultihartLifecyclePlan::new(3, 7, 0).expect("valid lifecycle");
+        incomplete.wait_edges.pop();
+        assert_eq!(
+            incomplete.validate(),
+            Err(MultihartLifecycleError::InvalidWaitEdge)
+        );
+
+        let mut duplicate = MultihartLifecyclePlan::new(2, 7, 0).expect("valid lifecycle");
+        duplicate.wait_edges[1].waiter_hart_id = duplicate.wait_edges[0].waiter_hart_id;
+        duplicate.wait_edges[1].awaited_hart_id = duplicate.wait_edges[0].awaited_hart_id;
+        assert_eq!(
+            duplicate.validate(),
+            Err(MultihartLifecycleError::InvalidWaitEdge)
+        );
     }
 
     #[test]

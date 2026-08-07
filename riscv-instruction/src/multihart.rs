@@ -776,8 +776,8 @@ pub fn build_multihart_litmus_variants(
             // textual domain therefore contains the 15 non-empty subsets of
             // i/o/r/w on each side, giving a complete 15 x 15 matrix.
             const MODES: [&str; 15] = [
-                "w", "r", "rw", "o", "ow", "or", "orw", "i", "iw", "ir", "irw", "io",
-                "iow", "ior", "iorw",
+                "w", "r", "rw", "o", "ow", "or", "orw", "i", "iw", "ir", "irw", "io", "iow", "ior",
+                "iorw",
             ];
             let mut variants = Vec::with_capacity(MODES.len() * MODES.len());
             for pred in MODES {
@@ -785,7 +785,9 @@ pub fn build_multihart_litmus_variants(
                     let mut plan = representative.clone();
                     let fence = format!("fence {pred}, {succ}");
                     for stream in &mut plan.target_opcodes {
-                        let slot = stream.iter().position(|opcode| opcode.starts_with("fence "));
+                        let slot = stream
+                            .iter()
+                            .position(|opcode| opcode.starts_with("fence "));
                         let Some(slot) = slot else {
                             return Err(RandomGenerationError::new(
                                 "multihart fence matrix",
@@ -815,15 +817,16 @@ pub fn build_multihart_litmus_variants(
         }
         MultihartLitmusFamily::AmoOrderingMatrix => {
             const OPERATIONS: [&str; 9] = [
-                "amoadd", "amoswap", "amoxor", "amoand", "amoor", "amomin", "amomax",
-                "amominu", "amomaxu",
+                "amoadd", "amoswap", "amoxor", "amoand", "amoor", "amomin", "amomax", "amominu",
+                "amomaxu",
             ];
             const ORDERINGS: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
             let widths: &[&str] = match xlen {
                 XLen::X32 => &["b", "h", "w"],
                 XLen::X64 => &["b", "h", "w", "d"],
             };
-            let mut variants = Vec::with_capacity(OPERATIONS.len() * widths.len() * ORDERINGS.len());
+            let mut variants =
+                Vec::with_capacity(OPERATIONS.len() * widths.len() * ORDERINGS.len());
             for operation in OPERATIONS {
                 for width in widths {
                     let mut plan = representative.clone();
@@ -832,10 +835,8 @@ pub fn build_multihart_litmus_variants(
                     } else {
                         vec!["I", "Zaamo", "Zicsr"]
                     };
-                    plan.exact_requested_extension_set = extension_set
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect();
+                    plan.exact_requested_extension_set =
+                        extension_set.into_iter().map(str::to_string).collect();
                     for ordering in ORDERINGS {
                         let mnemonic = format!("{operation}.{width}{ordering} x6, x5, (x14)");
                         let mut variant = plan.clone();
@@ -844,10 +845,7 @@ pub fn build_multihart_litmus_variants(
                             let Some(slot) = slot else {
                                 return Err(RandomGenerationError::new(
                                     "multihart AMO matrix",
-                                    format!(
-                                        "family {} has no typed AMO slot",
-                                        family.model_name()
-                                    ),
+                                    format!("family {} has no typed AMO slot", family.model_name()),
                                 ));
                             };
                             stream[slot] = RiscvInstruction::decode_asm_with_context(
@@ -12027,11 +12025,9 @@ mod tests {
 
     #[test]
     fn exhaustive_fence_matrix_preserves_every_nonzero_pred_succ_pair() {
-        let variants = build_multihart_litmus_variants(
-            MultihartLitmusFamily::FenceDomainMatrix,
-            XLen::X64,
-        )
-        .expect("complete typed fence matrix");
+        let variants =
+            build_multihart_litmus_variants(MultihartLitmusFamily::FenceDomainMatrix, XLen::X64)
+                .expect("complete typed fence matrix");
         assert_eq!(variants.len(), 15 * 15);
         let mut masks = BTreeSet::new();
         for variant in variants {
@@ -12052,16 +12048,12 @@ mod tests {
 
     #[test]
     fn exhaustive_amo_matrix_preserves_opcode_width_and_ordering_domains() {
-        let rv32 = build_multihart_litmus_variants(
-            MultihartLitmusFamily::AmoOrderingMatrix,
-            XLen::X32,
-        )
-        .expect("RV32 AMO matrix");
-        let rv64 = build_multihart_litmus_variants(
-            MultihartLitmusFamily::AmoOrderingMatrix,
-            XLen::X64,
-        )
-        .expect("RV64 AMO matrix");
+        let rv32 =
+            build_multihart_litmus_variants(MultihartLitmusFamily::AmoOrderingMatrix, XLen::X32)
+                .expect("RV32 AMO matrix");
+        let rv64 =
+            build_multihart_litmus_variants(MultihartLitmusFamily::AmoOrderingMatrix, XLen::X64)
+                .expect("RV64 AMO matrix");
         assert_eq!(rv32.len(), 9 * 3 * 4);
         assert_eq!(rv64.len(), 9 * 4 * 4);
         for (xlen, variants) in [(XLen::X32, rv32), (XLen::X64, rv64)] {
@@ -12081,7 +12073,11 @@ mod tests {
             }
             assert_eq!(
                 op_width_ordering.len(),
-                if xlen == XLen::X32 { 9 * 3 * 4 } else { 9 * 4 * 4 }
+                if xlen == XLen::X32 {
+                    9 * 3 * 4
+                } else {
+                    9 * 4 * 4
+                }
             );
         }
     }
