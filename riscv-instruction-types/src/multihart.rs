@@ -500,6 +500,9 @@ impl MultihartPropertyFamily {
 pub struct MultihartPropertyPlan {
     pub family: MultihartPropertyFamily,
     pub xlen: XLen,
+    /// Stable identity for an expanded stateful-family matrix cell.
+    #[serde(default)]
+    pub variant_key: String,
     pub exact_requested_extension_set: Vec<String>,
     pub hart_count: usize,
     pub target_opcodes: Vec<Vec<String>>,

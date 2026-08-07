@@ -1006,12 +1006,93 @@ pub fn build_multihart_property_plan(
     Ok(MultihartPropertyPlan {
         family,
         xlen,
+        variant_key: family.name().to_string(),
         exact_requested_extension_set: extensions.into_iter().map(str::to_string).collect(),
         hart_count: 2,
         target_opcodes,
         expected_exception_policy: expected_exception_policy.to_string(),
         platform_contract: platform_contract.to_string(),
     })
+}
+
+/// Expand stateful families into their explicit typed matrix cells.  The
+/// property runner uses this instead of recreating opcode/width/order pairs
+/// from assembly text.  `AtomicWidthOrdering` keeps both W and D targets on
+/// both harts and enumerates every pair of aq/rl modes; all other families
+/// retain their compact representative until a dedicated adapter is added.
+pub fn build_multihart_property_variants(
+    family: MultihartPropertyFamily,
+    xlen: XLen,
+) -> Result<Vec<MultihartPropertyPlan>, RandomGenerationError> {
+    let representative = build_multihart_property_plan(family, xlen)?;
+    if family != MultihartPropertyFamily::AtomicWidthOrdering {
+        return Ok(vec![representative]);
+    }
+
+    const OPERATIONS: [&str; 9] = [
+        "amoadd", "amoswap", "amoxor", "amoand", "amoor", "amomin", "amomax", "amominu", "amomaxu",
+    ];
+    const ORDERINGS: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
+    let mut variants = Vec::with_capacity(OPERATIONS.len() * ORDERINGS.len() * ORDERINGS.len());
+    for operation in OPERATIONS {
+        for left_ordering in ORDERINGS {
+            for right_ordering in ORDERINGS {
+                let mut variant = representative.clone();
+                variant.variant_key = format!(
+                    "{operation}-w{}-d{}",
+                    if left_ordering.is_empty() {
+                        "relaxed"
+                    } else {
+                        &left_ordering[1..]
+                    },
+                    if right_ordering.is_empty() {
+                        "relaxed"
+                    } else {
+                        &right_ordering[1..]
+                    },
+                );
+                variant.target_opcodes = vec![
+                    vec![
+                        format!("{operation}.w{left_ordering} x10, x12, (x14)"),
+                        format!("{operation}.d{left_ordering} x11, x12, (x14)"),
+                    ],
+                    vec![
+                        format!("{operation}.w{right_ordering} x10, x12, (x14)"),
+                        format!("{operation}.d{right_ordering} x11, x12, (x14)"),
+                    ],
+                ];
+                variant.target_opcodes = variant
+                    .target_opcodes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(hart, stream)| {
+                        stream
+                            .into_iter()
+                            .map(|assembly| {
+                                RiscvInstruction::decode_asm_with_context(
+                                    &assembly,
+                                    IsaDecodeContext::RV64,
+                                )
+                                .map(|instruction| instruction.to_string())
+                                .map_err(|error| {
+                                    RandomGenerationError::new(
+                                        "multihart property matrix",
+                                        format!(
+                                            "cannot decode {} hart {} target `{assembly}`: {error}",
+                                            family.name(),
+                                            hart
+                                        ),
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                variants.push(variant);
+            }
+        }
+    }
+    Ok(variants)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12080,6 +12161,45 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn stateful_amo_width_ordering_variants_cover_operation_and_order_pairs() {
+        let variants = build_multihart_property_variants(
+            MultihartPropertyFamily::AtomicWidthOrdering,
+            XLen::X64,
+        )
+        .expect("stateful AMO width/order matrix");
+        assert_eq!(variants.len(), 9 * 4 * 4);
+        let mut keys = BTreeSet::new();
+        for variant in variants {
+            assert!(keys.insert(variant.variant_key.clone()));
+            assert_eq!(variant.target_opcodes.len(), 2);
+            assert_eq!(variant.target_opcodes[0].len(), 2);
+            assert_eq!(variant.target_opcodes[1].len(), 2);
+            assert!(
+                variant
+                    .target_opcodes
+                    .iter()
+                    .flatten()
+                    .all(|opcode| { opcode.starts_with("amo") && opcode.contains("(x14)") })
+            );
+            assert!(
+                variant
+                    .target_opcodes
+                    .iter()
+                    .flatten()
+                    .any(|opcode| { opcode.contains(".w") })
+            );
+            assert!(
+                variant
+                    .target_opcodes
+                    .iter()
+                    .flatten()
+                    .any(|opcode| { opcode.contains(".d") })
+            );
+        }
+        assert_eq!(keys.len(), 9 * 4 * 4);
     }
 
     #[test]
