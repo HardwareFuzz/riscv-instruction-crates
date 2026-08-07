@@ -131,10 +131,14 @@ pub enum MultihartLitmusFamily {
     /// Three-hart LR/SC victim with two independent finite writers.  The
     /// writers never retry and the victim never makes SC success mandatory.
     LrScMultiWriter,
+    /// Four-hart hierarchical publication: two leaves publish, one parent
+    /// combines finite observations, and a root performs a final readback.
+    /// No phase is implemented as a spin barrier; all values are record-only.
+    TreeReduction,
 }
 
 impl MultihartLitmusFamily {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Mp,
         Self::Sb,
         Self::Lb,
@@ -169,6 +173,7 @@ impl MultihartLitmusFamily {
         Self::AddressDependency,
         Self::ControlDependency,
         Self::LrScMultiWriter,
+        Self::TreeReduction,
     ];
 
     pub const fn hart_count(self) -> usize {
@@ -179,7 +184,8 @@ impl MultihartLitmusFamily {
             | Self::TokenRing
             | Self::FanIn
             | Self::FanOut
-            | Self::BoundedBarrier => 4,
+            | Self::BoundedBarrier
+            | Self::TreeReduction => 4,
             Self::AmoLogicalContention => 4,
             Self::AbaCasContention | Self::TicketHandoff | Self::LrScMultiWriter => 3,
             _ => 2,
@@ -222,6 +228,7 @@ impl MultihartLitmusFamily {
             Self::AddressDependency => "ADDRESS-DEPENDENCY",
             Self::ControlDependency => "CONTROL-DEPENDENCY",
             Self::LrScMultiWriter => "LR-SC-MULTI-WRITER",
+            Self::TreeReduction => "TREE-REDUCTION",
         }
     }
 }

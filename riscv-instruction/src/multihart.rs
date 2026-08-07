@@ -168,7 +168,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::MixedSizeAtomicContention
         | MultihartLitmusFamily::AddressDependency
         | MultihartLitmusFamily::ControlDependency
-        | MultihartLitmusFamily::LrScMultiWriter => {
+        | MultihartLitmusFamily::LrScMultiWriter
+        | MultihartLitmusFamily::TreeReduction => {
             riscv_instruction_types::MultihartLitmusOrderingVariant::Relaxed
         }
         MultihartLitmusFamily::ReleaseSequence => {
@@ -447,6 +448,18 @@ pub fn build_multihart_litmus_plan(
             ],
             vec!["I", "Zaamo", "Zalrsc", "Zicsr"],
         ),
+        // A finite hierarchy: two leaves publish, one parent combines what
+        // it reads and republishes the result, and a root reads the shared
+        // words once.  The root does not wait for a particular parent value.
+        MultihartLitmusFamily::TreeReduction => (
+            vec![
+                vec![sw_a],
+                vec![sw_b],
+                vec![lw_a, lw_b, "add x9, x6, x8", sw_a],
+                vec![lw_a, lw_b],
+            ],
+            vec!["I", "Zicsr"],
+        ),
     };
     if raw.len() != family.hart_count() {
         return Err(RandomGenerationError::new(
@@ -529,7 +542,8 @@ pub fn build_multihart_litmus_plan(
         | MultihartLitmusFamily::MixedSizeAtomicContention
         | MultihartLitmusFamily::AddressDependency
         | MultihartLitmusFamily::ControlDependency
-        | MultihartLitmusFamily::LrScMultiWriter => vec![
+        | MultihartLitmusFamily::LrScMultiWriter
+        | MultihartLitmusFamily::TreeReduction => vec![
             "initial-value-observed".to_string(),
             "publication-observed".to_string(),
             "overlap-or-reordering-observed".to_string(),
@@ -618,7 +632,7 @@ pub fn build_multihart_litmus_plan(
     };
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v5".to_string(),
+        model_version: "rvwmo-litmus-schema-v6".to_string(),
         hart_count: family.hart_count(),
         ordering_variant,
         exact_requested_extension_set: exact_requested_extension_set
@@ -11522,7 +11536,7 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v5");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v6");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert_eq!(plan.target_opcodes.len(), family.hart_count());
