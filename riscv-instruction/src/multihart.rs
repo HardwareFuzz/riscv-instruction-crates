@@ -17261,6 +17261,61 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_pairs_is_a_finite_even_hart_control_domain() {
+        let (random, mut multihart) = config(vec![MultihartAddressTopology::SameAddress]);
+        multihart.interaction_graphs = vec![MultihartInteractionGraph::DisjointPairs];
+        multihart.interaction_slot_ratio = 1.0;
+        multihart.shared_address_ratio = 1.0;
+        multihart.memory_interaction_scenarios =
+            vec![MultihartMemoryInteractionScenario::PlainStoreStore];
+        let harts = (0..4)
+            .map(|hart_id| {
+                vec![memory_sequence(
+                    "sw x8, 0(x5)",
+                    0x9000 + (hart_id * 0x100) as u64,
+                )]
+            })
+            .collect::<Vec<_>>();
+        let program = build_multihart_instruction_program_with_rng(
+            harts,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0xd15a_5041_4952),
+        )
+        .expect("even disjoint-pair plan");
+        assert_eq!(
+            program.plan.interaction_graph,
+            Some(MultihartInteractionGraph::DisjointPairs)
+        );
+        assert_eq!(program.plan.interaction_graph_edges.len(), 2);
+        assert!(program.plan.validate_execution_contracts().is_ok());
+        let participating = program
+            .plan
+            .coupled_slots
+            .iter()
+            .flat_map(|pair| [pair.hart_a_id, pair.hart_b_id])
+            .collect::<HashSet<_>>();
+        assert_eq!(participating, HashSet::from([0, 1, 2, 3]));
+
+        let odd_harts = (0..3)
+            .map(|hart_id| {
+                vec![memory_sequence(
+                    "sw x8, 0(x5)",
+                    0xa000 + (hart_id * 0x100) as u64,
+                )]
+            })
+            .collect::<Vec<_>>();
+        let error = build_multihart_instruction_program_with_rng(
+            odd_harts,
+            &random,
+            &multihart,
+            &mut StdRng::seed_from_u64(0xd15a_0dd),
+        )
+        .expect_err("odd disjoint-pair domain must be rejected");
+        assert!(error.to_string().contains("even hart count"));
+    }
+
+    #[test]
     fn every_interaction_graph_is_unique_connected_and_covers_every_hart() {
         for hart_count in 2..=8 {
             for graph in MultihartInteractionGraph::ALL {
