@@ -9,15 +9,15 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rand::seq::SliceRandom as _;
-use riscv_instruction_schema::MemoryConcurrencyClass;
+use riscv_instruction_schema::{MemoryConcurrencyClass, MemoryOrdering};
 use riscv_instruction_types::{
-    ActiveSatpLoadExpectation, AsmDecodeWithContext, AsmEncode, CoupledTargetRendezvousRecord,
-    CrossHartActiveSatpProtocolRecord, CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord,
-    CrossHartCmoScenario, CrossHartFenceProtocolRecord, CrossHartFenceScenario,
-    CrossHartInstructionFetchProtocolRecord, CrossHartLrScProtocolRecord, CrossHartLrScScenario,
-    CrossHartNonTemporalHintProtocolRecord, CrossHartNonTemporalHintScenario, CrossHartScPolicy,
-    CrossHartShadowStackProtocolRecord, CrossHartShadowStackScenario,
-    CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
+    ActiveSatpLoadExpectation, AsmDecode, AsmDecodeWithContext, AsmEncode,
+    CoupledTargetRendezvousRecord, CrossHartActiveSatpProtocolRecord,
+    CrossHartActiveTranslationStage, CrossHartCmoProtocolRecord, CrossHartCmoScenario,
+    CrossHartFenceProtocolRecord, CrossHartFenceScenario, CrossHartInstructionFetchProtocolRecord,
+    CrossHartLrScProtocolRecord, CrossHartLrScScenario, CrossHartNonTemporalHintProtocolRecord,
+    CrossHartNonTemporalHintScenario, CrossHartScPolicy, CrossHartShadowStackProtocolRecord,
+    CrossHartShadowStackScenario, CrossHartStackFrameProtocolRecord, CrossHartStackFrameScenario,
     CrossHartTableJumpProtocolRecord, CrossHartTranslationExecutionContext,
     CrossHartTranslationFenceProtocolRecord, CrossHartTranslationFenceScenario,
     CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget,
@@ -26,7 +26,8 @@ use riscv_instruction_types::{
     InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartAliasRelation, MultihartBackoffStrategy, MultihartCoupledSlot,
+    MultihartAliasRelation, MultihartBackoffStrategy, MultihartContinuationPolicy,
+    MultihartCoupledSlot, MultihartExpectedExceptionPolicy, MultihartHartPlan,
     MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
     MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
     MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
@@ -36,12 +37,13 @@ use riscv_instruction_types::{
     MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartPropertyFamily,
     MultihartPropertyPlan, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
     MultihartSchedulePlan, MultihartSchedulePoint, MultihartScheduleShape, MultihartSequenceConfig,
-    MultihartSequencePlan, PseudoInstruction, RandomConfig, RandomGenerationError, RegisterBank,
-    RegisterNumbering, RuntimeMemoryAccess, RuntimeMemoryOperand, RuntimeOperandAccess,
-    RuntimeOperandUsage, RuntimeRegister, RuntimeRegisterAssignment, RuntimeRegisterOperand,
+    MultihartSequencePlan, MultihartTargetRole, MultihartTypedTarget, PseudoInstruction,
+    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
+    RuntimeRegisterAssignment, RuntimeRegisterOperand, StableTargetId, StableTraceId,
     StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
-    ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation, VectorTypeImmediate, XLen,
-    XLenImmediate,
+    TypedLabelId, ValidatedValue, VectorMemoryAddressingClass, VectorMemoryOperation,
+    VectorTypeImmediate, XLen, XLenImmediate,
 };
 
 use crate::RiscvInstruction;
@@ -49,6 +51,63 @@ use crate::march_util::lookup_instruction_metadata;
 use crate::sequence_generator::{
     ExtensionSequenceSource, GenerationPlan, generate_sequences_with_rng_filtered,
 };
+
+fn typed_multihart_target_role(instruction: &RiscvInstruction) -> MultihartTargetRole {
+    use crate::march_util::InstructionMetadataLookup as _;
+
+    let Some(metadata) = instruction.instruction_metadata() else {
+        return MultihartTargetRole::Instruction;
+    };
+    if metadata.branches() {
+        return MultihartTargetRole::ControlDependencyBranch;
+    }
+    let Some(concurrency) = metadata.concurrency_semantics() else {
+        return MultihartTargetRole::Instruction;
+    };
+    let ordering = match concurrency
+        .fixed_ordering
+        .unwrap_or(MemoryOrdering::Relaxed)
+    {
+        MemoryOrdering::Relaxed => riscv_instruction_types::AtomicMemoryOrdering::Relaxed,
+        MemoryOrdering::Acquire => riscv_instruction_types::AtomicMemoryOrdering::Acquire,
+        MemoryOrdering::Release => riscv_instruction_types::AtomicMemoryOrdering::Release,
+        MemoryOrdering::AcquireRelease => {
+            riscv_instruction_types::AtomicMemoryOrdering::AcquireRelease
+        }
+    };
+    let width_bytes = concurrency.access_width_bytes.unwrap_or(0);
+    match concurrency.class {
+        MemoryConcurrencyClass::PlainLoad | MemoryConcurrencyClass::AcquireLoad => {
+            MultihartTargetRole::Reader
+        }
+        MemoryConcurrencyClass::PlainStore | MemoryConcurrencyClass::ReleaseStore => {
+            MultihartTargetRole::Writer
+        }
+        MemoryConcurrencyClass::AtomicRmw => MultihartTargetRole::AtomicRmw {
+            width_bytes,
+            ordering,
+        },
+        MemoryConcurrencyClass::CompareAndSwap => MultihartTargetRole::CompareAndSwap {
+            width_bytes,
+            ordering,
+        },
+        MemoryConcurrencyClass::LoadReserved => MultihartTargetRole::LoadReserved {
+            width_bytes,
+            ordering,
+        },
+        MemoryConcurrencyClass::StoreConditional => MultihartTargetRole::StoreConditional {
+            width_bytes,
+            ordering,
+        },
+        MemoryConcurrencyClass::MemoryFence => MultihartTargetRole::Fence {
+            predecessor: riscv_instruction_types::FenceMode::new(3)
+                .expect("constant rw fence mode is valid"),
+            successor: riscv_instruction_types::FenceMode::new(3)
+                .expect("constant rw fence mode is valid"),
+        },
+        _ => MultihartTargetRole::Instruction,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PhysicalRegisterKey {
@@ -133,7 +192,7 @@ pub fn build_multihart_lifecycle_plan(
 /// Spike capability gap is encountered.
 pub fn build_multihart_litmus_plan(
     family: MultihartLitmusFamily,
-) -> Result<MultihartLitmusPlan, RandomGenerationError> {
+) -> Result<MultihartLitmusPlan<RiscvInstruction>, RandomGenerationError> {
     let sw_a = "sw x5, 0(x14)";
     let sw_b = "sw x7, 0(x15)";
     let lw_a = "lw x6, 0(x14)";
@@ -564,25 +623,23 @@ pub fn build_multihart_litmus_plan(
         ));
     }
     let context = IsaDecodeContext::RV64;
-    let target_opcodes = raw
+    let decoded_harts = raw
         .into_iter()
         .enumerate()
         .map(|(hart, instructions)| {
             instructions
                 .into_iter()
                 .map(|assembly| {
-                    RiscvInstruction::decode_asm_with_context(assembly, context)
-                        .map(|instruction| instruction.to_string())
-                        .map_err(|error| {
-                            RandomGenerationError::new(
-                                "multihart litmus",
-                                format!(
-                                    "cannot decode {} hart {} target `{assembly}`: {error}",
-                                    family.model_name(),
-                                    hart
-                                ),
-                            )
-                        })
+                    RiscvInstruction::decode_asm_with_context(assembly, context).map_err(|error| {
+                        RandomGenerationError::new(
+                            "multihart litmus",
+                            format!(
+                                "cannot decode {} hart {} target `{assembly}`: {error}",
+                                family.model_name(),
+                                hart
+                            ),
+                        )
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
@@ -737,9 +794,42 @@ pub fn build_multihart_litmus_plan(
         })?;
     let address_topology = (family == MultihartLitmusFamily::LrScReservationAlias)
         .then_some(MultihartAddressTopology::SameCacheLine);
+    let harts = decoded_harts
+        .into_iter()
+        .enumerate()
+        .map(|(hart_id, instructions)| MultihartHartPlan {
+            hart_id: hart_id as u32,
+            targets: instructions
+                .into_iter()
+                .enumerate()
+                .map(|(slot, instruction)| {
+                    let identity = ((hart_id as u64) << 32) | slot as u64;
+                    let role = typed_multihart_target_role(&instruction);
+                    let continuation =
+                        if matches!(role, MultihartTargetRole::ControlDependencyBranch) {
+                            MultihartContinuationPolicy::SkipLocalHelpersAndRejoin {
+                                helper_count: 1,
+                                join_label: TypedLabelId(identity | (1_u64 << 63)),
+                            }
+                        } else {
+                            MultihartContinuationPolicy::FallThrough
+                        };
+                    MultihartTypedTarget {
+                        target_id: StableTargetId(identity),
+                        trace_id: StableTraceId(identity),
+                        slot,
+                        instruction,
+                        role,
+                        continuation,
+                        expected_exception: MultihartExpectedExceptionPolicy::NoUnexpectedException,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
     Ok(MultihartLitmusPlan {
         family,
-        model_version: "rvwmo-litmus-schema-v12".to_string(),
+        model_version: "rvwmo-litmus-schema-v13".to_string(),
         variant_key: family.model_name().to_ascii_lowercase(),
         hart_count: family.hart_count(),
         lifecycle: Some(lifecycle),
@@ -749,7 +839,7 @@ pub fn build_multihart_litmus_plan(
             .into_iter()
             .map(str::to_string)
             .collect(),
-        target_opcodes,
+        harts,
         expected_outcome_classes,
         dependency_edges,
     })
@@ -768,7 +858,7 @@ pub fn build_multihart_litmus_plan(
 pub fn build_multihart_litmus_variants(
     family: MultihartLitmusFamily,
     xlen: XLen,
-) -> Result<Vec<MultihartLitmusPlan>, RandomGenerationError> {
+) -> Result<Vec<MultihartLitmusPlan<RiscvInstruction>>, RandomGenerationError> {
     let representative = build_multihart_litmus_plan(family)?;
     match family {
         MultihartLitmusFamily::FenceDomainMatrix => {
@@ -784,17 +874,17 @@ pub fn build_multihart_litmus_variants(
                 for succ in MODES {
                     let mut plan = representative.clone();
                     let fence = format!("fence {pred}, {succ}");
-                    for stream in &mut plan.target_opcodes {
-                        let slot = stream
-                            .iter()
-                            .position(|opcode| opcode.starts_with("fence "));
+                    for hart in &mut plan.harts {
+                        let slot = hart.targets.iter().position(|target| {
+                            matches!(target.role, MultihartTargetRole::Fence { .. })
+                        });
                         let Some(slot) = slot else {
                             return Err(RandomGenerationError::new(
                                 "multihart fence matrix",
                                 format!("family {} has no typed fence slot", family.model_name()),
                             ));
                         };
-                        stream[slot] = RiscvInstruction::decode_asm_with_context(
+                        let instruction = RiscvInstruction::decode_asm_with_context(
                             &fence,
                             match xlen {
                                 XLen::X32 => IsaDecodeContext::RV32,
@@ -806,8 +896,24 @@ pub fn build_multihart_litmus_variants(
                                 "multihart fence matrix",
                                 format!("cannot decode typed `{fence}`: {error}"),
                             )
-                        })?
-                        .to_string();
+                        })?;
+                        hart.targets[slot].instruction = instruction;
+                        hart.targets[slot].role = MultihartTargetRole::Fence {
+                            predecessor: riscv_instruction_types::FenceMode::decode_asm(pred)
+                                .map_err(|error| {
+                                    RandomGenerationError::new(
+                                        "multihart fence matrix",
+                                        error.to_string(),
+                                    )
+                                })?,
+                            successor: riscv_instruction_types::FenceMode::decode_asm(succ)
+                                .map_err(|error| {
+                                    RandomGenerationError::new(
+                                        "multihart fence matrix",
+                                        error.to_string(),
+                                    )
+                                })?,
+                        };
                     }
                     plan.variant_key = format!("fence-{pred}-{succ}");
                     variants.push(plan);
@@ -840,15 +946,17 @@ pub fn build_multihart_litmus_variants(
                     for ordering in ORDERINGS {
                         let mnemonic = format!("{operation}.{width}{ordering} x6, x5, (x14)");
                         let mut variant = plan.clone();
-                        for stream in &mut variant.target_opcodes {
-                            let slot = stream.iter().position(|opcode| opcode.starts_with("amo"));
+                        for hart in &mut variant.harts {
+                            let slot = hart.targets.iter().position(|target| {
+                                matches!(target.role, MultihartTargetRole::AtomicRmw { .. })
+                            });
                             let Some(slot) = slot else {
                                 return Err(RandomGenerationError::new(
                                     "multihart AMO matrix",
                                     format!("family {} has no typed AMO slot", family.model_name()),
                                 ));
                             };
-                            stream[slot] = RiscvInstruction::decode_asm_with_context(
+                            let instruction = RiscvInstruction::decode_asm_with_context(
                                 &mnemonic,
                                 match xlen {
                                     XLen::X32 => IsaDecodeContext::RV32,
@@ -860,8 +968,9 @@ pub fn build_multihart_litmus_variants(
                                     "multihart AMO matrix",
                                     format!("cannot decode typed `{mnemonic}`: {error}"),
                                 )
-                            })?
-                            .to_string();
+                            })?;
+                            hart.targets[slot].role = typed_multihart_target_role(&instruction);
+                            hart.targets[slot].instruction = instruction;
                         }
                         variant.variant_key = format!("{operation}-{width}-{}", {
                             if ordering.is_empty() {
@@ -886,7 +995,7 @@ pub fn build_multihart_litmus_variants(
 pub fn build_multihart_property_plan(
     family: MultihartPropertyFamily,
     xlen: XLen,
-) -> Result<MultihartPropertyPlan, RandomGenerationError> {
+) -> Result<MultihartPropertyPlan<RiscvInstruction>, RandomGenerationError> {
     let rv64_only = matches!(
         family,
         MultihartPropertyFamily::MixedAtomic
@@ -980,36 +1089,59 @@ pub fn build_multihart_property_plan(
         XLen::X32 => IsaDecodeContext::RV32,
         XLen::X64 => IsaDecodeContext::RV64,
     };
-    let target_opcodes = raw
+    let decoded_harts = raw
         .into_iter()
         .enumerate()
         .map(|(hart, instructions)| {
             instructions
                 .into_iter()
                 .map(|assembly| {
-                    RiscvInstruction::decode_asm_with_context(assembly, context)
-                        .map(|instruction| instruction.to_string())
-                        .map_err(|error| {
-                            RandomGenerationError::new(
-                                "multihart property family",
-                                format!(
-                                    "cannot decode {} hart {} target `{assembly}`: {error}",
-                                    family.name(),
-                                    hart
-                                ),
-                            )
-                        })
+                    RiscvInstruction::decode_asm_with_context(assembly, context).map_err(|error| {
+                        RandomGenerationError::new(
+                            "multihart property family",
+                            format!(
+                                "cannot decode {} hart {} target `{assembly}`: {error}",
+                                family.name(),
+                                hart
+                            ),
+                        )
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let harts = decoded_harts
+        .into_iter()
+        .enumerate()
+        .map(|(hart_id, instructions)| MultihartHartPlan {
+            hart_id: hart_id as u32,
+            targets: instructions
+                .into_iter()
+                .enumerate()
+                .map(|(slot, instruction)| {
+                    let identity = ((hart_id as u64) << 32) | slot as u64;
+                    let role = typed_multihart_target_role(&instruction);
+                    MultihartTypedTarget {
+                        target_id: StableTargetId(identity),
+                        trace_id: StableTraceId(identity),
+                        slot,
+                        instruction,
+                        role,
+                        continuation: MultihartContinuationPolicy::FallThrough,
+                        expected_exception: MultihartExpectedExceptionPolicy::NoUnexpectedException,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
     Ok(MultihartPropertyPlan {
         family,
+        model_version: "multihart-property-schema-v3".to_string(),
         xlen,
         variant_key: family.name().to_string(),
         exact_requested_extension_set: extensions.into_iter().map(str::to_string).collect(),
         hart_count: 2,
-        target_opcodes,
+        harts,
         expected_exception_policy: expected_exception_policy.to_string(),
         platform_contract: platform_contract.to_string(),
     })
@@ -1023,7 +1155,7 @@ pub fn build_multihart_property_plan(
 pub fn build_multihart_property_variants(
     family: MultihartPropertyFamily,
     xlen: XLen,
-) -> Result<Vec<MultihartPropertyPlan>, RandomGenerationError> {
+) -> Result<Vec<MultihartPropertyPlan<RiscvInstruction>>, RandomGenerationError> {
     let representative = build_multihart_property_plan(family, xlen)?;
     if family != MultihartPropertyFamily::AtomicWidthOrdering {
         return Ok(vec![representative]);
@@ -1051,7 +1183,7 @@ pub fn build_multihart_property_variants(
                         &right_ordering[1..]
                     },
                 );
-                variant.target_opcodes = vec![
+                let raw_harts = vec![
                     vec![
                         format!("{operation}.w{left_ordering} x10, x12, (x14)"),
                         format!("{operation}.d{left_ordering} x11, x12, (x14)"),
@@ -1061,31 +1193,48 @@ pub fn build_multihart_property_variants(
                         format!("{operation}.d{right_ordering} x11, x12, (x14)"),
                     ],
                 ];
-                variant.target_opcodes = variant
-                    .target_opcodes
+                variant.harts = raw_harts
                     .into_iter()
                     .enumerate()
-                    .map(|(hart, stream)| {
-                        stream
+                    .map(|(hart_id, stream)| {
+                        let targets = stream
                             .into_iter()
-                            .map(|assembly| {
+                            .enumerate()
+                            .map(|(slot, assembly)| {
                                 RiscvInstruction::decode_asm_with_context(
                                     &assembly,
                                     IsaDecodeContext::RV64,
                                 )
-                                .map(|instruction| instruction.to_string())
+                                .map(|instruction| {
+                                    let identity = ((hart_id as u64) << 32) | slot as u64;
+                                    let role = typed_multihart_target_role(&instruction);
+                                    MultihartTypedTarget {
+                                        target_id: StableTargetId(identity),
+                                        trace_id: StableTraceId(identity),
+                                        slot,
+                                        instruction,
+                                        role,
+                                        continuation: MultihartContinuationPolicy::FallThrough,
+                                        expected_exception:
+                                            MultihartExpectedExceptionPolicy::NoUnexpectedException,
+                                    }
+                                })
                                 .map_err(|error| {
                                     RandomGenerationError::new(
                                         "multihart property matrix",
                                         format!(
                                             "cannot decode {} hart {} target `{assembly}`: {error}",
                                             family.name(),
-                                            hart
+                                            hart_id
                                         ),
                                     )
                                 })
                             })
-                            .collect::<Result<Vec<_>, _>>()
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(MultihartHartPlan {
+                            hart_id: hart_id as u32,
+                            targets,
+                        })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 variants.push(variant);
@@ -12307,10 +12456,11 @@ mod tests {
     fn litmus_plan_is_typed_versioned_and_has_expected_hart_shape() {
         for family in MultihartLitmusFamily::ALL {
             let plan = build_multihart_litmus_plan(family).expect("typed litmus plan");
-            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v12");
+            assert_eq!(plan.model_version, "rvwmo-litmus-schema-v13");
             assert_eq!(plan.hart_count, family.hart_count());
             assert!(!plan.exact_requested_extension_set.is_empty());
-            assert_eq!(plan.target_opcodes.len(), family.hart_count());
+            assert_eq!(plan.harts.len(), family.hart_count());
+            plan.validate_typed_targets().expect("valid typed targets");
             let lifecycle = plan.lifecycle.as_ref().expect("typed lifecycle contract");
             lifecycle.validate().expect("litmus lifecycle is finite");
             assert_eq!(lifecycle.hart_count as usize, family.hart_count());
@@ -12320,7 +12470,7 @@ mod tests {
                     .iter()
                     .all(|edge| edge.waiter_hart_id != edge.awaited_hart_id)
             );
-            assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
+            assert!(plan.harts.iter().all(|hart| !hart.targets.is_empty()));
             if family == MultihartLitmusFamily::LrScReservationAlias {
                 assert_eq!(
                     plan.address_topology,
@@ -12330,12 +12480,13 @@ mod tests {
                 assert_eq!(plan.address_topology, None);
             }
             assert!(!plan.expected_outcome_classes.is_empty());
-            for hart in &plan.target_opcodes {
-                for opcode in hart {
+            for hart in &plan.harts {
+                for target in &hart.targets {
+                    let opcode = target.instruction.to_string();
                     let decoded =
-                        RiscvInstruction::decode_asm_with_context(opcode, IsaDecodeContext::RV64)
+                        RiscvInstruction::decode_asm_with_context(&opcode, IsaDecodeContext::RV64)
                             .expect("canonical litmus opcode must decode");
-                    assert_eq!(decoded.to_string(), *opcode);
+                    assert_eq!(decoded, target.instruction);
                 }
             }
             match family {
@@ -12369,8 +12520,8 @@ mod tests {
         let mp = build_multihart_litmus_plan(MultihartLitmusFamily::Mp).unwrap();
         let sb = build_multihart_litmus_plan(MultihartLitmusFamily::Sb).unwrap();
         let dekker = build_multihart_litmus_plan(MultihartLitmusFamily::Dekker).unwrap();
-        assert_ne!(mp.target_opcodes, sb.target_opcodes);
-        assert_ne!(sb.target_opcodes, dekker.target_opcodes);
+        assert_ne!(mp.harts, sb.harts);
+        assert_ne!(sb.harts, dekker.harts);
         assert_eq!(
             build_multihart_litmus_plan(MultihartLitmusFamily::Wrc)
                 .unwrap()
@@ -12384,11 +12535,11 @@ mod tests {
             3
         );
         let cas = build_multihart_litmus_plan(MultihartLitmusFamily::CasContention).unwrap();
-        assert!(
-            cas.target_opcodes
+        assert!(cas.harts.iter().all(|hart| {
+            hart.targets
                 .iter()
-                .all(|hart| { hart.iter().any(|opcode| opcode.contains("(x14)")) })
-        );
+                .any(|target| target.instruction.to_string().contains("(x14)"))
+        }));
         assert!(
             cas.expected_outcome_classes
                 .iter()
@@ -12406,8 +12557,8 @@ mod tests {
         ] {
             let plan = build_multihart_litmus_plan(family).expect("finite n-way family");
             assert_eq!(plan.hart_count, 4);
-            assert_eq!(plan.target_opcodes.len(), 4);
-            assert!(plan.target_opcodes.iter().all(|stream| !stream.is_empty()));
+            assert_eq!(plan.harts.len(), 4);
+            assert!(plan.harts.iter().all(|hart| !hart.targets.is_empty()));
             assert_eq!(plan.exact_requested_extension_set, ["I", "Zicsr"]);
         }
     }
@@ -12419,14 +12570,16 @@ mod tests {
         assert_eq!(forwarding.hart_count, 2);
         assert_eq!(forwarding.exact_requested_extension_set, ["I", "Zicsr"]);
         assert!(
-            forwarding.target_opcodes[0]
+            forwarding.harts[0]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("lw "))
+                .any(|target| target.instruction.to_string().starts_with("lw "))
         );
         assert!(
-            forwarding.target_opcodes[0]
+            forwarding.harts[0]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("sw "))
+                .any(|target| target.instruction.to_string().starts_with("sw "))
         );
 
         let min_max = build_multihart_litmus_plan(MultihartLitmusFamily::AmoMinMaxContention)
@@ -12437,9 +12590,10 @@ mod tests {
             ["I", "Zaamo", "Zicsr"]
         );
         let opcodes = min_max
-            .target_opcodes
+            .harts
             .iter()
-            .flat_map(|stream| stream.iter())
+            .flat_map(|hart| hart.targets.iter())
+            .map(|target| target.instruction.to_string())
             .filter(|opcode| opcode.starts_with("amo"))
             .collect::<BTreeSet<_>>();
         assert_eq!(opcodes.len(), 4);
@@ -12458,14 +12612,16 @@ mod tests {
             Some(MultihartAddressTopology::SameCacheLine)
         );
         assert!(
-            alias.target_opcodes[0]
+            alias.harts[0]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("lr.w"))
+                .any(|target| target.instruction.to_string().starts_with("lr.w"))
         );
         assert!(
-            alias.target_opcodes[2]
+            alias.harts[2]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("amoadd"))
+                .any(|target| target.instruction.to_string().starts_with("amoadd"))
         );
 
         let both_fail = build_multihart_litmus_plan(MultihartLitmusFamily::CasBothFail)
@@ -12477,10 +12633,10 @@ mod tests {
         );
         assert!(
             both_fail
-                .target_opcodes
+                .harts
                 .iter()
-                .flat_map(|stream| stream.iter())
-                .all(|opcode| opcode.starts_with("amocas.w"))
+                .flat_map(|hart| hart.targets.iter())
+                .all(|target| target.instruction.to_string().starts_with("amocas.w"))
         );
         let relation = build_multihart_litmus_plan(MultihartLitmusFamily::RfiFrRsw)
             .expect("Rfi/Fr/Rsw relation plan");
@@ -12490,19 +12646,22 @@ mod tests {
             ["I", "Zalrsc", "Zicsr"]
         );
         assert!(
-            relation.target_opcodes[0]
+            relation.harts[0]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("sw "))
+                .any(|target| target.instruction.to_string().starts_with("sw "))
         );
         assert!(
-            relation.target_opcodes[1]
+            relation.harts[1]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("lw "))
+                .any(|target| target.instruction.to_string().starts_with("lw "))
         );
         assert!(
-            relation.target_opcodes[2]
+            relation.harts[2]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("lr.w"))
+                .any(|target| target.instruction.to_string().starts_with("lr.w"))
         );
     }
 
@@ -12512,12 +12671,13 @@ mod tests {
             let plan = build_multihart_property_plan(family, XLen::X64)
                 .expect("typed stateful property plan");
             assert_eq!(plan.hart_count, 2);
-            assert_eq!(plan.target_opcodes.len(), 2);
+            assert_eq!(plan.harts.len(), 2);
             assert_eq!(plan.family, family);
             assert!(!plan.exact_requested_extension_set.is_empty());
             assert!(!plan.platform_contract.is_empty());
             assert!(!plan.expected_exception_policy.is_empty());
-            assert!(plan.target_opcodes.iter().all(|hart| !hart.is_empty()));
+            assert!(plan.harts.iter().all(|hart| !hart.targets.is_empty()));
+            plan.validate_typed_targets().expect("valid typed targets");
         }
         assert!(
             build_multihart_property_plan(MultihartPropertyFamily::ShadowStack, XLen::X32).is_err()
@@ -12530,9 +12690,10 @@ mod tests {
             ["I", "Zaamo", "Zicsr"]
         );
         assert!(
-            width_ordering.target_opcodes[0]
+            width_ordering.harts[0]
+                .targets
                 .iter()
-                .any(|opcode| opcode.starts_with("amoadd.d.aq"))
+                .any(|target| target.instruction.to_string().starts_with("amoadd.d.aq"))
         );
         assert!(
             build_multihart_property_plan(MultihartPropertyFamily::AtomicWidthOrdering, XLen::X32)
@@ -12550,12 +12711,14 @@ mod tests {
         for variant in variants {
             assert_eq!(variant.hart_count, 4);
             assert!(variant.variant_key.starts_with("fence-"));
-            for stream in variant.target_opcodes {
-                let fence = stream
+            for hart in variant.harts {
+                let fence = hart
+                    .targets
                     .iter()
+                    .map(|target| target.instruction.to_string())
                     .find(|opcode| opcode.starts_with("fence "))
                     .expect("each hart retains the fence target");
-                masks.insert(fence.clone());
+                masks.insert(fence);
             }
         }
         assert_eq!(masks.len(), 15 * 15);
@@ -12577,16 +12740,17 @@ mod tests {
             let mut op_width_ordering = BTreeSet::new();
             for variant in variants {
                 let opcode = variant
-                    .target_opcodes
+                    .harts
                     .iter()
-                    .flat_map(|stream| stream.iter())
+                    .flat_map(|hart| hart.targets.iter())
+                    .map(|target| target.instruction.to_string())
                     .find(|opcode| opcode.starts_with("amo"))
                     .expect("each AMO variant has a typed target");
                 assert!(opcode.contains("(x14)"));
                 if xlen == XLen::X32 {
                     assert!(!opcode.contains(".d "));
                 }
-                op_width_ordering.insert(opcode.clone());
+                op_width_ordering.insert(opcode);
             }
             assert_eq!(
                 op_width_ordering.len(),
@@ -12610,29 +12774,32 @@ mod tests {
         let mut keys = BTreeSet::new();
         for variant in variants {
             assert!(keys.insert(variant.variant_key.clone()));
-            assert_eq!(variant.target_opcodes.len(), 2);
-            assert_eq!(variant.target_opcodes[0].len(), 2);
-            assert_eq!(variant.target_opcodes[1].len(), 2);
+            assert_eq!(variant.harts.len(), 2);
+            assert_eq!(variant.harts[0].targets.len(), 2);
+            assert_eq!(variant.harts[1].targets.len(), 2);
             assert!(
                 variant
-                    .target_opcodes
+                    .harts
                     .iter()
-                    .flatten()
-                    .all(|opcode| { opcode.starts_with("amo") && opcode.contains("(x14)") })
+                    .flat_map(|hart| hart.targets.iter())
+                    .all(|target| {
+                        let opcode = target.instruction.to_string();
+                        opcode.starts_with("amo") && opcode.contains("(x14)")
+                    })
             );
             assert!(
                 variant
-                    .target_opcodes
+                    .harts
                     .iter()
-                    .flatten()
-                    .any(|opcode| { opcode.contains(".w") })
+                    .flat_map(|hart| hart.targets.iter())
+                    .any(|target| target.instruction.to_string().contains(".w"))
             );
             assert!(
                 variant
-                    .target_opcodes
+                    .harts
                     .iter()
-                    .flatten()
-                    .any(|opcode| { opcode.contains(".d") })
+                    .flat_map(|hart| hart.targets.iter())
+                    .any(|target| target.instruction.to_string().contains(".d"))
             );
         }
         assert_eq!(keys.len(), 9 * 4 * 4);

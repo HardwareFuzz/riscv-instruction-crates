@@ -3,18 +3,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CrossHartActivePteGlobality, CrossHartActiveSatpScenario, CrossHartActiveSatpTarget,
-    CrossHartActiveTranslationStage, CrossHartCmoScenario, CrossHartFenceScenario,
-    CrossHartInstructionFetchScenario, CrossHartLrScScenario, CrossHartNonTemporalHintScenario,
-    CrossHartShadowStackScenario, CrossHartStackFrameScenario, CrossHartTableJumpScenario,
-    CrossHartTranslationExecutionContext, CrossHartTranslationFenceScenario,
-    CrossHartTranslationFenceScope, CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario,
-    CrossHartZawrsScenario, InstructionSequence, LrScReservationSetStrategy,
-    MultihartAddressTopology, MultihartHotspotScenario, MultihartHotspotTopology,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartLifecyclePlan,
-    MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract, MultihartMemoryObject,
-    RegisterBank, RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate,
-    XLen,
+    AtomicMemoryOrdering, CrossHartActivePteGlobality, CrossHartActiveSatpScenario,
+    CrossHartActiveSatpTarget, CrossHartActiveTranslationStage, CrossHartCmoScenario,
+    CrossHartFenceScenario, CrossHartInstructionFetchScenario, CrossHartLrScScenario,
+    CrossHartNonTemporalHintScenario, CrossHartShadowStackScenario, CrossHartStackFrameScenario,
+    CrossHartTableJumpScenario, CrossHartTranslationExecutionContext,
+    CrossHartTranslationFenceScenario, CrossHartTranslationFenceScope,
+    CrossHartTranslationFenceTarget, CrossHartVectorMemoryScenario, CrossHartZawrsScenario,
+    FenceMode, InstructionSequence, LrScReservationSetStrategy, MultihartAddressTopology,
+    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInteractionGraph,
+    MultihartInteractionKind, MultihartLifecyclePlan, MultihartMemoryInteractionScenario,
+    MultihartMemoryLayoutContract, MultihartMemoryObject, PseudoInstruction, RegisterBank,
+    RegisterDependencyPattern, StackFrameSequenceOperation, VectorTypeImmediate, XLen,
 };
 
 /// Reduced typed concurrency class persisted for each coupled target.  LR/SC
@@ -488,12 +488,141 @@ impl Default for MultihartSchedulePlan {
     }
 }
 
-/// Provider-neutral, typed litmus target description.  Every string in
-/// `target_opcodes` is decoded by `riscv-instruction` before this record is
-/// returned; callers may render it, but may not replace it with another
-/// opcode when assembling a scenario.
+/// Stable generator-owned identity for one architectural target.  It is
+/// deliberately independent of the linked PC so reduction and replay retain
+/// identity when helper code moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct StableTargetId(pub u64);
+
+/// Stable identity written into Spike trace/marker maps for one target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct StableTraceId(pub u64);
+
+/// Generator-owned label identity.  Renderers choose the textual spelling;
+/// semantic code never parses or compares assembler label strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TypedLabelId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MultihartExpectedExceptionPolicy {
+    NoUnexpectedException,
+    ImplementationDefinedIllegalInstructionMayResume,
+    IntentionalExceptionMustResume,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MultihartLitmusPlan {
+pub enum MultihartTargetRole {
+    Instruction,
+    Publisher,
+    Reader,
+    Writer,
+    AtomicRmw {
+        width_bytes: u16,
+        ordering: AtomicMemoryOrdering,
+    },
+    CompareAndSwap {
+        width_bytes: u16,
+        ordering: AtomicMemoryOrdering,
+    },
+    LoadReserved {
+        width_bytes: u16,
+        ordering: AtomicMemoryOrdering,
+    },
+    StoreConditional {
+        width_bytes: u16,
+        ordering: AtomicMemoryOrdering,
+    },
+    Fence {
+        predecessor: FenceMode,
+        successor: FenceMode,
+    },
+    ControlDependencyBranch,
+    ControlDependencyJoin,
+    RecordOnlyObserver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MultihartContinuationPolicy {
+    FallThrough,
+    RejoinAt {
+        label: TypedLabelId,
+    },
+    SkipLocalHelpersAndRejoin {
+        helper_count: usize,
+        join_label: TypedLabelId,
+    },
+    BoundedRetry {
+        retry_budget: u32,
+        timeout_label: TypedLabelId,
+        continuation_label: TypedLabelId,
+    },
+    ExpectedTrapResume {
+        continuation_label: TypedLabelId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartTypedTarget<T> {
+    pub target_id: StableTargetId,
+    pub trace_id: StableTraceId,
+    pub slot: usize,
+    pub instruction: T,
+    pub role: MultihartTargetRole,
+    pub continuation: MultihartContinuationPolicy,
+    pub expected_exception: MultihartExpectedExceptionPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartHartPlan<T> {
+    pub hart_id: u32,
+    pub targets: Vec<MultihartTypedTarget<T>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssemblerDirective {
+    Section(String),
+    Align(u32),
+    Global(String),
+    Option(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssemblyDataDefinition {
+    Byte(Vec<u8>),
+    Word(Vec<u32>),
+    Doubleword(Vec<u64>),
+    Zero(usize),
+}
+
+/// Typed execution IR.  Architectural targets and helpers remain typed until
+/// the final GNU-assembly renderer; labels, directives and data are distinct
+/// variants and therefore cannot accidentally enter opcode coverage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MultihartAssemblyItem<T> {
+    Target {
+        target_id: StableTargetId,
+        trace_id: StableTraceId,
+        instruction: T,
+    },
+    Helper {
+        helper_id: u64,
+        instruction: T,
+    },
+    Pseudo {
+        helper_id: u64,
+        instruction: PseudoInstruction,
+    },
+    Label(TypedLabelId),
+    Directive(AssemblerDirective),
+    Data(AssemblyDataDefinition),
+    Comment(String),
+}
+
+/// Provider-neutral typed litmus target description.  The instruction type
+/// remains generic so this crate does not depend on the generated
+/// `RiscvInstruction` enum.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartLitmusPlan<T> {
     pub family: MultihartLitmusFamily,
     pub model_version: String,
     /// Stable, generator-owned variant identity.  Matrix expanders use this
@@ -521,7 +650,7 @@ pub struct MultihartLitmusPlan {
     /// rendered mnemonic or silently augmented by the harness.
     #[serde(default)]
     pub exact_requested_extension_set: Vec<String>,
-    pub target_opcodes: Vec<Vec<String>>,
+    pub harts: Vec<MultihartHartPlan<T>>,
     pub expected_outcome_classes: Vec<String>,
     #[serde(default)]
     pub dependency_edges: Vec<MultihartDependencyEdge>,
@@ -575,17 +704,83 @@ impl MultihartPropertyFamily {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MultihartPropertyPlan {
+pub struct MultihartPropertyPlan<T> {
     pub family: MultihartPropertyFamily,
+    pub model_version: String,
     pub xlen: XLen,
     /// Stable identity for an expanded stateful-family matrix cell.
     #[serde(default)]
     pub variant_key: String,
     pub exact_requested_extension_set: Vec<String>,
     pub hart_count: usize,
-    pub target_opcodes: Vec<Vec<String>>,
+    pub harts: Vec<MultihartHartPlan<T>>,
     pub expected_exception_policy: String,
     pub platform_contract: String,
+}
+
+fn validate_typed_harts<T>(
+    expected_hart_count: usize,
+    harts: &[MultihartHartPlan<T>],
+) -> Result<(), String> {
+    if harts.len() != expected_hart_count {
+        return Err(format!(
+            "hart plan count {} does not match declared count {expected_hart_count}",
+            harts.len()
+        ));
+    }
+    let mut target_ids = BTreeSet::new();
+    let mut trace_ids = BTreeSet::new();
+    for (hart_index, hart) in harts.iter().enumerate() {
+        if hart.hart_id as usize != hart_index {
+            return Err(format!(
+                "hart slot {hart_index} carries non-contiguous id {}",
+                hart.hart_id
+            ));
+        }
+        if hart.targets.is_empty() {
+            return Err(format!(
+                "hart {} has no architectural targets",
+                hart.hart_id
+            ));
+        }
+        for (slot, target) in hart.targets.iter().enumerate() {
+            if target.slot != slot {
+                return Err(format!(
+                    "hart {} target vector slot {slot} carries slot {}",
+                    hart.hart_id, target.slot
+                ));
+            }
+            if !target_ids.insert(target.target_id) {
+                return Err(format!("duplicate target id {}", target.target_id.0));
+            }
+            if !trace_ids.insert(target.trace_id) {
+                return Err(format!("duplicate trace id {}", target.trace_id.0));
+            }
+            if let MultihartContinuationPolicy::BoundedRetry { retry_budget, .. } =
+                &target.continuation
+            {
+                if *retry_budget == 0 {
+                    return Err(format!(
+                        "hart {} target {slot} has a zero bounded-retry budget",
+                        hart.hart_id
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl<T> MultihartLitmusPlan<T> {
+    pub fn validate_typed_targets(&self) -> Result<(), String> {
+        validate_typed_harts(self.hart_count, &self.harts)
+    }
+}
+
+impl<T> MultihartPropertyPlan<T> {
+    pub fn validate_typed_targets(&self) -> Result<(), String> {
+        validate_typed_harts(self.hart_count, &self.harts)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
