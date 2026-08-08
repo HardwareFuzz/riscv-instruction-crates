@@ -17272,7 +17272,7 @@ mod tests {
             .map(|hart_id| {
                 vec![memory_sequence(
                     "sw x8, 0(x5)",
-                    0x9000 + (hart_id * 0x100) as u64,
+                    0x8080 + (hart_id * 0x100) as u64,
                 )]
             })
             .collect::<Vec<_>>();
@@ -17301,7 +17301,7 @@ mod tests {
             .map(|hart_id| {
                 vec![memory_sequence(
                     "sw x8, 0(x5)",
-                    0xa000 + (hart_id * 0x100) as u64,
+                    0x8080 + (hart_id * 0x100) as u64,
                 )]
             })
             .collect::<Vec<_>>();
