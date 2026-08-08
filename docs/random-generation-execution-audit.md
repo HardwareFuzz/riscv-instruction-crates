@@ -1,7 +1,7 @@
 # 随机生成与可执行上下文审计
 
 本文记录 `riscv-instruction-crates` 与 `riscv_fuzz_test` 的随机指令生成审计基线。文中带有
-`2182be2`/1356 的段落是历史复现记录；当前可执行基线已经切换到 Unified DB `e909b6c9`。
+`2182be2`/1356 的段落是历史复现记录；当前生成数据基线已经切换到 Unified DB `79922bb4`。
 它不是“未发现问题”的完成声明，而是把当前已证明的能力、已确认缺口和后续验收条件固定下来，
 避免用局部测试通过替代全量指令可执行性证明。
 
@@ -9,7 +9,7 @@
 
 - Unified DB：`https://github.com/riscv-software-src/riscv-unified-db.git`
 - 分支：`main`
-- commit：`e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- commit：`79922bb4fdf987be018cd3279a0bef1052ca67ad`
 - 指令记录：1377 条
 - 扩展记录：170 条
 - 访存指令记录：587 条

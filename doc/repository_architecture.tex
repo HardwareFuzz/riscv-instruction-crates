@@ -103,7 +103,7 @@
 
 当前仓库已经围绕这一问题形成了五个职责清晰的 crate：\texttt{riscv-instruction-schema} 负责共享领域模型与语义 helper，\texttt{riscv-instruction-parser} 负责解析、修补与审计，\texttt{riscv-instruction-macros} 负责编译期生成，\texttt{riscv-instruction-types} 负责统一运行时值模型与约束执行，\texttt{riscv-instruction} 则面向最终用户暴露合并/分离视图、\texttt{-march} 构造、CSR 配置推导与大规模序列生成能力。统一 schema 的引入，使 parser 与 macros 不再各自维护一份平行的操作数语义解释；而运行时层的 \texttt{Register<P>}、\texttt{InstructionSequenceHints} 与 \texttt{RuntimeOperandAccess} 等接口，又把同一份语义继续投影到随机采样、主指令前后置补全以及运行时重写之中。
 
-基于 Unified DB \texttt{main} 分支提交 \texttt{e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14} 生成的当前 \texttt{assets/riscv\_instructions.json}，系统已覆盖 1377 条指令与 170 个扩展，其中 587 条指令携带显式访存地址信息，396 条 CSR 记录进入同一来源链；本文早期章节中的 1356/167/568 数字属于历史 \texttt{2182be2} 基线。本文将从问题抽象、仓库职责划分、共享 schema、规范化与修补、编译期生成、运行时值模型、\texttt{-march}/CSR 合成以及验证闭环等方面，对这一系统做一体化说明。
+基于 Unified DB \texttt{main} 分支提交 \texttt{79922bb4fdf987be018cd3279a0bef1052ca67ad} 生成的当前 \texttt{assets/riscv\_instructions.json}，系统已覆盖 1377 条指令与 170 个扩展，其中 587 条指令携带显式访存地址信息，396 条 CSR 记录进入同一来源链；本文早期章节中的 1356/167/568 数字属于历史 \texttt{2182be2} 基线。本文将从问题抽象、仓库职责划分、共享 schema、规范化与修补、编译期生成、运行时值模型、\texttt{-march}/CSR 合成以及验证闭环等方面，对这一系统做一体化说明。
 \end{abstract}
 
 \noindent\textbf{关键词：}RISC-V；共享领域模型；指令语义；自动代码生成；类型安全；约束随机测试；工具链验证

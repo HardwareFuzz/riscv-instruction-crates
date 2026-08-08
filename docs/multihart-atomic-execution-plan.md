@@ -42,7 +42,8 @@ variants API 覆盖 9 类 AMO 与两侧独立的 4×4 aq/rl 配对，共 144 个
 最终内存值和不同 hart 的交错都只作为 record，不成为退出条件。
 
 当前 schema 版本为 `rvwmo-litmus-schema-v12`。每个 plan 都保存稳定 `variant_key`，执行器按
-variant 逐条装配、分类并运行 Spike。最新 e909b6c9 基线中，litmus sweep 为 782 条 scenario，
+variant 逐条装配、分类并运行 Spike。当前 79922bb4 生成数据与此前 e909b6c9 指令语义一致；最近一次
+完整 litmus sweep 为 782 条 scenario，
 778 条 PASS、2 条 Zalasr assembler gap、2 条 Ztso Spike gap；property sweep 为 154 条 scenario，
 149 条 PASS、5 条 Spike capability gap，所有 scenario 的 marker 都到达且没有 timeout 或 marker
 丢失。完整命令和原始 JSON 见 fuzz-test 的
@@ -89,7 +90,7 @@ strategy 必须等显式平台合同和最小复现 artifact 完整后再接入�
 插件临时拼汇编。公共入口位于 `riscv-instruction/src/multihart.rs`：
 
 当前可复现 pin 为 `riscv-instruction-crates/main@3cd5de040fd3de5080477b13f0333217cd297f48`，Unified DB
-冻结为 `main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
+冻结为 `main@79922bb4fdf987be018cd3279a0bef1052ca67ad`（1377 条指令、170 个扩展、587 条访存记录、396 条 CSR）。
 文中后续明确标注为 `2182be2` 的数字是历史设计基线；当前可执行分母和 Spike 证据以
 `riscv_fuzz_test/docs/catalog-audit-latest-e909b6c9.md` 与
 `riscv_fuzz_test/docs/multihart-sweep-latest-e909b6c9.md` 为准。

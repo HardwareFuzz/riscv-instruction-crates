@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(catalog.csrs.len(), 396);
         assert_eq!(
             catalog.source.commit,
-            "e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14"
+            "79922bb4fdf987be018cd3279a0bef1052ca67ad"
         );
         let mstatus = catalog
             .csrs

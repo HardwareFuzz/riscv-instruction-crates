@@ -52,7 +52,7 @@ sequence、exact ISA、GNU/Spike command 和 replay artifact。
 CI 使用当前冻结的 Unified DB commit：
 
 ```text
-e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14
+79922bb4fdf987be018cd3279a0bef1052ca67ad
 ```
 
 重新生成到隔离目录，并逐文件比较：

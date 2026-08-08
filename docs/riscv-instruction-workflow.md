@@ -245,7 +245,7 @@ fixer 的最后一步是 `assign_operand_kinds`，根据操作数名给每个 op
 - fixed/vector/cache-block/prefetch 分类：`251 / 310 / 4 / 3`
 - 扩展目录条目数：`170`
 - CSR 目录条目数：`396`
-- Unified DB：`main@e909b6c9d5124dcb1b1f91dfa7f1ff8432891b14`
+- Unified DB：`main@79922bb4fdf987be018cd3279a0bef1052ca67ad`
 - 当前 catalog 包含 `Zvabd 0.7.0` 五条指令；依赖为 `Zvabd -> Zve32x`
 
 ### 5.3 为什么要多一份 `memory_access`
