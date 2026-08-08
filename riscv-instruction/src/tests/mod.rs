@@ -13317,3 +13317,23 @@ fn test_all_separated_instructions() {
         audit_dir.display()
     );
 }
+#[test]
+fn typed_instruction_factory_builds_memory_fence_and_rejects_bad_operands() {
+    use crate::typed_factory::{
+        InstructionSpecId, TypedOperandMap, TypedOperandValue, build_instruction,
+    };
+    use riscv_instruction_types::{AsmEncode, FenceMode, IsaDecodeContext};
+
+    let spec = InstructionSpecId::new("fence").expect("catalog-backed spec");
+    let operands = TypedOperandMap::positional([
+        TypedOperandValue::FenceMode(FenceMode::new(3).expect("rw")),
+        TypedOperandValue::FenceMode(FenceMode::new(1).expect("w")),
+    ]);
+    let instruction =
+        build_instruction(&spec, &operands, IsaDecodeContext::RV64).expect("typed fence operands");
+    assert_eq!(instruction.encode_asm(), "fence rw, w");
+
+    let bad = TypedOperandMap::positional([TypedOperandValue::UnsignedImmediate(99)]);
+    assert!(build_instruction(&spec, &bad, IsaDecodeContext::RV64).is_err());
+    assert!(InstructionSpecId::new("not-a-real-instruction").is_err());
+}

@@ -51,6 +51,9 @@ use crate::march_util::lookup_instruction_metadata;
 use crate::sequence_generator::{
     ExtensionSequenceSource, GenerationPlan, generate_sequences_with_rng_filtered,
 };
+use crate::typed_factory::{
+    InstructionSpecId, TypedOperandMap, TypedOperandValue, build_instruction,
+};
 
 fn typed_multihart_target_role(instruction: &RiscvInstruction) -> MultihartTargetRole {
     use crate::march_util::InstructionMetadataLookup as _;
@@ -877,7 +880,21 @@ pub fn build_multihart_litmus_variants(
             for pred in MODES {
                 for succ in MODES {
                     let mut plan = representative.clone();
-                    let fence = format!("fence {pred}, {succ}");
+                    let predecessor = riscv_instruction_types::FenceMode::decode_asm(pred)
+                        .map_err(|error| {
+                            RandomGenerationError::new("multihart fence matrix", error.to_string())
+                        })?;
+                    let successor =
+                        riscv_instruction_types::FenceMode::decode_asm(succ).map_err(|error| {
+                            RandomGenerationError::new("multihart fence matrix", error.to_string())
+                        })?;
+                    let spec = InstructionSpecId::new("fence").map_err(|error| {
+                        RandomGenerationError::new("multihart fence matrix", error.to_string())
+                    })?;
+                    let operands = TypedOperandMap::positional([
+                        TypedOperandValue::FenceMode(predecessor),
+                        TypedOperandValue::FenceMode(successor),
+                    ]);
                     for hart in &mut plan.harts {
                         let slot = hart.targets.iter().position(|target| {
                             matches!(target.role, MultihartTargetRole::Fence { .. })
@@ -888,35 +905,21 @@ pub fn build_multihart_litmus_variants(
                                 format!("family {} has no typed fence slot", family.model_name()),
                             ));
                         };
-                        let instruction = RiscvInstruction::decode_asm_with_context(
-                            &fence,
+                        let instruction = build_instruction(
+                            &spec,
+                            &operands,
                             match xlen {
                                 XLen::X32 => IsaDecodeContext::RV32,
                                 XLen::X64 => IsaDecodeContext::RV64,
                             },
                         )
                         .map_err(|error| {
-                            RandomGenerationError::new(
-                                "multihart fence matrix",
-                                format!("cannot decode typed `{fence}`: {error}"),
-                            )
+                            RandomGenerationError::new("multihart fence matrix", error.to_string())
                         })?;
                         hart.targets[slot].instruction = instruction;
                         hart.targets[slot].role = MultihartTargetRole::Fence {
-                            predecessor: riscv_instruction_types::FenceMode::decode_asm(pred)
-                                .map_err(|error| {
-                                    RandomGenerationError::new(
-                                        "multihart fence matrix",
-                                        error.to_string(),
-                                    )
-                                })?,
-                            successor: riscv_instruction_types::FenceMode::decode_asm(succ)
-                                .map_err(|error| {
-                                    RandomGenerationError::new(
-                                        "multihart fence matrix",
-                                        error.to_string(),
-                                    )
-                                })?,
+                            predecessor,
+                            successor,
                         };
                     }
                     plan.variant_key = format!("fence-{pred}-{succ}");
@@ -948,7 +951,36 @@ pub fn build_multihart_litmus_variants(
                     plan.exact_requested_extension_set =
                         extension_set.into_iter().map(str::to_string).collect();
                     for ordering in ORDERINGS {
-                        let mnemonic = format!("{operation}.{width}{ordering} x6, x5, (x14)");
+                        let mnemonic = format!("{operation}.{width}{ordering}");
+                        let spec = InstructionSpecId::new(&mnemonic).map_err(|error| {
+                            RandomGenerationError::new("multihart AMO matrix", error.to_string())
+                        })?;
+                        let operands = TypedOperandMap::positional([
+                            TypedOperandValue::IntegerRegister(IntegerRegister::new(6).map_err(
+                                |error| {
+                                    RandomGenerationError::new(
+                                        "multihart AMO matrix",
+                                        error.to_string(),
+                                    )
+                                },
+                            )?),
+                            TypedOperandValue::IntegerRegister(IntegerRegister::new(5).map_err(
+                                |error| {
+                                    RandomGenerationError::new(
+                                        "multihart AMO matrix",
+                                        error.to_string(),
+                                    )
+                                },
+                            )?),
+                            TypedOperandValue::IndirectMemory {
+                                base: IntegerRegister::new(14).map_err(|error| {
+                                    RandomGenerationError::new(
+                                        "multihart AMO matrix",
+                                        error.to_string(),
+                                    )
+                                })?,
+                            },
+                        ]);
                         let mut variant = plan.clone();
                         for hart in &mut variant.harts {
                             let slot = hart.targets.iter().position(|target| {
@@ -960,8 +992,9 @@ pub fn build_multihart_litmus_variants(
                                     format!("family {} has no typed AMO slot", family.model_name()),
                                 ));
                             };
-                            let instruction = RiscvInstruction::decode_asm_with_context(
-                                &mnemonic,
+                            let instruction = build_instruction(
+                                &spec,
+                                &operands,
                                 match xlen {
                                     XLen::X32 => IsaDecodeContext::RV32,
                                     XLen::X64 => IsaDecodeContext::RV64,
@@ -970,7 +1003,7 @@ pub fn build_multihart_litmus_variants(
                             .map_err(|error| {
                                 RandomGenerationError::new(
                                     "multihart AMO matrix",
-                                    format!("cannot decode typed `{mnemonic}`: {error}"),
+                                    error.to_string(),
                                 )
                             })?;
                             hart.targets[slot].role = typed_multihart_target_role(&instruction);
@@ -1196,28 +1229,57 @@ pub fn build_multihart_property_variants(
                         &right_ordering[1..]
                     },
                 );
-                let raw_harts = vec![
+                let typed_specs = vec![
                     vec![
-                        format!("{operation}.w{left_ordering} x10, x12, (x14)"),
-                        format!("{operation}.d{left_ordering} x11, x12, (x14)"),
+                        (format!("{operation}.w{left_ordering}"), 10_u8),
+                        (format!("{operation}.d{left_ordering}"), 11_u8),
                     ],
                     vec![
-                        format!("{operation}.w{right_ordering} x10, x12, (x14)"),
-                        format!("{operation}.d{right_ordering} x11, x12, (x14)"),
+                        (format!("{operation}.w{right_ordering}"), 10_u8),
+                        (format!("{operation}.d{right_ordering}"), 11_u8),
                     ],
                 ];
-                variant.harts = raw_harts
+                variant.harts = typed_specs
                     .into_iter()
                     .enumerate()
                     .map(|(hart_id, stream)| {
                         let targets = stream
                             .into_iter()
                             .enumerate()
-                            .map(|(slot, assembly)| {
-                                RiscvInstruction::decode_asm_with_context(
-                                    &assembly,
-                                    IsaDecodeContext::RV64,
-                                )
+                            .map(|(slot, (mnemonic, destination))| {
+                                let spec = InstructionSpecId::new(&mnemonic).map_err(|error| {
+                                    RandomGenerationError::new(
+                                        "multihart property matrix",
+                                        error.to_string(),
+                                    )
+                                })?;
+                                let operands = TypedOperandMap::positional([
+                                    TypedOperandValue::IntegerRegister(
+                                        IntegerRegister::new(destination).map_err(|error| {
+                                            RandomGenerationError::new(
+                                                "multihart property matrix",
+                                                error.to_string(),
+                                            )
+                                        })?,
+                                    ),
+                                    TypedOperandValue::IntegerRegister(
+                                        IntegerRegister::new(12).map_err(|error| {
+                                            RandomGenerationError::new(
+                                                "multihart property matrix",
+                                                error.to_string(),
+                                            )
+                                        })?,
+                                    ),
+                                    TypedOperandValue::IndirectMemory {
+                                        base: IntegerRegister::new(14).map_err(|error| {
+                                            RandomGenerationError::new(
+                                                "multihart property matrix",
+                                                error.to_string(),
+                                            )
+                                        })?,
+                                    },
+                                ]);
+                                build_instruction(&spec, &operands, IsaDecodeContext::RV64)
                                 .map(|instruction| {
                                     let identity = ((hart_id as u64) << 32) | slot as u64;
                                     let role = typed_multihart_target_role(&instruction);
@@ -1235,7 +1297,7 @@ pub fn build_multihart_property_variants(
                                     RandomGenerationError::new(
                                         "multihart property matrix",
                                         format!(
-                                            "cannot decode {} hart {} target `{assembly}`: {error}",
+                                            "cannot build {} hart {} target `{mnemonic}`: {error}",
                                             family.name(),
                                             hart_id
                                         ),
