@@ -827,7 +827,7 @@ pub fn build_multihart_litmus_plan(
                 .collect(),
         })
         .collect();
-    Ok(MultihartLitmusPlan {
+    let plan = MultihartLitmusPlan {
         family,
         model_version: "rvwmo-litmus-schema-v13".to_string(),
         variant_key: family.model_name().to_ascii_lowercase(),
@@ -842,7 +842,11 @@ pub fn build_multihart_litmus_plan(
         harts,
         expected_outcome_classes,
         dependency_edges,
-    })
+    };
+    plan.validate_typed_targets().map_err(|error| {
+        RandomGenerationError::new("multihart litmus typed target validation", error)
+    })?;
+    Ok(plan)
 }
 
 /// Expand the parameterized litmus families into a deterministic matrix of
@@ -1121,6 +1125,11 @@ pub fn build_multihart_property_plan(
                 .map(|(slot, instruction)| {
                     let identity = ((hart_id as u64) << 32) | slot as u64;
                     let role = typed_multihart_target_role(&instruction);
+                    let expected_exception = if family == MultihartPropertyFamily::MopOpaque {
+                        MultihartExpectedExceptionPolicy::ImplementationDefinedIllegalInstructionMayResume
+                    } else {
+                        MultihartExpectedExceptionPolicy::NoUnexpectedException
+                    };
                     MultihartTypedTarget {
                         target_id: StableTargetId(identity),
                         trace_id: StableTraceId(identity),
@@ -1128,13 +1137,13 @@ pub fn build_multihart_property_plan(
                         instruction,
                         role,
                         continuation: MultihartContinuationPolicy::FallThrough,
-                        expected_exception: MultihartExpectedExceptionPolicy::NoUnexpectedException,
+                        expected_exception,
                     }
                 })
                 .collect(),
         })
         .collect();
-    Ok(MultihartPropertyPlan {
+    let plan = MultihartPropertyPlan {
         family,
         model_version: "multihart-property-schema-v3".to_string(),
         xlen,
@@ -1144,7 +1153,11 @@ pub fn build_multihart_property_plan(
         harts,
         expected_exception_policy: expected_exception_policy.to_string(),
         platform_contract: platform_contract.to_string(),
-    })
+    };
+    plan.validate_typed_targets().map_err(|error| {
+        RandomGenerationError::new("multihart property typed target validation", error)
+    })?;
+    Ok(plan)
 }
 
 /// Expand stateful families into their explicit typed matrix cells.  The
@@ -1215,8 +1228,7 @@ pub fn build_multihart_property_variants(
                                         instruction,
                                         role,
                                         continuation: MultihartContinuationPolicy::FallThrough,
-                                        expected_exception:
-                                            MultihartExpectedExceptionPolicy::NoUnexpectedException,
+                                        expected_exception: MultihartExpectedExceptionPolicy::NoUnexpectedException,
                                     }
                                 })
                                 .map_err(|error| {
