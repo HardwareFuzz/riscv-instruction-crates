@@ -1946,8 +1946,10 @@ pub enum MultihartInteractionKind {
     CorrelatedHartLocalRegisters,
 }
 
-/// Connected pair graph used to distribute interactions across an N-hart
-/// program.  Every variant covers every hart when `hart_count >= 2`.
+/// Pair graph used to distribute interactions across an N-hart program.
+/// Connected variants cover every hart when `hart_count >= 2`; the explicit
+/// `DisjointPairs` control domain is the only intentional exception and
+/// requires an even hart count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MultihartInteractionGraph {
     /// `(0,1), (1,2), ..., (N-1,0)` with duplicate undirected edges removed.
@@ -1979,6 +1981,13 @@ pub enum MultihartInteractionGraph {
     /// pressure explicit.  This extended topology is opt-in so historical
     /// default graph sampling remains reproducible.
     Path,
+    /// A deterministic partition into independent two-hart pairs:
+    /// `(0,1), (2,3), ...`.  This is intentionally not a connected graph;
+    /// it is an explicit disjoint-control topology for comparing independent
+    /// pair lifecycles with shared-hotspot scenarios.  It is valid only for
+    /// an even hart count and is opt-in so the historical graph domain and
+    /// seeds remain unchanged.
+    DisjointPairs,
 }
 
 impl MultihartInteractionGraph {
@@ -1995,7 +2004,7 @@ impl MultihartInteractionGraph {
         Self::Mesh,
     ];
 
-    pub const EXTENDED: [Self; 9] = [
+    pub const EXTENDED: [Self; 10] = [
         Self::Ring,
         Self::Star,
         Self::AllPairs,
@@ -2005,7 +2014,12 @@ impl MultihartInteractionGraph {
         Self::TwoClusterBridge,
         Self::Mesh,
         Self::Path,
+        Self::DisjointPairs,
     ];
+
+    pub const fn requires_even_hart_count(self) -> bool {
+        matches!(self, Self::DisjointPairs)
+    }
 }
 
 /// Execution constraints supplied by the harness before a complete random
@@ -2110,6 +2124,26 @@ impl MultihartSchedulePerturbationConfig {
             MultihartScheduleShape::ClusterFirst,
             MultihartScheduleShape::SeededJitter,
         ]
+    }
+
+    /// Complete opt-in schedule domain.  `Default` intentionally preserves
+    /// the historical ten-shape domain so old seeds remain reproducible.
+    pub fn extended_shapes() -> Vec<MultihartScheduleShape> {
+        let mut shapes = Self::default_shapes();
+        shapes.extend([
+            MultihartScheduleShape::RoundRobin,
+            MultihartScheduleShape::PairwisePingPong,
+            MultihartScheduleShape::ProducerFirst,
+            MultihartScheduleShape::ConsumerFirst,
+            MultihartScheduleShape::LateJoin,
+            MultihartScheduleShape::EarlyExit,
+            MultihartScheduleShape::OwnerRotation,
+            MultihartScheduleShape::BoundedShuffle,
+            MultihartScheduleShape::EpochStagger,
+            MultihartScheduleShape::FanOutFanIn,
+            MultihartScheduleShape::RelayWave,
+        ]);
+        shapes
     }
 
     const fn default_max_total_delay() -> u32 {
@@ -2426,6 +2460,13 @@ impl MultihartSequenceConfig {
 
     fn default_interaction_graphs() -> Vec<MultihartInteractionGraph> {
         MultihartInteractionGraph::ALL.to_vec()
+    }
+
+    /// Opt-in graph domain for stress sweeps that need a disconnected
+    /// control topology.  The ordinary `Default` configuration deliberately
+    /// remains historical and connected.
+    pub fn extended_interaction_graphs() -> Vec<MultihartInteractionGraph> {
+        MultihartInteractionGraph::EXTENDED.to_vec()
     }
 
     fn default_memory_interaction_scenarios() -> Vec<MultihartMemoryInteractionScenario> {

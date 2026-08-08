@@ -48,6 +48,21 @@ variant 逐条装配、分类并运行 Spike。最新 e909b6c9 基线中，litmu
 丢失。完整命令和原始 JSON 见 fuzz-test 的
 `docs/multihart-matrix-baseline-e0ee19e-seed1.md`。
 
+本轮又增加了两个显式 opt-in 的生成维度：
+
+- `MultihartInteractionGraph::DisjointPairs` 将偶数 hart 划分为
+  `(0,1)、(2,3)...` 的独立 pair，作为共享热点之外的无跨 pair 交互控制组。它要求偶数 hart 数，
+  plan 校验每个 hart 恰好出现在一条边中；默认 `ALL` 图域不改变，必须通过
+  `MultihartInteractionGraph::EXTENDED` 或配置显式选择。
+- `MultihartScheduleShape::{BoundedShuffle,EpochStagger,FanOutFanIn,RelayWave}` 为每个
+  hart/epoch/phase 生成可重放的有限延迟。所有延迟仍由原有 per-hart budget 限制，新增 shape
+  不会改变旧配置的默认 shape 域；完整 opt-in 域由
+  `MultihartSchedulePerturbationConfig::extended_shapes()` 提供。
+
+这些策略只改变拓扑和有限调度，不替换 typed opcode、不引入运行时随机控制流，也不把任意共享值
+变成退出条件。`DisjointPairs` 的断开图是有意的 control topology，不能被通用 connected-graph
+校验误判为生成错误。
+
 下一阶段按收益/风险排序的候选 strategy：
 
 * `Rfi/Fr/Rsw` 三种关系形状：把内部 reads-from、from-read 和 reservation-synchronizes-with 的

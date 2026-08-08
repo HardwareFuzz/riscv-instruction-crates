@@ -10256,6 +10256,15 @@ where
     let original_slot_counts = harts.iter().map(Vec::len).collect::<Vec<_>>();
     let interaction_graph =
         config.interaction_graphs[rng.random_range(0..config.interaction_graphs.len())];
+    if interaction_graph.requires_even_hart_count() && harts.len() % 2 != 0 {
+        return Err(RandomGenerationError::new(
+            "multihart interaction graph",
+            format!(
+                "{interaction_graph:?} requires an even hart count, got {}; the configured domain is not clamped",
+                harts.len()
+            ),
+        ));
+    }
     let edges = interaction_graph_edges(harts.len(), interaction_graph, rng);
     let mut used = vec![HashSet::new(); harts.len()];
     let hotspots =
@@ -10666,6 +10675,16 @@ fn interaction_graph_edges<R: rand::Rng>(
                 mesh
             }
         }
+        MultihartInteractionGraph::DisjointPairs => {
+            if hart_count % 2 != 0 {
+                Vec::new()
+            } else {
+                (0..hart_count)
+                    .step_by(2)
+                    .map(|hart| (hart, hart + 1))
+                    .collect()
+            }
+        }
     };
     edges.sort_unstable();
     edges.dedup();
@@ -11052,8 +11071,57 @@ fn schedule_shape_index(
                 (max_index + phase_index + hart_id) % domain_len
             }
         }
+        MultihartScheduleShape::BoundedShuffle => {
+            // This is a deterministic finite permutation over the configured
+            // delay domain.  It deliberately uses only serialized schedule
+            // coordinates; the runtime capsule never samples or waits.
+            let key = (hart_id as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(u64::from(epoch).wrapping_mul(0xbf58_476d_1ce4_e5b9))
+                .wrapping_add((phase_index as u64).wrapping_mul(0x94d0_49bb_1331_11eb));
+            (bounded_schedule_mix(key) as usize) % domain_len
+        }
+        MultihartScheduleShape::EpochStagger => {
+            let epoch_bias = usize::try_from(epoch)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(2)
+                .saturating_add(phase_index);
+            (hart_id.saturating_mul(max_index) / last_hart + epoch_bias) % domain_len
+        }
+        MultihartScheduleShape::FanOutFanIn => {
+            let upper_cluster = hart_id >= cluster_boundary;
+            let reverse = phase_index >= 3;
+            let favored = if reverse {
+                !upper_cluster
+            } else {
+                upper_cluster
+            };
+            if favored {
+                phase_index % domain_len
+            } else {
+                (max_index + phase_index + hart_id) % domain_len
+            }
+        }
+        MultihartScheduleShape::RelayWave => {
+            let forward = (hart_id
+                .saturating_add(usize::try_from(epoch).unwrap_or(usize::MAX))
+                .saturating_add(phase_index))
+                % domain_len;
+            if phase_index >= 3 {
+                max_index.saturating_sub(forward.min(max_index))
+            } else {
+                forward
+            }
+        }
     };
     raw.min(max_index)
+}
+
+fn bounded_schedule_mix(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
 }
 
 fn select_shaped_delay(
@@ -12153,6 +12221,10 @@ mod tests {
             MultihartScheduleShape::LateJoin,
             MultihartScheduleShape::EarlyExit,
             MultihartScheduleShape::OwnerRotation,
+            MultihartScheduleShape::BoundedShuffle,
+            MultihartScheduleShape::EpochStagger,
+            MultihartScheduleShape::FanOutFanIn,
+            MultihartScheduleShape::RelayWave,
         ] {
             let config = MultihartSchedulePerturbationConfig {
                 pre_target_delay_counts: vec![0, 1, 2, 4, 8],
@@ -12178,6 +12250,37 @@ mod tests {
                     .sum();
                 assert!(total <= 64, "hart {hart} exceeded finite schedule budget");
             }
+        }
+    }
+
+    #[test]
+    fn extended_schedule_domain_is_opt_in_and_replayable() {
+        let extended = MultihartSchedulePerturbationConfig::extended_shapes();
+        assert!(extended.contains(&MultihartScheduleShape::BoundedShuffle));
+        assert!(extended.contains(&MultihartScheduleShape::FanOutFanIn));
+        assert!(
+            !MultihartSchedulePerturbationConfig::default()
+                .shapes
+                .contains(&MultihartScheduleShape::BoundedShuffle)
+        );
+        for shape in [
+            MultihartScheduleShape::BoundedShuffle,
+            MultihartScheduleShape::EpochStagger,
+            MultihartScheduleShape::FanOutFanIn,
+            MultihartScheduleShape::RelayWave,
+        ] {
+            let mut first = StdRng::seed_from_u64(0xfeed_0000);
+            let mut second = StdRng::seed_from_u64(0xfeed_0000);
+            let mut config = MultihartSchedulePerturbationConfig::default();
+            config.shapes = vec![shape];
+            let left = realize_multihart_schedule(4, &config, &mut first).unwrap();
+            let right = realize_multihart_schedule(4, &config, &mut second).unwrap();
+            assert_eq!(left, right, "{shape:?} must be replayable");
+            assert!(
+                left.points
+                    .iter()
+                    .all(|point| point.delay_count <= config.max_total_delay_instructions_per_hart)
+            );
         }
     }
 
@@ -17198,6 +17301,9 @@ mod tests {
                             })
                             .sum()
                     }
+                    MultihartInteractionGraph::DisjointPairs => unreachable!(
+                        "disjoint pairs is intentionally outside the connected default graph domain"
+                    ),
                 };
                 assert_eq!(edges.len(), expected_edges, "{graph:?}, N={hart_count}");
 
@@ -17245,6 +17351,40 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn extended_disjoint_pairs_graph_is_even_only_and_keeps_default_domain_stable() {
+        assert!(
+            !MultihartInteractionGraph::ALL.contains(&MultihartInteractionGraph::DisjointPairs)
+        );
+        assert!(
+            MultihartInteractionGraph::EXTENDED.contains(&MultihartInteractionGraph::DisjointPairs)
+        );
+        for hart_count in [2usize, 4, 6, 8] {
+            let edges = interaction_graph_edges(
+                hart_count,
+                MultihartInteractionGraph::DisjointPairs,
+                &mut StdRng::seed_from_u64(0xd15a_0000 | hart_count as u64),
+            );
+            assert_eq!(edges.len(), hart_count / 2);
+            assert_eq!(
+                edges.into_iter().collect::<HashSet<_>>(),
+                (0..hart_count)
+                    .step_by(2)
+                    .map(|hart| (hart, hart + 1))
+                    .collect::<HashSet<_>>()
+            );
+        }
+        assert!(MultihartInteractionGraph::DisjointPairs.requires_even_hart_count());
+        assert!(
+            interaction_graph_edges(
+                3,
+                MultihartInteractionGraph::DisjointPairs,
+                &mut StdRng::seed_from_u64(3),
+            )
+            .is_empty()
+        );
     }
 
     #[test]

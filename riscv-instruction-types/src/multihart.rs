@@ -417,6 +417,21 @@ pub enum MultihartScheduleShape {
     /// Rotate the bounded leader by epoch.  This creates owner/producer
     /// turnover while retaining a finite, replayable schedule.
     OwnerRotation,
+    /// Choose a deterministic pseudo-random delay for every hart/epoch/phase
+    /// from the configured finite domain.  The choice is derived from the
+    /// serialized schedule inputs, so it is replayable and never introduces
+    /// runtime randomness or an unbounded wait.
+    BoundedShuffle,
+    /// Increase the delay of later epochs while alternating the leading hart;
+    /// this creates finite epoch skew without embedding a barrier.
+    EpochStagger,
+    /// Release the lower hart cluster first and the upper cluster later in
+    /// pre-target phases, then reverse the order after the target.  This is a
+    /// finite fan-out/fan-in-shaped schedule, not a runtime barrier.
+    FanOutFanIn,
+    /// A forward relay wave followed by a reverse completion wave.  Every
+    /// delay remains local and finite, so a missing peer cannot block exit.
+    RelayWave,
 }
 
 impl Default for MultihartScheduleShape {
@@ -1452,9 +1467,33 @@ impl MultihartSequencePlan {
                 ));
             }
         }
+        let disjoint_pair_graph = matches!(
+            self.interaction_graph,
+            Some(MultihartInteractionGraph::DisjointPairs)
+        );
+        if disjoint_pair_graph {
+            if self.hart_count % 2 != 0 {
+                return Err(format!(
+                    "DisjointPairs requires an even hart_count, got {}",
+                    self.hart_count
+                ));
+            }
+            let mut degree = vec![0usize; self.hart_count as usize];
+            for &(left, right) in &self.interaction_graph_edges {
+                degree[left as usize] += 1;
+                degree[right as usize] += 1;
+            }
+            if degree.iter().any(|count| *count != 1) {
+                return Err(
+                    "DisjointPairs must cover every hart exactly once; the graph is not a pair partition"
+                        .to_string(),
+                );
+            }
+        }
         if self.hart_count > 1
             && self.interaction_graph.is_some()
             && !self.interaction_graph_edges.is_empty()
+            && !disjoint_pair_graph
         {
             let mut reached = BTreeSet::from([0_u32]);
             loop {
