@@ -21,6 +21,8 @@ use riscv_instruction_types::{
 use crate::RiscvInstruction;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Failure to materialize a requested register dependency without violating a
+/// target's typed operand or multi-hart ownership constraints.
 pub enum DependencyGenerationError {
     RegisterDependencyCoverageUnavailable {
         hart_id: u32,

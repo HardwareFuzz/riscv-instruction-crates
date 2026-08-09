@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "CSV catalog exporter and project scanner for the RISC-V instruction crates"
+documentation = "https://docs.rs/riscv-instruction-scanner"
 
 [[bin]]
 name = "riscv-scan"

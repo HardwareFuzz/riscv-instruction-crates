@@ -1,3 +1,5 @@
+//! Typed instruction sequences and their canonical multi-line assembly form.
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -7,7 +9,11 @@ use crate::{
 
 const MAIN_INSTRUCTION_MARKER: &str = "# riscv-instruction-sequence: main";
 
-/// Instruction sequence containing zero or more pre instructions followed by a single actual instruction
+/// One target instruction plus ordered setup and observation instructions.
+///
+/// `pre_instructions` establish the target's execution contract;
+/// `post_instructions` capture effects or restore state. They are part of the
+/// semantic unit and survive Serde and assembly round trips.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionSequence<T> {
     /// Vector of pre instructions executed before the main instruction (can be empty)
@@ -19,6 +25,7 @@ pub struct InstructionSequence<T> {
 }
 
 impl<T> InstructionSequence<T> {
+    /// Construct a sequence containing only `instruction`.
     pub fn new(instruction: T) -> Self {
         Self {
             pre_instructions: Vec::new(),
@@ -27,6 +34,7 @@ impl<T> InstructionSequence<T> {
         }
     }
 
+    /// Visit every pseudo-instruction in execution order.
     pub fn try_for_each_pseudo_instruction<E, F>(&self, mut f: F) -> Result<(), E>
     where
         T: InstructionSequenceItem,
@@ -48,6 +56,7 @@ impl<T> InstructionSequence<T> {
         Ok(())
     }
 
+    /// Validate every helper against an exact ISA profile.
     pub fn validate_for_profile(&self, profile: IsaProfile) -> Result<(), RandomGenerationError>
     where
         T: InstructionSequenceItem,
@@ -55,6 +64,7 @@ impl<T> InstructionSequence<T> {
         self.try_for_each_pseudo_instruction(|pseudo| pseudo.validate_for_profile(profile))
     }
 
+    /// Validate that helper widths agree with an assembly decode context.
     pub fn validate_asm_decode_context(
         &self,
         ctx: IsaDecodeContext,

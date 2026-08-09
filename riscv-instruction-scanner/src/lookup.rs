@@ -1,3 +1,5 @@
+//! Canonical mnemonic lookup with dotted/underscore normalization.
+
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -7,12 +9,17 @@ use riscv_instruction_schema::Instruction;
 use crate::data::load_instructions;
 use crate::scan::{build_mnemonic_index, lookup_with_fallback};
 
+/// Summary of one lookup export.
 pub struct LookupReport {
+    /// Number of input names processed.
     pub queried: usize,
+    /// Number resolved to catalog instructions.
     pub matched: usize,
+    /// Output path, or `None` when CSV was written to standard output.
     pub written_to: Option<std::path::PathBuf>,
 }
 
+/// Resolve names against the embedded catalog and write CSV results.
 pub fn run(
     names: Vec<String>,
     out_path: Option<&Path>,
@@ -101,6 +108,7 @@ pub fn run(
     })
 }
 
+/// Read newline-delimited mnemonic names from standard input.
 pub fn read_names_from_stdin() -> std::io::Result<Vec<String>> {
     let stdin = std::io::stdin();
     let mut out = Vec::new();
@@ -115,6 +123,7 @@ pub fn read_names_from_stdin() -> std::io::Result<Vec<String>> {
     Ok(out)
 }
 
+/// Read newline-delimited mnemonic names from a file.
 pub fn read_names_from_file(path: &Path) -> std::io::Result<Vec<String>> {
     let content = std::fs::read_to_string(path)?;
     let mut out = Vec::new();

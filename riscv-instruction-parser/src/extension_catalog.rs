@@ -1,3 +1,9 @@
+//! Unified DB extension metadata and source-identity parsing.
+//!
+//! Requirement expressions are normalized into the schema's satisfiable
+//! `all_of`/`none_of` branches per ISA base. The parser records the checkout's
+//! Git remote, branch and exact commit so generated assets are reproducible.
+
 use riscv_instruction_schema::{
     ExtensionCatalog, ExtensionMetadata, ExtensionRequirementBranch, ISABase, ISAExtension,
     UnifiedDbSource,
@@ -30,6 +36,7 @@ struct YamlExtensionVersion {
     requirements: Option<Value>,
 }
 
+/// Parse the complete extension catalog from a Unified DB checkout.
 pub fn parse_extension_catalog(
     unified_db_root: &Path,
 ) -> Result<ExtensionCatalog, Box<dyn std::error::Error>> {

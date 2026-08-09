@@ -1,3 +1,10 @@
+//! Execution semantics, sequence hints and runtime operand reflection.
+//!
+//! Generated instructions implement the traits in this module directly from
+//! schema metadata. Consumers can inspect and rewrite operands, derive memory
+//! footprints and construct semantic setup capsules without parsing formatted
+//! assembly.
+
 use std::fmt::{self, Display};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +22,7 @@ use crate::{
     sample_scalar_floating_point_bits_with_nan_strategy,
 };
 
+/// Generate a complete typed execution sequence for one target value.
 pub trait RandomInstructionSequence {
     type Output;
     fn random_sequence_with_rng<R: rand::Rng>(
@@ -1301,6 +1309,10 @@ fn atomic_byte_lane_sentinel(width_bytes: u16) -> u128 {
 }
 
 /// Structured sequence-generation metadata for generated instructions and wrappers.
+/// Schema-derived hints used to synthesize setup and observation helpers.
+///
+/// Wrapper enums delegate to their inner instruction. Default methods represent
+/// the absence of a semantic feature, never a request to infer it from text.
 pub trait InstructionSequenceHints {
     /// Exact canonical mnemonic of the concrete typed catalog variant.
     ///
@@ -1503,6 +1515,7 @@ pub trait InstructionSequenceHints {
 }
 
 /// Access to pseudo-instruction state when a sequence is stored as a uniform instruction type.
+/// Common interface implemented by real and pseudo instruction wrappers.
 pub trait InstructionSequenceItem {
     fn as_pseudo_instruction(&self) -> Option<&PseudoInstruction> {
         None
@@ -10794,6 +10807,7 @@ fn random_nonzero_integer_register_excluding<R: rand::Rng>(
 }
 
 /// Trait for types that have a memory-aware const generic parameter
+/// Const-level marker for operands whose sampling is constrained by memory policy.
 pub trait MemoryAware {
     /// Returns true if this type is memory-aware (needs immediate range constraints)
     fn is_memory_aware() -> bool;
@@ -10802,6 +10816,7 @@ pub trait MemoryAware {
 /// Trait implemented by instruction structs and enums that describe memory accesses.
 ///
 /// Implementors can return the runtime value of their offset operand (if any).
+/// Runtime access to a generated instruction's encoded displacement operand.
 pub trait MemoryAccessInstruction {
     /// Returns the offset operand value (in signed 64-bit form) when present.
     fn offset_operand_value(&self) -> Option<i64>;
@@ -11007,6 +11022,10 @@ impl Display for OperandAccessError {
 impl std::error::Error for OperandAccessError {}
 
 /// Uniform runtime access to register and memory operands without hand-written enum matching.
+/// Structured inspection and validated mutation of generated operands.
+///
+/// Implementations expose architectural numbers and roles, not Rust field-name
+/// heuristics. Failed assignments leave the instruction unchanged.
 pub trait RuntimeOperandAccess {
     fn register_operands(&self) -> Vec<RuntimeRegisterOperand> {
         Vec::new()
@@ -11079,6 +11098,7 @@ pub trait RuntimeOperandAccess {
 }
 
 /// Trait for mutating numeric operands while keeping register numbers stable.
+/// Replace or resample numeric operands without changing instruction identity.
 pub trait NumericOperandMutation {
     /// Attempt to mutate one or more numeric operands in-place.
     /// Returns true if any operand was changed.

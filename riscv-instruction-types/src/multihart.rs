@@ -1,3 +1,9 @@
+//! Provider-neutral multi-hart plans, typed targets and protocol records.
+//!
+//! These types describe architectural relationships and bounded lifecycles;
+//! they do not embed simulator scheduling assumptions. Unsupported provider
+//! capabilities remain explicit rows in capability matrices and reports.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};

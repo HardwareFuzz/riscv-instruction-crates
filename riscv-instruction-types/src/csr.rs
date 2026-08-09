@@ -1,3 +1,9 @@
+//! Typed CSR catalogs, selectors and execution-safety metadata.
+//!
+//! Readable and writable selectors are derived from the checked-in Unified DB
+//! catalog. Selection respects privilege/domain configuration and keeps
+//! implementation-dependent read results separate from comparable values.
+
 use crate::{
     AsmDecode, AsmEncode, AsmParseError, CsrSelectionConfig, CsrValuePattern,
     NumericOperandMutation, Random, RandomConfig, RandomGenerationError,
@@ -8,28 +14,43 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Standard CSR records embedded in this crate.
 pub struct StandardCsrCatalog {
+    /// Exact source revision.
     pub source: StandardCsrCatalogSource,
+    /// Normalized CSR rows.
     pub csrs: Vec<StandardCsrCatalogEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Unified DB revision that produced a CSR catalog.
 pub struct StandardCsrCatalogSource {
+    /// Upstream repository URL.
     pub repository: String,
+    /// Upstream branch.
     pub branch: String,
+    /// Exact Git commit.
     pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One normalized standard CSR definition.
 pub struct StandardCsrCatalogEntry {
+    /// Canonical CSR name.
     pub name: String,
+    /// Twelve-bit architectural address.
     pub address: u16,
+    /// Whether ordinary architectural writes are allowed.
     pub writable: bool,
+    /// Defining privilege domain.
     pub privilege_mode: String,
+    /// Upstream length expression.
     pub length: String,
+    /// Extensions that define the CSR.
     pub defined_by_extensions: Vec<String>,
 }
 
+/// Return the lazily decoded checked-in CSR catalog.
 pub fn checked_in_standard_csr_catalog() -> &'static StandardCsrCatalog {
     static CATALOG: OnceLock<StandardCsrCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {

@@ -1,3 +1,38 @@
+//! Procedural macros that project the normalized instruction schema into Rust.
+//!
+//! Most users receive these macros transitively through `riscv-instruction` and
+//! `riscv-instruction-types`. They are documented here because generated API
+//! behavior is part of the public contract.
+//!
+//! # Generation boundary
+//!
+//! [`generate_separated_riscv_instructions`] reads a checked-in instruction
+//! JSON file and extension-catalog JSON file at compile time. It generates:
+//!
+//! - concrete instruction structures for each ISA/extension/mnemonic record;
+//! - RV32 and RV64 extension enums plus the top-level separated instruction enum;
+//! - canonical assembly encoding and decoding;
+//! - Serde implementations;
+//! - constraint-aware random generation and sequence hints;
+//! - runtime operand reflection, numeric mutation and memory-offset access;
+//! - extension requirement metadata used by `-march` validation.
+//!
+//! Paths passed to the macro are resolved relative to the consuming package's
+//! `CARGO_MANIFEST_DIR`. The macro fails compilation when either asset cannot be
+//! read or deserialized; it never downloads catalog data during a build.
+//!
+//! # Derive macros
+//!
+//! [`DeriveAsmEncode`] turns `#[asm(...)]` or `#[asm_code(...)]` metadata into
+//! canonical assembly rendering. [`DeriveInstructionDisplay`] is its
+//! compatibility alias. [`DeriveRandom`] consumes generated sequence metadata,
+//! and [`DeriveValidatedValue`] implements validation for constrained newtypes.
+//!
+//! These derives are designed for the workspace's generated types. Their
+//! attributes form a code-generation interface and are not a parser for
+//! arbitrary RISC-V syntax.
+#![deny(rustdoc::broken_intra_doc_links)]
+
 extern crate proc_macro;
 
 mod code_gen;

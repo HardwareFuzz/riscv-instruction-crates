@@ -1,3 +1,9 @@
+//! Canonical assembly encoding, decoding and pattern parsing.
+//!
+//! `Display`/`FromStr` implementations delegate to the traits in this module.
+//! Keeping the traits explicit lets generated enums require an ISA context while
+//! scalar operands and single-ISA types use context-free decoding.
+
 use crate::AsmParseError;
 use crate::validated::sign_extend;
 
@@ -46,6 +52,7 @@ pub trait AsmDecodeWithContext: Sized {
 /// Used internally by macro-generated `AsmDecode` impls for `ValidatedValue`
 /// newtypes. Not part of the public API surface.
 #[doc(hidden)]
+/// Lossless scalar conversion used by generated operand reflection.
 pub trait AsmScalar: Sized {
     fn parse_asm_scalar(input: &str) -> Result<Self, AsmParseError>;
 }
@@ -118,16 +125,19 @@ fn parse_unsigned_u64_literal(input: &str) -> Result<u64, String> {
 // These are kept pub so macro-generated code in consumer crates can call them.
 // They are not part of the documented public API.
 #[doc(hidden)]
+/// Parse a signed assembly integer literal, including common radix prefixes.
 pub fn parse_asm_i64_literal(input: &str) -> Result<i64, AsmParseError> {
     parse_signed_i64_literal(input).map_err(|err| AsmParseError::invalid_operand("i64", err))
 }
 
 #[doc(hidden)]
+/// Parse an unsigned assembly integer literal, including common radix prefixes.
 pub fn parse_asm_u64_literal(input: &str) -> Result<u64, AsmParseError> {
     parse_unsigned_u64_literal(input).map_err(|err| AsmParseError::invalid_operand("u64", err))
 }
 
 #[doc(hidden)]
+/// Parse a literal and interpret it as a sign-extended value of `bits` width.
 pub fn parse_asm_sign_extended_literal(
     input: &str,
     rendered_bits: u8,
@@ -137,6 +147,7 @@ pub fn parse_asm_sign_extended_literal(
 }
 
 #[doc(hidden)]
+/// Return the first non-whitespace assembly token.
 pub fn asm_first_token(input: &str) -> Option<&str> {
     input.split_ascii_whitespace().next()
 }
@@ -146,6 +157,9 @@ pub fn asm_first_token(input: &str) -> Option<&str> {
 ///
 /// Used by macro-generated `AsmDecode` impls for instruction structs.
 #[doc(hidden)]
+/// Match canonical assembly text against a generated placeholder pattern.
+///
+/// Returns captured placeholder text keyed by operand name.
 pub fn parse_asm_pattern(
     ty: &'static str,
     pattern: &str,

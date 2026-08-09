@@ -1,3 +1,9 @@
+//! Typed helper instructions used around generated targets.
+//!
+//! Pseudo-instructions carry explicit XLEN, address, value-purpose and setup
+//! semantics. They are validated against [`IsaProfile`] and are serialized as
+//! part of [`InstructionSequence`] rather than hidden in string templates.
+
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
 

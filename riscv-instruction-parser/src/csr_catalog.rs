@@ -1,3 +1,9 @@
+//! Parsing and serialization of the standard CSR catalog.
+//!
+//! CSR records retain their Unified DB source identity and expose the fields
+//! needed by runtime readable/writable CSR selectors. Unknown or malformed
+//! upstream records are errors; catalog generation does not invent addresses.
+
 use riscv_instruction_schema::UnifiedDbSource;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -10,12 +16,14 @@ use std::{
 use crate::extension_catalog::unified_db_source;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Complete CSR catalog and its exact upstream revision.
 pub struct CsrCatalog {
     pub source: UnifiedDbSource,
     pub csrs: Vec<CsrCatalogEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One normalized CSR definition.
 pub struct CsrCatalogEntry {
     pub name: String,
     pub address: u16,
@@ -25,6 +33,7 @@ pub struct CsrCatalogEntry {
     pub defined_by_extensions: Vec<String>,
 }
 
+/// Parse all standard CSR YAML definitions under a Unified DB checkout.
 pub fn parse_csr_catalog(unified_db_root: &Path) -> Result<CsrCatalog, Box<dyn std::error::Error>> {
     let root = unified_db_root.join("spec/std/isa/csr");
     if !root.is_dir() {

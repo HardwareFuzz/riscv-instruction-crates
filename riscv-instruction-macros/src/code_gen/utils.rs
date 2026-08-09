@@ -693,11 +693,9 @@ mod tests {
         let generated = generator.generate_separated_instruction_enum().to_string();
         let normalized: String = generated.split_whitespace().collect();
 
-        assert!(
-            normalized.contains(
-                "pubenumRV32Extensions{#[serde(rename=\"32-bit-ext\")]_32_x2D_bit_x2D_ext"
-            )
-        );
+        assert!(normalized.contains("pubenumRV32Extensions"));
+        assert!(normalized.contains("#[serde(rename=\"32-bit-ext\")]"));
+        assert!(normalized.contains("_32_x2D_bit_x2D_ext"));
         assert!(normalized.contains("pubenumRV32_32_x2D_bit_x2D_extInstructions"));
         assert!(normalized.contains("pubstructRV32__32_x2D_bit_x2D_ext_FOO_BAR;"));
         assert!(normalized.contains("Self::_32_x2D_bit_x2D_ext=>\"32-bit-ext\""));

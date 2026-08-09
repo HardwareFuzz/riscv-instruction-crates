@@ -1,3 +1,177 @@
+//! Serializable policy for value, state, control-flow and concurrency generation.
+//!
+//! This module is the configuration reference for instruction and sequence
+//! generation. Configuration is deliberately more explicit than a typical
+//! fuzzer-options structure: a field can describe an operand domain, a desired
+//! test scenario, or a fact about the execution platform. Those three kinds of
+//! input have different effects and must not be treated as interchangeable.
+//!
+//! # Configuration model
+//!
+//! | Kind | Examples | What it changes |
+//! | --- | --- | --- |
+//! | Architectural profile | [`IsaProfile`], [`VectorExecutionConfig::vlen_bits`] | Rejects instructions or values that the selected XLEN, FLEN, VLEN, or ELEN cannot execute. It never adds an ISA extension. |
+//! | Operand domain | [`RegisterOperandConfig`], [`MemoryAccessConfig`], [`CsrSelectionConfig`] | Restricts values that may appear in the main instruction's encoded operand slots. |
+//! | Directed scenario | [`ScalarIntegerExecutionConfig`], [`AtomicExecutionConfig`], [`ControlFlowExecutionConfig`] | Requests a concrete relationship such as divide-by-zero, register aliasing, a taken branch, or a CAS mismatch. |
+//! | Runtime-state contract | [`FloatingPointExecutionConfig`], [`VectorExecutionConfig`], [`CsrExecutionConfig`] | Authorizes setup/capture/restore instructions around the target and describes state that the harness makes available. |
+//! | Platform capability | [`TableJumpConfig`], [`PrivilegedReturnConfig`], [`WaitConfig`] | States a fact that cannot be inferred from an opcode, such as writable JVT state, M-mode CSR access, or a bounded wait strategy. |
+//! | Cross-hart policy | [`MultihartSequenceConfig`] and its optional family configs | Selects real shared-address topologies, finite rendezvous protocols, scheduling domains, and platform contracts. |
+//!
+//! [`RandomConfig`] is the top-level single-hart configuration. Batch target
+//! selection is intentionally separate and lives in
+//! `riscv_instruction::GenerationPlan`; selecting an extension does not fill in
+//! the runtime contracts needed to execute every instruction in that extension.
+//! Multi-hart planning takes a [`MultihartSequenceConfig`] in addition to the
+//! per-instruction [`RandomConfig`].
+//!
+//! # How fields map to an instruction
+//!
+//! For `lw x10, 16(x8)`:
+//!
+//! - [`RegisterOperandConfig::integer_register_number_range`] controls `x10`;
+//! - [`MemoryAccessConfig::memory_base_register_number_range`] controls `x8`;
+//! - [`MemoryAccessConfig::memory_offset_immediate_range`] controls `16`;
+//! - [`MemoryAccessConfig::memory_base_address_range`] controls the address
+//!   loaded into `x8` by a generated setup instruction;
+//! - [`MemoryAccessConfig::address_patterns`] decides whether the complete
+//!   access is placed in the interior, on a cache/page edge, or across a
+//!   deliberately misaligned boundary.
+//!
+//! For `csrrw x10, mstatus, x11`, [`CsrSelectionConfig`] controls whether
+//! `mstatus` may occupy the CSR operand slot, while [`CsrExecutionConfig`]
+//! controls whether the access may run, whether writes are saved/restored, and
+//! whether the post-write value is captured. Merely enabling the CSR name does
+//! not grant privilege or make a destructive write safe.
+//!
+//! For `fadd.s f0, f1, f2`, [`RegisterOperandConfig`] selects the physical
+//! `f` registers. [`FloatingPointExecutionConfig`] selects exact input bit
+//! patterns, NaN-boxing states, rounding modes, and `fflags` state, and causes
+//! the generator to emit the required save/initialize/capture/restore capsule.
+//!
+//! # Defaults, empty domains, and errors
+//!
+//! [`Default`] is a safe serialization baseline, not a promise that every
+//! instruction family can execute. In particular:
+//!
+//! - an empty scenario vector normally disables that directed family or makes
+//!   a request for that family fail;
+//! - `false` platform-capability fields mean “the caller has not supplied this
+//!   contract”, not “try a weaker substitute”;
+//! - `None` for a scratch-memory range means the associated staging capsule is
+//!   unavailable;
+//! - probabilities are inclusive values in `0.0..=1.0` (`0.0` never selects
+//!   the feature and `1.0` always selects it when eligible);
+//! - range tuples are inclusive on both ends;
+//! - duplicate strategy values are rejected where they would bias a coverage
+//!   denominator;
+//! - incompatible settings return [`RandomGenerationError`]. The generator
+//!   does not clamp a value, widen a range, add an extension, delete a target,
+//!   or silently choose an unconfigured scenario.
+//!
+//! Call [`RandomConfig::validate`] before a long run to catch global structural
+//! errors. Instruction-specific requirements are also checked when that
+//! instruction is requested, because a scalar-only configuration need not
+//! provide vector, privileged, or multi-hart capabilities it never uses.
+//!
+//! ```
+//! use riscv_instruction_types::{
+//!     GenerationSelectionMode, IsaProfile, RandomConfig, XLen,
+//! };
+//!
+//! let mut config = RandomConfig {
+//!     isa_profile: IsaProfile::new(XLen::X64, None),
+//!     edge_case_probability: 1.0,
+//!     ..RandomConfig::default()
+//! };
+//! config.generation_coverage_config.selection_mode =
+//!     GenerationSelectionMode::CoverageCycle;
+//! config.generation_coverage_config.cycle_index = 7;
+//!
+//! // This checks global ranges, probabilities, duplicates, and architectural
+//! // widths. A requested instruction may still require a family-specific
+//! // runtime contract that this scalar baseline intentionally leaves disabled.
+//! config.validate()?;
+//! # Ok::<(), riscv_instruction_types::RandomGenerationError>(())
+//! ```
+//!
+//! # Memory configuration example
+//!
+//! ```
+//! use riscv_instruction_types::{
+//!     MemoryAccessConfig, MemoryAddressPattern, RandomConfig,
+//!     RegisterOperandConfig,
+//! };
+//!
+//! let config = RandomConfig {
+//!     register_operand_config: RegisterOperandConfig {
+//!         integer_register_number_range: (8, 15),
+//!         record_only_integer_register_number_range: (7, 7),
+//!         ..RegisterOperandConfig::default()
+//!     },
+//!     memory_access_config: MemoryAccessConfig {
+//!         memory_base_address_range: (0x8000_0000, 0x8000_ffff),
+//!         memory_offset_immediate_range: (-128, 127),
+//!         memory_base_register_number_range: (5, 6),
+//!         address_patterns: vec![
+//!             MemoryAddressPattern::AlignedInterior,
+//!             MemoryAddressPattern::CacheLineEdge,
+//!             MemoryAddressPattern::PageEdge,
+//!         ],
+//!         cache_block_size_bytes: Some(64),
+//!     },
+//!     ..RandomConfig::default()
+//! };
+//!
+//! config.validate()?;
+//! # Ok::<(), riscv_instruction_types::RandomGenerationError>(())
+//! ```
+//!
+//! This configuration permits naturally aligned interior/edge accesses whose
+//! complete byte footprint remains in `0x8000_0000..=0x8000_ffff`. It does not
+//! request misalignment tests. `cache_block_size_bytes` enables exact CBO and
+//! same-cache-line calculations; it does not change ordinary load/store width.
+//!
+//! # CSR configuration example
+//!
+//! ```
+//! use riscv_instruction_types::{
+//!     CsrExecutionConfig, CsrSelectionConfig, RandomConfig,
+//! };
+//!
+//! let config = RandomConfig {
+//!     csr_selection_config: CsrSelectionConfig {
+//!         machine_csr_operands_enabled: true,
+//!         floating_csr_operands_enabled: true,
+//!         ..CsrSelectionConfig::default()
+//!     },
+//!     csr_execution_config: CsrExecutionConfig {
+//!         machine_mode_access: true,
+//!         floating_state_enabled: true,
+//!         linearize_writes: true,
+//!         capture_write_readback: true,
+//!         ..CsrExecutionConfig::default()
+//!     },
+//!     ..RandomConfig::default()
+//! };
+//!
+//! config.validate()?;
+//! # Ok::<(), riscv_instruction_types::RandomGenerationError>(())
+//! ```
+//!
+//! The first structure widens the candidate CSR-name domain. The second says
+//! that generated code may execute the selected accesses in M-mode, that FP
+//! state is enabled, and that writable state must be restored. PMP, Debug,
+//! vector, supervisor, translation-control, and intentional WARL-coercion
+//! testing remain disabled.
+//!
+//! # Serialization and replay
+//!
+//! Configuration types derive Serde traits so a failing policy can be stored
+//! alongside the RNG seed. Deserializing a configuration does not validate it;
+//! call [`RandomConfig::validate`] or [`MultihartSequenceConfig::validate`]
+//! after loading untrusted or hand-edited data.
+#![deny(missing_docs)]
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -5,12 +179,16 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Architectural integer register width.
 pub enum XLen {
+    /// 32-bit integer ISA base.
     X32,
+    /// 64-bit integer ISA base.
     X64,
 }
 
 impl XLen {
+    /// Return the width in bits.
     pub const fn bits(self) -> u8 {
         match self {
             Self::X32 => 32,
@@ -20,13 +198,18 @@ impl XLen {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// Architectural floating-point register width available to a generated program.
 pub enum FLen {
+    /// 32-bit floating-point registers.
     F32,
+    /// 64-bit floating-point registers.
     F64,
+    /// 128-bit floating-point registers.
     F128,
 }
 
 impl FLen {
+    /// Return the width in bits.
     pub const fn bits(self) -> u8 {
         match self {
             Self::F32 => 32,
@@ -37,28 +220,36 @@ impl FLen {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Exact XLEN/FLEN execution profile used to validate typed sequences.
 pub struct IsaProfile {
+    /// Integer ISA width.
     pub xlen: XLen,
+    /// Available floating-point width, or `None` when FP state is unavailable.
     pub flen: Option<FLen>,
 }
 
 impl IsaProfile {
+    /// Construct an exact ISA profile.
     pub const fn new(xlen: XLen, flen: Option<FLen>) -> Self {
         Self { xlen, flen }
     }
 
+    /// Construct an RV32 profile without floating-point state.
     pub const fn rv32() -> Self {
         Self::new(XLen::X32, None)
     }
 
+    /// Construct an RV64 profile without floating-point state.
     pub const fn rv64() -> Self {
         Self::new(XLen::X64, None)
     }
 
+    /// Return this profile's XLEN in bits.
     pub const fn xlen_bits(self) -> u8 {
         self.xlen.bits()
     }
 
+    /// Test whether the profile supplies at least the requested FLEN.
     pub const fn supports_flen(self, required: FLen) -> bool {
         match self.flen {
             Some(flen) => flen.bits() >= required.bits(),
@@ -75,14 +266,22 @@ impl IsaProfile {
 /// the ordinary seeded-random mode used by long fuzz campaigns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum GenerationSelectionMode {
+    /// Seeded stochastic selection within each legal domain.
     #[default]
     Random,
+    /// Deterministic cycling through semantic-domain members.
     CoverageCycle,
 }
 
 /// Global scheduling coordinates for semantic value, register-relationship, and state domains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct GenerationCoverageConfig {
+    /// Selection algorithm applied to every semantic candidate domain.
+    ///
+    /// [`GenerationSelectionMode::Random`] consumes the caller's RNG.
+    /// [`GenerationSelectionMode::CoverageCycle`] instead maps
+    /// [`cycle_index`](Self::cycle_index) to a stable member, which is useful
+    /// for finite catalog sweeps where rare value classes must not be missed.
     #[serde(default)]
     pub selection_mode: GenerationSelectionMode,
     /// Zero-based coverage-cycle index. It is ignored in [`GenerationSelectionMode::Random`].
@@ -146,6 +345,11 @@ impl RegisterOperandConfig {
         (7, 7)
     }
 
+    /// Return whether `number` belongs to the exclusive record-only result range.
+    ///
+    /// A `true` result means the harness may capture the register value for
+    /// diagnostics, but generated dependencies and differential comparisons
+    /// must not consume it as a deterministic architectural value.
     pub const fn integer_register_is_record_only(&self, number: u8) -> bool {
         self.record_only_integer_register_number_range.0 <= number
             && number <= self.record_only_integer_register_number_range.1
@@ -197,6 +401,7 @@ pub enum MemoryAddressPattern {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Address, displacement and base-register policy for memory targets.
 pub struct MemoryAccessConfig {
     /// Inclusive range of base address values that may be loaded into the
     /// memory base register during sequence setup.
@@ -286,14 +491,25 @@ pub struct LrScExecutionConfig {
 /// wildcard: a strategy that needs a known reservation region must reject it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum LrScReservationSetStrategy {
+    /// Reservation-set extent is unknown; different-address invalidation
+    /// scenarios are unavailable.
     #[default]
     Unknown,
+    /// Only the bytes touched by the LR are assumed to belong to the
+    /// reservation set. Same-address writers remain usable.
     ExactAccess,
+    /// The platform guarantees a naturally aligned 64-byte reservation set.
     NaturallyAligned64Bytes,
+    /// The platform guarantees a naturally aligned 128-byte reservation set.
     NaturallyAligned128Bytes,
 }
 
 impl LrScReservationSetStrategy {
+    /// Return the configured reservation-region size.
+    ///
+    /// `None` represents [`Unknown`](Self::Unknown). `Some(0)` represents
+    /// [`ExactAccess`](Self::ExactAccess), whose actual byte size comes from
+    /// the selected LR width rather than a fixed platform region.
     pub const fn region_bytes(self) -> Option<u16> {
         match self {
             Self::Unknown => None,
@@ -308,11 +524,20 @@ impl LrScReservationSetStrategy {
 /// by another hart between the LR and SC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CrossHartLrScScenario {
+    /// A peer plain store to the exact LR address invalidates the reservation.
     ExternalStoreForcesFailure,
+    /// A peer AMO to the exact LR address invalidates the reservation.
     ExternalAmoForcesFailure,
+    /// A peer successful SC to the exact LR address invalidates the reservation.
     ExternalStoreConditionalForcesFailure,
+    /// A peer plain store uses a different address inside the declared
+    /// reservation region and forces failure.
     ExternalStoreWithinReservationSetForcesFailure,
+    /// A peer AMO uses a different address inside the declared reservation
+    /// region and forces failure.
     ExternalAmoWithinReservationSetForcesFailure,
+    /// A peer successful SC uses a different address inside the declared
+    /// reservation region and forces failure.
     ExternalStoreConditionalWithinReservationSetForcesFailure,
     /// RV64 victim and writer use overlapping but different access widths.
     ExternalMixedWidthStoreForcesFailure,
@@ -328,18 +553,23 @@ pub enum CrossHartLrScScenario {
 }
 
 impl CrossHartLrScScenario {
+    /// Same-address invalidation scenarios that do not require a declared
+    /// 64-byte or 128-byte reservation-set shape.
     pub const ALL_SAME_ADDRESS: [Self; 3] = [
         Self::ExternalStoreForcesFailure,
         Self::ExternalAmoForcesFailure,
         Self::ExternalStoreConditionalForcesFailure,
     ];
 
+    /// Different-address scenarios that require a profile-shaped reservation
+    /// set via [`LrScReservationSetStrategy`].
     pub const ALL_PROFILE_SHAPED: [Self; 3] = [
         Self::ExternalStoreWithinReservationSetForcesFailure,
         Self::ExternalAmoWithinReservationSetForcesFailure,
         Self::ExternalStoreConditionalWithinReservationSetForcesFailure,
     ];
 
+    /// Mixed-width and finite-progress scenarios.
     pub const ALL_PROGRESS_AND_WIDTH: [Self; 4] = [
         Self::ExternalMixedWidthStoreForcesFailure,
         Self::ExternalMixedWidthAmoForcesFailure,
@@ -347,6 +577,7 @@ impl CrossHartLrScScenario {
         Self::NoExternalWriterFiniteRetry,
     ];
 
+    /// Whether the peer target must be an atomic read-modify-write operation.
     pub const fn uses_amo_writer(self) -> bool {
         matches!(
             self,
@@ -356,6 +587,7 @@ impl CrossHartLrScScenario {
         )
     }
 
+    /// Whether the peer target must itself be a store-conditional instruction.
     pub const fn uses_store_conditional_writer(self) -> bool {
         matches!(
             self,
@@ -364,6 +596,8 @@ impl CrossHartLrScScenario {
         )
     }
 
+    /// Whether peer and victim addresses differ while remaining in one
+    /// declared reservation region.
     pub const fn writes_different_address_within_reservation_set(self) -> bool {
         matches!(
             self,
@@ -373,6 +607,8 @@ impl CrossHartLrScScenario {
         )
     }
 
+    /// Whether victim and writer deliberately use overlapping accesses of
+    /// different widths.
     pub const fn uses_mixed_width_writer(self) -> bool {
         matches!(
             self,
@@ -380,10 +616,13 @@ impl CrossHartLrScScenario {
         )
     }
 
+    /// Whether the scenario contains a peer write to the reservation set.
     pub const fn has_reservation_set_writer(self) -> bool {
         !matches!(self, Self::NoExternalWriterFiniteRetry)
     }
 
+    /// Whether the victim enters a locally bounded retry phase after the
+    /// peer-interaction phase.
     pub const fn uses_finite_victim_retry(self) -> bool {
         matches!(
             self,
@@ -391,6 +630,8 @@ impl CrossHartLrScScenario {
         )
     }
 
+    /// Whether the protocol guarantees that the peer stops modifying the
+    /// reservation set before the victim's retry phase.
     pub const fn writer_stops_before_victim_retry(self) -> bool {
         self.uses_finite_victim_retry()
     }
@@ -414,6 +655,7 @@ pub enum MultihartAddressTopology {
 }
 
 impl MultihartAddressTopology {
+    /// Complete built-in pairwise address-topology domain.
     pub const ALL: [Self; 4] = [
         Self::SameAddress,
         Self::PartialOverlap,
@@ -421,6 +663,7 @@ impl MultihartAddressTopology {
         Self::DifferentCacheLine,
     ];
 
+    /// Whether the two fixed byte footprints share at least one byte.
     pub const fn shares_bytes(self) -> bool {
         matches!(self, Self::SameAddress | Self::PartialOverlap)
     }
@@ -431,11 +674,17 @@ impl MultihartAddressTopology {
 /// not claim an ordering or a particular observed result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MultihartMemoryInteractionScenario {
+    /// Pair two ordinary loads; no writer or value-publication claim is made.
     PlainLoadLoad,
+    /// Pair two ordinary stores to create writer contention.
     PlainStoreStore,
+    /// Pair one ordinary load with one ordinary store.
     PlainLoadStore,
+    /// Pair two AMO/CAS targets.
     AtomicAtomic,
+    /// Pair an AMO/CAS target with an ordinary load.
     AtomicWithPlainLoad,
+    /// Pair an AMO/CAS target with an ordinary store.
     AtomicWithPlainStore,
     /// A compare-and-swap target paired with a plain load.  This is kept
     /// separate from `AtomicWithPlainLoad` so a caller can request a CAS
@@ -445,12 +694,19 @@ pub enum MultihartMemoryInteractionScenario {
     /// contention is useful for exercising compare/replace failure paths and
     /// must not be represented only as the broader AMO class.
     CasWithPlainStore,
+    /// Pair an acquire-capable observer with a release-capable publisher while
+    /// preserving both exact typed targets.
     AcquireRelease,
+    /// Pair a prefetch target with an ordinary store to the configured
+    /// address topology; no cache-effect oracle is implied.
     PrefetchWithStore,
+    /// Accept any realizable fixed-footprint memory pair. This is an explicit
+    /// broad domain member, not an automatic fallback.
     AnyMemory,
 }
 
 impl MultihartMemoryInteractionScenario {
+    /// Complete built-in pairwise memory-interaction domain.
     pub const ALL: [Self; 11] = [
         Self::PlainLoadLoad,
         Self::PlainStoreStore,
@@ -489,6 +745,7 @@ pub enum MultihartHotspotTopology {
 }
 
 impl MultihartHotspotTopology {
+    /// Complete built-in N-hart hotspot address-topology domain.
     pub const ALL: [Self; 4] = [
         Self::SameAddress,
         Self::PartialOverlap,
@@ -574,6 +831,7 @@ pub enum CrossHartNonTemporalHintScenario {
 }
 
 impl CrossHartNonTemporalHintScenario {
+    /// Complete non-temporal-hint protocol domain.
     pub const ALL: [Self; 2] = [
         Self::HintedLoadWithPlainStore,
         Self::HintedStoreWithPlainLoad,
@@ -582,12 +840,20 @@ impl CrossHartNonTemporalHintScenario {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded cross-hart non-temporal-hint pairs.
+///
+/// Presence enables the family; [`pair_count`](Self::pair_count) must be
+/// nonzero and [`scenarios`](Self::scenarios) must be nonempty and unique.
 pub struct CrossHartNonTemporalHintConfig {
+    /// Exact number of independent two-hart protocol pairs to construct.
     pub pair_count: usize,
+    /// Allowed hint/memory relationships. Every value is a hard domain member;
+    /// duplicates are rejected instead of weighting that scenario twice.
     pub scenarios: Vec<CrossHartNonTemporalHintScenario>,
 }
 
 impl CrossHartNonTemporalHintConfig {
+    /// Validate pair count and the unique nonempty scenario domain.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -609,17 +875,23 @@ impl CrossHartNonTemporalHintConfig {
 /// a finite poll, executes its own target, then fetches the safe code slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartInstructionFetchScenario {
+    /// A writer patches shared executable text and an executor performs its
+    /// original `FENCE.I` before fetching the finite safe code slot.
     PortableRemoteFenceI,
 }
 
 impl CrossHartInstructionFetchScenario {
+    /// Complete instruction-fetch protocol domain.
     pub const ALL: [Self; 1] = [Self::PortableRemoteFenceI];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded cross-hart writable-code plus `FENCE.I` protocols.
 pub struct CrossHartInstructionFetchConfig {
+    /// Exact number of independent two-hart protocol pairs to construct.
     pub pair_count: usize,
+    /// Allowed instruction-fetch scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartInstructionFetchScenario>,
     /// Explicit harness/platform contract.  The generated code slot is in the
     /// inline program text, must be writable and executable, and must name the
@@ -630,6 +902,8 @@ pub struct CrossHartInstructionFetchConfig {
 }
 
 impl CrossHartInstructionFetchConfig {
+    /// Validate the scenario domain and require an explicit writable,
+    /// executable, physically shared text contract.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -659,17 +933,23 @@ impl CrossHartInstructionFetchConfig {
 /// continuation and cannot turn the random stream into an unbounded jump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartTableJumpScenario {
+    /// A peer replaces the selected JVT entry while both old and new entries
+    /// lead to finite local continuations.
     PeerRewritesSelectedEntry,
 }
 
 impl CrossHartTableJumpScenario {
+    /// Complete cross-hart table-jump protocol domain.
     pub const ALL: [Self; 1] = [Self::PeerRewritesSelectedEntry];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded cross-hart JVT-entry rewrite protocols.
 pub struct CrossHartTableJumpConfig {
+    /// Exact number of independent two-hart protocol pairs to construct.
     pub pair_count: usize,
+    /// Allowed table-jump scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartTableJumpScenario>,
     /// Explicit harness/platform contract for the inline, 64-byte-aligned JVT
     /// object.  It is shared by all harts, writable by the peer's original
@@ -679,6 +959,7 @@ pub struct CrossHartTableJumpConfig {
 }
 
 impl CrossHartTableJumpConfig {
+    /// Validate the scenario domain and the writable shared JVT contract.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -714,6 +995,7 @@ pub enum CrossHartShadowStackScenario {
 }
 
 impl CrossHartShadowStackScenario {
+    /// Complete hart-private shadow-stack scenario domain.
     pub const ALL: [Self; 3] = [
         Self::PrivatePushPopIsolation,
         Self::PrivateSspReadIsolation,
@@ -723,8 +1005,16 @@ impl CrossHartShadowStackScenario {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables hart-private shadow-stack isolation capsules.
+///
+/// Although this is a cross-hart family, the architectural `ssp` state and
+/// backing objects remain private. The booleans are explicit harness facts;
+/// setting this config does not cause the generator to assume privilege,
+/// paging, or writable shadow-stack memory.
 pub struct CrossHartShadowStackConfig {
+    /// Exact number of two-hart isolation pairs to construct.
     pub pair_count: usize,
+    /// Allowed shadow-stack isolation scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartShadowStackScenario>,
     /// The harness starts in M-mode and permits temporary direct-mode trap,
     /// `mstatus`, `menvcfg`, `mepc`, and `ssp` CSR programming.  Every value is
@@ -754,6 +1044,8 @@ pub struct CrossHartShadowStackConfig {
 }
 
 impl CrossHartShadowStackConfig {
+    /// Validate the scenario domain, privilege/paging opt-ins, writable private
+    /// storage, and the page-aligned nonzero virtual-alias displacement.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -822,6 +1114,7 @@ pub enum CrossHartFenceScenario {
 }
 
 impl CrossHartFenceScenario {
+    /// Complete cross-hart memory-fence protocol domain.
     pub const ALL: [Self; 4] = [
         Self::StoreFenceStoreObserved,
         Self::LoadFenceLoadObserved,
@@ -832,12 +1125,16 @@ impl CrossHartFenceScenario {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded publisher/observer protocols around original typed fences.
 pub struct CrossHartFenceConfig {
+    /// Exact number of independent two-hart fence pairs to construct.
     pub pair_count: usize,
+    /// Allowed load/store ordering shapes; must be nonempty and unique.
     pub scenarios: Vec<CrossHartFenceScenario>,
 }
 
 impl CrossHartFenceConfig {
+    /// Validate the pair count and unique nonempty scenario domain.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -854,17 +1151,26 @@ impl CrossHartFenceConfig {
 /// target with the easier `sfence.vma` instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartTranslationFenceTarget {
+    /// Supervisor address-translation fence.
     SfenceVma,
+    /// Hypervisor guest-physical translation fence.
     HfenceGvma,
+    /// Hypervisor virtual-address translation fence.
     HfenceVvma,
+    /// Supervisor invalidation instruction.
     SinvalVma,
+    /// Hypervisor guest-physical invalidation instruction.
     HinvalGvma,
+    /// Hypervisor virtual-address invalidation instruction.
     HinvalVvma,
+    /// First operand-free Svinval split-invalidation instruction.
     SfenceWInval,
+    /// Second operand-free Svinval split-invalidation instruction.
     SfenceInvalIr,
 }
 
 impl CrossHartTranslationFenceTarget {
+    /// Complete inactive-PTE translation target domain.
     pub const ALL: [Self; 8] = [
         Self::SfenceVma,
         Self::HfenceGvma,
@@ -876,10 +1182,13 @@ impl CrossHartTranslationFenceTarget {
         Self::SfenceInvalIr,
     ];
 
+    /// Whether this opcode has address/identifier source operands and therefore
+    /// consumes [`CrossHartTranslationFenceConfig::scopes`].
     pub const fn has_scope_operands(self) -> bool {
         !matches!(self, Self::SfenceWInval | Self::SfenceInvalIr)
     }
 
+    /// Whether execution requires the Hypervisor extension and an H context.
     pub const fn requires_hypervisor(self) -> bool {
         matches!(
             self,
@@ -887,6 +1196,7 @@ impl CrossHartTranslationFenceTarget {
         )
     }
 
+    /// Whether execution requires the Svinval instruction family.
     pub const fn requires_svinval(self) -> bool {
         matches!(
             self,
@@ -904,13 +1214,18 @@ impl CrossHartTranslationFenceTarget {
 /// register numbers and exact values remain in the generated plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartTranslationFenceScope {
+    /// Use zero address and zero identifier operands to select global scope.
     Global,
+    /// Use a nonzero address and zero identifier.
     Address,
+    /// Use zero address and a nonzero ASID/VMID identifier.
     Identifier,
+    /// Use distinct nonzero address and identifier operands.
     AddressAndIdentifier,
 }
 
 impl CrossHartTranslationFenceScope {
+    /// Complete operand-scope domain.
     pub const ALL: [Self; 4] = [
         Self::Global,
         Self::Address,
@@ -918,6 +1233,7 @@ impl CrossHartTranslationFenceScope {
         Self::AddressAndIdentifier,
     ];
 
+    /// Whether the scope requires a nonzero identifier source operand.
     pub const fn uses_identifier_operand(self) -> bool {
         matches!(self, Self::Identifier | Self::AddressAndIdentifier)
     }
@@ -927,11 +1243,15 @@ impl CrossHartTranslationFenceScope {
 /// and the local translation target.  Both paths have finite fallthroughs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartTranslationFenceScenario {
+    /// Complete the peer's PTE-shaped store before the local invalidation.
     RemotePteWriteBeforeInvalidation,
+    /// Allow the bounded peer PTE-shaped store to overlap the local
+    /// invalidation window.
     ConcurrentRemotePteWrite,
 }
 
 impl CrossHartTranslationFenceScenario {
+    /// Complete inactive-PTE timing domain.
     pub const ALL: [Self; 2] = [
         Self::RemotePteWriteBeforeInvalidation,
         Self::ConcurrentRemotePteWrite,
@@ -944,20 +1264,37 @@ impl CrossHartTranslationFenceScenario {
 /// shootdown or translation-result oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CrossHartTranslationExecutionContext {
+    /// Execute in M-mode against typed but inactive PTE metadata. This tests
+    /// ordering and finite continuation, not translation-result visibility.
     MachineModeInactivePteMetadata,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Configures bounded peer-PTE-store plus translation-invalidation pairs.
+///
+/// This family does not install the synthetic PTE. Use
+/// [`CrossHartActiveSatpConfig`] when the test must activate page tables and
+/// observe accesses before and after the remap.
 pub struct CrossHartTranslationFenceConfig {
+    /// Exact number of independent two-hart pairs.
+    ///
+    /// It must be an exact multiple of every configured target/scenario domain
+    /// so coverage is not silently uneven.
     pub pair_count: usize,
+    /// Peer-store timing relationships; must be nonempty and unique.
     pub scenarios: Vec<CrossHartTranslationFenceScenario>,
+    /// Exact translation opcodes the pairs must preserve.
     pub targets: Vec<CrossHartTranslationFenceTarget>,
+    /// Operand scopes for targets that encode address/identifier operands.
+    /// Must be empty when every target is operand-free.
     pub scopes: Vec<CrossHartTranslationFenceScope>,
+    /// Execution context that states whether the PTE metadata is active.
     pub execution_context: CrossHartTranslationExecutionContext,
 }
 
 impl CrossHartTranslationFenceConfig {
+    /// Validate nonempty unique domains and exact denominator coverage.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1028,17 +1365,33 @@ impl CrossHartTranslationFenceConfig {
 /// the easier supervisor target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartActiveSatpTarget {
+    /// Active host-stage `SFENCE.VMA` target.
     SfenceVma,
+    /// Active host-stage `SINVAL.VMA` target.
     SinvalVma,
+    /// Active operand-free `SFENCE.W.INVAL` target.
     SfenceWInval,
+    /// Active operand-free `SFENCE.INVAL.IR` target.
     SfenceInvalIr,
+    /// Active VS-stage `HFENCE.VVMA` target.
     HfenceVvma,
+    /// Active VS-stage `HINVAL.VVMA` target.
     HinvalVvma,
+    /// Active G-stage `HFENCE.GVMA` target.
     HfenceGvma,
+    /// Active G-stage `HINVAL.GVMA` target.
     HinvalGvma,
+    /// Update a VS-stage leaf while both VSATP and HGATP are active, then use
+    /// `HFENCE.VVMA`.
     TwoStageHfenceVvma,
+    /// Update a VS-stage leaf while both stages are active, then use
+    /// `HINVAL.VVMA`.
     TwoStageHinvalVvma,
+    /// Update a G-stage leaf while both stages are active, then use
+    /// `HFENCE.GVMA`.
     TwoStageHfenceGvma,
+    /// Update a G-stage leaf while both stages are active, then use
+    /// `HINVAL.GVMA`.
     TwoStageHinvalGvma,
 }
 
@@ -1068,6 +1421,7 @@ impl CrossHartActiveSatpTarget {
     /// HGATP are active.
     pub const TWO_STAGE_G_ALL: [Self; 2] = [Self::TwoStageHfenceGvma, Self::TwoStageHinvalGvma];
 
+    /// Whether the target encodes address/identifier source operands.
     pub const fn has_scope_operands(self) -> bool {
         matches!(
             self,
@@ -1084,6 +1438,7 @@ impl CrossHartActiveSatpTarget {
         )
     }
 
+    /// Whether the target requires the Svinval instruction family.
     pub const fn requires_svinval(self) -> bool {
         matches!(
             self,
@@ -1097,6 +1452,7 @@ impl CrossHartActiveSatpTarget {
         )
     }
 
+    /// Whether the target requires Hypervisor translation state.
     pub const fn requires_hypervisor(self) -> bool {
         matches!(
             self,
@@ -1111,6 +1467,7 @@ impl CrossHartActiveSatpTarget {
         )
     }
 
+    /// Return the page-table stage activated by this target.
     pub const fn translation_stage(self) -> CrossHartActiveTranslationStage {
         match self {
             Self::HfenceVvma | Self::HinvalVvma => CrossHartActiveTranslationStage::VsStage,
@@ -1127,6 +1484,8 @@ impl CrossHartActiveSatpTarget {
         }
     }
 
+    /// Return the underlying architectural invalidation opcode, discarding the
+    /// active/two-stage execution-context distinction.
     pub const fn as_translation_fence_target(self) -> CrossHartTranslationFenceTarget {
         match self {
             Self::SfenceVma => CrossHartTranslationFenceTarget::SfenceVma,
@@ -1144,6 +1503,7 @@ impl CrossHartActiveSatpTarget {
         }
     }
 
+    /// Whether VSATP and HGATP are both active for this target.
     pub const fn uses_two_stage_translation(self) -> bool {
         matches!(
             self,
@@ -1161,35 +1521,46 @@ impl CrossHartActiveSatpTarget {
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum CrossHartActiveTranslationStage {
+    /// Host supervisor translation selected through SATP.
     #[default]
     HostSatp,
+    /// Guest VS-stage translation selected through VSATP.
     VsStage,
+    /// Guest-physical G-stage translation selected through HGATP.
     GStage,
+    /// Two-stage translation with the updated leaf in VS-stage page tables.
     TwoStageVsStage,
+    /// Two-stage translation with the updated leaf in G-stage page tables.
     TwoStageGStage,
 }
 
 impl CrossHartActiveTranslationStage {
+    /// Whether the updated leaf belongs to VS-stage page tables.
     pub const fn is_vs_stage_target(self) -> bool {
         matches!(self, Self::VsStage | Self::TwoStageVsStage)
     }
 
+    /// Whether the updated leaf belongs to G-stage page tables.
     pub const fn is_g_stage_target(self) -> bool {
         matches!(self, Self::GStage | Self::TwoStageGStage)
     }
 
+    /// Whether the capsule enters virtualized execution instead of host S-mode.
     pub const fn uses_virtualized_execution(self) -> bool {
         !matches!(self, Self::HostSatp)
     }
 
+    /// Whether translation passes through both VS and G stages.
     pub const fn uses_two_stage_translation(self) -> bool {
         matches!(self, Self::TwoStageVsStage | Self::TwoStageGStage)
     }
 
+    /// Whether the stage consumes an ASID domain.
     pub const fn uses_asid(self) -> bool {
         !matches!(self, Self::GStage)
     }
 
+    /// Whether the stage consumes a VMID domain.
     pub const fn uses_vmid(self) -> bool {
         matches!(
             self,
@@ -1203,10 +1574,20 @@ impl CrossHartActiveTranslationStage {
 /// transitions require their own explicit exception and platform contracts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CrossHartActiveSatpScenario {
+    /// Replace one valid readable leaf with another valid readable leaf that
+    /// maps a different physical page.
     ValidToValidRemap,
+    /// Replace a valid readable leaf with an invalid entry; the post-update
+    /// observation is expected to page fault and resume.
     ValidToInvalid,
+    /// Replace an invalid entry with a valid readable leaf; the pre-update
+    /// observation is expected to page fault and resume.
     InvalidToValid,
+    /// Remove read permission while retaining execute permission; the second
+    /// data load is expected to fault.
     ReadableExecutableToExecuteOnly,
+    /// Add read permission to an execute-only mapping; the first data load is
+    /// expected to fault.
     ExecuteOnlyToReadableExecutable,
     /// Recycle one ASID/VMID while changing the corresponding SATP/VSATP/
     /// HGATP root.  The first load uses root A, a peer materializes root B's
@@ -1222,14 +1603,19 @@ pub enum CrossHartActiveSatpScenario {
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum CrossHartActivePteGlobality {
+    /// Clear PTE.G so identifier-scoped invalidation applies normally.
     #[default]
     NonGlobal,
+    /// Set PTE.G; identifier-specific invalidation deliberately does not order
+    /// an already cached global mapping.
     Global,
 }
 
 impl CrossHartActivePteGlobality {
+    /// Complete PTE globality domain.
     pub const ALL: [Self; 2] = [Self::NonGlobal, Self::Global];
 
+    /// Return the PTE flag bits contributed by this setting.
     pub const fn pte_flag_bits(self) -> u16 {
         match self {
             Self::NonGlobal => 0,
@@ -1237,6 +1623,7 @@ impl CrossHartActivePteGlobality {
         }
     }
 
+    /// Whether PTE.G is set.
     pub const fn is_global(self) -> bool {
         matches!(self, Self::Global)
     }
@@ -1262,14 +1649,23 @@ fn default_cross_hart_active_vmid_values() -> Vec<u16> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CrossHartRemoteShootdownIpiConfig {
+    /// Physical base address of hart 0's machine-software-interrupt MMIO word.
     pub machine_software_interrupt_mmio_base_address: u64,
+    /// Byte distance between consecutive harts' interrupt words; must be a
+    /// nonzero multiple of four.
     pub machine_software_interrupt_hart_stride_bytes: u32,
+    /// Value written to assert the interrupt. The supported portable contract
+    /// requires exactly `1`.
     pub machine_software_interrupt_value: u32,
+    /// Explicitly confirms that the generated harts may write this MMIO region.
     pub writable_machine_software_interrupt_mmio: bool,
+    /// Confirms that MSIE begins clear so the capsule can restore it exactly
+    /// without reserving another saved-state register.
     pub machine_software_interrupt_initially_disabled: bool,
 }
 
 impl CrossHartRemoteShootdownIpiConfig {
+    /// Validate the concrete MMIO layout and interrupt-state contract.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.machine_software_interrupt_hart_stride_bytes < 4
             || !self
@@ -1304,6 +1700,7 @@ impl CrossHartRemoteShootdownIpiConfig {
 }
 
 impl CrossHartActiveSatpScenario {
+    /// Complete active translation-transition domain.
     pub const ALL: [Self; 6] = [
         Self::ValidToValidRemap,
         Self::ValidToInvalid,
@@ -1313,6 +1710,7 @@ impl CrossHartActiveSatpScenario {
         Self::IdentifierReuseRootReassociation,
     ];
 
+    /// Return the initial leaf's architectural PTE flag bits.
     pub const fn initial_leaf_pte_flag_bits(self) -> u16 {
         match self {
             Self::ValidToValidRemap
@@ -1324,6 +1722,7 @@ impl CrossHartActiveSatpScenario {
         }
     }
 
+    /// Return the replacement leaf's architectural PTE flag bits.
     pub const fn replacement_leaf_pte_flag_bits(self) -> u16 {
         match self {
             Self::ValidToValidRemap
@@ -1335,6 +1734,7 @@ impl CrossHartActiveSatpScenario {
         }
     }
 
+    /// Whether the first load is intentionally trapped and resumed.
     pub const fn first_load_expects_page_fault(self) -> bool {
         matches!(
             self,
@@ -1342,6 +1742,7 @@ impl CrossHartActiveSatpScenario {
         )
     }
 
+    /// Whether the post-update load is intentionally trapped and resumed.
     pub const fn second_load_expects_page_fault(self) -> bool {
         matches!(
             self,
@@ -1349,6 +1750,8 @@ impl CrossHartActiveSatpScenario {
         )
     }
 
+    /// Whether the scenario changes permissions while reusing the same
+    /// physical page.
     pub const fn is_permission_transition(self) -> bool {
         matches!(
             self,
@@ -1356,10 +1759,12 @@ impl CrossHartActiveSatpScenario {
         )
     }
 
+    /// Whether both leaf states refer to the same physical page.
     pub const fn replacement_reuses_initial_physical_page(self) -> bool {
         self.is_permission_transition()
     }
 
+    /// Whether the same ASID/VMID is installed with a different page-table root.
     pub const fn reuses_identifier_with_distinct_root(self) -> bool {
         matches!(self, Self::IdentifierReuseRootReassociation)
     }
@@ -1371,14 +1776,30 @@ impl CrossHartActiveSatpScenario {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CrossHartActiveSatpConfig {
+    /// Exact number of independent two-hart active-remap pairs. It must divide
+    /// evenly across configured scenario, target, and globality domains.
     pub pair_count: usize,
+    /// PTE transition scenarios to exercise; must be nonempty and unique.
     pub scenarios: Vec<CrossHartActiveSatpScenario>,
+    /// Host, VS, G, or two-stage invalidation targets to preserve exactly.
     pub targets: Vec<CrossHartActiveSatpTarget>,
+    /// Operand scopes for targets that encode address/identifier operands;
+    /// must be empty when all selected targets are operand-free.
     pub scopes: Vec<CrossHartTranslationFenceScope>,
+    /// Confirms that the capsule starts in M-mode and may program trap and
+    /// translation CSRs temporarily.
     pub machine_mode_csr_access: bool,
+    /// Confirms that a finite entry into S/VS execution and return through the
+    /// private M-mode trap continuation is supported.
     pub supervisor_mode_execution: bool,
+    /// Confirms that all synthetic page-table pages are shared and writable by
+    /// the peer updater.
     pub writable_shared_page_tables: bool,
+    /// Confirms that the program and generated tables remain addressable under
+    /// the temporary root mapping.
     pub identity_mapped_program_region: bool,
+    /// PTE.G states to cover. Identifier-specific scenarios may require the
+    /// singleton non-global domain.
     #[serde(default = "default_cross_hart_active_pte_globalities")]
     pub pte_globalities: Vec<CrossHartActivePteGlobality>,
     /// Explicit ASID values used by every configured host/VS translation
@@ -1391,6 +1812,8 @@ pub struct CrossHartActiveSatpConfig {
     /// out-of-width values instead of truncating them.
     #[serde(default = "default_cross_hart_active_vmid_values")]
     pub vmid_values: Vec<u16>,
+    /// Optional concrete MSIP transport. `None` uses the ordinary bounded
+    /// shared-memory handoff and makes no remote-interrupt claim.
     #[serde(default)]
     pub remote_shootdown_ipi: Option<CrossHartRemoteShootdownIpiConfig>,
     /// RV32 requires exactly 4 MiB and RV64 exactly 1 GiB so the synthetic
@@ -1399,6 +1822,8 @@ pub struct CrossHartActiveSatpConfig {
 }
 
 impl CrossHartActiveSatpConfig {
+    /// Validate domain coverage, stage-specific ASID/VMID widths, page-table
+    /// platform opt-ins, IPI transport, and virtual-alias alignment.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1587,6 +2012,7 @@ pub enum CrossHartZawrsScenario {
 }
 
 impl CrossHartZawrsScenario {
+    /// Complete bounded Zawrs scenario domain.
     pub const ALL: [Self; 4] = [
         Self::ShortTimeoutExternalStore,
         Self::NoReservationShortTimeout,
@@ -1594,14 +2020,17 @@ impl CrossHartZawrsScenario {
         Self::ExternalStoreAfterReady,
     ];
 
+    /// Whether the victim issues LR.W before its original wait target.
     pub const fn establishes_reservation(self) -> bool {
         !matches!(self, Self::NoReservationShortTimeout)
     }
 
+    /// Whether a helper SC.W consumes the reservation before the wait target.
     pub const fn invalidates_reservation_before_wait(self) -> bool {
         matches!(self, Self::ReservationAlreadyInvalidated)
     }
 
+    /// Whether the victim publishes readiness before the peer store.
     pub const fn uses_ready_handshake(self) -> bool {
         matches!(self, Self::ExternalStoreAfterReady)
     }
@@ -1609,8 +2038,11 @@ impl CrossHartZawrsScenario {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded two-hart Zawrs reservation/wakeup protocols.
 pub struct CrossHartZawrsConfig {
+    /// Exact number of independent victim/writer pairs.
     pub pair_count: usize,
+    /// Allowed reservation and writer-timing scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartZawrsScenario>,
 }
 
@@ -1626,17 +2058,26 @@ pub enum CrossHartCmoScenario {
 }
 
 impl CrossHartCmoScenario {
+    /// Complete same-cache-block CMO interaction domain.
     pub const ALL: [Self; 2] = [Self::SameBlockObserver, Self::SameBlockWriter];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded cache-block-operation/peer-access protocols.
+///
+/// Realization additionally requires
+/// [`MemoryAccessConfig::cache_block_size_bytes`]; the generator cannot infer
+/// a platform cache-block size from the CMO opcode.
 pub struct CrossHartCmoConfig {
+    /// Exact number of independent CMO/peer-access pairs.
     pub pair_count: usize,
+    /// Allowed observer/writer scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartCmoScenario>,
 }
 
 impl CrossHartCmoConfig {
+    /// Validate pair count and the unique nonempty scenario domain.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1661,6 +2102,7 @@ pub enum CrossHartVectorMemoryScenario {
 }
 
 impl CrossHartVectorMemoryScenario {
+    /// Complete vector-memory/byte-access interaction domain.
     pub const ALL: [Self; 2] = [
         Self::VectorLoadWithPlainStore,
         Self::VectorStoreWithPlainLoad,
@@ -1669,8 +2111,15 @@ impl CrossHartVectorMemoryScenario {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded vector-memory/peer-byte-access protocols.
+///
+/// This is not a replacement for [`VectorExecutionConfig`]; the per-target
+/// vector-state contract must still provide a legal VLEN/ELEN/SEW/LMUL and
+/// scratch-memory setup.
 pub struct CrossHartVectorMemoryConfig {
+    /// Exact number of independent vector/scalar pairs.
     pub pair_count: usize,
+    /// Allowed load/store direction scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartVectorMemoryScenario>,
     /// Explicit active VL values used by the family adapter.  The selected
     /// value is filtered against the original typed target's legal VL; no
@@ -1684,6 +2133,8 @@ impl CrossHartVectorMemoryConfig {
         vec![1, 2, 3, 4, 7, 8]
     }
 
+    /// Validate pair count, unique scenario/VL domains, and the supported
+    /// explicit active-VL range `1..=31`.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1728,17 +2179,22 @@ pub enum CrossHartStackFrameScenario {
 }
 
 impl CrossHartStackFrameScenario {
+    /// Complete Zcmp stack-frame interaction domain.
     pub const ALL: [Self; 2] = [Self::PushWithPlainByteLoad, Self::PopWithPlainByteStore];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+/// Enables bounded Zcmp implicit-stack-footprint/peer-byte-access protocols.
 pub struct CrossHartStackFrameConfig {
+    /// Exact number of independent stack-frame/peer-access pairs.
     pub pair_count: usize,
+    /// Allowed push/pop direction scenarios; must be nonempty and unique.
     pub scenarios: Vec<CrossHartStackFrameScenario>,
 }
 
 impl CrossHartStackFrameConfig {
+    /// Validate pair count and the unique nonempty scenario domain.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1751,6 +2207,7 @@ impl CrossHartStackFrameConfig {
 }
 
 impl CrossHartZawrsConfig {
+    /// Validate pair count and the unique nonempty scenario domain.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.pair_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1787,6 +2244,7 @@ where
 }
 
 impl MultihartHotspotScenario {
+    /// Complete built-in N-hart hotspot scenario domain.
     pub const ALL: [Self; 15] = [
         Self::ManyPlainWriters,
         Self::MixedWidthPlainWriters,
@@ -1833,6 +2291,7 @@ pub struct MultihartHotspotConfig {
 }
 
 impl MultihartHotspotConfig {
+    /// Hard upper bound for bounded repeated execution of each original target.
     pub const MAX_TARGET_EPOCH_COUNT: u32 = 1_024;
 
     fn default_topologies() -> Vec<MultihartHotspotTopology> {
@@ -1843,6 +2302,8 @@ impl MultihartHotspotConfig {
         (1, 1)
     }
 
+    /// Validate group counts, participant range, unique scenario/topology
+    /// domains, rendezvous probability, and bounded epoch counts.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if self.group_count == 0 {
             return Err(RandomGenerationError::new(
@@ -1937,12 +2398,20 @@ impl MultihartHotspotConfig {
 /// or memory-model result must occur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MultihartInteractionKind {
+    /// Pair ordinary fixed-footprint loads/stores.
     PlainMemory,
+    /// Pair atomic read-modify-write targets.
     AtomicContention,
+    /// Pair one atomic target with one ordinary memory target.
     AtomicWithPlainMemory,
+    /// Deliberately invalidate another hart's LR reservation.
     ReservationInvalidation,
+    /// Exercise a bounded reservation-wait protocol.
     ReservationWait,
+    /// Pair a page-table update with a translation invalidation target.
     TranslationInvalidation,
+    /// Correlate register numbers only; no memory sharing is implied because
+    /// architectural register files are hart-local.
     CorrelatedHartLocalRegisters,
 }
 
@@ -2004,6 +2473,8 @@ impl MultihartInteractionGraph {
         Self::Mesh,
     ];
 
+    /// Extended opt-in domain including [`Path`](Self::Path) and the
+    /// disconnected [`DisjointPairs`](Self::DisjointPairs) control topology.
     pub const EXTENDED: [Self; 10] = [
         Self::Ring,
         Self::Star,
@@ -2017,6 +2488,7 @@ impl MultihartInteractionGraph {
         Self::DisjointPairs,
     ];
 
+    /// Whether this topology is valid only for an even number of harts.
     pub const fn requires_even_hart_count(self) -> bool {
         matches!(self, Self::DisjointPairs)
     }
@@ -2037,6 +2509,7 @@ pub struct InstructionStreamGenerationConstraints {
 }
 
 impl InstructionStreamGenerationConstraints {
+    /// Validate alignment constraints independently of a selected instruction stream.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         if let Some(bytes) = self.required_memory_alignment_bytes
             && (bytes == 0 || !bytes.is_power_of_two())
@@ -2058,18 +2531,27 @@ impl InstructionStreamGenerationConstraints {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MultihartSchedulePerturbationConfig {
+    /// Candidate pseudo-instruction delays inserted before a hart's first
+    /// original target. Values are exact counts and may include zero.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
     pub pre_target_delay_counts: Vec<u32>,
+    /// Candidate delays inserted between repeated target epochs.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
     pub between_target_delay_counts: Vec<u32>,
+    /// Candidate delays inserted after the last target and before completion.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_delay_counts")]
     pub post_target_delay_counts: Vec<u32>,
+    /// Orders in which harts are released into the generated finite schedule.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_launch_orders")]
     pub launch_orders: Vec<MultihartLaunchOrder>,
+    /// Delay-growth algorithms used by bounded polling/backoff capsules.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_backoff_strategies")]
     pub backoff_strategies: Vec<MultihartBackoffStrategy>,
+    /// Positive numbers of times each original target is executed.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_epoch_counts")]
     pub epoch_counts: Vec<u32>,
+    /// Cross-hart timing shapes. The selected shape is serialized into the
+    /// resulting plan so the run can be replayed.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_shapes")]
     pub shapes: Vec<MultihartScheduleShape>,
     /// Optional completion-owner domain.  An empty domain preserves the
@@ -2077,11 +2559,15 @@ pub struct MultihartSchedulePerturbationConfig {
     /// persisted in the realized schedule.
     #[serde(default)]
     pub completion_owner_harts: Vec<u32>,
+    /// Per-hart safety ceiling for the total number of materialized delay
+    /// pseudo-instructions. A selected combination over this ceiling fails;
+    /// it is not truncated.
     #[serde(default = "MultihartSchedulePerturbationConfig::default_max_total_delay")]
     pub max_total_delay_instructions_per_hart: u32,
 }
 
 impl MultihartSchedulePerturbationConfig {
+    /// Hard upper bound for a configured target epoch count.
     pub const MAX_EPOCH_COUNT: u32 = 1024;
     fn default_delay_counts() -> Vec<u32> {
         vec![
@@ -2179,6 +2665,8 @@ impl MultihartSchedulePerturbationConfig {
         Ok(())
     }
 
+    /// Validate sorted/deduplicated domains, positive epoch limits, completion
+    /// owners, and the total-delay safety ceiling.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         Self::validate_domain(
             "pre_target_delay_counts",
@@ -2312,14 +2800,24 @@ impl Default for MultihartSchedulePerturbationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MultihartSequenceConfig {
+    /// Fraction of eligible stream slots considered for a cross-hart
+    /// interaction. `0.0` leaves all target slots independent; `1.0` attempts
+    /// interaction for every eligible slot without changing ineligible targets.
     #[serde(default = "MultihartSequenceConfig::default_interaction_slot_ratio")]
     pub interaction_slot_ratio: f64,
+    /// Within realized memory interactions, the fraction that prefers
+    /// byte-sharing topologies over same/different-cache-line controls.
     #[serde(default = "MultihartSequenceConfig::default_shared_address_ratio")]
     pub shared_address_ratio: f64,
+    /// Inclusive number of original instructions grouped into an independent
+    /// block between interaction blocks.
     #[serde(default = "MultihartSequenceConfig::default_independent_block_len_range")]
     pub independent_block_len_range: (usize, usize),
+    /// Inclusive number of original instructions grouped into one interaction block.
     #[serde(default = "MultihartSequenceConfig::default_interaction_block_len_range")]
     pub interaction_block_len_range: (usize, usize),
+    /// Prefer streams concentrated on one realizable interaction family.
+    /// `false` broadens sampling order; it does not enable an unconfigured family.
     #[serde(default = "MultihartSequenceConfig::default_prefer_focused_sequences")]
     pub prefer_focused_sequences: bool,
     /// Topologies form a real generation domain.  Empty is rejected whenever
@@ -2415,10 +2913,16 @@ pub struct MultihartSequenceConfig {
     #[serde(default = "MultihartSequenceConfig::default_coupled_target_rendezvous_ratio")]
     pub coupled_target_rendezvous_ratio: f64,
     #[serde(default)]
+    /// Directed reservation-invalidation/progress scenarios. This and
+    /// [`cross_hart_lr_sc_pair_count`](Self::cross_hart_lr_sc_pair_count) must
+    /// either both be disabled or both be enabled.
     pub cross_hart_lr_sc_scenarios: Vec<CrossHartLrScScenario>,
     #[serde(default)]
+    /// Exact number of LR/SC victim/writer pairs to construct.
     pub cross_hart_lr_sc_pair_count: usize,
     #[serde(default)]
+    /// Platform reservation-set shape. Required for configured
+    /// different-address-within-reservation-set scenarios.
     pub lr_sc_reservation_set_strategy: Option<LrScReservationSetStrategy>,
     /// Every generated polling/retry loop carries a local countdown from this
     /// inclusive domain.  Reaching zero exits the protocol capsule; it never
@@ -2432,6 +2936,7 @@ pub struct MultihartSequenceConfig {
 }
 
 impl MultihartSequenceConfig {
+    /// Maximum supported hart count for one generated program.
     pub const MAX_HART_COUNT: u32 = 64;
 
     const fn default_interaction_slot_ratio() -> f64 {
@@ -2489,6 +2994,8 @@ impl MultihartSequenceConfig {
         (256, 4096)
     }
 
+    /// Validate global probability/range domains and every enabled optional
+    /// cross-hart family independently of a concrete hart count.
     pub fn validate(&self) -> Result<(), RandomGenerationError> {
         for (field, value) in [
             ("interaction_slot_ratio", self.interaction_slot_ratio),
@@ -2652,6 +3159,8 @@ impl MultihartSequenceConfig {
         Ok(())
     }
 
+    /// Validate a concrete program hart count against the global `2..=64`
+    /// limit and configured N-hart hotspot participant domains.
     pub fn validate_hart_count(&self, hart_count: u32) -> Result<(), RandomGenerationError> {
         if !(2..=Self::MAX_HART_COUNT).contains(&hart_count) {
             return Err(RandomGenerationError::new(
@@ -2719,24 +3228,41 @@ impl Default for MultihartSequenceConfig {
 /// operation/width before selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AtomicValueScenario {
+    /// Initialize memory/source so the operation exercises its zero identity.
     ZeroIdentity,
+    /// Use an all-one operand/memory pattern at the selected operation width.
     AllOnes,
+    /// Select values whose unsigned arithmetic wraps across the width boundary.
     UnsignedWraparound,
+    /// Select a long run of low bits that propagates carry through the datapath.
     LongCarryPropagation,
+    /// Compare or combine signed minimum with zero.
     SignedMinimumVsZero,
+    /// Compare or combine signed maximum with negative one.
     SignedMaximumVsNegativeOne,
+    /// Select high-bit values whose signed and unsigned ordering disagree.
     SignedUnsignedOrderDisagreement,
+    /// Use equal typed source and initial-memory values.
     EqualOperands,
+    /// Use bitwise complementary source and memory values.
     ComplementaryBits,
+    /// Use non-symmetric byte sentinels to expose lane/endianness mistakes.
     ByteLaneSentinel,
+    /// Configure CAS compare data to match the initial memory exactly.
     CasMatch,
+    /// Configure a CAS mismatch differing in a low-order bit.
     CasMismatchLowBit,
+    /// Configure a CAS mismatch differing in a high-order bit.
     CasMismatchHighBit,
+    /// Use a reproducible, full-width high-entropy value.
     SeededHighEntropy,
+    /// On RV64 word operations, use unrelated upper 32-bit noise that must not
+    /// affect the architectural low-word result.
     Rv64WordHighBitsNoise,
 }
 
 impl AtomicValueScenario {
+    /// Complete built-in AMO/CAS value-scenario domain.
     pub const ALL: [Self; 15] = [
         Self::ZeroIdentity,
         Self::AllOnes,
@@ -2756,19 +3282,29 @@ impl AtomicValueScenario {
     ];
 }
 
+/// Register aliasing relationship applied to one generated AMO/CAS target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AtomicRegisterRelationship {
+    /// Destination, data, and address operands use distinct nonzero registers.
     AllDistinct,
+    /// Destination aliases the data source while address remains distinct.
     DestinationAliasesData,
+    /// Destination aliases the address source while data remains distinct.
     DestinationAliasesAddress,
+    /// Data aliases the address source while destination remains distinct.
     DataAliasesAddress,
+    /// Discard the architectural result through `x0` when the opcode permits it.
     DestinationIsZero,
+    /// Use `x0` as the data source when the opcode permits it.
     DataIsZero,
+    /// Allocate the lowest legal configured registers for the target roles.
     LowestConfiguredRegisters,
+    /// Allocate the highest legal configured registers for the target roles.
     HighestConfiguredRegisters,
 }
 
 impl AtomicRegisterRelationship {
+    /// Complete built-in AMO/CAS register-relationship domain.
     pub const ALL: [Self; 8] = [
         Self::AllDistinct,
         Self::DestinationAliasesData,
@@ -2781,10 +3317,17 @@ impl AtomicRegisterRelationship {
     ];
 }
 
+/// Directed value and register domains for AMO/CAS execution capsules.
+///
+/// Each selected scenario is filtered against the concrete operation and
+/// width. If none of the configured values is compatible, generation fails
+/// instead of falling back to unrelated random operands.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtomicExecutionConfig {
+    /// Initial-memory/source value relationships available to atomic targets.
     #[serde(default = "AtomicExecutionConfig::default_value_scenarios")]
     pub value_scenarios: Vec<AtomicValueScenario>,
+    /// Physical integer-register relationships available to atomic targets.
     #[serde(default = "AtomicExecutionConfig::default_register_relationships")]
     pub register_relationships: Vec<AtomicRegisterRelationship>,
 }
@@ -3113,6 +3656,7 @@ pub enum CsrAccessScenario {
 }
 
 impl CsrAccessScenario {
+    /// Complete generic CSR access-mode domain.
     pub const ALL: [Self; 2] = [Self::PureRead, Self::Write];
 }
 
@@ -3127,20 +3671,35 @@ impl CsrAccessScenario {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CsrValuePattern {
+    /// Write zero to every writable field.
     Zero,
+    /// Set every modeled writable bit while preserving reserved and
+    /// irreversible bits such as PMP.L.
     AllWritableBits,
+    /// Set one legal writable bit at a time.
     WalkingOne,
+    /// Clear one legal writable bit from an otherwise set legal value.
     WalkingZero,
+    /// Use a legal alternating `0x55...`-shaped writable-bit pattern.
     AlternatingBitsLow,
+    /// Use a legal alternating `0xaa...`-shaped writable-bit pattern.
     AlternatingBitsHigh,
+    /// Select the lowest legal boundary of a typed CSR field.
     LeastFieldBoundary,
+    /// Select the greatest legal boundary of a typed CSR field.
     GreatestFieldBoundary,
+    /// Exercise the most significant writable XLEN bit when modeled as legal.
     XlenMostSignificantBit,
+    /// Produce a seeded reproducible value from the modeled legal field domain.
     SeededLegal,
+    /// Intentionally present a reserved or unsupported field encoding and
+    /// capture the WARL-coerced readback. Requires
+    /// [`CsrExecutionConfig::intentional_warl_coercion`].
     WarlCoercionProbe,
 }
 
 impl CsrValuePattern {
+    /// All value patterns, including intentional WARL-coercion probes.
     pub const ALL: [Self; 11] = [
         Self::Zero,
         Self::AllWritableBits,
@@ -3155,6 +3714,7 @@ impl CsrValuePattern {
         Self::WarlCoercionProbe,
     ];
 
+    /// Default legal-value domain, excluding intentional coercion probes.
     pub const SAFE: [Self; 10] = [
         Self::Zero,
         Self::AllWritableBits,
@@ -3169,6 +3729,13 @@ impl CsrValuePattern {
     ];
 }
 
+/// Runtime authorization and state-restoration policy for generated CSR accesses.
+///
+/// Use this together with [`CsrSelectionConfig`]: selection chooses the CSR
+/// operand name; execution policy decides whether the selected access is legal
+/// in the harness and how writable state is recovered. Enabling a candidate
+/// domain without its required execution capability produces a structured
+/// error when that candidate is requested.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CsrExecutionConfig {
     /// Generated code starts in M-mode and may use `mstatus`/`mie` to close the
@@ -3322,18 +3889,32 @@ impl Default for CsrExecutionConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ScalarIntegerValuePattern {
+    /// All bits clear.
     Zero,
+    /// Numeric value one.
     One,
+    /// Two's-complement negative one at the operand width.
     NegativeOne,
+    /// Every bit set; equivalent to negative one for signed consumers and the
+    /// unsigned maximum for unsigned consumers.
     AllOnes,
+    /// Most-negative two's-complement value.
     SignedMinimum,
+    /// Most-positive two's-complement value.
     SignedMaximum,
+    /// Values immediately adjacent to signed minimum and maximum.
     SignedBoundaryNeighbors,
+    /// Only bit zero is set.
     LeastSignificantOne,
+    /// Only the highest operand bit is set.
     MostSignificantOne,
+    /// Alternating bits beginning with bit zero set.
     AlternatingBitsLow,
+    /// Alternating bits beginning with bit one set.
     AlternatingBitsHigh,
+    /// A small number of separated one bits.
     SparseBits,
+    /// Mostly one bits with a small number of separated zeros.
     DenseBits,
     /// Values immediately below, at, and above powers of two that fit the operand domain.
     PowerOfTwoNeighborhood,
@@ -3364,6 +3945,7 @@ pub enum ScalarIntegerValuePattern {
 }
 
 impl ScalarIntegerValuePattern {
+    /// Complete built-in generic scalar integer value domain.
     pub const ALL: [Self; 26] = [
         Self::Zero,
         Self::One,
@@ -3687,10 +4269,15 @@ pub enum IntegerUnaryBitManipRegisterScenario {
 /// Directed source relationships for scalar cryptographic building blocks, hashes, and ciphers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntegerCryptoScenario {
+    /// All source bits clear.
     Zero,
+    /// All source bits set.
     AllOnes,
+    /// Dense alternating source bits.
     AlternatingBits,
+    /// Only source bit zero set.
     LeastSignificantOne,
+    /// Only the architectural most-significant source bit set.
     MostSignificantOne,
     /// Equal nonzero binary sources, enabling source and all-register alias cases.
     EqualNonzero,
@@ -3721,15 +4308,25 @@ pub enum IntegerCryptoScenario {
 /// Exact physical-register relationship for unary and binary scalar crypto operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntegerCryptoRegisterScenario {
+    /// Unary source and destination are distinct nonzero registers.
     UnaryDistinctSourceDestination,
+    /// Unary destination overwrites its source register.
     UnarySourceAliasesDestination,
+    /// Unary source is architectural `x0`; destination remains nonzero.
     UnarySourceIsZeroRegister,
+    /// Binary destination and both sources are distinct nonzero registers.
     BinaryAllDistinct,
+    /// Binary destination aliases source 1 while source 2 remains distinct.
     BinaryDestinationAliasesSource1,
+    /// Binary destination aliases source 2 while source 1 remains distinct.
     BinaryDestinationAliasesSource2,
+    /// Both binary sources alias each other and the destination is distinct.
     BinarySourcesAliasDestinationDistinct,
+    /// Binary destination and both sources use one nonzero register.
     BinaryAllAlias,
+    /// Binary source 1 is architectural `x0`; other operands remain distinct.
     BinarySource1IsZeroRegister,
+    /// Binary source 2 is architectural `x0`; other operands remain distinct.
     BinarySource2IsZeroRegister,
 }
 
@@ -3745,30 +4342,44 @@ pub struct ScalarIntegerExecutionConfig {
     #[serde(default = "ScalarIntegerExecutionConfig::default_generic_value_patterns")]
     pub generic_value_patterns: Vec<ScalarIntegerValuePattern>,
     #[serde(default)]
+    /// Directed dividend/divisor relationships. Empty disables the directed
+    /// divide/remainder family.
     pub division_scenarios: Vec<IntegerDivisionScenario>,
     #[serde(default)]
+    /// Directed source relationships for add/subtract operations.
     pub add_sub_scenarios: Vec<IntegerAddSubScenario>,
     #[serde(default)]
+    /// Directed equality and signed/unsigned ordering boundaries.
     pub comparison_scenarios: Vec<IntegerComparisonScenario>,
     #[serde(default)]
+    /// Directed low/high-half multiplication relationships.
     pub multiply_scenarios: Vec<IntegerMultiplyScenario>,
     #[serde(default)]
+    /// Directed register-provided shift/rotate/bit-index scenarios.
     pub shift_scenarios: Vec<IntegerShiftScenario>,
     #[serde(default)]
+    /// Directed encoded shift-immediate values.
     pub shamt_scenarios: Vec<IntegerShamtScenario>,
     #[serde(default)]
+    /// Source/destination aliasing relationships for shift-immediate targets.
     pub shamt_register_scenarios: Vec<IntegerShamtRegisterScenario>,
     #[serde(default)]
+    /// Directed binary bit-manipulation value relationships.
     pub bitmanip_scenarios: Vec<IntegerBitManipScenario>,
     #[serde(default)]
+    /// Register aliasing relationships for binary bit-manipulation targets.
     pub bitmanip_register_scenarios: Vec<IntegerBitManipRegisterScenario>,
     #[serde(default)]
+    /// Directed unary bit-manipulation source values.
     pub unary_bitmanip_scenarios: Vec<IntegerUnaryBitManipScenario>,
     #[serde(default)]
+    /// Source/destination aliasing for unary bit-manipulation targets.
     pub unary_bitmanip_register_scenarios: Vec<IntegerUnaryBitManipRegisterScenario>,
     #[serde(default)]
+    /// Directed scalar-crypto source relationships and known patterns.
     pub crypto_scenarios: Vec<IntegerCryptoScenario>,
     #[serde(default)]
+    /// Unary/binary register aliasing relationships for scalar crypto.
     pub crypto_register_scenarios: Vec<IntegerCryptoRegisterScenario>,
     /// Exact `bs` encodings for AES32 and SM4 byte-select operations.
     #[serde(default)]
@@ -4008,6 +4619,9 @@ impl RegisterDependencyConfig {
         (2, 2)
     }
 
+    /// Whether the policy has both a nonempty pattern domain and a positive
+    /// target ratio. Half-enabled states are rejected by
+    /// [`RandomConfig::validate`].
     pub fn is_enabled(&self) -> bool {
         !self.patterns.is_empty() && self.chain_ratio > 0.0
     }
@@ -4026,23 +4640,41 @@ impl Default for RegisterDependencyConfig {
 /// Directed raw-value class for one scalar floating-point source before NaN-boxing is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScalarFloatingPointValuePattern {
+    /// Positive zero (`+0`).
     PositiveZero,
+    /// Negative zero (`-0`).
     NegativeZero,
+    /// Exact positive one.
     PositiveOne,
+    /// Exact negative one.
     NegativeOne,
+    /// Positive infinity.
     PositiveInfinity,
+    /// Negative infinity.
     NegativeInfinity,
+    /// Smallest positive subnormal value.
     MinSubnormal,
+    /// Smallest-magnitude negative subnormal value.
     NegativeMinSubnormal,
+    /// Greatest positive subnormal value.
     MaxSubnormal,
+    /// Greatest-magnitude negative subnormal value.
     NegativeMaxSubnormal,
+    /// Smallest positive normal value.
     MinNormal,
+    /// Smallest-magnitude negative normal value.
     NegativeMinNormal,
+    /// Greatest finite positive value.
     MaxFinite,
+    /// Greatest-magnitude finite negative value.
     NegativeMaxFinite,
+    /// Exact positive one half.
     PositiveHalf,
+    /// Exact negative one half.
     NegativeHalf,
+    /// Exact positive two.
     PositiveTwo,
+    /// Exact negative two.
     NegativeTwo,
     /// Largest representable value below +1.0.
     PositiveOneBelow,
@@ -4052,8 +4684,11 @@ pub enum ScalarFloatingPointValuePattern {
     NegativeOneTowardZero,
     /// Negative value adjacent to -1.0 away from zero.
     NegativeOneAwayFromZero,
+    /// Quiet NaN with sign and payload selected from their explicit domains.
     QuietNan,
+    /// Signaling NaN with a nonzero payload selected from the explicit domain.
     SignalingNan,
+    /// Reproducible unconstrained raw bits at the operand width.
     RandomBits,
 }
 
@@ -4084,7 +4719,9 @@ pub enum ScalarFloatingPointNanPayloadPattern {
 /// Sign bit used for a directed quiet or signaling NaN source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScalarFloatingPointNanSign {
+    /// Clear the NaN sign bit.
     Positive,
+    /// Set the NaN sign bit.
     Negative,
 }
 
@@ -4243,6 +4880,9 @@ pub enum IndirectJumpControlFlowScenario {
 /// and must never select a trap-resume path as a safety fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntentionalInstructionFetchFaultScenario {
+    /// Redirect to the configured inaccessible even address, capture the
+    /// instruction-access fault in a private M-mode handler, and resume at the
+    /// unique local continuation.
     InstructionAccessFaultAndResume,
 }
 
@@ -4450,16 +5090,24 @@ impl Default for InstructionFetchFaultConfig {
 /// two's-complement encodings (`mf2=111`, `mf4=110`, `mf8=101`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VectorLmul {
+    /// Fractional LMUL 1/8 (`vlmul=101`).
     Mf8,
+    /// Fractional LMUL 1/4 (`vlmul=110`).
     Mf4,
+    /// Fractional LMUL 1/2 (`vlmul=111`).
     Mf2,
+    /// Unit LMUL (`vlmul=000`).
     M1,
+    /// LMUL 2 (`vlmul=001`).
     M2,
+    /// LMUL 4 (`vlmul=010`).
     M4,
+    /// LMUL 8 (`vlmul=011`).
     M8,
 }
 
 impl VectorLmul {
+    /// Return the architectural three-bit VLMUL encoding.
     pub const fn encoding(self) -> u8 {
         match self {
             Self::M1 => 0b000,
@@ -4472,6 +5120,7 @@ impl VectorLmul {
         }
     }
 
+    /// Return LMUL as an exact `(numerator, denominator)` ratio.
     pub const fn ratio(self) -> (u16, u16) {
         match self {
             Self::Mf8 => (1, 8),
@@ -4484,6 +5133,7 @@ impl VectorLmul {
         }
     }
 
+    /// Return the canonical assembly mnemonic (`mf8` through `m8`).
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::Mf8 => "mf8",
@@ -4511,6 +5161,7 @@ pub enum VectorMaskPattern {
 }
 
 impl VectorMaskPattern {
+    /// Immediate used by the setup `vmv.v.i` instruction.
     pub const fn vmv_immediate(self) -> i8 {
         match self {
             Self::AllActive => -1,
@@ -4537,16 +5188,27 @@ impl VectorMaskPattern {
 /// vector-register contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VectorOperandValuePattern {
+    /// Fill every element with zero.
     Zero,
+    /// Fill every element with one.
     One,
+    /// Fill every element with all ones at the active EEW.
     AllOnes,
+    /// Fill every element with the signed minimum at its EEW.
     SignedMinimum,
+    /// Fill every element with the signed maximum at its EEW.
     SignedMaximum,
+    /// Low-bit-first alternating pattern.
     AlternatingBitsLow,
+    /// High-bit-first alternating pattern.
     AlternatingBitsHigh,
+    /// Fill each active lane with its increasing lane index.
     LaneIndex,
+    /// Fill lanes with indices in reverse active-lane order.
     ReverseLaneIndex,
+    /// Cycle a single one bit through the active element width.
     WalkingOne,
+    /// Cycle a single zero bit through an otherwise all-one element.
     WalkingZero,
     /// Cycle lanes through small signed magnitudes such as -2, -1, 0, 1, and 2.
     SmallSignedCycle,
@@ -4561,6 +5223,7 @@ pub enum VectorOperandValuePattern {
     RoundingTieMinusOne,
     /// Value immediately above the generic fixed-point tie pattern.
     RoundingTiePlusOne,
+    /// Reproducible high-entropy bits independently generated per element.
     RandomBits,
 }
 
@@ -4609,9 +5272,13 @@ pub enum VectorRegisterGroupRelationship {
 /// silently replaced with `Zero`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VectorStartStrategy {
+    /// Set `vstart=0`; process every active element.
     Zero,
+    /// Set `vstart=1`; skip only element zero.
     FirstNonzero,
+    /// Start at a nonzero element near the middle of the active range.
     MiddleActive,
+    /// Start at the last active element so exactly one active element remains.
     LastActive,
 }
 
@@ -4813,6 +5480,26 @@ impl Default for VectorExecutionConfig {
 /// Likewise, if the main instruction is `fadd.s f0, f1, f2`, the floating
 /// execution config controls a save/initialize/capture/restore `fflags`
 /// capsule around that target.
+///
+/// # Choosing sub-configurations
+///
+/// | Workload | Configure at minimum | Effect |
+/// | --- | --- | --- |
+/// | Scalar ALU values | [`isa_profile`](Self::isa_profile), [`register_operand_config`](Self::register_operand_config), [`edge_case_probability`](Self::edge_case_probability) | Selects widths, register numbers, and the frequency of directed boundary values. |
+/// | Loads/stores/atomics | [`memory_access_config`](Self::memory_access_config) | Supplies legal base/offset/register domains and explicit address shapes. Atomics additionally consume [`atomic_execution_config`](Self::atomic_execution_config). |
+/// | LR/SC | Memory config plus [`lr_sc_execution_config`](Self::lr_sc_execution_config) | Supplies aligned memory and an explicit success/failure execution capsule. |
+/// | Generic CSR instructions | [`csr_selection_config`](Self::csr_selection_config) plus [`csr_execution_config`](Self::csr_execution_config) | Separates CSR-name eligibility from privilege/state/restore authorization. |
+/// | Floating point | FLEN in [`isa_profile`](Self::isa_profile) plus [`floating_point_execution_config`](Self::floating_point_execution_config) | Initializes raw sources, rounding state and `fflags`, then captures and restores state. |
+/// | Vector | [`vector_execution_config`](Self::vector_execution_config) | Supplies actual VLEN/ELEN, SEW/LMUL, `vtype` policy, masks, register relationships, and operand staging memory. |
+/// | Branch/jump | [`control_flow_execution_config`](Self::control_flow_execution_config) | Chooses outcomes and finite local continuation shapes. Intentional fetch faults additionally use [`instruction_fetch_fault_config`](Self::instruction_fetch_fault_config). |
+/// | Cross-instruction dependencies | [`register_dependency_config`](Self::register_dependency_config) and/or [`vector_register_dependency_config`](Self::vector_register_dependency_config) | Rewrites eligible adjacent targets to materialize RAW/WAR/WAW/feedback chains. |
+/// | Privileged/wait/table jump | [`privileged_return_config`](Self::privileged_return_config), [`wait_config`](Self::wait_config), [`table_jump_config`](Self::table_jump_config) | Opts into platform capabilities that cannot be inferred from the instruction extension. |
+///
+/// `Default` intentionally leaves execution-environment-dependent families
+/// disabled. A default config can construct many ordinary scalar operands but
+/// must not be interpreted as “all instructions are executable”. When a
+/// requested target needs a missing contract, generation returns an error that
+/// identifies the relevant configuration family.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomConfig {
     /// Active ISA profile used when random generation must respect XLEN/FLEN.
@@ -4929,6 +5616,11 @@ impl Default for RandomConfig {
 }
 
 impl RandomConfig {
+    /// Default execution profile: RV64 with 64-bit floating-point registers.
+    ///
+    /// This profile only describes widths. It does not enable F/D instructions
+    /// or authorize floating-point state; callers must still select the ISA
+    /// extensions and provide [`FloatingPointExecutionConfig`] when needed.
     pub const fn default_isa_profile() -> IsaProfile {
         IsaProfile::new(XLen::X64, Some(FLen::F64))
     }
@@ -4937,10 +5629,12 @@ impl RandomConfig {
         0.2
     }
 
+    /// Return the active integer-register width in bits.
     pub const fn xlen_bits(&self) -> u8 {
         self.isa_profile.xlen_bits()
     }
 
+    /// Whether the selected execution profile is RV32.
     pub const fn is_rv32(&self) -> bool {
         matches!(self.isa_profile.xlen, XLen::X32)
     }
@@ -4961,10 +5655,16 @@ impl RandomConfig {
                 .integer_register_is_record_only(number)
     }
 
+    /// Whether the selected execution profile is RV64.
     pub const fn is_rv64(&self) -> bool {
         matches!(self.isa_profile.xlen, XLen::X64)
     }
 
+    /// Whether the configured FLEN can hold an operand of `width` bits.
+    ///
+    /// Half-precision and single-precision operands require at least FLEN=32;
+    /// double and quad require FLEN=64 and FLEN=128 respectively. This width
+    /// check does not prove that the matching ISA extension was enabled.
     pub const fn supports_float_width(&self, width: u8) -> bool {
         match width {
             16 | 32 => self.isa_profile.supports_flen(FLen::F32),

@@ -5,6 +5,91 @@
 //! A fuzzing harness remains responsible for mapping the declared objects,
 //! installing traps, assembling an ELF, running a simulator/DUT, and deciding
 //! whether every hart reached its final marker.
+//!
+//! # Configuration layers
+//!
+//! Multi-hart generation intentionally takes several inputs because they
+//! answer different questions:
+//!
+//! - [`GenerationPlan`] selects the extension buckets and exact instruction
+//!   count generated independently for every hart;
+//! - [`RandomConfig`] controls each instruction's operands and its local
+//!   setup/observation/cleanup capsule;
+//! - [`MultihartSequenceConfig`] controls which already-generated targets are
+//!   coupled, their physical address topology, polling budgets, optional
+//!   protocol families, and schedule perturbation;
+//! - [`InstructionStreamGenerationConstraints`] applies harness requirements
+//!   such as a stronger memory alignment before address coupling occurs;
+//! - [`MultihartIsaCapabilities`] declares helper ISA features available to
+//!   high-level protocol adapters. It never changes an original target opcode.
+//!
+//! # Basic use
+//!
+//! ```no_run
+//! use rand::{SeedableRng, rngs::StdRng};
+//! use riscv_instruction::{
+//!     GenerationPlan, RV64Extensions,
+//!     multihart::generate_multihart_sequences_with_rng_filtered,
+//! };
+//! use riscv_instruction_types::{MultihartSequenceConfig, RandomConfig};
+//!
+//! let generation = GenerationPlan::new([(RV64Extensions::I, 8)]);
+//! let random = RandomConfig::default();
+//! let multihart = MultihartSequenceConfig {
+//!     // This example builds independent per-hart streams. Set a positive
+//!     // ratio and retain nonempty scenario/topology domains to request real
+//!     // cross-hart coupling.
+//!     interaction_slot_ratio: 0.0,
+//!     ..MultihartSequenceConfig::default()
+//! };
+//! let mut rng = StdRng::seed_from_u64(0x4841_5254);
+//!
+//! let program = generate_multihart_sequences_with_rng_filtered(
+//!     &mut rng,
+//!     4,
+//!     &generation,
+//!     &random,
+//!     &multihart,
+//!     &|mnemonic| mnemonic == "addi",
+//! )?;
+//!
+//! assert_eq!(program.harts.len(), 4);
+//! # Ok::<(), riscv_instruction_types::RandomGenerationError>(())
+//! ```
+//!
+//! Each hart receives the full count in [`GenerationPlan`]; counts are not
+//! divided by `hart_count`. With eight requested targets and four harts, the
+//! base program contains eight original targets per hart.
+//!
+//! # Ratios versus hard domains
+//!
+//! A ratio is a sampling frequency, while a vector or optional config is a
+//! hard legal domain. For example,
+//! [`MultihartSequenceConfig::interaction_slot_ratio`] controls how frequently
+//! eligible slots are considered, but
+//! [`MultihartSequenceConfig::memory_interaction_scenarios`] and
+//! [`MultihartSequenceConfig::address_topologies`] decide what a realized pair
+//! is allowed to become. A positive ratio with an empty required domain is an
+//! error. `AnyMemory` is an explicit broad scenario, never an implicit
+//! fallback.
+//!
+//! Optional family configs are presence-gated. `None` disables that family;
+//! `Some(config)` requests it exactly. If the requested pair count, opcode
+//! family, platform capability, scratch registers, or memory topology cannot
+//! be realized, generation returns [`RandomGenerationError`] without dropping
+//! an original target or substituting another family.
+//!
+//! # Output and harness responsibilities
+//!
+//! [`MultihartInstructionProgram`] contains typed per-hart streams plus the
+//! realized graph, schedule, shared/private memory objects, lifecycle records,
+//! protocol metadata, and stable target identifiers. The harness must honor
+//! its [`MultihartMemoryLayoutContract`], map shared objects to the same
+//! physical bytes, keep private objects disjoint, supply declared platform
+//! capabilities, and enforce an outer timeout. Generated polling and retry
+//! loops are locally bounded, but an outer timeout is still required to
+//! classify a hart that never starts or traps outside a generated continuation.
+#![deny(missing_docs)]
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 

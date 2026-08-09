@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description.workspace = true
+documentation = "https://docs.rs/riscv-instruction-parser"
 
 [dependencies]
 serde.workspace = true

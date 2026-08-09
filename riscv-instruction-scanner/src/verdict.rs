@@ -1,3 +1,9 @@
+//! Synthesis of a stable per-extension verdict from scan outputs.
+//!
+//! Re-running a verdict refreshes scan-derived evidence while preserving
+//! explicit status/notes overrides. This keeps machine evidence and reviewer
+//! judgment distinct.
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead};
@@ -6,17 +12,27 @@ use std::path::{Path, PathBuf};
 use crate::data::load_instructions;
 use crate::scan::build_ext_index;
 
+/// Inputs and explicit overrides for verdict generation.
 pub struct VerdictOptions {
+    /// Directory produced by [`crate::scan::run`].
     pub scan_dir: PathBuf,
+    /// Optional output path; defaults to `supported.csv` in `scan_dir`.
     pub out_file: Option<PathBuf>,
+    /// `EXTENSION=STATUS[:NOTES]` overrides.
     pub set_specs: Vec<String>,
 }
 
+/// Aggregate result of writing a verdict CSV.
 pub struct VerdictReport {
+    /// Final CSV path.
     pub written_to: PathBuf,
+    /// Total extension rows.
     pub total: usize,
+    /// Rows marked `used`.
     pub used: usize,
+    /// Rows marked `declared`.
     pub declared: usize,
+    /// Rows with any other explicit or inferred status.
     pub other: usize,
 }
 
@@ -270,6 +286,7 @@ fn write_supported(path: &Path, rows: &[Row]) -> Result<(), String> {
     fs::write(path, out).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
+/// Build or refresh the per-extension verdict CSV.
 pub fn run(opts: VerdictOptions) -> Result<VerdictReport, String> {
     // Build extension canonicalization index from catalog
     let catalog =

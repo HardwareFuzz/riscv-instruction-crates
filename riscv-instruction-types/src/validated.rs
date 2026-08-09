@@ -1,3 +1,9 @@
+//! Shared validated-value sampling and numeric-mutation algorithms.
+//!
+//! Derive-generated and handwritten operand types use these helpers so edge
+//! bias, configured range intersection, forbidden values and mutation behavior
+//! remain consistent across the public type system.
+
 use rand::seq::IndexedRandom as _;
 
 use crate::{

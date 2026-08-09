@@ -1,3 +1,9 @@
+//! Validated immediate, rounding, fence and floating-literal operand types.
+//!
+//! `BITS` is the encoded field width. `MEM_AWARE` selects whether random
+//! generation additionally intersects the type's architectural range with the
+//! configured memory-offset range.
+
 use rand::seq::IndexedRandom as _;
 use riscv_instruction_macros::{DeriveRandom, DeriveValidatedValue};
 use serde::{Deserialize, Serialize};
@@ -224,7 +230,7 @@ macro_rules! impl_non_memory_aware_validated_mutation {
     };
 }
 
-/// Immediate value with bit length validation
+/// Signed two's-complement immediate with `BITS`-wide validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "-(1i32 << (BITS - 1))",
@@ -239,7 +245,7 @@ impl_signed_sampled_immediate!(Immediate, stringify!(Immediate), |rng, min, max,
     sample_signed_value(rng, min, max, BITS, config)
 });
 
-/// Unsigned immediate value with bit length validation
+/// Unsigned immediate with `BITS`-wide validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue)]
 #[validated(
     min = "0",
@@ -384,7 +390,7 @@ impl_unsigned_sampled_immediate!(
     |rng, min, max, config| sample_vector_unsigned_immediate(rng, min, max, BITS, config)
 );
 
-/// CSR address
+/// Validated twelve-bit numeric CSR address.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
 )]
@@ -393,7 +399,7 @@ pub struct CSRAddress(u16);
 
 impl_non_memory_aware_validated_mutation!(CSRAddress, mutate_validated_u16);
 
-/// Rounding mode
+/// RISC-V floating-point rounding-mode operand.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
 )]
@@ -456,7 +462,7 @@ impl std::str::FromStr for RoundingMode {
     }
 }
 
-/// Fence mode
+/// Non-empty `iorw` predecessor/successor mask used by `fence`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DeriveValidatedValue, DeriveRandom,
 )]

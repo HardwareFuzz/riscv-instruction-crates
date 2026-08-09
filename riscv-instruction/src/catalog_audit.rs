@@ -28,6 +28,7 @@ use crate::{RV32Extensions, RV64Extensions};
 pub const CATALOG_AUDIT_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Reproducible plan covering every checked-in instruction record.
 pub struct CatalogAuditPlan {
     pub schema_version: u32,
     pub source: UnifiedDbSource,
@@ -37,6 +38,7 @@ pub struct CatalogAuditPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Planned strategies and operands for one catalog instruction.
 pub struct CatalogInstructionAuditPlan {
     pub catalog_index: usize,
     pub trace_id: u64,
@@ -59,6 +61,7 @@ pub struct CatalogInstructionAuditPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One ISA-base expansion of a catalog instruction.
 pub struct CatalogVariantAuditPlan {
     pub isa_base: ISABase,
     /// Complete extension set selected by the audit planner and passed to generation verbatim.
@@ -68,6 +71,7 @@ pub struct CatalogVariantAuditPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Normalized operand metadata retained in an audit plan.
 pub struct CatalogOperandAuditPlan {
     pub name: String,
     pub kind: String,
@@ -76,6 +80,7 @@ pub struct CatalogOperandAuditPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Immediate-specific widths and restrictions retained for audit coverage.
 pub struct ImmediateOperandAuditPlan {
     pub name: String,
     pub kind: String,
@@ -84,6 +89,7 @@ pub struct ImmediateOperandAuditPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Addressing and footprint information for an audited memory target.
 pub struct MemoryAuditPlan {
     pub footprint_class: String,
     pub fixed_bytes: Option<u16>,
@@ -98,6 +104,7 @@ pub struct MemoryAuditPlan {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Control-flow family that determines execution-capsule topology.
 pub enum ControlFlowClassification {
     Linear,
     ConditionalBranch,
@@ -109,6 +116,7 @@ pub enum ControlFlowClassification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Whether an exception is legal and whether execution must resume.
 pub enum ExpectedExceptionPolicy {
     Forbidden,
     AllowedAndMustResume,
@@ -117,12 +125,14 @@ pub enum ExpectedExceptionPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "family", rename_all = "SCREAMING_SNAKE_CASE")]
+/// Generator adapter selected for a catalog instruction.
 pub enum GenerationStrategy {
     GenericOperandMetadata,
     Family(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Boundary domains automatically scheduled for one target family.
 pub struct AutomaticBoundaryPlan {
     pub integer_values: Vec<String>,
     pub integer_register_relationships: Vec<String>,
@@ -133,6 +143,7 @@ pub struct AutomaticBoundaryPlan {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Mutually exclusive final status for a catalog record.
 pub enum CatalogAuditStatus {
     Pass,
     MissingStrategy,
@@ -169,6 +180,7 @@ impl CatalogAuditStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Result of one intermediate generation/tool/execution stage.
 pub enum StageValidationResult {
     NotRun,
     Pass,
@@ -178,6 +190,7 @@ pub enum StageValidationResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Encoding class of the source used by a CSR operation.
 pub enum CatalogCsrSourceKind {
     Register,
     Immediate,
@@ -218,6 +231,7 @@ pub struct CatalogCsrAttemptObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Full evidence for one ISA-base/seed attempt.
 pub struct CatalogAuditAttempt {
     pub isa_base: ISABase,
     pub exact_requested_extension_set: Vec<String>,
@@ -259,6 +273,7 @@ pub struct CatalogAuditAttempt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Operand value reconstructed at target retirement time.
 pub struct CatalogObservedOperandValue {
     pub operand_name: String,
     pub register: String,
@@ -302,6 +317,7 @@ pub struct CatalogAtomicExecutionObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Plan plus all attempts and the final classification for one catalog row.
 pub struct CatalogAuditRecord {
     #[serde(flatten)]
     pub plan: CatalogInstructionAuditPlan,
@@ -313,6 +329,7 @@ pub struct CatalogAuditRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Denominator and mutually exclusive status totals for an audit report.
 pub struct CatalogAuditSummary {
     pub catalog_total: usize,
     pub reported_total: usize,
@@ -335,6 +352,7 @@ pub struct CatalogAuditSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Complete catalog execution report.
 pub struct CatalogAuditReport {
     pub schema_version: u32,
     pub source: UnifiedDbSource,
@@ -344,6 +362,7 @@ pub struct CatalogAuditReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Failure of report denominator or exclusivity invariants.
 pub enum CatalogAuditInvariantError {
     CatalogTotalMismatch { expected: usize, actual: usize },
     ReportedTotalMismatch { expected: usize, actual: usize },
@@ -379,6 +398,7 @@ impl std::fmt::Display for CatalogAuditInvariantError {
 impl std::error::Error for CatalogAuditInvariantError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Failure to construct an exact extension plan for a catalog variant.
 pub enum CatalogExtensionPlanError {
     InstructionUnavailable {
         instruction: String,

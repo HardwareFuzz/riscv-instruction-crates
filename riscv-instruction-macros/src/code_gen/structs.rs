@@ -55,7 +55,29 @@ impl CodeGenerator {
                 let field_type: TokenStream = operand_runtime_type
                     .parse()
                     .expect("Failed to parse operand type string");
-                quote! { pub #operand_name: #field_type }
+                let usage = format!("{:?}", operand.usage(instruction));
+                let width = operand.bit_length_for(*isa_base);
+                let constraint_note = if operand
+                    .restrictions_for(*isa_base)
+                    .is_some_and(|restrictions| restrictions.has_explicit_constraints())
+                {
+                    " The runtime type enforces additional catalog constraints."
+                } else {
+                    ""
+                };
+                let field_doc = format!(
+                    "The `{}` operand. Usage: `{}`; encoded width for {}: {} bits; runtime type: `{}`.{}",
+                    operand.name,
+                    usage,
+                    isa_base,
+                    width,
+                    operand_runtime_type,
+                    constraint_note,
+                );
+                quote! {
+                    #[doc = #field_doc]
+                    pub #operand_name: #field_type
+                }
             })
             .collect()
     }
@@ -1509,7 +1531,29 @@ impl CodeGenerator {
                 processed_instructions.insert(struct_name.clone());
 
                 let struct_ident = Ident::new(&struct_name, Span::call_site());
-                let doc_comment = format!("{} {} instruction: {}", isa_base, extension, inst.name);
+                let assembly = match &inst.assembly_syntax {
+                    AssemblySyntax::Format(pattern) => format!("`{pattern}`"),
+                    AssemblySyntax::RustCode(_) => {
+                        "a catalog-defined programmatic assembly renderer".to_string()
+                    }
+                };
+                let required_extensions = inst
+                    .required_extensions_for(isa_base)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>();
+                let requirement_note = if required_extensions.is_empty() {
+                    "No additional per-instruction extensions are required.".to_string()
+                } else {
+                    format!(
+                        "Additional required extensions: `{}`.",
+                        required_extensions.join("`, `")
+                    )
+                };
+                let doc_comment = format!(
+                    "Typed `{}` instruction for {} in primary extension `{}`.\n\nAssembly presentation: {}. {} Operand fields use validated runtime types and participate in generated assembly, Serde, random-generation and runtime-reflection implementations.",
+                    inst.name, isa_base, extension, assembly, requirement_note,
+                );
                 all_structs.extend(self.generate_instruction_struct_definition(
                     &struct_ident,
                     &doc_comment,

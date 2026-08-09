@@ -1,3 +1,10 @@
+//! Evidence-preserving source-tree scanning.
+//!
+//! The scanner recognizes assembly files, Rust/C/C++ inline assembly and
+//! optional HDL decode-table patterns. Every hit retains its file, line,
+//! evidence kind and path class. Classification helps expose vendor/test noise;
+//! it is not itself a support verdict.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -19,13 +26,21 @@ const MAX_SNIPPET_LEN: usize = 240;
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+/// Heuristic ownership class for a scanned path.
 pub enum PathClass {
+    /// Product or processor-core implementation paths.
     Core,
+    /// Test, verification or fixture paths.
     Tests,
+    /// Vendored or third-party paths.
     Vendor,
+    /// Example and sample-code paths.
     Examples,
+    /// Documentation paths.
     Docs,
+    /// Software/firmware paths within a hardware repository.
     Software,
+    /// Paths that match no stronger class.
     Other,
 }
 
@@ -240,23 +255,35 @@ struct MarchHit {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
+/// Options controlling one source-tree scan.
 pub struct ScanOptions {
+    /// Whether HDL/Chisel decode-table patterns are enabled.
     pub include_hdl: bool,
     /// Glob patterns (relative to target root) to exclude.
     pub exclude: Vec<String>,
 }
 
+/// Paths and aggregate counts produced by one completed scan.
 pub struct ScanReport {
+    /// Per-instruction CSV output.
     pub instructions_csv: PathBuf,
+    /// Per-extension CSV output.
     pub extensions_csv: PathBuf,
+    /// Detected `-march` strings and their evidence.
     pub march_csv: PathBuf,
+    /// Hit counts grouped by [`PathClass`].
     pub path_class_summary_csv: PathBuf,
+    /// Line-oriented structured evidence output.
     pub evidence_jsonl: PathBuf,
+    /// Number of source files inspected.
     pub files_scanned: usize,
+    /// Total recognized instruction occurrences.
     pub instruction_hits: usize,
+    /// Number of inspected HDL files.
     pub hdl_files_scanned: usize,
 }
 
+/// Scan `target` and write all evidence artifacts under `out_dir`.
 pub fn run(
     target: &Path,
     out_dir: &Path,

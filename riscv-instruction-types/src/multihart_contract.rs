@@ -5,6 +5,9 @@
 //! lifecycle assumptions explicit in a serialized plan.  A harness may provide a
 //! stronger contract, but it must never silently upgrade one of the conservative
 //! defaults below.
+//! A harness must validate these contracts before materializing addresses or
+//! launching harts. Scenario reports use mutually exclusive final states and
+//! invariant checks so missing rows cannot be mistaken for passes.
 
 use std::collections::BTreeMap;
 

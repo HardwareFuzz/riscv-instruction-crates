@@ -1,3 +1,10 @@
+//! CSV export of the embedded instruction and primary-extension catalogs.
+//!
+//! Exports are deterministic and suitable as inputs to external inventory
+//! tools. Extension rows aggregate only instructions owned by that primary
+//! bucket; capability-only extensions remain available through the extension
+//! relationship asset used by the main crate.
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -5,8 +12,9 @@ use riscv_instruction_schema::{AssemblySyntax, ISABase, Instruction, OperandKind
 
 use crate::data::load_instructions;
 
-/// Emit `extensions.csv` and `instructions.csv` into `out_dir` from the
-/// embedded RISC-V instruction catalog. Returns the two paths written.
+/// Emit `extensions.csv` and `instructions.csv` from the embedded catalog.
+///
+/// Returns the two paths written under `out_dir`.
 pub fn run(
     out_dir: &Path,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {

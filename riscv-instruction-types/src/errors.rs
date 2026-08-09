@@ -1,6 +1,9 @@
+//! Structured errors for constrained generation and assembly decoding.
+
 use std::fmt;
 
 #[derive(Debug, Clone)]
+/// Failure to construct a value or sequence within an explicit legal domain.
 pub struct RandomGenerationError {
     ty: &'static str,
     message: String,
@@ -64,10 +67,15 @@ impl std::error::Error for RandomGenerationError {}
 /// Error returned when parsing canonical assembly text back into a typed model fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsmParseErrorKind {
+    /// Input contains no token.
     EmptyInput,
+    /// The leading mnemonic does not select the requested type.
     MnemonicMismatch,
+    /// Tokenization or operand layout does not match canonical syntax.
     SyntaxMismatch,
+    /// One operand cannot be decoded or validated.
     InvalidOperand,
+    /// The whole instruction conflicts with its ISA context or invariants.
     InvalidInstruction,
 }
 

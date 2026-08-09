@@ -1,6 +1,12 @@
+//! Assembly-placeholder extraction used by the normalization pipeline.
+//!
+//! Unified DB syntax may mix braced placeholders, bare operands and hard-coded
+//! registers. Extraction intentionally returns names only; operand kind, usage
+//! and presentation are resolved later by the shared schema and fixer rules.
+
 use std::collections::HashSet;
 
-/// Extract operand names from assembly syntax.
+/// Extract operand names from an assembly-syntax fragment without the mnemonic.
 pub fn extract_operands_from_asm_without_name(format: &str) -> HashSet<String> {
     if format.is_empty() {
         return HashSet::new(); // Return an empty set when the format is empty.

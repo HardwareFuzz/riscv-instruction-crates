@@ -1,3 +1,9 @@
+//! Unified architectural register representation and role-specific profiles.
+//!
+//! Public register aliases share [`Register`] storage while profiles define
+//! encoded range, physical mapping, rendering and the [`RandomConfig`] domain
+//! from which values are sampled.
+
 use std::{
     fmt::{self, Display},
     marker::PhantomData,
@@ -13,25 +19,39 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Architectural register file.
 pub enum RegisterBank {
+    /// Integer register file (`x0`-`x31`).
     Integer,
+    /// Floating-point register file (`f0`-`f31`).
     FloatingPoint,
+    /// Vector register file (`v0`-`v31`).
     Vector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Canonical assembly rendering convention for a register value.
 pub enum RegisterRenderStyle {
+    /// `xN` integer form.
     Integer,
+    /// `fN` floating-point form.
     FloatingPoint,
+    /// `vN` vector form.
     Vector,
+    /// ABI saved-register `sN` form.
     SavedInteger,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// [`RandomConfig`] range used by a register profile.
 pub enum RegisterRandomSource {
+    /// Ordinary integer-operand range.
     IntegerRegisterRange,
+    /// Floating-point operand range.
     FloatingPointRegisterRange,
+    /// Vector operand range.
     VectorRegisterRange,
+    /// Memory-base-specific integer range.
     MemoryRegisterNumberRange,
 }
 
@@ -111,10 +131,15 @@ impl<'de, P: RegisterProfile> Deserialize<'de> for Register<P> {
 }
 
 impl<P: RegisterProfile> Register<P> {
+    /// Return the value stored in the instruction's encoded register field.
     pub const fn encoded_value(self) -> u8 {
         self.0
     }
 
+    /// Return the physical architectural register number.
+    ///
+    /// This differs from [`encoded_value`](Self::encoded_value) for compressed
+    /// and saved-register profiles.
     pub fn physical_index(self) -> u8 {
         P::physical_index(self.0)
     }
@@ -393,6 +418,7 @@ impl<P: RegisterProfile> ArchitecturalRegister for Register<P> {
 const SAVED_INTEGER_REGISTER_TO_X: [u8; 12] = [8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
 const COMPRESSED_SAVED_INTEGER_REGISTER_TO_X: [u8; 8] = [8, 9, 18, 19, 20, 21, 22, 23];
 
+/// Profile for ordinary integer registers `x0`-`x31`.
 pub struct IntegerRegisterProfile;
 impl RegisterProfile for IntegerRegisterProfile {
     const TYPE_NAME: &'static str = "IntegerRegister";
@@ -405,6 +431,7 @@ impl RegisterProfile for IntegerRegisterProfile {
         Some(RegisterRandomSource::IntegerRegisterRange);
 }
 
+/// Integer-register profile sampled from the memory-base register domain.
 pub struct BaseAddressRegisterProfile;
 impl RegisterProfile for BaseAddressRegisterProfile {
     const TYPE_NAME: &'static str = "BaseAddressRegister";
@@ -417,6 +444,7 @@ impl RegisterProfile for BaseAddressRegisterProfile {
         Some(RegisterRandomSource::MemoryRegisterNumberRange);
 }
 
+/// Compressed memory-base register profile representing physical `x8`-`x15`.
 pub struct CompressedBaseAddressRegisterProfile;
 impl RegisterProfile for CompressedBaseAddressRegisterProfile {
     const TYPE_NAME: &'static str = "CompressedBaseAddressRegister";
@@ -429,6 +457,7 @@ impl RegisterProfile for CompressedBaseAddressRegisterProfile {
         Some(RegisterRandomSource::MemoryRegisterNumberRange);
 }
 
+/// ABI saved-register profile representing `s0`-`s11`.
 pub struct SavedIntegerRegisterProfile;
 impl RegisterProfile for SavedIntegerRegisterProfile {
     const TYPE_NAME: &'static str = "SavedIntegerRegister";
@@ -445,6 +474,7 @@ impl RegisterProfile for SavedIntegerRegisterProfile {
     }
 }
 
+/// Compressed saved-register profile representing `s0`-`s7`.
 pub struct CompressedSavedIntegerRegisterProfile;
 impl RegisterProfile for CompressedSavedIntegerRegisterProfile {
     const TYPE_NAME: &'static str = "CompressedSavedIntegerRegister";
@@ -461,6 +491,7 @@ impl RegisterProfile for CompressedSavedIntegerRegisterProfile {
     }
 }
 
+/// Profile for floating-point registers `f0`-`f31`.
 pub struct FloatingPointRegisterProfile;
 impl RegisterProfile for FloatingPointRegisterProfile {
     const TYPE_NAME: &'static str = "FloatingPointRegister";
@@ -473,6 +504,7 @@ impl RegisterProfile for FloatingPointRegisterProfile {
         Some(RegisterRandomSource::FloatingPointRegisterRange);
 }
 
+/// Profile for vector registers `v0`-`v31`.
 pub struct VectorRegisterProfile;
 impl RegisterProfile for VectorRegisterProfile {
     const TYPE_NAME: &'static str = "VectorRegister";
@@ -485,6 +517,7 @@ impl RegisterProfile for VectorRegisterProfile {
         Some(RegisterRandomSource::VectorRegisterRange);
 }
 
+/// Compressed integer-register profile representing physical `x8`-`x15`.
 pub struct CompressedIntegerRegisterProfile;
 impl RegisterProfile for CompressedIntegerRegisterProfile {
     const TYPE_NAME: &'static str = "CompressedIntegerRegister";
@@ -497,6 +530,7 @@ impl RegisterProfile for CompressedIntegerRegisterProfile {
         Some(RegisterRandomSource::IntegerRegisterRange);
 }
 
+/// Compressed floating-point profile representing physical `f8`-`f15`.
 pub struct CompressedFloatingPointRegisterProfile;
 impl RegisterProfile for CompressedFloatingPointRegisterProfile {
     const TYPE_NAME: &'static str = "CompressedFloatingPointRegister";
@@ -552,6 +586,7 @@ impl<P: RegisterProfile> SequenceIntegerRegisterOperand for Register<P> {
     }
 }
 
+/// Conversion contract from a typed register operand to runtime reflection.
 pub trait RuntimeRegisterOperandValue: ValidatedValue<u8> + Copy {
     const TYPE_NAME: &'static str;
     const BANK: RegisterBank;

@@ -1,3 +1,5 @@
+//! Encoded vector type (`vtype`) values and LMUL/SEW reconstruction.
+
 use rand::seq::IndexedRandom as _;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +14,7 @@ use crate::{
 /// reserved VLMUL encoding. Target-dependent legality (ELEN, VLEN and VLMAX)
 /// is enforced by its random generator using [`crate::VectorExecutionConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Validated immediate encoding of SEW, LMUL and tail/mask policy.
 pub struct VectorTypeImmediate(u32);
 
 impl VectorTypeImmediate {

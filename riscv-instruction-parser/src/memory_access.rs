@@ -1,3 +1,11 @@
+//! Derivation of typed memory footprints and concurrency semantics.
+//!
+//! The pass recognizes scalar, atomic, vector, cache-block, prefetch and
+//! instruction-fetch behavior. It records base/offset operands, fixed or
+//! variable access extent, ordering and atomic result semantics for downstream
+//! sequence planning. Absence of an annotation means “not modeled as a memory
+//! access”; it must not be treated as a zero-byte access.
+
 use regex::Regex;
 use riscv_instruction_schema::{
     AssemblySyntax, AtomicResultSemantics, ISABase, Instruction, InstructionConcurrencySemantics,
@@ -85,11 +93,13 @@ fn memory_access_kind(name: &str) -> MemoryAccessKind {
     }
 }
 
+/// Consume an instruction vector, annotate it and return the memory-record count.
 pub fn with_memory_access_info(mut instructions: Vec<Instruction>) -> (Vec<Instruction>, usize) {
     let count = annotate_memory_access_info(&mut instructions);
     (instructions, count)
 }
 
+/// Annotate memory semantics in place and return the number of annotated rows.
 pub fn annotate_memory_access_info(instructions: &mut [Instruction]) -> usize {
     let addr_re = Regex::new(
         r"(?x)

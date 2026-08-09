@@ -330,7 +330,10 @@ impl CodeGenerator {
                 ),
                 Span::call_site(),
             );
-            let doc_comment = format!("{} {} instructions", isa_base, extension);
+            let doc_comment = format!(
+                "All generated {} instructions whose primary catalog extension is `{}`.\n\nEach variant wraps one concrete instruction structure. Use [`Self::VARIANT_COUNT`] and [`Self::random_at_index`] for stable exhaustive traversal, or [`Self::random_supported_with_rng`] to sample from an explicit capability set.",
+                isa_base, extension,
+            );
 
             let variants = instructions
                 .iter()
@@ -347,8 +350,13 @@ impl CodeGenerator {
                         self.instruction_name_to_variant(&inst.name)
                     );
                     let struct_ident = Ident::new(&struct_name, Span::call_site());
+                    let variant_doc = format!(
+                        "The `{}` catalog instruction, represented by [`{}`].",
+                        inst.name, struct_name,
+                    );
 
                     quote! {
+                        #[doc = #variant_doc]
                         #variant_name(#struct_ident)
                     }
                 })
@@ -423,8 +431,14 @@ impl CodeGenerator {
 
             all_enums.extend(quote! {
                 impl #enum_name {
+                    /// Number of concrete instruction variants in this primary-extension bucket.
                     pub const VARIANT_COUNT: usize = #variant_count;
 
+                    /// Generate the concrete variant at a stable catalog-derived index.
+                    ///
+                    /// This is intended for exhaustive audits. An out-of-range index returns a
+                    /// [`RandomGenerationError`](::riscv_instruction_types::RandomGenerationError)
+                    /// instead of wrapping or selecting another instruction.
                     pub fn random_at_index<R: rand::Rng>(
                         idx: usize,
                         rng: &mut R,
@@ -440,6 +454,11 @@ impl CodeGenerator {
                         }
                     }
 
+                    /// Generate from candidates admitted by an exact extension-name set and a
+                    /// caller-provided mnemonic capability predicate.
+                    ///
+                    /// Required extensions are checked before sampling. If the legal candidate
+                    /// domain is empty, generation fails without substituting another extension.
                     pub fn random_supported_with_rng<R, F>(
                         rng: &mut R,
                         config: &::riscv_instruction_types::RandomConfig,
@@ -517,7 +536,10 @@ impl CodeGenerator {
             if !extensions_for_isa.is_empty() {
                 let isa_enum_name =
                     Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
-                let isa_doc = format!("{} instructions grouped by extension", isa_base);
+                let isa_doc = format!(
+                    "All generated {} instructions grouped by primary extension.\n\nThe enum preserves catalog ownership: extension dependencies are capabilities and do not move an instruction into a different bucket.",
+                    isa_base,
+                );
 
                 let mut extension_variants = Vec::new();
                 let mut extension_variant_idents = Vec::new();
@@ -534,7 +556,12 @@ impl CodeGenerator {
                     );
                     extension_variant_idents.push(ext_ident.clone());
                     extension_inner_enums.push(enum_name.clone());
-                    extension_variants.push(quote! { #ext_ident(#enum_name) });
+                    let variant_doc =
+                        format!("Instructions whose primary catalog extension is `{}`.", ext,);
+                    extension_variants.push(quote! {
+                        #[doc = #variant_doc]
+                        #ext_ident(#enum_name)
+                    });
                 }
 
                 isa_enums.push(quote! {
@@ -582,13 +609,20 @@ impl CodeGenerator {
                 let enum_name = Ident::new(&format!("{}Instruction", isa_base), Span::call_site());
                 main_variant_idents.push(isa_ident.clone());
                 main_inner_enums.push(enum_name.clone());
-                main_variants.push(quote! { #isa_ident(#enum_name) });
+                let variant_doc = format!("A typed {} instruction.", isa_base);
+                main_variants.push(quote! {
+                    #[doc = #variant_doc]
+                    #isa_ident(#enum_name)
+                });
             }
         }
 
         main_variant_idents.push(Ident::new("Pseudo", Span::call_site()));
         main_inner_enums.push(Ident::new("PseudoInstruction", Span::call_site()));
-        main_variants.push(quote! { Pseudo(PseudoInstruction) });
+        main_variants.push(quote! {
+            /// A typed helper instruction used to prepare or observe a target.
+            Pseudo(PseudoInstruction)
+        });
 
         let mut result = TokenStream::new();
         result.extend(isa_enums.into_iter());
@@ -596,7 +630,13 @@ impl CodeGenerator {
         let main_enum_name = Ident::new("RiscvInstruction", Span::call_site());
         if !main_variants.is_empty() {
             result.extend(quote! {
-                /// Main RISC-V instruction enum, separated by ISA base.
+                /// Main generated instruction enum, separated by ISA base.
+                ///
+                /// Real instructions retain their RV32/RV64 identity. The [`Pseudo`](Self::Pseudo)
+                /// variant carries typed setup and observation helpers used by instruction
+                /// sequences. Canonical text conversion is provided by
+                /// [`AsmEncode`](::riscv_instruction_types::AsmEncode) and
+                /// [`AsmDecodeWithContext`](::riscv_instruction_types::AsmDecodeWithContext).
                 #[allow(non_camel_case_types)]
                 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, DeriveInstructionDisplay, DeriveRandom)]
                 pub enum #main_enum_name {
@@ -725,7 +765,9 @@ impl CodeGenerator {
             let rv32_enum_variants = rv32_variants.iter().map(|ext| {
                 let ident = self.extension_variant_ident(ext);
                 let ext_name = ext.to_string();
+                let variant_doc = format!("The `{}` extension capability.", ext_name);
                 quote! {
+                    #[doc = #variant_doc]
                     #[serde(rename = #ext_name)]
                     #ident
                 }
@@ -747,7 +789,11 @@ impl CodeGenerator {
             });
 
             all_enums.extend(quote! {
-                /// Available extensions for RV32 ISA base
+                /// Unified DB extension capabilities applicable to the RV32 ISA base.
+                ///
+                /// The enum contains instruction-owning and capability-only extensions. Use
+                /// [`instruction_count`](Self::instruction_count) to distinguish an empty primary
+                /// bucket from an unavailable capability.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Sequence)]
                 #[allow(non_camel_case_types)]
                 pub enum RV32Extensions {
@@ -781,7 +827,9 @@ impl CodeGenerator {
             let rv64_enum_variants = rv64_variants.iter().map(|ext| {
                 let ident = self.extension_variant_ident(ext);
                 let ext_name = ext.to_string();
+                let variant_doc = format!("The `{}` extension capability.", ext_name);
                 quote! {
+                    #[doc = #variant_doc]
                     #[serde(rename = #ext_name)]
                     #ident
                 }
@@ -803,7 +851,11 @@ impl CodeGenerator {
             });
 
             all_enums.extend(quote! {
-                /// Available extensions for RV64 ISA base
+                /// Unified DB extension capabilities applicable to the RV64 ISA base.
+                ///
+                /// The enum contains instruction-owning and capability-only extensions. Use
+                /// [`instruction_count`](Self::instruction_count) to distinguish an empty primary
+                /// bucket from an unavailable capability.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Sequence)]
                 #[allow(non_camel_case_types)]
                 pub enum RV64Extensions {

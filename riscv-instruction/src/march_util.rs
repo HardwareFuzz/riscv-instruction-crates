@@ -1,3 +1,14 @@
+//! Extension selection, catalog lookup and exact toolchain `-march` construction.
+//!
+//! The generated [`crate::RV32Extensions`] and [`crate::RV64Extensions`] enums
+//! implement [`MarchExtension`]. Validation evaluates the caller's original set
+//! against Unified DB requirement branches; it never mutates that set by adding
+//! dependencies. GNU and Spike flavors share architectural requirements while
+//! retaining explicit provider compatibility checks.
+//!
+//! This module also exposes normalized per-instruction metadata used by typed
+//! factories, audit planners and execution-policy selection.
+
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::sync::OnceLock;
@@ -13,12 +24,17 @@ use riscv_instruction_types::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One satisfiable extension requirement branch.
+///
+/// Every name in [`all_of`](Self::all_of) must be present and every name in
+/// [`none_of`](Self::none_of) must be absent.
 pub struct ExtensionRequirement {
     pub all_of: &'static [&'static str],
     pub none_of: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Owned form of [`ExtensionRequirement`] used by runtime catalog queries.
 pub struct OwnedExtensionRequirement {
     pub all_of: Vec<String>,
     pub none_of: Vec<String>,
@@ -26,6 +42,7 @@ pub struct OwnedExtensionRequirement {
 
 /// Metadata interface generated from the Unified DB extension catalog.
 pub trait MarchExtension {
+    /// Return the alternative requirement branches for this extension.
     fn requirement_branches(&self) -> &'static [ExtensionRequirement] {
         &[ExtensionRequirement {
             all_of: &[],
@@ -35,12 +52,16 @@ pub trait MarchExtension {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// External tool whose capability overlay is being validated.
 pub enum MarchValidationFlavor {
+    /// GNU assembler `-march` validation.
     Gnu,
+    /// Spike ISA-string validation.
     Spike,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Exact extension-selection validation failure.
 pub enum MarchValidationError {
     ExtensionRequires {
         ext: String,
@@ -99,6 +120,7 @@ fn validate_tool_specific_extension_names(
     Ok(())
 }
 
+/// Validate the caller's original extension set for an XLEN and external tool.
 pub fn validate_extension_selection<T>(
     xlen: u32,
     extensions: &[T],
@@ -177,7 +199,9 @@ where
 /// ISA base used when querying embedded instruction metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InstructionBase {
+    /// RV32 metadata projection.
     RV32,
+    /// RV64 metadata projection.
     RV64,
 }
 

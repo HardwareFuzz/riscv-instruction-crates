@@ -1,3 +1,8 @@
+//! Zcmp saved-register-list and stack-adjustment operands.
+//!
+//! The compound type validates the relationship between the encoded register
+//! list, XLEN and legal stack adjustment as one value.
+
 use std::fmt;
 
 use rand::seq::IndexedRandom as _;

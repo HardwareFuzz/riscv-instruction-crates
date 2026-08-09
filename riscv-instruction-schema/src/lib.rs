@@ -1,3 +1,47 @@
+//! Shared semantic model between the Unified DB parser and code generator.
+//!
+//! The schema is the workspace's single source of truth for normalized
+//! instruction meaning. It deliberately sits between upstream YAML and the
+//! generated runtime API:
+//!
+//! ```text
+//! Unified DB YAML -> parser/fixer -> schema JSON -> proc-macro codegen -> runtime API
+//! ```
+//!
+//! # Instruction model
+//!
+//! [`Instruction`] records the mnemonic, primary extension, supported ISA
+//! bases, required extensions, operands, assembly presentation, memory access
+//! and higher-level execution semantics. [`Operand`] separates four concerns
+//! that must not be reconstructed from a field name downstream:
+//!
+//! - [`OperandKind`] identifies the encoded value family.
+//! - [`OperandUsage`] records read/write and semantic role.
+//! - [`OperandPresentation`] controls the assembly-facing form.
+//! - [`OperandRestriction`] describes the legal value domain.
+//!
+//! # Extension model
+//!
+//! [`ExtensionCatalog`] preserves the exact upstream revision and the
+//! satisfiable requirement branches for each extension. Requirements use
+//! disjunctive branches of `all_of` and `none_of`, which can represent
+//! conditional dependencies and incompatibilities without silently computing a
+//! caller-visible closure.
+//!
+//! # Behavioral semantics
+//!
+//! Memory footprints, CSR access, control flow, floating-point formats, vector
+//! register roles and concurrency classes are serialized explicitly. Helper
+//! methods on [`Instruction`] and [`Operand`] are the canonical interpretation
+//! layer used by both code generation and runtime planning.
+//!
+//! # Stability
+//!
+//! The checked-in JSON assets are a build boundary and a reproducibility
+//! artifact. Types derive Serde traits so parser output, macro input, scanners
+//! and external analysis tools can share the same data without parallel models.
+#![deny(rustdoc::broken_intra_doc_links)]
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -5,13 +49,16 @@ use std::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// Dynamic RISC-V extension name preserved exactly as catalog data.
 pub struct ISAExtension(String);
 
 impl ISAExtension {
+    /// Construct an extension identifier.
     pub fn new<S: Into<String>>(value: S) -> Self {
         Self(value.into())
     }
 
+    /// Borrow the canonical spelling.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -24,8 +71,11 @@ impl Display for ISAExtension {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// Base integer ISA to which a catalog record applies.
 pub enum ISABase {
+    /// RV32 base.
     RV32,
+    /// RV64 base.
     RV64,
 }
 
@@ -41,8 +91,11 @@ impl Display for ISABase {
 /// Exact upstream revision used to generate the checked-in ISA data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnifiedDbSource {
+    /// Upstream repository URL.
     pub repository: String,
+    /// Upstream branch name.
     pub branch: String,
+    /// Exact Git commit used for generation.
     pub commit: String,
 }
 
@@ -55,13 +108,16 @@ pub struct UnifiedDbSource {
 /// silently adding extensions to the caller's selection.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub struct ExtensionRequirementBranch {
+    /// Extensions that must all be present.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<ISAExtension>,
+    /// Extensions that must all be absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub none_of: Vec<ISAExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Version, applicability and requirements for one extension.
 pub struct ExtensionMetadata {
     pub name: ISAExtension,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,19 +131,23 @@ pub struct ExtensionMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Complete extension relationship model and its source revision.
 pub struct ExtensionCatalog {
     pub source: UnifiedDbSource,
     pub extensions: Vec<ExtensionMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// A primary extension interpreted for one ISA base.
 pub struct ISAModule {
     pub base: ISABase,
     pub extension: ISAExtension,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Semantic family of an encoded instruction operand.
 pub enum OperandKind {
+    /// Parser has not yet assigned semantics; invalid in final generated assets.
     #[default]
     Unknown,
     Register(RegisterSpec),
@@ -125,11 +185,13 @@ impl Display for OperandKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Register operand's architectural bank.
 pub struct RegisterSpec {
     pub bank: RegisterBank,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Architectural register bank in schema space.
 pub enum RegisterBank {
     Integer,
     FloatingPoint,
@@ -137,12 +199,14 @@ pub enum RegisterBank {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Width convention used by a register field.
 pub enum RegisterEncoding {
     Standard,
     Compressed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Semantic role that selects a runtime register profile.
 pub enum RegisterRole {
     Plain,
     MemoryBase,
@@ -150,6 +214,7 @@ pub enum RegisterRole {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Fully resolved register bank, encoding and role.
 pub struct RegisterSemantics {
     pub bank: RegisterBank,
     pub encoding: RegisterEncoding,
@@ -229,11 +294,13 @@ impl RegisterBank {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Immediate operand's normalized family.
 pub struct ImmediateSpec {
     pub kind: ImmediateKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Runtime immediate family selected by code generation.
 pub enum ImmediateKind {
     Signed,
     Unsigned,
@@ -362,15 +429,18 @@ impl ImmediateKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Marker for a typed CSR-name operand.
 pub struct CsrSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Two-register aggregate and its distinctness requirement.
 pub struct RegisterPairSpec {
     pub bank: RegisterBank,
     pub distinct: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Explicit arithmetic restrictions on an operand value.
 pub struct OperandRestriction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiple_of: Option<u64>,
@@ -391,9 +461,11 @@ impl OperandRestriction {
     }
 }
 
+/// Compatibility alias for [`OperandRestriction`].
 pub type OperandConstraints = OperandRestriction;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One normalized named operand and its per-ISA encoding constraints.
 pub struct Operand {
     pub name: String,
     #[serde(default)]
@@ -550,6 +622,7 @@ impl Operand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Read/write or execution role of an operand within its instruction.
 pub enum OperandUsage {
     Destination,
     Source,
@@ -561,6 +634,7 @@ pub enum OperandUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Preferred assembly-facing representation of an operand.
 pub enum OperandPresentation {
     PhysicalName,
     AbiAliasPreferred,
@@ -568,6 +642,7 @@ pub enum OperandPresentation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Complete normalized instruction record consumed by code generation.
 pub struct Instruction {
     pub name: String,
     pub extension: ISAExtension,
@@ -583,6 +658,7 @@ pub struct Instruction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Reduced projection consumed when generating setup/observation hints.
 pub struct InstructionSequenceSemantics {
     pub memory_base_operand: Option<String>,
     pub memory_base_fixed: Option<String>,
@@ -612,6 +688,7 @@ pub enum FloatingPointOperandFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// High-level behaviors that cannot be recovered safely from assembly syntax.
 pub struct InstructionSemantics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csr: Option<InstructionCsrSemantics>,
@@ -643,6 +720,7 @@ impl InstructionSemantics {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Concurrency-relevant architectural family of an instruction.
 pub enum MemoryConcurrencyClass {
     PlainLoad,
     PlainStore,
@@ -670,6 +748,7 @@ pub enum MemoryConcurrencyClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Arithmetic transition performed by an atomic instruction.
 pub enum AtomicOperationKind {
     Swap,
     Add,
@@ -686,6 +765,7 @@ pub enum AtomicOperationKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Acquire/release ordering encoded by an atomic access.
 pub enum MemoryOrdering {
     Relaxed,
     Acquire,
@@ -694,6 +774,7 @@ pub enum MemoryOrdering {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Interpretation of the architectural destination after an atomic operation.
 pub enum AtomicResultSemantics {
     RawAccessWidth,
     SignExtendAccessWidth,
@@ -743,6 +824,7 @@ pub struct InstructionConcurrencySemantics {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// CSR address/source and read/write behavior for one instruction.
 pub struct InstructionCsrSemantics {
     pub address_operand: String,
     #[serde(default, skip_serializing_if = "bool_is_false")]
@@ -766,6 +848,7 @@ pub enum CsrWriteKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Direct/indirect target and link-register behavior for one instruction.
 pub struct InstructionControlFlowSemantics {
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub jumps: bool,
@@ -1047,12 +1130,14 @@ impl Instruction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Canonical assembly presentation, either declarative or programmatic.
 pub enum AssemblySyntax {
     Format(String),
     RustCode(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Address operands and architectural footprint for a memory instruction.
 pub struct MemoryAddressInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_register_operand: Option<String>,
@@ -1099,12 +1184,14 @@ pub enum MemoryAccessKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Raw Unified DB prose representation accepted during YAML parsing.
 pub enum Description {
     String(String),
     Structured(Vec<DescriptionItem>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// One structured prose fragment from Unified DB.
 pub struct DescriptionItem {
     pub id: Option<String>,
     pub normative: Option<bool>,
@@ -1112,6 +1199,7 @@ pub struct DescriptionItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Upstream instruction YAML shape before normalization.
 pub struct YamlInstruction {
     #[serde(rename = "$schema")]
     pub schema: String,
@@ -1136,6 +1224,7 @@ pub struct YamlInstruction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Upstream instruction encoding in shared or per-ISA form.
 pub enum Encoding {
     Simple {
         #[serde(rename = "match")]
@@ -1205,6 +1294,7 @@ impl<'de> Deserialize<'de> for Encoding {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// One concrete upstream match pattern and its variables.
 pub struct SimpleEncoding {
     #[serde(rename = "match")]
     pub match_pattern: String,
@@ -1213,6 +1303,7 @@ pub struct SimpleEncoding {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// One named bit-field variable in an upstream encoding.
 pub struct Variable {
     pub name: String,
     #[serde(deserialize_with = "deserialize_location")]
@@ -1238,6 +1329,7 @@ where
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Privilege-mode access strings from raw Unified DB YAML.
 pub struct Access {
     pub s: Option<String>,
     pub u: Option<String>,
@@ -1245,6 +1337,7 @@ pub struct Access {
     pub vu: Option<String>,
 }
 
+/// Serialize normalized instructions as deterministic pretty JSON.
 pub fn save_instructions_to_json<P: AsRef<std::path::Path>>(
     instructions: &[Instruction],
     output_path: P,
@@ -1257,6 +1350,7 @@ pub fn save_instructions_to_json<P: AsRef<std::path::Path>>(
     Ok(())
 }
 
+/// Serialize an extension catalog as deterministic pretty JSON.
 pub fn save_extension_catalog_to_json<P: AsRef<std::path::Path>>(
     catalog: &ExtensionCatalog,
     output_path: P,
@@ -1266,6 +1360,7 @@ pub fn save_extension_catalog_to_json<P: AsRef<std::path::Path>>(
     Ok(())
 }
 
+/// Serialize normalized instructions as YAML for diagnostics or interchange.
 pub fn save_instructions_to_yaml<P: AsRef<std::path::Path>>(
     instructions: &[Instruction],
     output_path: P,

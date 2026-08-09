@@ -1,7 +1,16 @@
+//! Constraint-aware random value construction.
+
 use crate::{RandomConfig, RandomGenerationError};
 
+/// Generate a typed value using the caller's random source and complete policy.
+///
+/// Implementations must return an error when the configured legal domain is
+/// empty; silently widening ranges or substituting a different semantic value
+/// violates this contract.
 pub trait Random {
+    /// Produced value type.
     type Output;
+    /// Generate one value from `config` using `rng`.
     fn random_with_rng<R: rand::Rng>(
         rng: &mut R,
         config: &RandomConfig,

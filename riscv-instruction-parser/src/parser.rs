@@ -1,3 +1,10 @@
+//! Unified DB instruction YAML ingestion.
+//!
+//! This stage stays close to upstream structure: it resolves supported input
+//! layouts, reads instruction files in deterministic order and attaches
+//! extension/base requirements. Project-specific repairs belong to
+//! [`crate::instruction_fixer`], not this module.
+
 use crate::{
     extension_requirements::{
         ExtensionRequirementClosure, ExtensionSupportedBases, load_extension_metadata_index,
@@ -14,6 +21,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Parse every instruction definition from a Unified DB checkout.
+///
+/// The returned rows are deterministic but not yet passed through the fixer,
+/// floating-point annotation or memory-semantics passes.
 pub fn parse_insts_from_riscv_unified_db<P: AsRef<Path>>(
     riscv_unified_db_repo_path: P,
 ) -> Result<Vec<Instruction>, Box<dyn std::error::Error>> {
