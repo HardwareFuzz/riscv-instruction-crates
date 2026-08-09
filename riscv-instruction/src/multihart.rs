@@ -26,19 +26,20 @@ use riscv_instruction_types::{
     InstructionSequence, InstructionSequenceHints, InstructionSequenceItem,
     InstructionStreamGenerationConstraints, IntegerRegister, IsaDecodeContext,
     LoadImmediatePurpose, LrScReservationSetStrategy, MultihartAddressTopology,
-    MultihartAliasRelation, MultihartBackoffStrategy, MultihartContinuationPolicy,
-    MultihartCoupledSlot, MultihartExpectedExceptionPolicy, MultihartHartPlan,
-    MultihartHotspotGroupRecord, MultihartHotspotMemberRecord,
-    MultihartHotspotRendezvousMemberRecord, MultihartHotspotRendezvousRecord,
-    MultihartHotspotScenario, MultihartHotspotTopology, MultihartInstructionProgram,
-    MultihartInteractionGraph, MultihartInteractionKind, MultihartIsaCapabilities,
-    MultihartLaunchOrder, MultihartLifecyclePlan, MultihartLitmusFamily, MultihartLitmusPlan,
-    MultihartMemoryAccessClass, MultihartMemoryInteractionScenario, MultihartMemoryLayoutContract,
-    MultihartMemoryObject, MultihartMemoryOwnership, MultihartPmaDomain, MultihartPropertyFamily,
-    MultihartPropertyPlan, MultihartSchedulePerturbationConfig, MultihartSchedulePhase,
-    MultihartSchedulePlan, MultihartSchedulePoint, MultihartScheduleShape, MultihartSequenceConfig,
-    MultihartSequencePlan, MultihartTargetRole, MultihartTypedTarget, PseudoInstruction,
-    RandomConfig, RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
+    MultihartAliasRelation, MultihartBackoffStrategy, MultihartCapabilityFamilyCell,
+    MultihartCapabilityMatrixPlan, MultihartContinuationPolicy, MultihartCoupledSlot,
+    MultihartExpectedExceptionPolicy, MultihartHartPlan, MultihartHotspotGroupRecord,
+    MultihartHotspotMemberRecord, MultihartHotspotRendezvousMemberRecord,
+    MultihartHotspotRendezvousRecord, MultihartHotspotScenario, MultihartHotspotTopology,
+    MultihartInstructionProgram, MultihartInteractionGraph, MultihartInteractionKind,
+    MultihartIsaCapabilities, MultihartLaunchOrder, MultihartLifecyclePlan, MultihartLitmusFamily,
+    MultihartLitmusPlan, MultihartMemoryAccessClass, MultihartMemoryInteractionScenario,
+    MultihartMemoryLayoutContract, MultihartMemoryObject, MultihartMemoryOwnership,
+    MultihartPmaDomain, MultihartPropertyFamily, MultihartPropertyPlan,
+    MultihartSchedulePerturbationConfig, MultihartSchedulePhase, MultihartSchedulePlan,
+    MultihartSchedulePoint, MultihartScheduleShape, MultihartSequenceConfig, MultihartSequencePlan,
+    MultihartTargetRole, MultihartTypedTarget, PseudoInstruction, RandomConfig,
+    RandomGenerationError, RegisterBank, RegisterNumbering, RuntimeMemoryAccess,
     RuntimeMemoryOperand, RuntimeOperandAccess, RuntimeOperandUsage, RuntimeRegister,
     RuntimeRegisterAssignment, RuntimeRegisterOperand, StableTargetId, StableTraceId,
     StackFrameSequenceOperation, StackFrameSequenceSetup, TranslationFenceIdentifierKind,
@@ -1316,6 +1317,117 @@ pub fn build_multihart_property_variants(
         }
     }
     Ok(variants)
+}
+
+/// Build the complete provider applicability denominator for the typed
+/// multi-hart families and generic scheduling domains owned by this crate.
+/// The caller supplies the provider's exact declared extensions; this
+/// function never adds dependencies or removes unsupported rows.
+pub fn build_multihart_capability_matrix_plan<I, S>(
+    xlen: XLen,
+    supported_extensions: I,
+) -> Result<MultihartCapabilityMatrixPlan, RandomGenerationError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut supported = supported_extensions
+        .into_iter()
+        .map(|extension| extension.as_ref().to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    // The base ISA is represented by the ISA base in several provider
+    // profiles rather than repeated as a leaf.  Typed multi-hart plans use I
+    // explicitly in their exact extension contracts, so normalize it here.
+    supported.insert("i".to_string());
+    let exact_supported_extension_set = supported.iter().cloned().collect::<Vec<_>>();
+    let mut family_cells = Vec::new();
+
+    let mut push_cell = |family_kind: &str,
+                         family_name: String,
+                         variant_key: String,
+                         hart_count: usize,
+                         requested: Vec<String>| {
+        let requested_lower = requested
+            .iter()
+            .map(|extension| extension.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let missing_extensions = requested_lower
+            .difference(&supported)
+            .cloned()
+            .collect::<Vec<_>>();
+        family_cells.push(MultihartCapabilityFamilyCell {
+            family_kind: family_kind.to_string(),
+            family_name,
+            variant_key,
+            hart_count,
+            exact_requested_extension_set: requested,
+            supported: missing_extensions.is_empty(),
+            missing_extensions,
+        });
+    };
+
+    for family in MultihartLitmusFamily::ALL {
+        for variant in build_multihart_litmus_variants(family, xlen)? {
+            push_cell(
+                "LITMUS",
+                family.model_name().to_string(),
+                variant.variant_key,
+                variant.hart_count,
+                variant.exact_requested_extension_set,
+            );
+        }
+    }
+    for family in MultihartPropertyFamily::ALL {
+        match build_multihart_property_variants(family, xlen) {
+            Ok(variants) => {
+                for variant in variants {
+                    push_cell(
+                        "PROPERTY",
+                        family.name().to_string(),
+                        variant.variant_key,
+                        variant.hart_count,
+                        variant.exact_requested_extension_set,
+                    );
+                }
+            }
+            // RV32 cannot encode the RV64-only atomic width matrix.  Preserve
+            // it as a capability row instead of aborting the entire CPU plan.
+            Err(error) => push_cell(
+                "PROPERTY_GENERATION_GAP",
+                family.name().to_string(),
+                "unavailable-for-xlen".to_string(),
+                2,
+                vec![format!("generation-gap:{error}")],
+            ),
+        }
+    }
+
+    Ok(MultihartCapabilityMatrixPlan {
+        schema_version: 1,
+        xlen,
+        exact_supported_extension_set,
+        family_cells,
+        schedule_shapes: MultihartSchedulePerturbationConfig::extended_shapes(),
+        launch_orders: vec![
+            MultihartLaunchOrder::HartIdAscending,
+            MultihartLaunchOrder::HartIdDescending,
+            MultihartLaunchOrder::SeededPermutation,
+            MultihartLaunchOrder::PublisherFirst,
+            MultihartLaunchOrder::ObserverFirst,
+            MultihartLaunchOrder::VictimFirst,
+            MultihartLaunchOrder::AggressorFirst,
+        ],
+        backoff_strategies: vec![
+            MultihartBackoffStrategy::None,
+            MultihartBackoffStrategy::Fixed,
+            MultihartBackoffStrategy::Linear,
+            MultihartBackoffStrategy::BoundedExponential,
+            MultihartBackoffStrategy::SeededTable,
+        ],
+        address_topologies: MultihartAddressTopology::ALL.to_vec(),
+        interaction_graphs: MultihartInteractionGraph::EXTENDED.to_vec(),
+        memory_interaction_scenarios: MultihartMemoryInteractionScenario::ALL.to_vec(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12265,6 +12377,43 @@ mod tests {
 
     use super::*;
     use crate::RiscvInstruction;
+
+    #[test]
+    fn capability_matrix_keeps_every_family_and_marks_missing_extensions() {
+        let minimal = build_multihart_capability_matrix_plan(XLen::X64, ["I", "Zicsr", "Zifencei"])
+            .expect("minimal capability matrix");
+        assert_eq!(
+            minimal.schedule_shapes,
+            MultihartSchedulePerturbationConfig::extended_shapes()
+        );
+        assert_eq!(minimal.address_topologies, MultihartAddressTopology::ALL);
+        assert_eq!(
+            minimal.interaction_graphs,
+            MultihartInteractionGraph::EXTENDED
+        );
+        assert_eq!(
+            minimal.memory_interaction_scenarios,
+            MultihartMemoryInteractionScenario::ALL
+        );
+        assert!(minimal.family_cells.iter().any(|cell| cell.supported));
+        let atomic = minimal
+            .family_cells
+            .iter()
+            .find(|cell| cell.family_name == "RMW-PUBLICATION")
+            .expect("atomic family remains in denominator");
+        assert!(!atomic.supported);
+        assert!(atomic.missing_extensions.iter().any(|ext| ext == "zaamo"));
+
+        let atomic_profile =
+            build_multihart_capability_matrix_plan(XLen::X64, ["I", "Zaamo", "Zalrsc", "Zicsr"])
+                .expect("atomic capability matrix");
+        let atomic = atomic_profile
+            .family_cells
+            .iter()
+            .find(|cell| cell.family_name == "RMW-PUBLICATION")
+            .expect("atomic family");
+        assert!(atomic.supported, "missing={:?}", atomic.missing_extensions);
+    }
 
     #[test]
     fn materialized_schedule_adds_only_pseudo_nops_and_preserves_targets() {

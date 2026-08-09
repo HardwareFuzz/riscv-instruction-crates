@@ -718,6 +718,39 @@ pub struct MultihartPropertyPlan<T> {
     pub platform_contract: String,
 }
 
+/// One capability decision in the exhaustive multi-hart provider matrix.
+/// Unsupported rows remain in the denominator with their exact missing
+/// extensions; callers must never silently remove them while adapting a
+/// provider profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartCapabilityFamilyCell {
+    pub family_kind: String,
+    pub family_name: String,
+    pub variant_key: String,
+    pub hart_count: usize,
+    pub exact_requested_extension_set: Vec<String>,
+    pub supported: bool,
+    pub missing_extensions: Vec<String>,
+}
+
+/// Generator-owned exhaustive matrix for one exact CPU capability profile.
+/// It separates architectural family applicability from schedule/address
+/// sampling so execution runners can prove every dimension was actually
+/// materialized instead of merely placing alternatives in a random domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultihartCapabilityMatrixPlan {
+    pub schema_version: u32,
+    pub xlen: XLen,
+    pub exact_supported_extension_set: Vec<String>,
+    pub family_cells: Vec<MultihartCapabilityFamilyCell>,
+    pub schedule_shapes: Vec<MultihartScheduleShape>,
+    pub launch_orders: Vec<MultihartLaunchOrder>,
+    pub backoff_strategies: Vec<MultihartBackoffStrategy>,
+    pub address_topologies: Vec<MultihartAddressTopology>,
+    pub interaction_graphs: Vec<MultihartInteractionGraph>,
+    pub memory_interaction_scenarios: Vec<MultihartMemoryInteractionScenario>,
+}
+
 fn validate_typed_harts<T>(
     expected_hart_count: usize,
     harts: &[MultihartHartPlan<T>],
