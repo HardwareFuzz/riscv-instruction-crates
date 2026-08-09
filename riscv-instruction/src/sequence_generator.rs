@@ -30,6 +30,7 @@ pub trait ExtensionSequenceSource: Copy + std::fmt::Debug {
 pub struct GenerationPlan<E> {
     requests: Vec<(E, usize)>,
     enabled_extensions: Vec<E>,
+    required_instructions: Vec<(E, String)>,
     order: GenerationOrder,
 }
 
@@ -41,6 +42,7 @@ impl<E> GenerationPlan<E> {
         Self {
             requests: requests.into_iter().collect(),
             enabled_extensions: Vec::new(),
+            required_instructions: Vec::new(),
             order: GenerationOrder::RandomShuffle,
         }
     }
@@ -72,6 +74,26 @@ impl<E> GenerationPlan<E> {
         self
     }
 
+    /// Require one generated sequence for every explicitly named instruction.
+    ///
+    /// Each `(extension, mnemonic)` pair is sampled through the same exact
+    /// enabled-extension and caller-capability filters as ordinary random
+    /// generation. The generator never substitutes a different mnemonic and
+    /// never inserts an extension. This makes the option suitable for stable
+    /// catalog-coverage cycles while retaining `requests` for additional
+    /// random pressure.
+    pub fn with_required_instructions<I, S>(mut self, instructions: I) -> Self
+    where
+        I: IntoIterator<Item = (E, S)>,
+        S: Into<String>,
+    {
+        self.required_instructions = instructions
+            .into_iter()
+            .map(|(extension, mnemonic)| (extension, mnemonic.into()))
+            .collect();
+        self
+    }
+
     pub fn requests(&self) -> &[(E, usize)] {
         &self.requests
     }
@@ -82,6 +104,10 @@ impl<E> GenerationPlan<E> {
 
     pub fn enabled_extensions(&self) -> &[E] {
         &self.enabled_extensions
+    }
+
+    pub fn required_instructions(&self) -> &[(E, String)] {
+        &self.required_instructions
     }
 }
 
@@ -138,6 +164,43 @@ where
         .map_err(|details| RandomGenerationError::new("GenerationPlan", details))?;
 
     let mut sequences = Vec::new();
+
+    let mut required_keys = std::collections::BTreeSet::new();
+    for (extension, mnemonic) in plan.required_instructions() {
+        let mnemonic = mnemonic.trim();
+        if mnemonic.is_empty() {
+            return Err(RandomGenerationError::new(
+                "GenerationPlan",
+                format!("required instruction for extension {extension:?} has an empty mnemonic"),
+            ));
+        }
+        let key = (format!("{extension:?}"), mnemonic.to_ascii_lowercase());
+        if !required_keys.insert(key) {
+            return Err(RandomGenerationError::new(
+                "GenerationPlan",
+                format!(
+                    "required instruction {mnemonic} for extension {extension:?} is duplicated"
+                ),
+            ));
+        }
+
+        let exact_candidate = |candidate: &str| {
+            candidate.eq_ignore_ascii_case(mnemonic) && candidate_filter(candidate)
+        };
+        let sequence = extension
+            .random_sequence_with_rng_for_enabled_extensions(
+                rng,
+                random_config,
+                &selected_extensions,
+                &exact_candidate,
+            )
+            .map_err(|error| {
+                error.with_context(format!(
+                    "required exact instruction {mnemonic} for extension {extension:?}"
+                ))
+            })?;
+        sequences.push(sequence);
+    }
 
     for &(extension, target_count) in plan.requests() {
         if target_count == 0 {
@@ -408,6 +471,64 @@ mod tests {
 
         let rendered = error.to_string();
         assert!(rendered.contains("requested 3 sequences for extension I, generated 0"));
+        assert!(rendered.contains("no instruction candidate satisfies"));
+    }
+
+    #[test]
+    fn required_instruction_cycle_preserves_every_exact_mnemonic() {
+        let plan = GenerationPlan::new([
+            (RV64Extensions::I, 0),
+            (RV64Extensions::M, 0),
+            (RV64Extensions::Zmmul, 0),
+        ])
+        .with_enabled_extensions([RV64Extensions::I, RV64Extensions::M, RV64Extensions::Zmmul])
+        .with_required_instructions([
+            (RV64Extensions::I, "add"),
+            (RV64Extensions::I, "sub"),
+            (RV64Extensions::Zmmul, "mul"),
+            (RV64Extensions::M, "div"),
+        ]);
+        let mut rng = StdRng::seed_from_u64(0x4655_4c4c_4f50_434f);
+
+        let sequences = generate_sequences_with_rng_filtered(
+            &mut rng,
+            &plan,
+            &RandomConfig::default(),
+            &|_| true,
+        )
+        .expect("every required exact mnemonic should be generated once");
+        let generated = sequences
+            .iter()
+            .map(|sequence| sequence.instruction.canonical_mnemonic())
+            .collect::<std::collections::BTreeSet<_>>();
+
+        assert_eq!(sequences.len(), 4);
+        assert_eq!(
+            generated,
+            ["add", "div", "mul", "sub"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        );
+    }
+
+    #[test]
+    fn required_instruction_is_rejected_instead_of_filtered_or_substituted() {
+        let plan = GenerationPlan::new([(RV64Extensions::I, 0)])
+            .with_enabled_extensions([RV64Extensions::I])
+            .with_required_instructions([(RV64Extensions::I, "add")]);
+        let mut rng = StdRng::seed_from_u64(0x4e4f_5355_4253_5449);
+
+        let error = generate_sequences_with_rng_filtered(
+            &mut rng,
+            &plan,
+            &RandomConfig::default(),
+            &|mnemonic| mnemonic != "add",
+        )
+        .expect_err("the requested add target must not be dropped or replaced");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("required exact instruction add for extension I"));
         assert!(rendered.contains("no instruction candidate satisfies"));
     }
 }
