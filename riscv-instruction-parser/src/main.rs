@@ -5,7 +5,6 @@ use riscv_instruction_parser::{
     instruction_fixer::fix_instructions_and_write_audit_reports,
     memory_access::with_memory_access_info,
     parser::parse_insts_from_riscv_unified_db,
-    report_generator::generate_detailed_extension_report,
 };
 use riscv_instruction_schema::{save_extension_catalog_to_json, save_instructions_to_json};
 use std::{env, fs, path::PathBuf};
@@ -51,11 +50,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("发生变化的指令数量: {}", fixer_report.changed_instructions);
     println!("修复审计目录: {}", fixer_report_paths.output_dir.display());
     println!("修复审计 JSON: {}", fixer_report_paths.json_path.display());
-    println!(
-        "修复审计 Markdown: {}",
-        fixer_report_paths.repair_markdown_path.display()
-    );
-
     let floating_point_operand_count = annotate_floating_point_operand_formats(&mut instructions)?;
     println!(
         "已标注 {} 个浮点寄存器操作数的架构格式",
@@ -71,10 +65,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         json_path.display(),
         mem_instruction_count
     );
-
-    let report_path = output_dir.join("riscv_detailed_extension_report.md");
-    generate_detailed_extension_report(&instructions, &report_path.to_string_lossy())?;
-    println!("已生成详细扩展报告 {}", report_path.display());
 
     Ok(())
 }
