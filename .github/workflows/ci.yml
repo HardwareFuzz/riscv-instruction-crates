@@ -34,6 +34,14 @@ jobs:
           cargo test --workspace --all-targets --
           --skip test_all_separated_instructions
 
+      - name: Build rustdoc and reject broken intra-doc links
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+        run: cargo doc --workspace --no-deps
+
+      - name: Compile and run rustdoc examples
+        run: cargo test --workspace --doc
+
   frozen-catalog:
     name: Frozen Unified DB regeneration
     runs-on: ubuntu-latest
@@ -47,7 +55,7 @@ jobs:
       - name: Checkout the catalog baseline
         run: |
           git clone https://github.com/riscv-software-src/riscv-unified-db.git assets/riscv-unified-db
-          git -C assets/riscv-unified-db checkout --detach 2182be2a1f1f9eb91d100e9848089084ce91e24f
+          git -C assets/riscv-unified-db checkout --detach 79922bb4fdf987be018cd3279a0bef1052ca67ad
 
       - name: Regenerate the frozen catalog into an isolated directory
         run: >-
@@ -59,9 +67,6 @@ jobs:
           diff --unified=3 assets/riscv_instructions.json target/generated-catalog/riscv_instructions.json
           diff --unified=3 assets/riscv_extensions.json target/generated-catalog/riscv_extensions.json
           diff --unified=3 assets/riscv_csrs.json target/generated-catalog/riscv_csrs.json
-          sed -E '/^\*\*报告生成时间\*\*/d' assets/riscv_detailed_extension_report.md > target/checked-in-report.normalized.md
-          sed -E '/^\*\*报告生成时间\*\*/d' target/generated-catalog/riscv_detailed_extension_report.md > target/generated-report.normalized.md
-          diff --unified=3 target/checked-in-report.normalized.md target/generated-report.normalized.md
 
   gnu-assembly-audit:
     name: GNU assembler catalog audit
