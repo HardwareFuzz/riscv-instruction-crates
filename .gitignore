@@ -1,0 +1,11 @@
+/target
+.VSCodeCounter
+doc/*.aux
+doc/*.log
+doc/*.out
+doc/*.synctex.gz
+doc/*.toc
+assets/fixer_audit/
+assets/riscv-unified-db/
+CMakeFiles/
+a.out

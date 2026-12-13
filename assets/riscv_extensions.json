@@ -1,0 +1,4073 @@
+{
+  "extensions": [
+    {
+      "extension_type": "unprivileged",
+      "name": "A",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zaamo",
+              "Zalrsc"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zaamo",
+              "Zalrsc"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "B",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zba",
+              "Zbb",
+              "Zbs"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zba",
+              "Zbb",
+              "Zbs"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "C",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "D",
+              "Zca",
+              "Zcd"
+            ],
+            "none_of": [
+              "F"
+            ]
+          },
+          {
+            "all_of": [
+              "D",
+              "Zca",
+              "Zcd",
+              "Zcf"
+            ]
+          },
+          {
+            "all_of": [
+              "Zca"
+            ],
+            "none_of": [
+              "D",
+              "F",
+              "Zcd"
+            ]
+          },
+          {
+            "all_of": [
+              "Zca",
+              "Zcf"
+            ],
+            "none_of": [
+              "D",
+              "Zcd"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "D",
+              "Zca",
+              "Zcd"
+            ]
+          },
+          {
+            "all_of": [
+              "Zca"
+            ],
+            "none_of": [
+              "D",
+              "Zcd"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "D",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.2.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "F",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.2.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "G",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "I",
+              "M",
+              "A",
+              "F",
+              "D",
+              "Zicsr",
+              "Zifencei"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "I",
+              "M",
+              "A",
+              "F",
+              "D",
+              "Zicsr",
+              "Zifencei"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ]
+    },
+    {
+      "extension_type": "privileged",
+      "name": "H",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "I",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "M",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zmmul"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zmmul"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Q",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "D"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "D"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.2.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "S",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sm",
+              "U"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sm",
+              "U"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sdext",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sdtrig",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sha",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "H",
+              "Shcounterenw",
+              "Shgatpa",
+              "Shtvala",
+              "Shvsatpa",
+              "Shvstvala",
+              "Shvstvecd",
+              "Ssstateen"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "H",
+              "Shcounterenw",
+              "Shgatpa",
+              "Shtvala",
+              "Shvsatpa",
+              "Shvstvala",
+              "Shvstvecd",
+              "Ssstateen"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shcounterenw",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shgatpa",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shlcofideleg",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "H",
+              "Sscofpmf"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "H",
+              "Sscofpmf"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shtvala",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "H"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "H"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shvsatpa",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shvstvala",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "H"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "H"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Shvstvecd",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sm",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.12.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smaia",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smcdeleg",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smcntrpmf",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smcsrind",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smctr",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S",
+              "Smcsrind",
+              "Ssctr"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Smcsrind",
+              "Ssctr"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smdbltrp",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smepmp",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smmpm",
+      "requirements": {
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smnpm",
+      "requirements": {
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smpmpmt",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "frozen",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.6"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smrnmi",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Smstateen",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssaia",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssccfg",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssccptr",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sscofpmf",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sscounterenw",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sscsrind",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S",
+              "Smcsrind"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Smcsrind"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssctr",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S",
+              "Sscsrind"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Sscsrind"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssdbltrp",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssnpm",
+      "requirements": {
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sspm",
+      "requirements": {
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Smnpm"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssqosid",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssstateen",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssstrict",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sstc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sstvala",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sstvecd",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sstvecv",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssu32xl",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssu64xl",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Ssube",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Supm",
+      "requirements": {
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Ssnpm",
+              "U"
+            ]
+          },
+          {
+            "all_of": [
+              "Smnpm",
+              "U"
+            ],
+            "none_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sv32",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sv39",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sv48",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Sv57",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sv48"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sv48"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svade",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sm",
+              "Sv32"
+            ]
+          },
+          {
+            "all_of": [
+              "Sm",
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sm",
+              "Sv32"
+            ]
+          },
+          {
+            "all_of": [
+              "Sm",
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svadu",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sm",
+              "Sv32"
+            ]
+          },
+          {
+            "all_of": [
+              "Sm",
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sm",
+              "Sv32"
+            ]
+          },
+          {
+            "all_of": [
+              "Sm",
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svbare",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svinval",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svnapot",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S",
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svpbmt",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "S",
+              "Sv39"
+            ]
+          },
+          {
+            "all_of": [
+              "S",
+              "Sv48"
+            ]
+          },
+          {
+            "all_of": [
+              "S",
+              "Sv57"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "S",
+              "Sv39"
+            ]
+          },
+          {
+            "all_of": [
+              "S",
+              "Sv48"
+            ]
+          },
+          {
+            "all_of": [
+              "S",
+              "Sv57"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svrsw60t59b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svukte",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Sv39"
+            ]
+          }
+        ]
+      },
+      "state": "development",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.4.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "Svvptc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "privileged",
+      "name": "U",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "V",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve64d",
+              "Zvl128b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve64d",
+              "Zvl128b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Za128rs",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Za64rs",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Za128rs"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Za128rs"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zaamo",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zabha",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zaamo"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zaamo"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zacas",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zaamo"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zaamo"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zalasr",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zalrsc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zama16b",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zawrs",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zba",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbb",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbkb",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbkc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbkx",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zbs",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zca",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcb",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zca"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zca"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcd",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "D",
+              "Zca"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "D",
+              "Zca"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zce",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F",
+              "Zca",
+              "Zcb",
+              "Zcf",
+              "Zcmp",
+              "Zcmt"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          },
+          {
+            "all_of": [
+              "Zca",
+              "Zcb",
+              "Zcmp",
+              "Zcmt"
+            ],
+            "none_of": [
+              "F",
+              "Zcd"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zca",
+              "Zcb",
+              "Zcmp",
+              "Zcmt"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcf",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F",
+              "Zca"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zclsd",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zca",
+              "Zilsd"
+            ],
+            "none_of": [
+              "Zcf"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcmop",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zca"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zca"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcmp",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zca"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zca"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zcmt",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zca",
+              "Zicsr"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zca",
+              "Zicsr"
+            ],
+            "none_of": [
+              "Zcd"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zdinx",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zfa",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zfbfmin",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zfh",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zfhmin"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zfhmin"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zfhmin",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zfinx",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr"
+            ],
+            "none_of": [
+              "F"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr"
+            ],
+            "none_of": [
+              "F"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zhinx",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zhinxmin",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zfinx"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zibi",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "frozen",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.7.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zic64b",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicbom",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicbop",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicboz",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ziccamoa",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ziccamoc",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ziccid",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Ziccif"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Ziccif"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ziccif",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicclsm",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ziccrse",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicfilp",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicfiss",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr",
+              "Zimop",
+              "Zaamo"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr",
+              "Zimop",
+              "Zaamo"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicntr",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicond",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zicsr",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zifencei",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zihintntl",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zihintpause",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zihpm",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "2.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zilsd",
+      "requirements": {
+        "RV32": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32"
+      ],
+      "version": "1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zilx",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "development",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zimop",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zk",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zkn",
+              "Zkr",
+              "Zkt"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zkn",
+              "Zkr",
+              "Zkt"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zkn",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zbkb",
+              "Zbkc",
+              "Zbkx",
+              "Zknd",
+              "Zkne",
+              "Zknh"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zbkb",
+              "Zbkc",
+              "Zbkx",
+              "Zknd",
+              "Zkne",
+              "Zknh"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zknd",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zkne",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zknh",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zkr",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zks",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zbkb",
+              "Zbkc",
+              "Zbkx",
+              "Zksed",
+              "Zksh"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zbkb",
+              "Zbkc",
+              "Zbkx",
+              "Zksed",
+              "Zksh"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zksed",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zksh",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zkt",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zmmul",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Ztso",
+      "requirements": {
+        "RV32": [
+          {}
+        ],
+        "RV64": [
+          {}
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvabd",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "frozen",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "0.7.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvbb",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvkb"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvkb"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvbc",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve64x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve64x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zve32f",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F",
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F",
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zve32x",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zicsr",
+              "Zvl32b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zicsr",
+              "Zvl32b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zve64d",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "D",
+              "Zve64f"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "D",
+              "Zve64f"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zve64f",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32f",
+              "Zve64x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32f",
+              "Zve64x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zve64x",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvl64b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvl64b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvfbfmin",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "F",
+              "V"
+            ]
+          },
+          {
+            "all_of": [
+              "F",
+              "Zve32f"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "F",
+              "V"
+            ]
+          },
+          {
+            "all_of": [
+              "F",
+              "Zve32f"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvfbfwma",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zfbfmin",
+              "Zvfbfmin"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zfbfmin",
+              "Zvfbfmin"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvfh",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32f",
+              "Zfhmin"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32f",
+              "Zfhmin"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvfhmin",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32f"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32f"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkb",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkg",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkn",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvkb",
+              "Zvkned",
+              "Zvknhb",
+              "Zvkt"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvkb",
+              "Zvkned",
+              "Zvknhb",
+              "Zvkt"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvknc",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvbc",
+              "Zvkn"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvbc",
+              "Zvkn"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkned",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkng",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvkg",
+              "Zvkn"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvkg",
+              "Zvkn"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvknha",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvknhb",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve64x",
+              "Zvknha"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve64x",
+              "Zvknha"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvks",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvkb",
+              "Zvksed",
+              "Zvksh",
+              "Zvkt"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvkb",
+              "Zvksed",
+              "Zvksh",
+              "Zvkt"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvksc",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvbc",
+              "Zvks"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvbc",
+              "Zvks"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvksed",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvksg",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvkg",
+              "Zvks"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvkg",
+              "Zvks"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvksh",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvkt",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvl32b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zve32x",
+              "Zvl32b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl1024b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvl512b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvl512b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl128b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvl64b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvl64b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl256b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvl128b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvl128b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl32b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "V"
+            ]
+          },
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "V"
+            ]
+          },
+          {
+            "all_of": [
+              "Zve32x"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl512b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvl256b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvl256b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "extension_type": "unprivileged",
+      "name": "Zvl64b",
+      "requirements": {
+        "RV32": [
+          {
+            "all_of": [
+              "Zvl32b"
+            ]
+          }
+        ],
+        "RV64": [
+          {
+            "all_of": [
+              "Zvl32b"
+            ]
+          }
+        ]
+      },
+      "state": "ratified",
+      "supported_bases": [
+        "RV32",
+        "RV64"
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "source": {
+    "branch": "main",
+    "commit": "79922bb4fdf987be018cd3279a0bef1052ca67ad",
+    "repository": "https://github.com/riscv-software-src/riscv-unified-db.git"
+  }
+}

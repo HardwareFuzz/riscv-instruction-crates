@@ -1,0 +1,22 @@
+[package]
+name = "riscv-instruction-parser"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description.workspace = true
+documentation = "https://docs.rs/riscv-instruction-parser"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+regex.workspace = true
+riscv-instruction-schema = { path = "../riscv-instruction-schema" }
+
+[dev-dependencies]
+riscv-instruction = { path = "../riscv-instruction" }
+riscv-instruction-types = { path = "../riscv-instruction-types" }

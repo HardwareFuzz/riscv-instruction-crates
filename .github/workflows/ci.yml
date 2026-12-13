@@ -1,0 +1,99 @@
+name: RISC-V Instruction Crates CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace:
+    name: Workspace contracts
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check every target
+        run: cargo check --workspace --all-targets
+
+      - name: Run deterministic unit and catalog-contract tests
+        run: cargo test --workspace --all-targets
+
+      - name: Verify incremental catalog input tracking
+        run: python3 riscv-instruction-macros/tests/catalog_input_tracking.py
+
+      - name: Build rustdoc and reject broken intra-doc links
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+        run: cargo doc --workspace --no-deps
+
+      - name: Compile and run rustdoc examples
+        run: cargo test --workspace --doc
+
+  frozen-catalog:
+    name: Frozen Unified DB regeneration
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Checkout the catalog baseline
+        run: |
+          git clone https://github.com/riscv-software-src/riscv-unified-db.git assets/riscv-unified-db
+          git -C assets/riscv-unified-db checkout --detach 79922bb4fdf987be018cd3279a0bef1052ca67ad
+
+      - name: Regenerate the frozen catalog into an isolated directory
+        run: >-
+          cargo run -p riscv-instruction-parser --
+          assets/riscv-unified-db target/generated-catalog
+
+      - name: Verify checked-in generated resources
+        run: |
+          diff --unified=3 assets/riscv_instructions.json target/generated-catalog/riscv_instructions.json
+          diff --unified=3 assets/riscv_extensions.json target/generated-catalog/riscv_extensions.json
+          diff --unified=3 assets/riscv_csrs.json target/generated-catalog/riscv_csrs.json
+
+  gnu-assembly-audit:
+    name: GNU assembler catalog audit
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install RISC-V GNU assembler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-riscv64-unknown-elf
+
+      - name: Run reproducible GNU assembly diagnostic
+        run: >-
+          cargo test -p riscv-instruction --lib
+          gnu_assembler_catalog_audit_covers_multiple_samples_per_instruction
+          -- --ignored --nocapture
+
+      - name: Upload GNU audit artifacts after a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-gnu-assembly-audit-artifacts
+          path: target/gnu-assembly-audit
+          if-no-files-found: ignore

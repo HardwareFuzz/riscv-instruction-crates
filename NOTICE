@@ -1,0 +1,17 @@
+RISCSmith - riscv-instruction-crates
+Copyright (c) 2026 RISCSmith Authors (Xudong Zhang, Yuanliang Chen, Zehong Yu, Zhen Yan, Fuchen Ma, Dalong Shi, Yu Jiang)
+
+This project is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
+See the LICENSE file in the repository root for the full license text.
+
+Repository: https://github.com/HardwareFuzz/riscv-instruction-crates
+Paper: RISCSmith: Finding RISC-V CPU Bugs via Rich Instruction Construction and On-the-fly Differential Analysis (DAC 2026)
+DOI: https://doi.org/10.1145/3770743.3803916
+
+Third-Party Data Attribution:
+The generated instruction, extension, and CSR catalog assets under `assets/`
+(`riscv_instructions.json`, `riscv_extensions.json`, `riscv_csrs.json`) are derived
+from the RISC-V Unified Database (https://github.com/riscv-software-src/riscv-unified-db),
+whose upstream materials are distributed under permissive licenses (including
+BSD-3-Clause-Clear, CC-BY-4.0, CC0-1.0, and MIT). The exact upstream commit metadata
+is recorded in the `source` field of each generated JSON file.
